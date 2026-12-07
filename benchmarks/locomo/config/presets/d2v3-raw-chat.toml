@@ -1,0 +1,12 @@
+# The chat-history profile of d2v3-raw. It is opt-in. It is not the product default, and it is not
+# tuned for coding sessions. It runs d2v3-raw and turns on the keep floor of 30 rows with the gate
+# on. The row limit, the excerpt and the exempt rows do not act on the reader input of LoCoMo, so
+# this preset does not pass them. The committed run of this profile was made before this preset
+# existed. Its manifest records the same keep floor under the preset name d2v3-raw.
+name = "d2v3-raw-chat"
+runner = "run_qa"
+args = ["--speakers", "name", "--selection", "on", "--reader-prompt", "v3", "--keep-floor", "30"]
+
+[env]
+MEMORY_EMBEDDING_PROVIDER = "local"
+MEMORY_RERANKER_PROVIDER = "none"

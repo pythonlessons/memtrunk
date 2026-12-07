@@ -1,0 +1,103 @@
+MemTrunk
+License: Apache License 2.0 (see LICENSE)
+Copyright 2026 pythonlessons
+
+ONNX Runtime telemetry
+
+ONNX Runtime has its own usage telemetry, which its Privacy.md documents. MemTrunk sets
+ORT_DISABLE_TELEMETRY=1 before the library loads. A non-empty value that you set stays.
+
+Third-party model files
+
+MemTrunk downloads the embedding model at run time through huggingface_hub. The
+embedder service also uses fastembed. These paths can start the download:
+`memtrunk hooks install`, `memtrunk model fetch`, `memtrunk mcp` and the embedder
+service. Any process that runs with the embedding provider `local` can start it too. Set it with
+`MEMORY_EMBEDDING_PROVIDER`. A hook never downloads. This repository ships no embedding model
+weights. The section "Weights file for the relevance gate" names the one file of numbers that it
+ships. Each model has its own license. The lists below name the Hugging Face repository of each
+allowed model and the license that the repository declares in its model card. Check the license
+of a model before you use it.
+
+Models that the embedder loads by default (embedder/embedder_service/config.py):
+
+  - hotchpotch/bekko-embedding-v1-a25m (embedding, quint8 ONNX export), license: mit
+  - cross-encoder/ms-marco-TinyBERT-L2-v2 (reranker), license: apache-2.0
+
+Models that the embedder loads only when you name them in its settings
+(embedder/embedder_service/models.py):
+
+  - Xenova/all-MiniLM-L6-v2 (embedding), license: apache-2.0
+  - jinaai/jina-reranker-v1-tiny-en (reranker), license: apache-2.0
+
+The embedder refuses any other model name at startup. The setting
+MEMORY_ALLOW_UNLISTED_MODELS=true lets an operator load another fastembed model.
+The license of that model is the responsibility of the operator.
+
+Weights file for the relevance gate
+
+The package ships one weights file for the in-process relevance gate. The file holds numbers
+only. The code uses a file only when its SHA-256 is in a list inside the package.
+
+  - memtrunk_memory/selection_data/490ea04ba831bc980c4eed646ef6e026fae7c5ffc183e4976efc30efcc8c229e.json
+    SHA-256: 490ea04ba831bc980c4eed646ef6e026fae7c5ffc183e4976efc30efcc8c229e
+    License: Apache License 2.0 (see LICENSE).
+    Copyright 2026 pythonlessons
+
+The gate needs the embedding model below. This repository ships none of the models below. The
+list names that model and the models that it builds on, with the license that each model card
+declares.
+
+  - hotchpotch/bekko-embedding-v1-a25m, license: mit
+    https://huggingface.co/hotchpotch/bekko-embedding-v1-a25m
+  - hotchpotch/bekko-embedding-v1-a25m-pt, license: mit
+    https://huggingface.co/hotchpotch/bekko-embedding-v1-a25m-pt
+  - hotchpotch/mmBERT-L13H384-pruned, license: mit
+    https://huggingface.co/hotchpotch/mmBERT-L13H384-pruned
+  - jhu-clsp/mmBERT-small, license: mit
+    https://huggingface.co/jhu-clsp/mmBERT-small
+
+The model cards declare the MIT license. They publish no copyright line. The card of the first
+model names its author as Yuichi Tateno.
+
+Third-party text in the QA benchmark
+
+The file memtrunk_benchmarks/_qa_judge.py holds prompt text that MemTrunk copied word for word
+from two public repositories. The text is unchanged. Only the source layout differs: each line
+is one string literal.
+
+  1. The LongMemEval judge prompt templates, from the function get_anscheck_prompt.
+     Source: https://github.com/xiaowu0162/LongMemEval
+     File: src/evaluation/evaluate_qa.py
+     Commit: 9e0b455f4ef0e2ab8f2e582289761153549043fc
+     License: MIT License. The license text follows.
+
+  MIT License
+
+  Copyright (c) 2024 Di Wu
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+
+  2. The LLM judge prompt of the Mem0 evaluation harness, the constant ACCURACY_PROMPT.
+     Source: https://github.com/mem0ai/mem0
+     File: evaluation/metrics/llm_judge.py
+     Commit: aae5989e78a6188b3b047c104d960c9ad0927e75
+     License: Apache License 2.0, Copyright [2023] [Taranjeet Singh].
+     The license text is at http://www.apache.org/licenses/LICENSE-2.0 and in the LICENSE file
+     of the repository at that commit. The repository has no NOTICE file at that commit.

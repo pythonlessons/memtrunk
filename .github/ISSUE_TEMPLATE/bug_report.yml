@@ -1,0 +1,84 @@
+name: Bug report
+description: Report a defect in MemTrunk.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for the report. Do not use this form for a security vulnerability. Follow the security policy instead.
+  - type: input
+    id: version
+    attributes:
+      label: MemTrunk version
+      description: Paste the version line from `pip show memtrunk`. If you installed with `uv tool install`, paste the `memtrunk` line from `uv tool list`. If you run from a clone, paste the commit hash from `git rev-parse HEAD`.
+      placeholder: "Paste the version or the commit hash"
+    validations:
+      required: true
+  - type: dropdown
+    id: install_method
+    attributes:
+      label: Install method
+      options:
+        - pip install from GitHub
+        - uv tool install
+        - Editable install from a clone
+        - Docker Compose
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: client
+    attributes:
+      label: Client
+      description: The coding agent or MCP client that you use.
+      options:
+        - Claude Code
+        - Cursor
+        - Codex CLI
+        - Gemini CLI
+        - Other MCP client
+        - No client (REST API or command line only)
+    validations:
+      required: true
+  - type: dropdown
+    id: database
+    attributes:
+      label: Database backend
+      options:
+        - SQLite
+        - PostgreSQL with pgvector
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: List the exact commands or actions, in order.
+      placeholder: |
+        1. Run `...`
+        2. Call `...`
+        3. See the error
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: |
+        Paste the relevant log lines. Remove every secret first. This includes API keys, bearer tokens, database URLs with a password and the values in your `.env` file.
+      render: shell
+    validations:
+      required: false

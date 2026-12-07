@@ -1,0 +1,47 @@
+title = "memtrunk secret scan"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Test files that hold fake credentials on purpose. They check that the scrubber removes each credential shape."
+paths = ['''(^|/)memory/tests/test_text_scrub_shapes\.py$''']
+
+[[allowlists]]
+description = "Fake credential strings in a removed test file. The file stays in the Git history, which the scan reads."
+targetRules = ["generic-api-key", "jwt"]
+paths = ['''(^|/)memory/tests/test_tool_excerpt_capture\.py$''']
+
+[[allowlists]]
+description = "A function argument that the generic key rule reads as a key."
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = ['''(^|/)memory/memtrunk_memory/ingestion/agent_report(_facts)?\.py$''']
+regexTarget = "line"
+regexes = ['''max_tokens=MAX_TOKENS''']
+
+[[allowlists]]
+description = "A numeric advisory lock identifier. It is not a credential."
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = ['''(^|/)memory/memtrunk_memory/shared/platform/migrations\.py$''']
+regexTarget = "line"
+regexes = ['''MEMORY_MIGRATION_ADVISORY_LOCK_KEY = 0x[0-9A-Fa-f]+''']
+
+[[allowlists]]
+description = "Fake endpoint keys of the QA preflight tests. A stub server checks that the judge key stays apart from the reader key."
+targetRules = ["generic-api-key"]
+paths = ['''(^|/)memory/tests/test_public_qa_preflight\.py$''']
+
+[[allowlists]]
+description = "A marker word in one test of the first commit of the warm service. The test checks that the service log holds no request text. The file builds the word at run time since the next commit."
+targetRules = ["generic-api-key"]
+paths = ['''(^|/)memory/tests/test_local_service\.py$''']
+commits = ["64725478542e434a150555d94a571aac93623007"]
+
+[[allowlists]]
+description = "A fake endpoint key in the first commit of the DolphinBench rehearsal test, on another branch. The test starts a stub server and checks that the key stays out of the logs. The scan reads every branch, so it reads this commit."
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = ['''(^|/)memory/tests/test_public_dolphinbench_rehearsal\.py$''']
+commits = ["6df7272d2fbbead209fd37a957ec8d1d27b42a15"]

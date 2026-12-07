@@ -1,0 +1,50 @@
+{
+  "complete": true,
+  "smoke": false,
+  "kind": "retrieval",
+  "overall": {
+    "questions": 470,
+    "correct": 442,
+    "accuracy": 0.940426
+  },
+  "by_category": {
+    "knowledge-update": {
+      "questions": 72,
+      "correct": 72,
+      "accuracy": 1.0
+    },
+    "multi-session": {
+      "questions": 121,
+      "correct": 115,
+      "accuracy": 0.950413
+    },
+    "single-session-assistant": {
+      "questions": 56,
+      "correct": 56,
+      "accuracy": 1.0
+    },
+    "single-session-preference": {
+      "questions": 30,
+      "correct": 28,
+      "accuracy": 0.933333
+    },
+    "single-session-user": {
+      "questions": 64,
+      "correct": 59,
+      "accuracy": 0.921875
+    },
+    "temporal-reasoning": {
+      "questions": 127,
+      "correct": 112,
+      "accuracy": 0.88189
+    }
+  },
+  "abstention": {
+    "questions": 30,
+    "unsupported": 22
+  },
+  "errors": {
+    "read": 0,
+    "judge": 0
+  }
+}

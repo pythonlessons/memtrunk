@@ -1,0 +1,889 @@
+{
+  "schemaVersion": 2,
+  "run": {
+    "runId": "20261128-e165596-d2v3-raw",
+    "benchmark": "locomo",
+    "mode": "raw",
+    "preset": "d2v3-raw",
+    "smoke": false,
+    "historical": false,
+    "subset": null
+  },
+  "scores": {
+    "overall": {
+      "questions": 1540,
+      "correct": 1255,
+      "accuracy": 0.814935,
+      "ci95": {
+        "method": "wilson",
+        "low": 0.794763,
+        "high": 0.833539
+      }
+    },
+    "byCategory": {
+      "multi-hop": {
+        "questions": 282,
+        "correct": 199,
+        "accuracy": 0.705674,
+        "ci95": {
+          "method": "wilson",
+          "low": 0.650004,
+          "high": 0.755815
+        }
+      },
+      "open-domain": {
+        "questions": 96,
+        "correct": 47,
+        "accuracy": 0.489583,
+        "ci95": {
+          "method": "wilson",
+          "low": 0.391927,
+          "high": 0.588041
+        }
+      },
+      "single-hop": {
+        "questions": 841,
+        "correct": 741,
+        "accuracy": 0.881094,
+        "ci95": {
+          "method": "wilson",
+          "low": 0.857466,
+          "high": 0.901256
+        }
+      },
+      "temporal": {
+        "questions": 321,
+        "correct": 268,
+        "accuracy": 0.834891,
+        "ci95": {
+          "method": "wilson",
+          "low": 0.790361,
+          "high": 0.8715
+        }
+      }
+    },
+    "bySplit": {
+      "dev": {
+        "questions": 788,
+        "correct": 639,
+        "accuracy": 0.810914,
+        "ci95": {
+          "method": "wilson",
+          "low": 0.782089,
+          "high": 0.836721
+        }
+      },
+      "held-out": {
+        "questions": 752,
+        "correct": 616,
+        "accuracy": 0.819149,
+        "ci95": {
+          "method": "wilson",
+          "low": 0.790039,
+          "high": 0.845015
+        }
+      }
+    },
+    "abstention": {
+      "value": null,
+      "nullReason": "LoCoMo category 5 is excluded by default"
+    },
+    "answerable": {
+      "value": null,
+      "nullReason": "this benchmark has no abstention bucket"
+    },
+    "taskAveraged": {
+      "value": null,
+      "nullReason": "the rows name no question type"
+    },
+    "errors": {
+      "read": 0,
+      "judge": 0,
+      "judgeUnparsed": 0,
+      "truncated": 0,
+      "refused": 0,
+      "incomplete": 0
+    }
+  },
+  "latencyMs": {
+    "basis": "In-process timers on the machine of the run. The LLM host latency of the reader, the judge and the summarizer is network-bound. mcpOverhead is recallMs minus total, gateScore and render, floored at 0. A stage that did not run is left out of its own block. The ingest percentiles of a run with several cases come from a log-bucket histogram: they are approximate, with a bucket resolution of 5 percent. Their mean and max are exact.",
+    "recallEndToEnd": {
+      "count": 1540,
+      "mean": 43.1428,
+      "p50": 38.776,
+      "p90": 61.215,
+      "p95": 67.262,
+      "p99": 82.398,
+      "max": 98.489,
+      "nullReason": null,
+      "approximate": false
+    },
+    "recallStages": {
+      "total": {
+        "count": 1540,
+        "mean": 23.066108,
+        "p50": 20.99,
+        "p90": 33.023,
+        "p95": 37.334,
+        "p99": 49.835,
+        "max": 76.962,
+        "nullReason": null,
+        "approximate": false
+      },
+      "gatherWall": {
+        "count": 1540,
+        "mean": 15.258117,
+        "p50": 14.605,
+        "p90": 20.601,
+        "p95": 23.785,
+        "p99": 30.653,
+        "max": 42.038,
+        "nullReason": null,
+        "approximate": false
+      },
+      "lexical": {
+        "count": 1540,
+        "mean": 12.978032,
+        "p50": 12.244,
+        "p90": 19.124,
+        "p95": 21.903,
+        "p99": 29.616,
+        "max": 41.897,
+        "nullReason": null,
+        "approximate": false
+      },
+      "queryEmbed": {
+        "count": 1540,
+        "mean": 5.675612,
+        "p50": 5.253,
+        "p90": 8.48,
+        "p95": 9.436,
+        "p99": 11.757,
+        "max": 16.781,
+        "nullReason": null,
+        "approximate": false
+      },
+      "denseParent": {
+        "count": 1540,
+        "mean": 7.115293,
+        "p50": 6.932,
+        "p90": 10.135,
+        "p95": 11.144,
+        "p99": 15.334,
+        "max": 25.303,
+        "nullReason": null,
+        "approximate": false
+      },
+      "denseChunk": {
+        "count": 1540,
+        "mean": 1.705248,
+        "p50": 1.477,
+        "p90": 2.753,
+        "p95": 3.67,
+        "p99": 5.345,
+        "max": 11.893,
+        "nullReason": null,
+        "approximate": false
+      },
+      "concept": {
+        "count": 1540,
+        "mean": 0.898566,
+        "p50": 0.845,
+        "p90": 1.318,
+        "p95": 1.483,
+        "p99": 1.965,
+        "max": 6.31,
+        "nullReason": null,
+        "approximate": false
+      },
+      "fusion": {
+        "count": 1540,
+        "mean": 0.054102,
+        "p50": 0.048,
+        "p90": 0.097,
+        "p95": 0.113,
+        "p99": 0.141,
+        "max": 0.226,
+        "nullReason": null,
+        "approximate": false
+      },
+      "fetchMemories": {
+        "count": 1540,
+        "mean": 3.986518,
+        "p50": 3.121,
+        "p90": 6.222,
+        "p95": 6.918,
+        "p99": 9.235,
+        "max": 55.148,
+        "nullReason": null,
+        "approximate": false
+      },
+      "rerank": {
+        "count": 1540,
+        "mean": 0.110759,
+        "p50": 0.092,
+        "p90": 0.164,
+        "p95": 0.183,
+        "p99": 0.278,
+        "max": 3.741,
+        "nullReason": null,
+        "approximate": false
+      },
+      "reselectEmbeddings": {
+        "count": 0,
+        "mean": null,
+        "p50": null,
+        "p90": null,
+        "p95": null,
+        "p99": null,
+        "max": null,
+        "nullReason": "the stage did not run in this run: the runner records 0 for a stage that did not run",
+        "approximate": false
+      },
+      "finalize": {
+        "count": 1540,
+        "mean": 0.245197,
+        "p50": 0.172,
+        "p90": 0.426,
+        "p95": 0.467,
+        "p99": 0.557,
+        "max": 2.662,
+        "nullReason": null,
+        "approximate": false
+      },
+      "sessionVote": {
+        "count": 1540,
+        "mean": 1.81923,
+        "p50": 1.535,
+        "p90": 3.573,
+        "p95": 4.357,
+        "p99": 6.687,
+        "max": 10.179,
+        "nullReason": null,
+        "approximate": false
+      },
+      "temporalBoost": {
+        "count": 1540,
+        "mean": 0.206688,
+        "p50": 0.023,
+        "p90": 0.782,
+        "p95": 1.281,
+        "p99": 2.315,
+        "max": 23.552,
+        "nullReason": null,
+        "approximate": false
+      },
+      "gateScore": {
+        "count": 1540,
+        "mean": 13.423692,
+        "p50": 11.804,
+        "p90": 19.336,
+        "p95": 21.708,
+        "p99": 25.571,
+        "max": 30.414,
+        "nullReason": null,
+        "approximate": false
+      },
+      "render": {
+        "count": 1540,
+        "mean": 0.370685,
+        "p50": 0.314,
+        "p90": 0.643,
+        "p95": 0.714,
+        "p99": 0.847,
+        "max": 0.974,
+        "nullReason": null,
+        "approximate": false
+      },
+      "mcpOverhead": {
+        "count": 1540,
+        "mean": 6.282315,
+        "p50": 5.411,
+        "p90": 9.395,
+        "p95": 10.434,
+        "p99": 13.336,
+        "max": 25.334,
+        "nullReason": null,
+        "approximate": false
+      }
+    },
+    "ingestPerTurn": {
+      "capture": {
+        "count": 5882,
+        "mean": 0.233711,
+        "p50": 0.201,
+        "p90": 0.361,
+        "p95": 0.379,
+        "p99": 0.533,
+        "max": 0.607,
+        "nullReason": null,
+        "approximate": true
+      },
+      "remember": {
+        "count": 5882,
+        "mean": 16.684422,
+        "p50": 15.5,
+        "p90": 24.0,
+        "p95": 27.7,
+        "p99": 35.4,
+        "max": 1125.385,
+        "nullReason": null,
+        "approximate": true
+      }
+    },
+    "ingestConsolidatePerSession": {
+      "count": 272,
+      "mean": 2.038349,
+      "p50": 1.99,
+      "p90": 3.24,
+      "p95": 3.41,
+      "p99": 5.03,
+      "max": 5.109,
+      "nullReason": null,
+      "approximate": true
+    },
+    "consolidationCall": {
+      "consolidation": {
+        "count": 0,
+        "mean": null,
+        "p50": null,
+        "p90": null,
+        "p95": null,
+        "p99": null,
+        "max": null,
+        "nullReason": "no call of this role in this run",
+        "approximate": false
+      },
+      "synthesis": {
+        "count": 0,
+        "mean": null,
+        "p50": null,
+        "p90": null,
+        "p95": null,
+        "p99": null,
+        "max": null,
+        "nullReason": "no call of this role in this run",
+        "approximate": false
+      },
+      "adjudicator": {
+        "count": 0,
+        "mean": null,
+        "p50": null,
+        "p90": null,
+        "p95": null,
+        "p99": null,
+        "max": null,
+        "nullReason": "no call of this role in this run",
+        "approximate": false
+      }
+    },
+    "reader": {
+      "count": 1540,
+      "mean": 2682.595197,
+      "p50": 2348.15,
+      "p90": 4161.391,
+      "p95": 5132.72,
+      "p99": 6815.932,
+      "max": 11006.915,
+      "nullReason": null,
+      "approximate": false
+    },
+    "judge": {
+      "count": 1540,
+      "mean": 2054.710145,
+      "p50": 1926.243,
+      "p90": 2677.719,
+      "p95": 3017.707,
+      "p99": 3663.706,
+      "max": 4612.309,
+      "nullReason": null,
+      "approximate": false
+    },
+    "chainPerQuestion": {
+      "count": 1540,
+      "mean": 4780.448142,
+      "p50": 4410.833,
+      "p90": 6636.109,
+      "p95": 7516.791,
+      "p99": 9089.324,
+      "max": 13423.948,
+      "nullReason": null,
+      "approximate": false
+    }
+  },
+  "size": {
+    "poolRows": {
+      "count": 1540,
+      "mean": 154.396753,
+      "p50": 155.0,
+      "p90": 160.0,
+      "p95": 160.0,
+      "p99": 160.0,
+      "max": 165.0,
+      "nullReason": null,
+      "approximate": false
+    },
+    "keptRows": {
+      "count": 1540,
+      "mean": 142.486364,
+      "p50": 150.0,
+      "p90": 154.0,
+      "p95": 155.0,
+      "p99": 156.0,
+      "max": 160.0,
+      "nullReason": null,
+      "approximate": false
+    },
+    "deliveredRows": {
+      "count": 1540,
+      "mean": 109.267532,
+      "p50": 111.0,
+      "p90": 130.0,
+      "p95": 135.0,
+      "p99": 145.0,
+      "max": 150.0,
+      "nullReason": null,
+      "approximate": false
+    },
+    "deliveredChars": {
+      "count": 1540,
+      "mean": 24690.731169,
+      "p50": 25440.0,
+      "p90": 25440.0,
+      "p95": 25440.0,
+      "p99": 25440.0,
+      "max": 25440.0,
+      "nullReason": null,
+      "approximate": false
+    },
+    "readerChars": {
+      "count": 1540,
+      "mean": 19721.325974,
+      "p50": 20337.0,
+      "p90": 20895.0,
+      "p95": 21058.0,
+      "p99": 21369.0,
+      "max": 21630.0,
+      "nullReason": null,
+      "approximate": false
+    },
+    "readerPromptTokens": {
+      "count": 1540,
+      "mean": 8085.843506,
+      "p50": 8360.0,
+      "p90": 8598.0,
+      "p95": 8664.0,
+      "p99": 8774.0,
+      "max": 8835.0,
+      "nullReason": null,
+      "approximate": false
+    },
+    "readerCompletionTokens": {
+      "count": 1540,
+      "mean": 381.638961,
+      "p50": 306.0,
+      "p90": 695.0,
+      "p95": 854.0,
+      "p99": 1305.0,
+      "max": 2197.0,
+      "nullReason": null,
+      "approximate": false
+    },
+    "readerThinkingTokens": {
+      "count": 1540,
+      "mean": 294.972078,
+      "p50": 225.0,
+      "p90": 568.0,
+      "p95": 714.0,
+      "p99": 1071.0,
+      "max": 1744.0,
+      "nullReason": null,
+      "approximate": false
+    },
+    "judgePromptTokens": {
+      "count": 1540,
+      "mean": 672.311688,
+      "p50": 659.0,
+      "p90": 728.0,
+      "p95": 771.0,
+      "p99": 873.0,
+      "max": 1193.0,
+      "nullReason": null,
+      "approximate": false
+    },
+    "judgeCompletionTokens": {
+      "count": 1540,
+      "mean": 245.117532,
+      "p50": 220.0,
+      "p90": 359.0,
+      "p95": 432.0,
+      "p99": 560.0,
+      "max": 695.0,
+      "nullReason": null,
+      "approximate": false
+    },
+    "judgeThinkingTokens": {
+      "count": 1540,
+      "mean": 182.474026,
+      "p50": 158.0,
+      "p90": 291.0,
+      "p95": 357.0,
+      "p99": 493.0,
+      "max": 613.0,
+      "nullReason": null,
+      "approximate": false
+    }
+  },
+  "cost": {
+    "basis": "Tokens times the price per million tokens of the config. The completion tokens include thinking tokens. The summarizer calls use the reader endpoint and the reader model, so the summarizer price defaults to the reader price.",
+    "pricePerMillion": {
+      "reader": [
+        0.1,
+        0.5
+      ],
+      "judge": [
+        0.1,
+        0.5
+      ],
+      "summarizer": [
+        0.1,
+        0.5
+      ]
+    },
+    "stages": {
+      "ingestSummarizer": {
+        "promptTokens": {
+          "value": 0,
+          "nullReason": null
+        },
+        "completionTokens": {
+          "value": 0,
+          "nullReason": null
+        },
+        "usd": {
+          "value": 0.0,
+          "nullReason": null
+        }
+      },
+      "reader": {
+        "promptTokens": {
+          "value": 12452199,
+          "nullReason": null
+        },
+        "completionTokens": {
+          "value": 587724,
+          "nullReason": null
+        },
+        "usd": {
+          "value": 1.539082,
+          "nullReason": null
+        }
+      },
+      "judge": {
+        "promptTokens": {
+          "value": 1035360,
+          "nullReason": null
+        },
+        "completionTokens": {
+          "value": 377481,
+          "nullReason": null
+        },
+        "usd": {
+          "value": 0.292276,
+          "nullReason": null
+        }
+      }
+    },
+    "totalUsd": {
+      "value": 1.831358,
+      "nullReason": null
+    },
+    "meterUsd": {
+      "value": null,
+      "nullReason": "the bundle does not read the loopback meter"
+    }
+  },
+  "calls": {
+    "byRole": {
+      "consolidation": {
+        "value": 0,
+        "nullReason": null
+      },
+      "synthesis": {
+        "value": 0,
+        "nullReason": null
+      },
+      "adjudicator": {
+        "value": 0,
+        "nullReason": null
+      },
+      "reader": {
+        "value": 1540,
+        "nullReason": null
+      },
+      "judge": {
+        "value": 1540,
+        "nullReason": null
+      }
+    },
+    "writePathLlmCalls": {
+      "value": 0,
+      "nullReason": null
+    },
+    "retries": {
+      "reader": {
+        "value": 0,
+        "nullReason": null
+      },
+      "judge": {
+        "value": 0,
+        "nullReason": null
+      },
+      "summarizer": {
+        "value": 0,
+        "nullReason": null
+      }
+    },
+    "failures": {
+      "reader": {
+        "value": 0,
+        "nullReason": null
+      },
+      "judge": {
+        "value": 0,
+        "nullReason": null
+      },
+      "summarizer": {
+        "value": 0,
+        "nullReason": null
+      }
+    }
+  },
+  "retrieval": {
+    "basis": "a QA run reports the answer score: see scores",
+    "k": {
+      "value": null,
+      "nullReason": "a QA run reports the answer score: see scores"
+    },
+    "hitK": {
+      "value": null,
+      "nullReason": "a QA run reports the answer score: see scores"
+    },
+    "recallAny5": {
+      "value": null,
+      "nullReason": "a QA run reports the answer score: see scores"
+    },
+    "recallAll5": {
+      "value": null,
+      "nullReason": "a QA run reports the answer score: see scores"
+    },
+    "ndcg10": {
+      "value": null,
+      "nullReason": "a QA run reports the answer score: see scores"
+    },
+    "mrr": {
+      "value": null,
+      "nullReason": "a QA run reports the answer score: see scores"
+    },
+    "abstentionProxy": {
+      "value": null,
+      "nullReason": "a QA run reports the answer score: see scores"
+    }
+  },
+  "store": {
+    "turnsIngested": {
+      "value": 5882,
+      "nullReason": null
+    },
+    "rowsByTier": {
+      "value": {
+        "episodic": 5882
+      },
+      "nullReason": null
+    },
+    "rowsByRole": {
+      "value": {
+        "user": 5882
+      },
+      "nullReason": null
+    },
+    "digestRows": {
+      "value": 0,
+      "nullReason": null
+    },
+    "factRows": {
+      "value": 0,
+      "nullReason": null
+    },
+    "procedureRows": {
+      "value": 0,
+      "nullReason": null
+    },
+    "databaseBytes": {
+      "value": 25768064,
+      "nullReason": null
+    },
+    "embedding": {
+      "provider": "local",
+      "dimension": {
+        "value": 384,
+        "nullReason": null
+      },
+      "modelHash": {
+        "value": "0048a14dfdc9adc1",
+        "nullReason": null
+      }
+    },
+    "embeddingRowsPerSecond": {
+      "value": 60.426158,
+      "nullReason": null
+    },
+    "ingestWallSeconds": {
+      "value": 100.12,
+      "nullReason": null
+    },
+    "consolidationWallSeconds": {
+      "value": 0.554,
+      "nullReason": null
+    },
+    "undigestedSessions": {
+      "value": null,
+      "nullReason": "the run holds no consolidation check: a raw run writes no digest, and an older run did not record the count"
+    }
+  },
+  "resources": {
+    "peakRssMiB": {
+      "ingest": {
+        "value": 744.375,
+        "nullReason": null
+      },
+      "recall": {
+        "value": 768.516,
+        "nullReason": null
+      },
+      "read": {
+        "value": 359.078,
+        "nullReason": null
+      },
+      "judge": {
+        "value": 156.312,
+        "nullReason": null
+      }
+    },
+    "cpu": {
+      "count": {
+        "value": 11,
+        "nullReason": null
+      },
+      "model": {
+        "value": "Apple M3 Pro",
+        "nullReason": null
+      }
+    },
+    "os": {
+      "value": "Darwin 24.6.0",
+      "nullReason": null
+    },
+    "python": {
+      "value": "3.13.12",
+      "nullReason": null
+    },
+    "packages": {
+      "memtrunk": "0.7.1",
+      "memtrunk-memory": "0.18.1",
+      "httpx": "0.28.1"
+    },
+    "loadAverage": {
+      "ingestStart": {
+        "value": [
+          5.10107421875,
+          5.48388671875,
+          5.0439453125
+        ],
+        "nullReason": null
+      },
+      "ingestEnd": {
+        "value": [
+          7.384765625,
+          6.11279296875,
+          5.33154296875
+        ],
+        "nullReason": null
+      },
+      "recallStart": {
+        "value": [
+          7.193359375,
+          6.09423828125,
+          5.32958984375
+        ],
+        "nullReason": null
+      },
+      "recallEnd": {
+        "value": [
+          8.15478515625,
+          6.68212890625,
+          5.6142578125
+        ],
+        "nullReason": null
+      }
+    },
+    "concurrentJobs": {
+      "value": 7,
+      "nullReason": null
+    },
+    "quietHost": {
+      "value": false,
+      "nullReason": null
+    },
+    "quietHostRule": "quietHost is true when the load average over 1 minute at the start of ingest and of recall is below half of the CPU count and no other runner was running."
+  },
+  "reproducibility": {
+    "treeSha": {
+      "value": "e1655962e0643456",
+      "nullReason": null
+    },
+    "dirty": {
+      "value": false,
+      "nullReason": null
+    },
+    "preset": "d2v3-raw",
+    "configHash": "92436880ee7c18d7",
+    "datasetSha256": {
+      "value": "79fa87e90f040813",
+      "nullReason": null
+    },
+    "promptHashes": {
+      "reader_v2": "bfa67e118369a505",
+      "reader_v3": "045beace194f2c26",
+      "reader_product": "36cbb4ab8c00ea82",
+      "judge": "62395dd312a631df"
+    },
+    "weightsHash": {
+      "value": "490ea04ba831bc98",
+      "nullReason": null
+    },
+    "weightsHashSource": "recorded in the manifest",
+    "sourceRunId": {
+      "value": null,
+      "nullReason": "this run does not copy the corpus of another run"
+    },
+    "sourceManifestSha256": {
+      "value": null,
+      "nullReason": "this run does not copy the corpus of another run"
+    },
+    "recallDeadlineMs": {
+      "value": 60000,
+      "nullReason": null
+    },
+    "recallDeadlineIsDefault": {
+      "value": false,
+      "nullReason": null
+    },
+    "recallDeadlineSource": "manifest",
+    "seeds": {
+      "sample": 0,
+      "bootstrap": 7
+    },
+    "runId": "20261128-e165596-d2v3-raw"
+  }
+}

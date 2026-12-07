@@ -1,0 +1,11 @@
+# The diagnostic twin of the raw preset. It copies the corpus of the newest finished raw run, so
+# the store is the same. It turns the gate off and reads and judges all 500 questions again. The
+# result is a paired comparison with no claim to adopt either setting.
+name = "raw-gate-off"
+runner = "run_qa"
+from_preset = "raw"
+args = ["--selection", "off", "--reader-prompt", "v3"]
+
+[env]
+MEMORY_EMBEDDING_PROVIDER = "local"
+MEMORY_RERANKER_PROVIDER = "none"

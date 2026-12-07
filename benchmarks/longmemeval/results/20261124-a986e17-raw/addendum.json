@@ -1,0 +1,5 @@
+{
+  "reason": "A longer deadline for a loaded host.",
+  "recallDeadlineDefaultMs": 6000,
+  "recallDeadlineMs": 60000
+}

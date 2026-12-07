@@ -1,0 +1,42 @@
+name: Documentation problem
+description: Report a wrong, missing or unclear page in the documentation.
+title: "[Docs]: "
+labels: ["documentation"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for the report. Do not use this form for a security vulnerability. Follow the security policy instead.
+  - type: input
+    id: page
+    attributes:
+      label: Page or file
+      description: The path or the link of the page, for example `docs/getting-started.md`.
+    validations:
+      required: true
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Kind of problem
+      options:
+        - A command or a setting does not work as the page says
+        - A link is broken
+        - A fact is wrong or out of date
+        - Something is missing
+        - Something is unclear
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What is wrong
+      description: Quote the text of the page and say what you expected.
+    validations:
+      required: true
+  - type: textarea
+    id: fix
+    attributes:
+      label: Suggested fix
+      description: Write the text that you would put on the page, if you know it.
+    validations:
+      required: false

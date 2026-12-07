@@ -1,0 +1,460 @@
+# Tables that render_results.py writes into README.md and docs/benchmarks.md. The kinds are in benchmarks/_shared/history_tables.py.
+
+# A repeat run of a preset stays committed. The run below is the one that the modes table shows.
+# The product presets pin the first run with the default settings, the shipped default. The runs with
+# the opt-in chat-history settings have no pin: their manifests record the preset names
+# `raw-product-gate-on` and `raw-product-gate-off`, and a pin must name a run that recorded the same
+# preset as the pin key. The tables `chat-*` and `repeats-gate-*-chat` show them with their labels.
+# A run with other models than its source shows only through its pin.
+# A partial run shows only through its pin too. The pin of `llm-large` is a partial run.
+[pinned_runs]
+raw = "20261125-8b11a44-raw"
+raw-product-gate-on = "20261125-49e7431-raw-product-gate-on"
+raw-product-gate-off = "20261125-49e7431-raw-product-gate-off"
+raw-product-gate-on-stronger = "20261128-4d6e0bc-raw-product-gate-on-stronger"
+llm = "20261125-4c2758d-llm"
+llm-large = "20261128-3b282b4-llm-large-partial"
+
+[[table]]
+id = "retrieval-types"
+columns = ["Question type", "Questions", "Gate on: Recall_any@5, hits, 95% interval", "Gate off: Recall_any@5, hits, 95% interval"]
+types = ["text:label", "n:on", "acc:on", "acc:off"]
+row = [
+  { scope = "all", label = "All questions", on = "20261124-a986e17-retrieval-gate-on", off = "20261124-a986e17-retrieval-gate-off" },
+  { scope = "single-session-user", label = "single-session-user", on = "20261124-a986e17-retrieval-gate-on", off = "20261124-a986e17-retrieval-gate-off" },
+  { scope = "single-session-assistant", label = "single-session-assistant", on = "20261124-a986e17-retrieval-gate-on", off = "20261124-a986e17-retrieval-gate-off" },
+  { scope = "single-session-preference", label = "single-session-preference", on = "20261124-a986e17-retrieval-gate-on", off = "20261124-a986e17-retrieval-gate-off" },
+  { scope = "multi-session", label = "multi-session", on = "20261124-a986e17-retrieval-gate-on", off = "20261124-a986e17-retrieval-gate-off" },
+  { scope = "knowledge-update", label = "knowledge-update", on = "20261124-a986e17-retrieval-gate-on", off = "20261124-a986e17-retrieval-gate-off" },
+  { scope = "temporal-reasoning", label = "temporal-reasoning", on = "20261124-a986e17-retrieval-gate-on", off = "20261124-a986e17-retrieval-gate-off" },
+]
+
+[[table]]
+id = "retrieval-paired"
+kind = "pairscopes"
+first = "Question type (questions)"
+a = "20261124-a986e17-retrieval-gate-on"
+b = "20261124-a986e17-retrieval-gate-off"
+a_name = "Gate on"
+b_name = "Gate off"
+scopes = [["all", "All questions"], ["single-session-user", "single-session-user"], ["single-session-assistant", "single-session-assistant"], ["single-session-preference", "single-session-preference"], ["multi-session", "multi-session"], ["knowledge-update", "knowledge-update"], ["temporal-reasoning", "temporal-reasoning"]]
+
+[[table]]
+id = "retrieval-metrics"
+columns = ["Run", "Recall_any@5, hits, 95% interval", "Recall_all@5, hits, 95% interval", "nDCG@10 %", "MRR %", "Abstention proxy, 30 questions"]
+types = ["text:cell", "mshare:run:retrieval.recallAny5.value", "mshare:run:retrieval.recallAll5.value", "mpct:run:retrieval.ndcg10.value", "mpct:run:retrieval.mrr.value", "mshare:run:retrieval.abstentionProxy.value"]
+row = [
+  { cell = "Gate on (`retrieval-gate-on`)", run = "20261124-a986e17-retrieval-gate-on" },
+  { cell = "Gate off (`retrieval-gate-off`, diagnostic)", run = "20261124-a986e17-retrieval-gate-off" },
+]
+
+[[table]]
+id = "retrieval-latency"
+columns = ["Run", "Recall p50 ms", "Recall p95 ms", "Recall p99 ms", "Ingest, remember p50 ms", "Ingest, remember p95 ms", "Ingest, remember p99 ms"]
+types = ["text:cell", "mms:run:latencyMs.recallEndToEnd.p50", "mms:run:latencyMs.recallEndToEnd.p95", "mms:run:latencyMs.recallEndToEnd.p99", "mms:run:latencyMs.ingestPerTurn.remember.p50", "mms:run:latencyMs.ingestPerTurn.remember.p95", "mms:run:latencyMs.ingestPerTurn.remember.p99"]
+row = [
+  { cell = "Gate on (`retrieval-gate-on`)", run = "20261124-a986e17-retrieval-gate-on" },
+  { cell = "Gate off (`retrieval-gate-off`, diagnostic)", run = "20261124-a986e17-retrieval-gate-off" },
+]
+
+[[table]]
+id = "retrieval-store"
+columns = ["Run", "Turns offered", "Store file bytes", "Ingest wall time, s", "Embedding rows per second", "Recalls timed"]
+types = ["text:cell", "mint:run:store.turnsIngested.value", "mint:run:store.databaseBytes.value", "mms:run:store.ingestWallSeconds.value", "mms:run:store.embeddingRowsPerSecond.value", "mint:run:latencyMs.recallEndToEnd.count"]
+row = [
+  { cell = "Gate on (`retrieval-gate-on`)", run = "20261124-a986e17-retrieval-gate-on" },
+  { cell = "Gate off (`retrieval-gate-off`, diagnostic)", run = "20261124-a986e17-retrieval-gate-off" },
+]
+
+[[table]]
+id = "retrieval-host"
+columns = ["Run", "Quiet host", "Other runners", "CPU count", "Load 1 min at ingest start", "Load 1 min at recall start", "Load 1 min at recall end", "Recall deadline ms", "Deadline source"]
+types = ["text:cell", "metric:run:resources.quietHost.value", "metric:run:resources.concurrentJobs.value", "metric:run:resources.cpu.count.value", "metric:run:resources.loadAverage.ingestStart.value.0", "metric:run:resources.loadAverage.recallStart.value.0", "metric:run:resources.loadAverage.recallEnd.value.0", "mopt:run:reproducibility.recallDeadlineMs.value", "mopt:run:reproducibility.recallDeadlineSource"]
+row = [
+  { cell = "Gate on (`retrieval-gate-on`)", run = "20261124-a986e17-retrieval-gate-on" },
+  { cell = "Gate off (`retrieval-gate-off`, diagnostic)", run = "20261124-a986e17-retrieval-gate-off" },
+]
+
+[[table]]
+id = "qa-metrics"
+columns = ["Run", "All 500 questions", "Answerable, 470 questions", "Task-averaged accuracy %", "Reader prompt tokens per question, mean"]
+types = ["text:cell", "mshare:run:scores.overall", "mshare:run:scores.answerable.value", "mpct:run:scores.taskAveraged.value", "mms:run:size.readerPromptTokens.mean"]
+row = [
+  { cell = "Gate on (`raw`, older store)", run = "20261124-a986e17-raw" },
+  { cell = "Gate off (`raw-gate-off`, older store)", run = "20261125-a986e17-raw-gate-off" },
+  { cell = "Gate on (`raw`, newer store)", run = "20261125-8b11a44-raw" },
+]
+
+[[table]]
+id = "qa-types"
+columns = ["Question type", "Questions", "Gate on: accuracy, correct, 95% interval", "Gate off: accuracy, correct, 95% interval", "Gate on, newer store: accuracy, correct, 95% interval"]
+types = ["text:label", "n:on", "acc:on", "acc:off", "acc:on2"]
+row = [
+  { scope = "all", label = "All questions", on = "20261124-a986e17-raw", off = "20261125-a986e17-raw-gate-off", on2 = "20261125-8b11a44-raw" },
+  { scope = "single-session-user", label = "single-session-user", on = "20261124-a986e17-raw", off = "20261125-a986e17-raw-gate-off", on2 = "20261125-8b11a44-raw" },
+  { scope = "single-session-assistant", label = "single-session-assistant", on = "20261124-a986e17-raw", off = "20261125-a986e17-raw-gate-off", on2 = "20261125-8b11a44-raw" },
+  { scope = "single-session-preference", label = "single-session-preference", on = "20261124-a986e17-raw", off = "20261125-a986e17-raw-gate-off", on2 = "20261125-8b11a44-raw" },
+  { scope = "multi-session", label = "multi-session", on = "20261124-a986e17-raw", off = "20261125-a986e17-raw-gate-off", on2 = "20261125-8b11a44-raw" },
+  { scope = "knowledge-update", label = "knowledge-update", on = "20261124-a986e17-raw", off = "20261125-a986e17-raw-gate-off", on2 = "20261125-8b11a44-raw" },
+  { scope = "temporal-reasoning", label = "temporal-reasoning", on = "20261124-a986e17-raw", off = "20261125-a986e17-raw-gate-off", on2 = "20261125-8b11a44-raw" },
+  { scope = "abstention", label = "abstention", on = "20261124-a986e17-raw", off = "20261125-a986e17-raw-gate-off", on2 = "20261125-8b11a44-raw" },
+]
+
+[[table]]
+id = "qa-paired"
+kind = "pairscopes"
+first = "Question type (questions)"
+a = "20261124-a986e17-raw"
+b = "20261125-a986e17-raw-gate-off"
+a_name = "Gate on"
+b_name = "Gate off"
+scopes = [["all", "All questions"], ["single-session-user", "single-session-user"], ["single-session-assistant", "single-session-assistant"], ["single-session-preference", "single-session-preference"], ["multi-session", "multi-session"], ["knowledge-update", "knowledge-update"], ["temporal-reasoning", "temporal-reasoning"], ["abstention", "abstention"]]
+
+[[table]]
+id = "qa-cost"
+columns = ["Run", "Reader prompt tokens", "Reader output tokens", "Judge prompt tokens", "Judge output tokens", "Delivered memories, mean", "Reader cost USD", "Judge cost USD", "Total cost USD", "Write-path LLM calls"]
+types = ["text:cell", "mint:run:cost.stages.reader.promptTokens.value", "mint:run:cost.stages.reader.completionTokens.value", "mint:run:cost.stages.judge.promptTokens.value", "mint:run:cost.stages.judge.completionTokens.value", "mms:run:size.deliveredRows.mean", "metric:run:cost.stages.reader.usd.value", "metric:run:cost.stages.judge.usd.value", "metric:run:cost.totalUsd.value", "metric:run:calls.writePathLlmCalls.value"]
+row = [
+  { cell = "Gate on (`raw`, older store)", run = "20261124-a986e17-raw" },
+  { cell = "Gate off (`raw-gate-off`, older store)", run = "20261125-a986e17-raw-gate-off" },
+  { cell = "Gate on (`raw`, newer store)", run = "20261125-8b11a44-raw" },
+]
+
+[[table]]
+id = "qa-latency"
+columns = ["Run", "Recall p50 ms", "Recall p95 ms", "Recall p99 ms", "Chain p50 ms", "Chain p95 ms", "Chain p99 ms"]
+types = ["text:cell", "mms:run:latencyMs.recallEndToEnd.p50", "mms:run:latencyMs.recallEndToEnd.p95", "mms:run:latencyMs.recallEndToEnd.p99", "mms:run:latencyMs.chainPerQuestion.p50", "mms:run:latencyMs.chainPerQuestion.p95", "mms:run:latencyMs.chainPerQuestion.p99"]
+row = [
+  { cell = "Gate on (`raw`, older store)", run = "20261124-a986e17-raw" },
+  { cell = "Gate off (`raw-gate-off`, older store)", run = "20261125-a986e17-raw-gate-off" },
+  { cell = "Gate on (`raw`, newer store)", run = "20261125-8b11a44-raw" },
+]
+
+[[table]]
+id = "qa-host"
+columns = ["Run", "Quiet host", "Other runners", "CPU count", "Load 1 min at ingest start", "Load 1 min at recall start", "Load 1 min at recall end", "Recall deadline ms", "Deadline source"]
+types = ["text:cell", "metric:run:resources.quietHost.value", "metric:run:resources.concurrentJobs.value", "metric:run:resources.cpu.count.value", "metric:run:resources.loadAverage.ingestStart.value.0", "metric:run:resources.loadAverage.recallStart.value.0", "metric:run:resources.loadAverage.recallEnd.value.0", "mopt:run:reproducibility.recallDeadlineMs.value", "mopt:run:reproducibility.recallDeadlineSource"]
+row = [
+  { cell = "Gate on (`raw`, older store)", run = "20261124-a986e17-raw" },
+  { cell = "Gate off (`raw-gate-off`, older store)", run = "20261125-a986e17-raw-gate-off" },
+  { cell = "Gate on (`raw`, newer store)", run = "20261125-8b11a44-raw" },
+]
+
+[[table]]
+id = "qa-store"
+columns = ["Run", "Turns offered", "Rows stored", "Store file bytes"]
+types = ["text:cell", "mint:run:store.turnsIngested.value", "mint:run:store.rowsByTier.value.episodic", "mint:run:store.databaseBytes.value"]
+row = [
+  { cell = "Gate on (`raw`, older store)", run = "20261124-a986e17-raw" },
+  { cell = "Gate off (`raw-gate-off`, older store)", run = "20261125-a986e17-raw-gate-off" },
+  { cell = "Gate on (`raw`, newer store)", run = "20261125-8b11a44-raw" },
+]
+
+[[table]]
+id = "gate-size"
+kind = "gate-size"
+on = "20261124-a986e17-raw"
+
+[[table]]
+id = "gate-reader"
+kind = "gate-reader"
+on = "20261124-a986e17-raw"
+off = "20261125-a986e17-raw-gate-off"
+
+[[table]]
+id = "gate-checks"
+kind = "gate-checks"
+on = "20261124-a986e17-raw"
+off = "20261125-a986e17-raw-gate-off"
+
+[[table]]
+id = "gate-small"
+kind = "gate-small"
+on = "20261124-a986e17-raw"
+
+[[table]]
+id = "gate-gold"
+kind = "gate-gold"
+on = "20261124-a986e17-raw"
+off = "20261125-a986e17-raw-gate-off"
+
+[[table]]
+id = "gate-paired"
+kind = "gate-paired"
+on = "20261124-a986e17-raw"
+off = "20261125-a986e17-raw-gate-off"
+
+[[table]]
+id = "gate-gained"
+kind = "gate-profile"
+outcome = "gained"
+on = "20261124-a986e17-raw"
+off = "20261125-a986e17-raw-gate-off"
+
+[[table]]
+id = "gate-lost"
+kind = "gate-profile"
+outcome = "lost"
+on = "20261124-a986e17-raw"
+off = "20261125-a986e17-raw-gate-off"
+
+[[table]]
+id = "gate-bucket"
+kind = "gate-bucket"
+on = "20261124-a986e17-raw"
+off = "20261125-a986e17-raw-gate-off"
+
+[[table]]
+id = "gate-ingest"
+kind = "gate-ingest"
+row = [
+  { cell = "Gate on (`retrieval-gate-on`)", run = "20261124-a986e17-retrieval-gate-on" },
+  { cell = "Gate off (`retrieval-gate-off`)", run = "20261124-a986e17-retrieval-gate-off" },
+  { cell = "Gate on (`raw`)", run = "20261124-a986e17-raw" },
+]
+
+[[table]]
+id = "pa-metrics"
+columns = ["Run", "All 500 questions", "Answerable, 470 questions", "Abstention, 30 questions, %", "Task-averaged accuracy %", "Reader prompt tokens per question, mean", "Total cost USD", "Write-path LLM calls", "Quiet host", "Recall deadline ms"]
+types = ["text:cell", "mshare:run:scores.overall", "mshare:run:scores.answerable.value", "mpct:run:scores.abstention.value", "mpct:run:scores.taskAveraged.value", "mms:run:size.readerPromptTokens.mean", "metric:run:cost.totalUsd.value", "metric:run:calls.writePathLlmCalls.value", "metric:run:resources.quietHost.value", "mopt:run:reproducibility.recallDeadlineMs.value"]
+row = [
+  { cell = "Shipped default, gate on (`raw-product-gate-on`)", run = "20261125-49e7431-raw-product-gate-on" },
+  { cell = "Shipped default, gate off (`raw-product-gate-off`)", run = "20261125-49e7431-raw-product-gate-off" },
+]
+
+[[table]]
+id = "pa-types"
+columns = ["Question type", "Questions", "Product render, gate on: accuracy, correct, 95% interval", "Product render, gate off: accuracy, correct, 95% interval", "Diagnostic render, gate on: accuracy, correct, 95% interval"]
+types = ["text:label", "n:a", "acc:a", "acc:b", "acc:c"]
+row = [
+  { scope = "all", label = "All questions", a = "20261125-49e7431-raw-product-gate-on", b = "20261125-49e7431-raw-product-gate-off", c = "20261125-8b11a44-raw" },
+  { scope = "single-session-user", label = "single-session-user", a = "20261125-49e7431-raw-product-gate-on", b = "20261125-49e7431-raw-product-gate-off", c = "20261125-8b11a44-raw" },
+  { scope = "single-session-assistant", label = "single-session-assistant", a = "20261125-49e7431-raw-product-gate-on", b = "20261125-49e7431-raw-product-gate-off", c = "20261125-8b11a44-raw" },
+  { scope = "single-session-preference", label = "single-session-preference", a = "20261125-49e7431-raw-product-gate-on", b = "20261125-49e7431-raw-product-gate-off", c = "20261125-8b11a44-raw" },
+  { scope = "multi-session", label = "multi-session", a = "20261125-49e7431-raw-product-gate-on", b = "20261125-49e7431-raw-product-gate-off", c = "20261125-8b11a44-raw" },
+  { scope = "knowledge-update", label = "knowledge-update", a = "20261125-49e7431-raw-product-gate-on", b = "20261125-49e7431-raw-product-gate-off", c = "20261125-8b11a44-raw" },
+  { scope = "temporal-reasoning", label = "temporal-reasoning", a = "20261125-49e7431-raw-product-gate-on", b = "20261125-49e7431-raw-product-gate-off", c = "20261125-8b11a44-raw" },
+  { scope = "abstention", label = "abstention", a = "20261125-49e7431-raw-product-gate-on", b = "20261125-49e7431-raw-product-gate-off", c = "20261125-8b11a44-raw" },
+]
+
+[[table]]
+id = "pa-paired"
+kind = "pairscopes"
+first = "Question type (questions)"
+a = "20261125-49e7431-raw-product-gate-on"
+b = "20261125-49e7431-raw-product-gate-off"
+a_name = "Product, gate on"
+b_name = "Product, gate off"
+scopes = [["all", "All questions"], ["single-session-user", "single-session-user"], ["single-session-assistant", "single-session-assistant"], ["single-session-preference", "single-session-preference"], ["multi-session", "multi-session"], ["knowledge-update", "knowledge-update"], ["temporal-reasoning", "temporal-reasoning"], ["abstention", "abstention"]]
+
+[[table]]
+id = "pa-render"
+kind = "pairscopes"
+first = "Question type (questions)"
+a = "20261125-8b11a44-raw"
+b = "20261125-49e7431-raw-product-gate-on"
+a_name = "Diagnostic render"
+b_name = "Product render"
+scopes = [["all", "All questions"], ["single-session-user", "single-session-user"], ["single-session-assistant", "single-session-assistant"], ["single-session-preference", "single-session-preference"], ["multi-session", "multi-session"], ["knowledge-update", "knowledge-update"], ["temporal-reasoning", "temporal-reasoning"], ["abstention", "abstention"]]
+
+[[table]]
+id = "diag-noise"
+kind = "pairscopes"
+first = "Question type (questions)"
+a = "20261124-a986e17-raw"
+b = "20261125-8b11a44-raw"
+a_name = "First ingest"
+b_name = "Second ingest"
+scopes = [["all", "All questions"], ["single-session-user", "single-session-user"], ["single-session-assistant", "single-session-assistant"], ["single-session-preference", "single-session-preference"], ["multi-session", "multi-session"], ["knowledge-update", "knowledge-update"], ["temporal-reasoning", "temporal-reasoning"], ["abstention", "abstention"]]
+
+[[table]]
+id = "pa-cost"
+columns = ["Run", "Reader prompt tokens", "Reader output tokens", "Judge prompt tokens", "Judge output tokens", "Rows recalled, mean", "Reader prompt tokens per question, mean", "Reader cost USD", "Judge cost USD", "Total cost USD", "Write-path LLM calls"]
+types = ["text:cell", "mint:run:cost.stages.reader.promptTokens.value", "mint:run:cost.stages.reader.completionTokens.value", "mint:run:cost.stages.judge.promptTokens.value", "mint:run:cost.stages.judge.completionTokens.value", "mms:run:size.deliveredRows.mean", "mms:run:size.readerPromptTokens.mean", "metric:run:cost.stages.reader.usd.value", "metric:run:cost.stages.judge.usd.value", "metric:run:cost.totalUsd.value", "metric:run:calls.writePathLlmCalls.value"]
+row = [
+  { cell = "Shipped default, gate on (`raw-product-gate-on`)", run = "20261125-49e7431-raw-product-gate-on" },
+  { cell = "Shipped default, gate off (`raw-product-gate-off`)", run = "20261125-49e7431-raw-product-gate-off" },
+  { cell = "Diagnostic render, gate on (`raw`, newer store)", run = "20261125-8b11a44-raw" },
+]
+
+[[table]]
+id = "pa-latency"
+columns = ["Run", "Recall p50 ms", "Recall p95 ms", "Recall p99 ms", "Chain p50 ms", "Chain p95 ms", "Chain p99 ms"]
+types = ["text:cell", "mms:run:latencyMs.recallEndToEnd.p50", "mms:run:latencyMs.recallEndToEnd.p95", "mms:run:latencyMs.recallEndToEnd.p99", "mms:run:latencyMs.chainPerQuestion.p50", "mms:run:latencyMs.chainPerQuestion.p95", "mms:run:latencyMs.chainPerQuestion.p99"]
+row = [
+  { cell = "Shipped default, gate on (`raw-product-gate-on`)", run = "20261125-49e7431-raw-product-gate-on" },
+  { cell = "Shipped default, gate off (`raw-product-gate-off`)", run = "20261125-49e7431-raw-product-gate-off" },
+  { cell = "Diagnostic render, gate on (`raw`, newer store)", run = "20261125-8b11a44-raw" },
+]
+
+[[table]]
+id = "pa-host"
+columns = ["Run", "Quiet host", "Other runners", "CPU count", "Load 1 min at ingest start", "Load 1 min at recall start", "Load 1 min at recall end", "Recall deadline ms", "Source run"]
+types = ["text:cell", "metric:run:resources.quietHost.value", "metric:run:resources.concurrentJobs.value", "metric:run:resources.cpu.count.value", "metric:run:resources.loadAverage.ingestStart.value.0", "metric:run:resources.loadAverage.recallStart.value.0", "metric:run:resources.loadAverage.recallEnd.value.0", "mopt:run:reproducibility.recallDeadlineMs.value", "mopt:run:reproducibility.sourceRunId.value"]
+row = [
+  { cell = "Shipped default, gate on (`raw-product-gate-on`)", run = "20261125-49e7431-raw-product-gate-on" },
+  { cell = "Shipped default, gate off (`raw-product-gate-off`)", run = "20261125-49e7431-raw-product-gate-off" },
+  { cell = "Diagnostic render, gate on (`raw`, newer store)", run = "20261125-8b11a44-raw" },
+]
+
+[[table]]
+id = "pa-main"
+columns = ["Run", "All 500 questions", "Answerable, 470 questions", "Reader prompt tokens per question, mean", "Total cost USD", "Write-path LLM calls"]
+types = ["text:cell", "mshare:run:scores.overall", "mshare:run:scores.answerable.value", "mms:run:size.readerPromptTokens.mean", "metric:run:cost.totalUsd.value", "metric:run:calls.writePathLlmCalls.value"]
+row = [
+  { cell = "Shipped default, gate on (`raw-product-gate-on`)", run = "20261125-49e7431-raw-product-gate-on" },
+  { cell = "Shipped default, gate off (`raw-product-gate-off`)", run = "20261125-49e7431-raw-product-gate-off" },
+  { cell = "Chat-history profile (opt-in, not the product default), gate on", run = "20261129-8f66d68-raw-product-gate-on" },
+  { cell = "Chat-history profile (opt-in, not the product default), gate off", run = "20261129-8f66d68-raw-product-gate-off" },
+]
+
+[[table]]
+id = "pa-main-paired"
+kind = "pairscopes"
+first = "Question type (questions)"
+a = "20261125-49e7431-raw-product-gate-on"
+b = "20261125-49e7431-raw-product-gate-off"
+a_name = "Gate on"
+b_name = "Gate off"
+scopes = [["all", "All questions"]]
+
+[[table]]
+id = "llm-metrics"
+columns = ["Run", "Questions", "All 70 questions", "Answerable, 60 questions", "Abstention, 10 questions, %", "Task-averaged accuracy %", "Reader prompt tokens per question, mean", "Rows delivered, mean", "Write-path LLM calls", "Total cost USD", "Quiet host", "Recall deadline ms"]
+types = ["text:cell", "n:run", "mshare:run:scores.overall", "mshare:run:scores.answerable.value", "mpct:run:scores.abstention.value", "mpct:run:scores.taskAveraged.value", "mms:run:size.readerPromptTokens.mean", "mms:run:size.deliveredRows.mean", "metric:run:calls.writePathLlmCalls.value", "metric:run:cost.totalUsd.value", "metric:run:resources.quietHost.value", "mopt:run:reproducibility.recallDeadlineMs.value"]
+row = [
+  { cell = "`llm`, 70-question subset (10 per type), tree `4c2758d`", run = "20261125-4c2758d-llm" },
+]
+
+[[table]]
+id = "llm-types"
+columns = ["Question type", "Questions", "`llm`: accuracy, correct, 95% interval"]
+types = ["text:label", "n:a", "acc:a"]
+row = [
+  { scope = "all", label = "All questions", a = "20261125-4c2758d-llm" },
+  { scope = "single-session-user", label = "single-session-user", a = "20261125-4c2758d-llm" },
+  { scope = "single-session-assistant", label = "single-session-assistant", a = "20261125-4c2758d-llm" },
+  { scope = "single-session-preference", label = "single-session-preference", a = "20261125-4c2758d-llm" },
+  { scope = "multi-session", label = "multi-session", a = "20261125-4c2758d-llm" },
+  { scope = "knowledge-update", label = "knowledge-update", a = "20261125-4c2758d-llm" },
+  { scope = "temporal-reasoning", label = "temporal-reasoning", a = "20261125-4c2758d-llm" },
+  { scope = "abstention", label = "abstention", a = "20261125-4c2758d-llm" },
+]
+
+[[table]]
+id = "pa-repeat-metrics"
+columns = ["Run", "All 500 questions", "Answerable, 470 questions", "Abstention, 30 questions, %", "Task-averaged accuracy %", "Reader prompt tokens per question, mean", "Total cost USD", "Recall p50 ms", "Recall p95 ms", "Quiet host"]
+types = ["text:cell", "mshare:run:scores.overall", "mshare:run:scores.answerable.value", "mpct:run:scores.abstention.value", "mpct:run:scores.taskAveraged.value", "mms:run:size.readerPromptTokens.mean", "metric:run:cost.totalUsd.value", "mms:run:latencyMs.recallEndToEnd.p50", "mms:run:latencyMs.recallEndToEnd.p95", "metric:run:resources.quietHost.value"]
+row = [
+  { cell = "First run (`20261125-49e7431-raw-product-gate-on`)", run = "20261125-49e7431-raw-product-gate-on" },
+  { cell = "Repeat run (`20261125-4c2758d-raw-product-gate-on`)", run = "20261125-4c2758d-raw-product-gate-on" },
+]
+
+[[table]]
+id = "pa-repeat"
+kind = "pairscopes"
+first = "Question type (questions)"
+a = "20261125-49e7431-raw-product-gate-on"
+b = "20261125-4c2758d-raw-product-gate-on"
+a_name = "First run"
+b_name = "Repeat run"
+scopes = [["all", "All questions"], ["single-session-user", "single-session-user"], ["single-session-assistant", "single-session-assistant"], ["single-session-preference", "single-session-preference"], ["multi-session", "multi-session"], ["knowledge-update", "knowledge-update"], ["temporal-reasoning", "temporal-reasoning"], ["abstention", "abstention"]]
+
+[[table]]
+id = "repeats-gate-on-chat"
+kind = "repeats"
+runs = ["20261129-8f66d68-raw-product-gate-on", "20261129-8f66d68-raw-product-gate-on-2", "20261129-8f66d68-raw-product-gate-on-3"]
+
+[[table]]
+id = "repeats-gate-on"
+kind = "repeats"
+runs = ["20261125-49e7431-raw-product-gate-on", "20261125-4c2758d-raw-product-gate-on", "20261128-e165596-raw-product-gate-on"]
+
+[[table]]
+id = "repeats-gate-off-chat"
+kind = "repeats"
+runs = ["20261129-8f66d68-raw-product-gate-off", "20261129-8f66d68-raw-product-gate-off-2", "20261129-8f66d68-raw-product-gate-off-3"]
+
+[[table]]
+id = "repeats-gate-off"
+kind = "repeats"
+runs = ["20261125-49e7431-raw-product-gate-off", "20261128-e165596-raw-product-gate-off", "20261128-e165596-raw-product-gate-off-2"]
+
+[[table]]
+id = "repeats-raw"
+kind = "repeats"
+runs = ["20261124-a986e17-raw", "20261125-8b11a44-raw", "20261128-e165596-raw"]
+
+[[table]]
+id = "repeats-llm"
+kind = "repeats"
+runs = ["20261125-4c2758d-llm", "20261128-5ef45f9-llm"]
+
+[[table]]
+id = "chat-metrics"
+columns = ["Run", "All 500 questions", "Answerable, 470 questions", "Abstention, 30 questions, %", "Task-averaged accuracy %", "Reader prompt tokens per question, mean", "Total cost USD", "Write-path LLM calls", "Quiet host", "Recall deadline ms"]
+types = ["text:cell", "mshare:run:scores.overall", "mshare:run:scores.answerable.value", "mpct:run:scores.abstention.value", "mpct:run:scores.taskAveraged.value", "mms:run:size.readerPromptTokens.mean", "metric:run:cost.totalUsd.value", "metric:run:calls.writePathLlmCalls.value", "metric:run:resources.quietHost.value", "mopt:run:reproducibility.recallDeadlineMs.value"]
+row = [
+  { cell = "Chat-history profile (opt-in), gate on, run 1 (`20261129-8f66d68-raw-product-gate-on`)", run = "20261129-8f66d68-raw-product-gate-on" },
+  { cell = "Chat-history profile (opt-in), gate on, run 2 (`20261129-8f66d68-raw-product-gate-on-2`)", run = "20261129-8f66d68-raw-product-gate-on-2" },
+  { cell = "Chat-history profile (opt-in), gate on, run 3 (`20261129-8f66d68-raw-product-gate-on-3`)", run = "20261129-8f66d68-raw-product-gate-on-3" },
+  { cell = "Chat-history profile (opt-in), gate off, run 1 (`20261129-8f66d68-raw-product-gate-off`)", run = "20261129-8f66d68-raw-product-gate-off" },
+  { cell = "Chat-history profile (opt-in), gate off, run 2 (`20261129-8f66d68-raw-product-gate-off-2`)", run = "20261129-8f66d68-raw-product-gate-off-2" },
+  { cell = "Chat-history profile (opt-in), gate off, run 3 (`20261129-8f66d68-raw-product-gate-off-3`)", run = "20261129-8f66d68-raw-product-gate-off-3" },
+]
+
+[[table]]
+id = "chat-types"
+columns = ["Question type", "Questions", "Chat-history profile (opt-in), gate on: accuracy, correct, 95% interval", "Chat-history profile (opt-in), gate off: accuracy, correct, 95% interval", "Shipped default, gate on: accuracy, correct, 95% interval", "Shipped default, gate off: accuracy, correct, 95% interval"]
+types = ["text:label", "n:a", "acc:a", "acc:b", "acc:c", "acc:d"]
+row = [
+  { scope = "all", label = "All questions", a = "20261129-8f66d68-raw-product-gate-on", b = "20261129-8f66d68-raw-product-gate-off", c = "20261125-49e7431-raw-product-gate-on", d = "20261125-49e7431-raw-product-gate-off" },
+  { scope = "single-session-user", label = "single-session-user", a = "20261129-8f66d68-raw-product-gate-on", b = "20261129-8f66d68-raw-product-gate-off", c = "20261125-49e7431-raw-product-gate-on", d = "20261125-49e7431-raw-product-gate-off" },
+  { scope = "single-session-assistant", label = "single-session-assistant", a = "20261129-8f66d68-raw-product-gate-on", b = "20261129-8f66d68-raw-product-gate-off", c = "20261125-49e7431-raw-product-gate-on", d = "20261125-49e7431-raw-product-gate-off" },
+  { scope = "single-session-preference", label = "single-session-preference", a = "20261129-8f66d68-raw-product-gate-on", b = "20261129-8f66d68-raw-product-gate-off", c = "20261125-49e7431-raw-product-gate-on", d = "20261125-49e7431-raw-product-gate-off" },
+  { scope = "multi-session", label = "multi-session", a = "20261129-8f66d68-raw-product-gate-on", b = "20261129-8f66d68-raw-product-gate-off", c = "20261125-49e7431-raw-product-gate-on", d = "20261125-49e7431-raw-product-gate-off" },
+  { scope = "knowledge-update", label = "knowledge-update", a = "20261129-8f66d68-raw-product-gate-on", b = "20261129-8f66d68-raw-product-gate-off", c = "20261125-49e7431-raw-product-gate-on", d = "20261125-49e7431-raw-product-gate-off" },
+  { scope = "temporal-reasoning", label = "temporal-reasoning", a = "20261129-8f66d68-raw-product-gate-on", b = "20261129-8f66d68-raw-product-gate-off", c = "20261125-49e7431-raw-product-gate-on", d = "20261125-49e7431-raw-product-gate-off" },
+  { scope = "abstention", label = "abstention", a = "20261129-8f66d68-raw-product-gate-on", b = "20261129-8f66d68-raw-product-gate-off", c = "20261125-49e7431-raw-product-gate-on", d = "20261125-49e7431-raw-product-gate-off" },
+]
+
+[[table]]
+id = "chat-paired"
+kind = "pairscopes"
+first = "Question type (questions)"
+a = "20261129-8f66d68-raw-product-gate-on"
+b = "20261129-8f66d68-raw-product-gate-off"
+a_name = "Chat-history profile (opt-in), gate on"
+b_name = "Chat-history profile (opt-in), gate off"
+scopes = [["all", "All questions"], ["single-session-user", "single-session-user"], ["single-session-assistant", "single-session-assistant"], ["single-session-preference", "single-session-preference"], ["multi-session", "multi-session"], ["knowledge-update", "knowledge-update"], ["temporal-reasoning", "temporal-reasoning"], ["abstention", "abstention"]]
+
+[[table]]
+id = "chat-vs-default-on"
+kind = "pairscopes"
+first = "Question type (questions)"
+a = "20261125-49e7431-raw-product-gate-on"
+b = "20261129-8f66d68-raw-product-gate-on"
+a_name = "Shipped default, gate on"
+b_name = "Chat-history profile (opt-in), gate on"
+scopes = [["all", "All questions"], ["single-session-user", "single-session-user"], ["single-session-assistant", "single-session-assistant"], ["single-session-preference", "single-session-preference"], ["multi-session", "multi-session"], ["knowledge-update", "knowledge-update"], ["temporal-reasoning", "temporal-reasoning"], ["abstention", "abstention"]]
+
+[[table]]
+id = "chat-vs-default-off"
+kind = "pairscopes"
+first = "Question type (questions)"
+a = "20261125-49e7431-raw-product-gate-off"
+b = "20261129-8f66d68-raw-product-gate-off"
+a_name = "Shipped default, gate off"
+b_name = "Chat-history profile (opt-in), gate off"
+scopes = [["all", "All questions"], ["single-session-user", "single-session-user"], ["single-session-assistant", "single-session-assistant"], ["single-session-preference", "single-session-preference"], ["multi-session", "multi-session"], ["knowledge-update", "knowledge-update"], ["temporal-reasoning", "temporal-reasoning"], ["abstention", "abstention"]]
+
+[[table]]
+id = "stronger"
+columns = ["Run", "Reader and judge", "All 500 questions", "Reader prompt tokens per question, mean", "Total cost USD", "Compared with", "Paired difference, 95% interval", "Gained / lost", "p"]
+types = ["text:cell", "text:models", "mshare:run:scores.overall", "mms:run:size.readerPromptTokens.mean", "metric:run:cost.totalUsd.value", "text:vs_text", "diff:run:vs", "gl:run:vs", "p:run:vs"]
+row = [
+  { cell = "`20261125-49e7431-raw-product-gate-on`", models = "`claude-haiku-5-5`", run = "20261125-49e7431-raw-product-gate-on" },
+  { cell = "`20261125-4c2758d-raw-product-gate-on`", models = "`claude-haiku-5-5`", run = "20261125-4c2758d-raw-product-gate-on" },
+  { cell = "`20261128-4d6e0bc-raw-product-gate-on-stronger`", models = "`claude-sonnet-5-5`", run = "20261128-4d6e0bc-raw-product-gate-on-stronger", vs = "20261125-49e7431-raw-product-gate-on", vs_text = "`20261125-49e7431-raw-product-gate-on`" },
+  { cell = "`20261128-4d6e0bc-raw-product-gate-on-stronger`", models = "`claude-sonnet-5-5`", run = "20261128-4d6e0bc-raw-product-gate-on-stronger", vs = "20261125-4c2758d-raw-product-gate-on", vs_text = "`20261125-4c2758d-raw-product-gate-on`" },
+]

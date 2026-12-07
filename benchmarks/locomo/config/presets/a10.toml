@@ -1,0 +1,11 @@
+# The row A10: a consolidated ingest with both speakers named, the gate off, k 50, no character
+# budget, session cap 0 and fusion constant 60, and reader prompt v2.
+name = "a10"
+runner = "run_qa"
+args = ["--consolidate", "--speakers", "name", "--k", "50", "--reader-prompt", "v2"]
+
+[env]
+MEMORY_EMBEDDING_PROVIDER = "local"
+MEMORY_RERANKER_PROVIDER = "none"
+MEMORY_MAX_PER_SESSION = "0"
+MEMORY_FUSION_RRF_K = "60"

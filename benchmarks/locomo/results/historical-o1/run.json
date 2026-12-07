@@ -1,0 +1,15 @@
+{
+  "run_id": "historical-o1",
+  "kind": "qa",
+  "preset": "historical-o1",
+  "mode": "llm",
+  "date": "2026-11-22",
+  "smoke": false,
+  "historical": true,
+  "tree": "unknown",
+  "models": {
+    "reader": "claude-haiku-5-5",
+    "judge": "claude-haiku-5-5"
+  },
+  "dataset_sha256_prefix": "79fa87e90f040813"
+}

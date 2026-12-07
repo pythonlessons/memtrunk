@@ -1,0 +1,557 @@
+# The tables of the READMEs and of docs/benchmarks.md that quote a historical run.
+# `scripts/render_results.py` renders each table from the committed result directories and writes
+# it into the marked block of the page.
+# A cell that names a run uses the directory name without the prefix `historical-`. A join `a+b` joins
+# two runs with no question in common.
+
+# A repeat run of a preset stays committed. The run below is the one that the modes table shows.
+# The pin of `d2v3-raw` is the first run with the default settings, the shipped default. The run
+# with the opt-in chat-history settings has no pin: its manifest records the preset `d2v3-raw`, and a
+# pin must name a run that recorded the same preset as the pin key. The table `chat-locomo` shows it
+# with its label.
+# A run with other models than its source shows only through its pin.
+[pinned_runs]
+d2v3-raw = "20261124-a986e17-d2v3-raw"
+d2v3-llm = "20261124-78be133-d2v3-llm"
+raw-stronger = "20261128-e165596-raw-stronger"
+
+[[table]]
+id = "canon-scopes"
+kind = "scopes"
+first = "Scope (questions)"
+cells = ["20261124-a986e17-d2v3-raw", "20261124-78be133-d2v3-llm"]
+names = ["`d2v3-raw` %", "`d2v3-llm` %"]
+scopes = [["all", "All"], ["dev", "Dev"], ["held-out", "Held-out"], ["multi-hop", "Multi-hop"], ["temporal", "Temporal"], ["open-domain", "Open-domain"], ["single-hop", "Single-hop"]]
+
+[[table]]
+id = "canon-pairs"
+kind = "pairscopes"
+first = "Scope (questions)"
+a = "20261124-a986e17-d2v3-raw"
+b = "20261124-78be133-d2v3-llm"
+a_name = "`d2v3-raw`"
+b_name = "`d2v3-llm`"
+scopes = [["all", "All"], ["dev", "Dev"], ["held-out", "Held-out"], ["multi-hop", "Multi-hop"], ["temporal", "Temporal"], ["open-domain", "Open-domain"], ["single-hop", "Single-hop"]]
+
+[[table]]
+id = "canon-history"
+columns = ["Pair", "Accuracy of the first run", "Accuracy of the second run", "Difference, 95% interval", "Gained / lost", "p"]
+types = ["text:pair", "pct:vs", "pct:run", "diff:run:vs", "gl:run:vs", "p:run:vs"]
+row = [
+  { pair = "`d2v3-llm` (canonical) against D2v3 (historical, the headline run)", run = "20261124-78be133-d2v3-llm", vs = "d2v3" },
+  { pair = "`d2v3-llm` (canonical) against NZ (historical, the repeat of D2v3)", run = "20261124-78be133-d2v3-llm", vs = "nz" },
+]
+
+[[table]]
+id = "canon-cost"
+columns = ["Run", "Write-path LLM calls", "Summarizer USD", "Reader USD", "Judge USD", "Total USD", "Ingest wall time, s"]
+types = ["text:cell", "metric:run:calls.writePathLlmCalls.value", "metric:run:cost.stages.ingestSummarizer.usd.value", "metric:run:cost.stages.reader.usd.value", "metric:run:cost.stages.judge.usd.value", "metric:run:cost.totalUsd.value", "metric:run:store.ingestWallSeconds.value"]
+row = [
+  { cell = "`d2v3-raw`", run = "20261124-a986e17-d2v3-raw" },
+  { cell = "`d2v3-llm`", run = "20261124-78be133-d2v3-llm" },
+]
+
+[[table]]
+id = "canon-latency"
+columns = ["Run", "Recall p50 ms", "Recall p95 ms", "Recall p99 ms", "Question chain p50 ms", "Question chain p95 ms", "Question chain p99 ms"]
+types = ["text:cell", "metric:run:latencyMs.recallEndToEnd.p50", "metric:run:latencyMs.recallEndToEnd.p95", "metric:run:latencyMs.recallEndToEnd.p99", "metric:run:latencyMs.chainPerQuestion.p50", "metric:run:latencyMs.chainPerQuestion.p95", "metric:run:latencyMs.chainPerQuestion.p99"]
+row = [
+  { cell = "`d2v3-raw`", run = "20261124-a986e17-d2v3-raw" },
+  { cell = "`d2v3-llm`", run = "20261124-78be133-d2v3-llm" },
+]
+
+[[table]]
+id = "canon-host"
+columns = ["Run", "quietHost", "Other runners", "Load 1 min at ingest start", "Load 1 min at recall start", "CPU cores", "CPU"]
+types = ["text:cell", "metric:run:resources.quietHost.value", "metric:run:resources.concurrentJobs.value", "metric:run:resources.loadAverage.ingestStart.value.0", "metric:run:resources.loadAverage.recallStart.value.0", "metric:run:resources.cpu.count.value", "metric:run:resources.cpu.model.value"]
+row = [
+  { cell = "`d2v3-raw`", run = "20261124-a986e17-d2v3-raw" },
+  { cell = "`d2v3-llm`", run = "20261124-78be133-d2v3-llm" },
+]
+
+[[table]]
+id = "grid"
+columns = ["Corpus", "`k`", "`off`", "`on`", "`on` minus `off`, 95% interval", "Gained / lost", "p"]
+types = ["text:corpus", "text:k", "accs:off", "accs:on", "diff:on:base", "gl:on:base", "p:on:base"]
+row = [
+  { corpus = "`grid-cons`", k = "10", off = "grid-cons-off-k10", on = "grid-cons-on-k10", base = "grid-cons-off-k10" },
+  { corpus = "`grid-cons`", k = "25", off = "grid-cons-off-k25", on = "grid-cons-on-k25", base = "grid-cons-off-k25" },
+  { corpus = "`grid-cons`", k = "50", off = "grid-cons-off-k50", on = "grid-cons-on-k50", base = "grid-cons-off-k50" },
+  { corpus = "`grid-cons`", k = "none", off_text = "(`off-k50`)", on = "grid-cons-on-knone", base = "grid-cons-off-k50" },
+  { corpus = "`grid-raw`", k = "10", off = "grid-raw-off-k10", on = "grid-raw-on-k10", base = "grid-raw-off-k10" },
+  { corpus = "`grid-raw`", k = "25", off = "grid-raw-off-k25", on = "grid-raw-on-k25", base = "grid-raw-off-k25" },
+  { corpus = "`grid-raw`", k = "50", off = "grid-raw-off-k50", on = "grid-raw-on-k50", base = "grid-raw-off-k50" },
+  { corpus = "`grid-raw`", k = "none", off_text = "(`off-k50`)", on = "grid-raw-on-knone", base = "grid-raw-off-k50" },
+]
+
+[[table]]
+id = "moved"
+columns = ["Cell", "Settings", "Accuracy and 95% interval", "What changed", "Compared with", "Paired difference", "Gained / lost", "p"]
+types = ["text:cell", "text:settings", "acc:run", "text:changed", "text:vs_text", "diff:run:vs", "gl:run:vs", "p:run:vs"]
+row = [
+  { cell = "`grid-cons` `off-k50`", settings = "8,000 chars, cap 3, no captions, `role`", run = "grid-cons-off-k50", changed = "The start. One consolidated corpus from the grid." },
+  { cell = "A1", settings = "no `--max-chars`, cap 3, no captions, `role`", run = "a1", changed = "Same corpus. The `--max-chars` option is gone.", vs = "grid-cons-off-k50", vs_text = "`grid-cons` `off-k50`" },
+  { cell = "A3", settings = "no `--max-chars`, cap 0, no captions, `role`", run = "a3", changed = "Same corpus. The session cap is 0.", vs = "a1", vs_text = "A1" },
+  { cell = "A2", settings = "8,000 chars, cap 0, no captions, `role`", run = "a2", changed = "Same corpus. A3 with `--max-chars 8000`.", vs = "a3", vs_text = "A3" },
+  { cell = "A5", settings = "8,000 chars, cap 3, captions, `role`", run = "a5", changed = "A new ingest with image captions and new digests.", vs = "a3", vs_text = "A3" },
+  { cell = "A9", settings = "no `--max-chars`, cap 0, captions, `role`", run = "a9", changed = "The corpus of A5. The `--max-chars` option is gone and the cap is 0.", vs = "a5", vs_text = "A5" },
+  { cell = "A10", settings = "no `--max-chars`, cap 0, captions, `--speakers name`", run = "a10", changed = "A new ingest that captures both speakers by name. It has new digests.", vs = "a9", vs_text = "A9" },
+  { cell = "H10-off", settings = "no `--max-chars`, cap 0, captions, `role`", run = "h10-off", changed = "The corpus of A5 in a store 10 times larger. The store holds the other nine conversations too.", vs = "a9", vs_text = "A9" },
+  { cell = "A8", settings = "8,000 chars, cap 3, no captions, `role`", run = "a8", changed = "The settings of the start, with a fresh run of the digest writer.", vs = "grid-cons-off-k50", vs_text = "`grid-cons` `off-k50`" },
+]
+
+[[table]]
+id = "a9-a3"
+columns = ["Cell", "Accuracy and 95% interval", "Compared with", "Paired difference", "Gained / lost", "p"]
+types = ["text:cell", "acc:run", "text:vs_text", "diff:run:vs", "gl:run:vs", "p:run:vs"]
+row = [
+  { cell = "A9", run = "a9", vs = "a3", vs_text = "A3" },
+]
+
+[[table]]
+id = "delivered"
+columns = ["Cell", "Mean delivered rows", "Accuracy and 95% interval"]
+types = ["text:cell", "metric:run:size.deliveredRows.mean", "acc:run"]
+row = [
+  { cell = "A3 (gate off, no `--max-chars`)", run = "a3" },
+  { cell = "A2 (gate off, `--max-chars 8000`)", run = "a2" },
+]
+
+[[table]]
+id = "hook"
+columns = ["Cell", "Ingest", "Accuracy and 95% interval", "Compared with", "Paired difference", "Gained / lost", "p"]
+types = ["text:cell", "text:ingest", "acc:run", "text:vs_text", "diff:run:vs", "gl:run:vs", "p:run:vs"]
+row = [
+  { cell = "A4", ingest = "`bench`", run = "a4" },
+  { cell = "A7", ingest = "`hook`", run = "a7", vs = "a4", vs_text = "A4" },
+]
+
+[[table]]
+id = "defaults"
+columns = ["Cell", "Corpus", "Settings", "Accuracy and 95% interval", "Compared with", "Paired difference", "Gained / lost", "p"]
+types = ["text:cell", "text:corpus", "text:settings", "acc:run", "text:vs_text", "diff:run:vs", "gl:run:vs", "p:run:vs"]
+row = [
+  { cell = "D1 (v2)", corpus = "A5", settings = "`--selection on`, `k` 50, constant 60, `role`", run = "d1", vs = "a9", vs_text = "A9" },
+  { cell = "D2 (v2)", corpus = "A10", settings = "`--speakers name --selection on`, `k` 150", run = "d2", vs = "a10", vs_text = "A10" },
+  { cell = "D2 (v2)", corpus = "A10", settings = "as above", run = "d2", run_text = "as above", vs = "c1", vs_text = "C1" },
+  { cell = "C1 (v2)", corpus = "A10", settings = "`--speakers name --selection off`, `k` 50", run = "c1", vs = "a10", vs_text = "A10" },
+  { cell = "**D2v3 (v3, headline)**", corpus = "A10", settings = "as D2, with reader prompt v3", run = "d2v3", vs = "d2", vs_text = "D2" },
+  { cell = "NZ (v3, repeat of D2v3)", corpus = "A10", settings = "as D2v3", run = "nz", vs = "d2v3", vs_text = "D2v3" },
+]
+
+[[table]]
+id = "v3rows"
+columns = ["Cell", "Corpus and settings", "Accuracy and 95% interval", "Compared with", "Paired difference", "Gained / lost", "p"]
+types = ["text:cell", "text:settings", "acc:run", "text:vs_text", "diff:run:vs", "gl:run:vs", "p:run:vs"]
+row = [
+  { cell = "R3", settings = "As A9, with v3", run = "r3", vs = "a9", vs_text = "A9" },
+  { cell = "C2", settings = "As C1, with v3", run = "c2", vs = "c1", vs_text = "C1" },
+  { cell = "D2v3", settings = "As D2, with v3", run = "d2v3", vs = "d2", vs_text = "D2" },
+]
+
+[[table]]
+id = "v3other"
+columns = ["Pair", "Paired difference", "Gained / lost", "p"]
+types = ["text:pair", "diff:run:vs", "gl:run:vs", "p:run:vs"]
+row = [
+  { pair = "D2v3 against C2", run = "d2v3", vs = "c2" },
+  { pair = "D2v3 against R3", run = "d2v3", vs = "r3" },
+]
+
+[[table]]
+id = "v3cats"
+kind = "scopes"
+first = "Category (questions)"
+cells = ["a9", "r3", "c1", "c2", "d2", "d2v3"]
+names = ["A9 (v2)", "R3 (v3)", "C1 (v2)", "C2 (v3)", "D2 (v2)", "D2v3 (v3)"]
+scopes = [["multi-hop", "Multi-hop"], ["temporal", "Temporal"], ["open-domain", "Open-domain"], ["single-hop", "Single-hop"]]
+
+[[table]]
+id = "refusals-v3"
+columns = ["Prompt", "Correct refusals of 446", "95% interval"]
+types = ["text:prompt", "accs:run", "ci:run"]
+row = [
+  { prompt = "v2", run = "adv-v2" },
+  { prompt = "v3", run = "adv-v3" },
+]
+
+[[table]]
+id = "refusals-rules"
+columns = ["Prompt", "Correct refusals of 446", "95% interval"]
+types = ["text:prompt", "accs:run", "ci:run"]
+row = [
+  { prompt = "v3, first run", run = "adv-v3" },
+  { prompt = "v3, second run", run = "adv-v3-rerun" },
+  { prompt = "V1", run = "adv-v1" },
+  { prompt = "V2", run = "adv-v2rules" },
+]
+
+[[table]]
+id = "refusal-pairs"
+columns = ["Pair", "Gained / lost", "p"]
+types = ["text:pair", "gl:run:vs", "p:run:vs"]
+row = [
+  { pair = "v3 against v2", run = "adv-v3", vs = "adv-v2" },
+  { pair = "V2 against the first v3 run", run = "adv-v2rules", vs = "adv-v3" },
+  { pair = "V2 against the second v3 run", run = "adv-v2rules", vs = "adv-v3-rerun" },
+  { pair = "V1 against the first v3 run", run = "adv-v1", vs = "adv-v3" },
+  { pair = "V1 against the second v3 run", run = "adv-v1", vs = "adv-v3-rerun" },
+  { pair = "The second v3 run against the first", run = "adv-v3-rerun", vs = "adv-v3" },
+]
+
+[[table]]
+id = "union5"
+columns = ["Prompt and recall", "Categories 1 to 5 together"]
+types = ["text:what", "accs:run"]
+row = [
+  { what = "v2 on the recall of A9", run = "a9+adv-v2" },
+  { what = "v3 on the recall of A9 (R3)", run = "r3+adv-v3" },
+  { what = "D2v3 with the first v3 category 5 result", run = "d2v3+adv-v3" },
+  { what = "V2 on the recall of D2, with category 5 on the recall of A9", run = "v2+adv-v2rules" },
+]
+
+[[table]]
+id = "header"
+columns = ["Cell", "Accuracy and 95% interval", "Compared with", "Paired difference", "Gained / lost", "p"]
+types = ["text:cell", "acc:run", "text:vs_text", "diff:run:vs", "gl:run:vs", "p:run:vs"]
+row = [
+  { cell = "The shipped header", run = "hdr-h0", vs = "d2v3", vs_text = "D2v3" },
+  { cell = "The shipped header, repeat", run = "hdr-h0-repeat", vs = "d2v3", vs_text = "D2v3" },
+]
+
+[[table]]
+id = "noise"
+columns = ["Cell", "Settings", "Accuracy and 95% interval", "Compared with", "Paired difference", "Gained / lost", "p"]
+types = ["text:cell", "text:settings", "acc:run", "text:vs_text", "diff:run:vs", "gl:run:vs", "p:run:vs"]
+row = [
+  { cell = "D2v3", settings = "gate on, `k` 150, cap 0, constant 10, `--speakers name`, captions, v3", run = "d2v3" },
+  { cell = "NZ (repeat of D2v3)", settings = "as D2v3", run = "nz", vs = "d2v3", vs_text = "D2v3" },
+]
+
+[[table]]
+id = "noise-scopes"
+kind = "pairscopes"
+a = "d2v3"
+b = "nz"
+a_name = "D2v3"
+b_name = "NZ"
+scopes = [["all", "All"], ["dev", "Dev"], ["held-out", "Held-out"], ["all without notes", "All, without the 79 ids of the gold notes"]]
+
+[[table]]
+id = "noise-recall"
+kind = "agreement"
+row = [
+  { text = "D2v3 and NZ", a = "d2v3", b = "nz" },
+]
+
+[[table]]
+id = "oracle"
+columns = ["Cell", "Block", "Accuracy and 95% interval", "Compared with", "Paired difference", "Gained / lost", "p"]
+types = ["text:cell", "text:block", "acc:run", "text:vs_text", "diff:run:vs", "gl:run:vs", "p:run:vs"]
+row = [
+  { cell = "D2v3", block = "recalled rows", run = "d2v3" },
+  { cell = "O1", block = "evidence only", run = "o1", vs = "d2v3", vs_text = "D2v3" },
+  { cell = "O2", block = "evidence and 2 neighbours on each side", run = "o2", vs = "d2v3", vs_text = "D2v3" },
+  { cell = "O3", block = "whole sessions of the evidence", run = "o3", vs = "d2v3", vs_text = "D2v3" },
+]
+
+[[table]]
+id = "oracle-scopes"
+kind = "scopes"
+first = "Accuracy (questions)"
+cells = ["d2v3", "o1", "o2", "o3"]
+names = ["D2v3", "O1", "O2", "O3"]
+scopes = [["all", "All"], ["dev", "Dev"], ["held-out", "Held-out"], ["multi-hop", "Multi-hop"], ["temporal", "Temporal"], ["open-domain", "Open-domain"], ["single-hop", "Single-hop"]]
+
+[[table]]
+id = "rules"
+columns = ["Cell", "Reader prompt", "Accuracy and 95% interval", "Compared with", "Paired difference", "Gained / lost", "p"]
+types = ["text:cell", "text:prompt", "acc:run", "text:vs_text", "diff:run:vs", "gl:run:vs", "p:run:vs"]
+row = [
+  { cell = "V1", prompt = "v3 and rules 8, 9", run = "v1", vs = "d2v3", vs_text = "D2v3" },
+  { cell = "V1", prompt = "as above", run = "v1", run_text = "as above", vs = "nz", vs_text = "NZ (repeat)" },
+  { cell = "V2", prompt = "v3 and rules 8 to 11", run = "v2", vs = "d2v3", vs_text = "D2v3" },
+  { cell = "V2", prompt = "as above", run = "v2", run_text = "as above", vs = "nz", vs_text = "NZ (repeat)" },
+]
+
+[[table]]
+id = "rules-v1"
+kind = "pairscopes"
+a = "d2v3"
+b = "v1"
+a_name = "D2v3"
+b_name = "V1"
+scopes = [["all", "All"], ["dev", "Dev"], ["held-out", "Held-out"], ["all without notes", "All, without the 79 ids of the gold notes"], ["multi-hop", "Multi-hop"], ["temporal", "Temporal"], ["open-domain", "Open-domain"], ["single-hop", "Single-hop"]]
+
+[[table]]
+id = "rules-v2"
+kind = "pairscopes"
+a = "d2v3"
+b = "v2"
+a_name = "D2v3"
+b_name = "V2"
+scopes = [["all", "All"], ["dev", "Dev"], ["held-out", "Held-out"], ["all without notes", "All, without the 79 ids of the gold notes"], ["multi-hop", "Multi-hop"], ["temporal", "Temporal"], ["open-domain", "Open-domain"], ["single-hop", "Single-hop"]]
+
+[[table]]
+id = "rules-recall"
+kind = "agreement"
+row = [
+  { text = "D2v3 and V1", a = "d2v3", b = "v1" },
+  { text = "D2v3 and V2", a = "d2v3", b = "v2" },
+]
+
+[[table]]
+id = "repeats-d2v3-raw"
+kind = "repeats"
+runs = ["20261124-a986e17-d2v3-raw", "20261128-50365e2-d2v3-raw", "20261128-e165596-d2v3-raw"]
+
+[[table]]
+id = "repeats-d2v3-llm"
+kind = "repeats"
+runs = ["20261124-78be133-d2v3-llm", "20261128-e165596-d2v3-llm", "20261128-e165596-d2v3-llm-2"]
+
+[[table]]
+id = "chat-locomo"
+columns = ["Run", "All 1,540 questions", "Reader prompt tokens per question, mean", "Total cost USD", "Write-path LLM calls"]
+types = ["text:cell", "mshare:run:scores.overall", "mms:run:size.readerPromptTokens.mean", "metric:run:cost.totalUsd.value", "metric:run:calls.writePathLlmCalls.value"]
+row = [
+  { cell = "Chat-history profile (opt-in, not the product default), keep floor 30 (`20261128-b772bf6-d2v3-raw`)", run = "20261128-b772bf6-d2v3-raw" },
+  { cell = "Shipped default, run 1 (`20261124-a986e17-d2v3-raw`)", run = "20261124-a986e17-d2v3-raw" },
+  { cell = "Shipped default, run 2 (`20261128-50365e2-d2v3-raw`)", run = "20261128-50365e2-d2v3-raw" },
+  { cell = "Shipped default, run 3 (`20261128-e165596-d2v3-raw`)", run = "20261128-e165596-d2v3-raw" },
+]
+
+[[table]]
+id = "chat-vs-default"
+kind = "pairscopes"
+first = "Scope (questions)"
+a = "20261124-a986e17-d2v3-raw"
+b = "20261128-b772bf6-d2v3-raw"
+a_name = "Shipped default, run 1"
+b_name = "Chat-history profile (opt-in)"
+scopes = [["all", "All"], ["dev", "Dev"], ["held-out", "Held-out"], ["multi-hop", "Multi-hop"], ["temporal", "Temporal"], ["open-domain", "Open-domain"], ["single-hop", "Single-hop"]]
+
+[[table]]
+id = "stronger"
+columns = ["Run", "Reader and judge", "All 1,540 questions", "Reader prompt tokens per question, mean", "Total cost USD", "Compared with", "Paired difference, 95% interval", "Gained / lost", "p"]
+types = ["text:cell", "text:models", "mshare:run:scores.overall", "mms:run:size.readerPromptTokens.mean", "metric:run:cost.totalUsd.value", "text:vs_text", "diff:run:vs", "gl:run:vs", "p:run:vs"]
+row = [
+  { cell = "`20261128-50365e2-d2v3-raw`", models = "`claude-haiku-5-5`", run = "20261128-50365e2-d2v3-raw" },
+  { cell = "`20261128-e165596-raw-stronger`", models = "`claude-sonnet-5-5`", run = "20261128-e165596-raw-stronger", vs = "20261128-50365e2-d2v3-raw", vs_text = "`20261128-50365e2-d2v3-raw`" },
+]
+
+[[run]]
+name = "grid-cons-off-k10"
+cell = "`grid-cons` `off` `k 10`"
+section = "The gate grid"
+
+[[run]]
+name = "grid-cons-off-k25"
+cell = "`grid-cons` `off` `k 25`"
+section = "The gate grid"
+
+[[run]]
+name = "grid-cons-off-k50"
+cell = "`grid-cons` `off` `k 50`"
+section = "The gate grid"
+
+[[run]]
+name = "grid-cons-on-k10"
+cell = "`grid-cons` `on` `k 10`"
+section = "The gate grid"
+
+[[run]]
+name = "grid-cons-on-k25"
+cell = "`grid-cons` `on` `k 25`"
+section = "The gate grid"
+
+[[run]]
+name = "grid-cons-on-k50"
+cell = "`grid-cons` `on` `k 50`"
+section = "The gate grid"
+
+[[run]]
+name = "grid-cons-on-knone"
+cell = "`grid-cons` `on` k none"
+section = "The gate grid"
+
+[[run]]
+name = "grid-raw-off-k10"
+cell = "`grid-raw` `off` `k 10`"
+section = "The gate grid"
+
+[[run]]
+name = "grid-raw-off-k25"
+cell = "`grid-raw` `off` `k 25`"
+section = "The gate grid"
+
+[[run]]
+name = "grid-raw-off-k50"
+cell = "`grid-raw` `off` `k 50`"
+section = "The gate grid"
+
+[[run]]
+name = "grid-raw-on-k10"
+cell = "`grid-raw` `on` `k 10`"
+section = "The gate grid"
+
+[[run]]
+name = "grid-raw-on-k25"
+cell = "`grid-raw` `on` `k 25`"
+section = "The gate grid"
+
+[[run]]
+name = "grid-raw-on-k50"
+cell = "`grid-raw` `on` `k 50`"
+section = "The gate grid"
+
+[[run]]
+name = "grid-raw-on-knone"
+cell = "`grid-raw` `on` k none"
+section = "The gate grid"
+
+[[run]]
+name = "a1"
+cell = "A1"
+section = "What moved the score on LoCoMo"
+
+[[run]]
+name = "a2"
+cell = "A2"
+section = "What moved the score on LoCoMo"
+
+[[run]]
+name = "a3"
+cell = "A3"
+section = "What moved the score on LoCoMo"
+
+[[run]]
+name = "a5"
+cell = "A5"
+section = "What moved the score on LoCoMo"
+
+[[run]]
+name = "a8"
+cell = "A8"
+section = "What moved the score on LoCoMo"
+
+[[run]]
+name = "a9"
+cell = "A9"
+section = "What moved the score on LoCoMo"
+
+[[run]]
+name = "a10"
+cell = "A10"
+section = "What moved the score on LoCoMo"
+
+[[run]]
+name = "h10-off"
+cell = "H10-off"
+section = "What moved the score on LoCoMo"
+
+[[run]]
+name = "a4"
+cell = "A4"
+section = "A hook-shaped ingest row"
+
+[[run]]
+name = "a7"
+cell = "A7"
+section = "A hook-shaped ingest row"
+
+[[run]]
+name = "d1"
+cell = "D1 (v2)"
+section = "Rows at the shipped local defaults"
+
+[[run]]
+name = "d2"
+cell = "D2 (v2)"
+section = "Rows at the shipped local defaults"
+
+[[run]]
+name = "c1"
+cell = "C1 (v2)"
+section = "Rows at the shipped local defaults"
+
+[[run]]
+name = "d2v3"
+cell = "D2v3 (v3, the headline)"
+section = "Rows at the shipped local defaults"
+
+[[run]]
+name = "nz"
+cell = "NZ (the repeat of D2v3)"
+section = "How much one run varies"
+
+[[run]]
+name = "r3"
+cell = "R3 (v3)"
+section = "Reader prompt v3"
+
+[[run]]
+name = "c2"
+cell = "C2 (v3)"
+section = "Reader prompt v3"
+
+[[run]]
+name = "hdr-h0"
+cell = "The shipped header"
+section = "Reader prompt v3"
+
+[[run]]
+name = "hdr-h0-repeat"
+cell = "The shipped header, repeat"
+section = "Reader prompt v3"
+
+[[run]]
+name = "o1"
+cell = "O1"
+section = "Oracle cells"
+
+[[run]]
+name = "o2"
+cell = "O2"
+section = "Oracle cells"
+
+[[run]]
+name = "o3"
+cell = "O3"
+section = "Oracle cells"
+
+[[run]]
+name = "v1"
+cell = "V1"
+section = "Reader rules 8 to 11"
+
+[[run]]
+name = "v2"
+cell = "V2"
+section = "Reader rules 8 to 11"
+
+[[run]]
+name = "adv-v2"
+cell = "Category 5, v2"
+section = "Reader prompt v3"
+
+[[run]]
+name = "adv-v3"
+cell = "Category 5, v3, first run"
+section = "Reader prompt v3"
+
+[[run]]
+name = "adv-v3-rerun"
+cell = "Category 5, v3, second run"
+section = "Reader rules 8 to 11"
+
+[[run]]
+name = "adv-v1"
+cell = "Category 5, V1"
+section = "Reader rules 8 to 11"
+
+[[run]]
+name = "adv-v2rules"
+cell = "Category 5, V2"
+section = "Reader rules 8 to 11"
+

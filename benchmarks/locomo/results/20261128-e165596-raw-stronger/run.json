@@ -1,0 +1,32 @@
+{
+  "run_id": "20261128-e165596-raw-stronger",
+  "kind": "qa",
+  "preset": "raw-stronger",
+  "mode": "raw",
+  "date": "2026-11-28",
+  "smoke": false,
+  "historical": false,
+  "tree": "e1655962e0643456",
+  "models": {
+    "reader": "claude-sonnet-5-5",
+    "judge": "claude-sonnet-5-5"
+  },
+  "dataset_sha256_prefix": "79fa87e90f040813",
+  "runner_environment": {
+    "variables": {
+      "MEMORY_EMBEDDING_PROVIDER": "local",
+      "MEMORY_LOCAL_EMBEDDER_CACHE_DIR": "<set>",
+      "MEMORY_RECALL_DEADLINE_MS": "60000",
+      "MEMORY_RERANKER_PROVIDER": "none",
+      "MEMTRUNK_QA_API_KEY_FILE": "<set>",
+      "MEMTRUNK_QA_AUTH_STYLE": "bearer",
+      "MEMTRUNK_QA_BASE_URL": "<set>",
+      "MEMTRUNK_QA_JUDGE_MODEL": "claude-sonnet-5-5",
+      "MEMTRUNK_QA_PROTOCOL": "anthropic",
+      "MEMTRUNK_QA_PYTHON": "<set>",
+      "MEMTRUNK_QA_READER_MAX_TOKENS": "4096",
+      "MEMTRUNK_QA_READER_MODEL": "claude-sonnet-5-5"
+    },
+    "ignored_inherited": []
+  }
+}

@@ -1,0 +1,300 @@
+"""User-scoped memory purge — the GDPR Art. 17 erasure primitive.
+
+The schema carries ZERO foreign keys (schema-wide convention — see MemoryConcept), so
+nothing at the database level cascades and nothing constrains a wrong WHERE. Erasure is
+therefore ENTIRELY application-enforced and ``_PURGE_MODELS`` below IS the
+erasure boundary: a user-scoped memory table missing from that tuple is silently
+un-erasable. The gateway's own user-scoped tables (session_content, session_import,
+session_repo, tool_event, tool_usage_stat, project_link, project_link_removal, notification)
+are not memory's: the purge route erases them through the host's ``capture_erasure`` repository,
+resyncs the principal mirror that reflected the links it just deleted, and only then calls
+memory's purge, merging the counts into one response.
+
+Every in-scope table denormalizes the owning user (``userId``; ``memory_event`` names it
+``subjectUserId``), so each is purged by one flat predicate — no join back to a parent, hence no
+ordering dependency for correctness and no orphan risk from ordering. One table is the exception:
+``memory_injection_signal`` has no owner column, so ``_scope`` reaches it through the user's
+injection events, and the drain must delete the signals BEFORE the events, because an
+event that is gone leaves its signals with no handle. That predicate appears exactly ONCE in this
+module (in ``_scope``); every table and both the count and the delete path go through it.
+
+Deletes drain in bounded batches with a commit per batch: a single
+unbounded DELETE across memory_capture_turn/session_memory holds one long snapshot
+and can exceed the memory-pool statement_timeout, which rolls the whole
+statement back so it never converges. A partial drain is safe to resume — the
+predicate carries no cursor state, so re-running finishes the job.
+
+Completion is MEASURED, never assumed. The drain walks tables sequentially, so
+against a live writer the enrichment/consolidation workers can re-materialize
+chunks/concepts/mentions from session_memory rows the drain has not reached yet,
+and the capture seams keep writing into already-drained tables. Callers therefore
+re-run ``count_by_user`` afterwards and report what is left, rather than letting
+the response attest a completeness the drain cannot observe.
+
+Scope is content — not consent, not controls. Three rules decide membership, each
+with a table that turns on it:
+
+* A row whose ABSENCE is permissive is preserved, never erased. user_project_memory
+  (the gateway's table; the route reports its count as ``consentPreserved``)
+  holds the per-project opt-outs — recall, session_content capture,
+  tool_event capture and the deep-memory
+  off-exception — and every one of them defaults to ON when the row is missing, so
+  deleting it would silently re-enable capture on the exact project the user had
+  switched off and restart accumulating what was just erased. Preserving it is the
+  privacy-preserving direction; erasing a still-active user's consent record
+  belongs to account deletion, not to a memory purge. Mirrors
+  session_memory.delete_by_project, which likewise erases content and leaves the
+  consent row standing. The route reports the count so the choice is visible
+  instead of looking like a missed table. memory_project_share is the
+  mirror-image case despite looking similar (it is also a per-project opt-in
+  row): its ABSENCE means "not pooled with anyone", the private and
+  least-exposed default, so — unlike user_project_memory — deleting a purged
+  user's membership widens nothing, and it is erased normally. project_standalone is
+  preserved on the same rule as user_project_memory: the row asserts "this path is a
+  project in its own right", and its ABSENCE re-enables the descendant->root fold
+  (in the host application's project resolver) onto the very ancestor the user
+  separated the path from — erasing it would silently re-merge a deliberately separated
+  subtree's future capture and recall into its parent's scope. It also carries no content
+  of its own (a project key and a timestamp), which is the third rule below independently.
+* A credential table is excluded when the credential is SHARED or pool-bearing —
+  other users draw on it. proxy_key, account_share_grant and the three *_account
+  tables are keyed on ownerUserId, where deleting the row destroys somebody else's
+  access rather than the subject's personal data. The subject's own PRIVATE
+  credential config is personal data and IS erased: user_summarizer_config carries
+  the user's endpoint key (sealed, or legacy plaintext) and nobody else reads it.
+* A control or ledger carrying no content is excluded. digest_spend_daily is the
+  durable per-(user, day) accumulator behind dailyDigestSpendCapUsd;
+  purging it resets the counter mid-day and silently releases a spend control —
+  the same reason usage_history stays. memory_attempt_fence is retained for the
+  same reason: erasing a fence row would reset its attempt counter and re-open a bounded
+  paid attempt. It holds no content; whether its sessionId/project hints should be erased
+  is not decided yet. memory_usefulness_backfill_run is retained as a spend control for the
+  same reason (its counters bound a paid backfill); its per-judgement items carry session and
+  label data and ARE erased.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Final, cast
+
+from sqlalchemy import CursorResult, delete, func, inspect, select, tuple_
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from ..shared import extensions
+from ..shared.models import (
+    ConsolidationJob,
+    MemoryAgentReport,
+    MemoryCaptureTurn,
+    MemoryConcept,
+    MemoryDedupLabel,
+    MemoryEntity,
+    MemoryEntityMention,
+    MemoryEvent,
+    MemoryInjectionEvent,
+    MemoryInjectionQuery,
+    MemoryInjectionSignal,
+    MemoryLabelStat,
+    MemoryProjectShare,
+    MemoryRecallStat,
+    MemoryRelation,
+    MemoryServiceApiKey,
+    MemoryUsefulnessBackfillItem,
+    MemoryUsefulnessCrosscheck,
+    MemoryUsefulnessJudgement,
+    MemoryUsefulnessLabel,
+    UsefulnessSettlement,
+    UsefulnessToolExcerpt,
+    ProjectMemorySource,
+    SessionMemory,
+    SessionMemoryArchive,
+    SessionMemoryChunk,
+    UserSummarizerConfig,
+)
+
+# Typed Any, not type[Base]: there is no expressible static type for "declarative
+# class carrying a userId column", and a Protocol cannot also satisfy delete()/
+# inspect(). The tuple's literal membership is what a reviewer audits.
+_PURGE_MODELS: Final[tuple[Any, ...]] = (
+    # Children first, then their parents. Ordering is NOT needed for correctness —
+    # every row here is reachable by its own userId — but a drain that dies part-way
+    # then leaves parents without children (a normal state) rather than orphans
+    # pointing at deleted parents. Mirrors session_memory.delete_by_project.
+    MemoryAgentReport,
+    MemoryUsefulnessCrosscheck,
+    MemoryUsefulnessBackfillItem,
+    MemoryEntityMention,
+    MemoryRelation,
+    MemoryConcept,
+    SessionMemoryChunk,
+    MemoryEntity,
+    SessionMemory,
+    # Inactive copies of expired memories: verbatim text of the owner, so the purge reaches them.
+    SessionMemoryArchive,
+    MemoryCaptureTurn,
+    # Judge-only scrubbed tool_result excerpts: user content, keyed on userId alone.
+    UsefulnessToolExcerpt,
+    # Dedup adjudication labels: ids, hashes and enums, plus claim text only when an add-on stores
+    # it. Keyed on userId alone, so the purge reaches every row whatever project it names.
+    MemoryDedupLabel,
+    # Independent per-user memory-domain tables — no parent/child relationship.
+    MemoryRecallStat,
+    ConsolidationJob,
+    ProjectMemorySource,
+    MemoryProjectShare,
+    UserSummarizerConfig,
+    MemoryEvent,
+    # The subject's own standalone-service credential: erasing the user must also stop their key
+    # from writing new memory (only its hash and prefix are stored, never the key).
+    MemoryServiceApiKey,
+    # The per-event scorer rows. They carry no owner column, so they go first, while the events
+    # that name the owner still exist.
+    MemoryInjectionSignal,
+    # Memory-injection-quality instrument (leak-free — carries no
+    # content, only ids/counts/enums, but is still userId-scoped and in the erasure
+    # boundary like every other table here).
+    MemoryInjectionEvent,
+    # The recall query text one injection event used: user content (scrubbed, capped), kept
+    # apart from the content-free event row above and erased with the owner's data.
+    MemoryInjectionQuery,
+    # Memory outcome-learning store (leak-free — ids/counts/enums only, and
+    # cumulative rather than per-event, but keyed on the RECALLING userId and therefore
+    # in the erasure boundary exactly like memory_recall_stat). This purge is the one
+    # sanctioned bulk delete against it: the table has no retention sweeper by design.
+    MemoryLabelStat,
+    UsefulnessSettlement,
+    MemoryUsefulnessLabel,
+    MemoryUsefulnessJudgement,
+)
+
+PURGE_TABLES: Final[tuple[str, ...]] = tuple(m.__tablename__ for m in _PURGE_MODELS)
+
+_BATCH: Final = 1000
+
+
+class MemoryPurgeError(Exception):
+    """A purge that stopped part-way, carrying what it had already deleted.
+
+    With no FKs and a commit per batch, a mid-drain failure leaves the user's
+    memory torn across tables. The operator needs both the table it died on and
+    the partial counts to audit the damage and decide to re-run.
+    """
+
+    def __init__(self, *, table: str, deleted: dict[str, int]) -> None:
+        self.table = table
+        self.deleted = deleted
+        super().__init__(f"memory purge stopped on {table}")
+
+
+def _scope(model: Any, user_id: str) -> Any:
+    """The ONE scoping predicate every purged table is selected by."""
+    if model is MemoryInjectionSignal:
+        owned = select(MemoryInjectionEvent.id).where(MemoryInjectionEvent.userId == user_id)
+        return MemoryInjectionSignal.eventId.in_(owned)
+    return (model.subjectUserId if model is MemoryEvent else model.userId) == user_id
+
+
+async def count_by_user(sm: async_sessionmaker[AsyncSession], user_id: str) -> dict[str, int]:
+    """Rows this user owns in every purgeable table — the count-only preview.
+
+    Iterates the same _PURGE_MODELS under the same _scope predicate as
+    delete_by_user, so a preview can never describe a different table set than
+    the purge that follows it.
+    """
+    async with sm() as session:
+        return {
+            model.__tablename__: await session.scalar(
+                select(func.count()).select_from(model).where(_scope(model, user_id))
+            )
+            or 0
+            for model in _PURGE_MODELS
+        }
+
+
+async def _drain(sm: async_sessionmaker[AsyncSession], model: Any, user_id: str, batch: int) -> int:
+    """Delete this user's rows from one table in bounded batches; return the total.
+
+    One transaction per batch, so progress is durable if a later batch fails.
+    Batches by primary-key tuple, which is uniform across the scalar-id tables and
+    the composite-PK daily aggregates alike (row-value IN is supported by both
+    Postgres and SQLite).
+    """
+    pk = list(inspect(model).primary_key)
+    total = 0
+    while True:
+        async with sm() as session, session.begin():
+            doomed = select(*pk).where(_scope(model, user_id)).limit(batch)
+            result = await session.execute(delete(model).where(tuple_(*pk).in_(doomed)))
+            deleted = cast(CursorResult[Any], result).rowcount or 0
+        total += deleted
+        if deleted < batch:
+            return total
+
+
+async def delete_by_user(
+    sm: async_sessionmaker[AsyncSession], user_id: str, *, batch: int = _BATCH
+) -> dict[str, int]:
+    """Erase every memory-domain row owned by *user_id*; return per-table counts.
+
+    Irreversible and NOT atomic — each table drains in its own committed batches
+    (see the module docstring). Every key in PURGE_TABLES is present in the result
+    even at zero, so an operator diffing two purges can see a table that went
+    silently missing from the inventory. Raises MemoryPurgeError carrying the
+    partial counts if a table fails; re-running resumes from whatever survived.
+
+    The returned counts are what THIS call deleted, never a completeness claim —
+    a live writer can re-materialize rows behind the drain. Callers re-run
+    count_by_user afterwards to measure what is actually left.
+    """
+    if batch < 1:
+        # .limit(0) deletes nothing and the `deleted < batch` terminator is then
+        # never true — the drain would spin forever inside the request handler.
+        raise ValueError("batch must be >= 1")
+    await extensions.erasure_provider().before_erasure(user_id)
+    deleted = dict.fromkeys(PURGE_TABLES, 0)
+    for model in _PURGE_MODELS:
+        table = model.__tablename__
+        try:
+            deleted[table] = await _drain(sm, model, user_id, batch)
+        except Exception as exc:
+            raise MemoryPurgeError(table=table, deleted=deleted) from exc
+    return deleted
+
+
+@dataclass(frozen=True, slots=True)
+class PurgeReport:
+    """What a user purge did on memory's side, without raising.
+
+    ``deleted`` is what THIS call removed (or, on a dry run, what it would). ``remaining`` is
+    a post-drain re-count, ``None`` when the drain stopped on ``failed_table`` and a count on
+    the same failing pool would only lose the partial evidence. Re-running resumes: every
+    table delete is stateless.
+    """
+
+    deleted: dict[str, int]
+    remaining: dict[str, int] | None
+    failed_table: str | None
+
+
+async def purge_user(
+    sm: async_sessionmaker[AsyncSession], user_id: str, *, dry_run: bool = False
+) -> PurgeReport:
+    """Erase (or, with *dry_run*, only count) every memory-owned row of *user_id*."""
+    if dry_run:
+        counts = await count_by_user(sm, user_id)
+        return PurgeReport(counts, counts, None)
+    try:
+        deleted = await delete_by_user(sm, user_id)
+    except MemoryPurgeError as exc:
+        return PurgeReport(dict.fromkeys(PURGE_TABLES, 0) | exc.deleted, None, exc.table)
+    return PurgeReport(deleted, await count_by_user(sm, user_id), None)
+
+
+__all__ = [
+    "PURGE_TABLES",
+    "MemoryPurgeError",
+    "PurgeReport",
+    "count_by_user",
+    "delete_by_user",
+    "purge_user",
+]

@@ -1,0 +1,18 @@
+# The chat-history profile of the product arm with the gate on. It is opt-in. It is not the product
+# default, and it is not tuned for coding sessions. It runs raw-product-gate-on and turns on the four
+# opt-in settings: the keep floor of 30 rows, the row limit of 500 characters, the excerpt and 3
+# exempt rows. It copies the corpus of the newest finished raw run, so the store is the same. The
+# committed runs of this profile were made before this preset existed. Their manifests record the
+# same four settings under the preset name raw-product-gate-on.
+name = "raw-product-gate-on-chat"
+runner = "run_qa"
+from_preset = "raw"
+only_gate_differs = false
+args = [
+    "--selection", "on", "--render", "product",
+    "--keep-floor", "30", "--max-row-chars", "500", "--row-excerpt", "--row-exempt-rows", "3",
+]
+
+[env]
+MEMORY_EMBEDDING_PROVIDER = "local"
+MEMORY_RERANKER_PROVIDER = "none"

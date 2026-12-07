@@ -1,0 +1,757 @@
+# memtrunk-memory
+
+Self-hosted long-term memory service for MemTrunk. It has a capture inbox, on-device enrichment,
+hybrid recall (lexical, dense and concept) with an optional rerank stage, injection and
+consolidation. It owns its database (`MEMORY_DATABASE_URL`), its Alembic history, its settings and
+its tests. It imports nothing from the application that hosts it. The host application pushes
+what it decides and registers extensions. Memory sends its own events out through an outbox. This file is for operators who run the memory service and for developers who work on the package.
+
+The package is pre-1.0. The public surface, `memtrunk_memory.api`, is not stable yet. The version
+number lives in `pyproject.toml`.
+
+## Contents
+
+- [Layout](#layout)
+- [Run and test](#run-and-test)
+- [Run the service](#run-the-service)
+- [Lock files](#lock-files)
+- [Configuration](#configuration)
+- [The local engine](#the-local-engine)
+  - [The embedding provider](#the-embedding-provider)
+  - [The warm local service](#the-warm-local-service)
+  - [Recall depth and cost](#recall-depth-and-cost)
+  - [Local selection](#local-selection)
+  - [Install into a coding CLI](#install-into-a-coding-cli)
+  - [Which commands download the model](#which-commands-download-the-model)
+  - [A turn is always recallable](#a-turn-is-always-recallable)
+  - [Local consolidation](#local-consolidation)
+  - [`memtrunk status`](#memtrunk-status)
+  - [Measured times](#measured-times)
+
+## Layout
+
+| Path | What |
+|------|------|
+| `memtrunk_memory/` | The package. `api.py` is its single public surface. `_facade/` holds the per-domain exports |
+| `memtrunk_memory/app.py`, `auth.py`, `roles.py`, `__main__.py` | The standalone service: FastAPI app, credentials, `MEMORY_ROLE`, the `memtrunk-memory` command |
+| `memtrunk_memory/shared/models.py` | `MemoryBase` and every ORM model |
+| `memtrunk_memory/migrations/` | Memory's own Alembic history. The head is `0019_session_memory_agent_id` |
+| `Dockerfile` | The service image (hash-locked install, uid 10001, `/healthz` probe) |
+| `alembic.ini` | Alembic config. Run it from this directory |
+| `tests/` | The package's own suite and its `conftest.py` |
+| `requirements.lock`, `requirements-dev.lock` | Hash-locked runtime and dev sets |
+
+## Run and test
+
+```bash
+cd memory
+uv venv --python 3.14
+uv pip install -c requirements-dev.lock -e ".[dev]"
+uv pip install -e "$(git rev-parse --show-toplevel)/embedder" --no-deps
+uv pip install -e "$(git rev-parse --show-toplevel)" --no-deps
+python -m pytest -n auto --dist=worksteal -q
+python -m alembic heads        # exactly one head: 0019_session_memory_agent_id
+```
+
+The two extra install lines add the sibling packages `embedder_service` and `memtrunk_benchmarks`
+from the root of the checkout.
+Six test files import `memtrunk_benchmarks`. One test skips itself when `embedder_service` is missing.
+
+The suite runs on SQLite (`create_all` over `MemoryBase.metadata`). The Alembic history is
+PostgreSQL-only. `tests/test_package_self_contained.py` is the self-containment gate. It fails
+when a file under this directory imports the host, reaches a path outside this directory, or
+drifts from `pyproject.toml`, `.env.example` or `alembic.ini`.
+
+## Run the service
+
+```bash
+python -m memtrunk_memory db upgrade                      # create memory's database if needed, then migrate it
+MEMORY_SERVICE_AUTH_TOKEN=... python -m memtrunk_memory   # serve on :8084 (MEMORY_SERVICE_PORT or PORT)
+python -m memtrunk_memory keys create --user-id U         # mint a service API key (printed once)
+docker build -t memtrunk-memory .                         # the image runs the same command
+```
+
+The service binds to `127.0.0.1` by default. `HOST` sets another address, and `HOST=0.0.0.0` accepts
+connections from other machines. The Docker image sets `HOST=0.0.0.0`.
+
+`MEMORY_ROLE` is `api` (the HTTP routes), `worker` (the background workers, which start only under
+a singleton advisory lock on the database) or `all` (the default). `GET /healthz` is open. Every
+`/v1/*` route and `/metrics` need `Authorization: Bearer <MEMORY_SERVICE_AUTH_TOKEN or one of
+MEMORY_SERVICE_AUTH_TOKENS>`. `POST /mcp` and `POST /v1/ingest` also accept a service API key.
+
+## Lock files
+
+Both are `uv pip compile` outputs with `--generate-hashes`. They target Linux and Python 3.14.
+Each file starts with the exact command that made it. To refresh them, run:
+
+```bash
+uv pip compile pyproject.toml --generate-hashes --python-platform linux --python-version 3.14 \
+  -o requirements.lock
+uv pip compile pyproject.toml --extra dev -c requirements.lock --generate-hashes \
+  --python-platform linux --python-version 3.14 -o requirements-dev.lock
+```
+
+The lock files cover the package and its `dev` extra. They leave out the optional extra `local`,
+so the Docker image and the audit stay free of the model runtime. The package itself needs nothing
+outside this directory. The test suite also needs the two sibling packages from the install lines
+in the section "Run and test".
+
+## Configuration
+
+`MemorySettings` (`memtrunk_memory/shared/settings.py`) reads every key, and `.env.example` lists
+each one. The database defaults to SQLite under `./data`. `MEMTRUNK_CONFIG_DIR` moves that
+directory. On PostgreSQL, set `MEMORY_DATABASE_URL`. Behind PgBouncer, also set
+`MEMORY_DATABASE_DIRECT_URL`.
+
+The service has no embedder until you set one, so its recall is lexical only. Dense recall needs
+a model. The setting `MEMORY_EMBEDDING_PROVIDER` takes one of four values. Any other value is a
+configuration error. The local engine of the hooks and of `memtrunk mcp` picks its own default.
+[The local engine](#the-local-engine) describes it.
+
+- `remote` (the default) sends the embed requests to the embedder service at
+  `MEMORY_EMBEDDER_URL`.
+- `local` embeds in the memory process with the model of the embedder service. It needs
+  `pip install "memtrunk-memory[local]"`. The root package `memtrunk` already includes it.
+- `fake` gives in-process doubles for tests.
+- `none` turns embedding off.
+
+The provider `local` reports the same model name and the same 384 dimensions as the service. A
+store moves between `local` and `remote` with no re-embed.
+
+The first use of `local` downloads the model (about 158 MB) from huggingface.co. The process
+prints one line on stderr before the download starts. The line names the endpoint that the
+download uses. Set `HF_ENDPOINT` to use a mirror. Set `HF_HUB_OFFLINE=1` to stop the download.
+The download library prints its own progress lines on stderr too.
+
+The model cache is `~/.memtrunk/models`, one per user and never relative to the working
+directory. `MEMORY_LOCAL_EMBEDDER_CACHE_DIR` moves it and must be an absolute path. The provider
+creates the directory for you alone. It refuses a cache that another user owns or can write to.
+When another user can enter the cache, it also refuses any directory or file below it that another
+user can write. With no home directory, set `MEMORY_LOCAL_EMBEDDER_CACHE_DIR` to an absolute path.
+Otherwise the process logs one line and recall stays lexical.
+
+The provider pins the SHA-256 of the five files that the load reads. It checks each file before
+every load, for a cached file and for a new download. A file that differs is never loaded. The
+process logs one line that names the file and the cache directory. The line says to remove the
+directory `models--hotchpotch--bekko-embedding-v1-a25m` inside the cache and run again. Other
+models in the cache stay. A hook prints this line on its stderr, runs lexical and exits with
+status 0. A stamp file in the cache lets the provider skip the hash of a file whose
+size, modification time and inode did not change. The check protects against a damaged or
+half-written file, a file that another user planted, and a download that returns other bytes. It
+does not protect against a process that runs as you and can write to the cache.
+
+With no network and no cache, or with no `fastembed`, the process logs one line and recall stays
+lexical. After a failed load, the process tries again after 60 seconds.
+
+The first embed call loads the model, and it blocks until the load ends. On a laptop, importing
+`fastembed` takes about 0.3 seconds and loading a cached model takes about 1 second. The hash
+check adds about 0.1 to 0.2 seconds when the stamp is missing. A loaded model uses about 0.5 to
+0.8 GB of memory. A first use with a download takes about 13 seconds on a busy laptop.
+
+A caller that sets a deadline stops waiting at the deadline, but the load continues on its thread.
+The hooks set a deadline, see [The local engine](#the-local-engine). The MCP tool `memory_recall`
+sets none. Its first recall waits for the whole load, and a download makes it longer. Later calls
+in the same process take a few milliseconds.
+
+`MEMORY_LOCAL_EMBEDDER_THREADS` caps the thread pool of the model runtime. The default is 2. The
+value 0 uses all cores. A query takes about 5 ms with any value. A batch of 16 passages takes about
+210 ms with 2 threads and 140 ms with all cores, and the all-cores run uses about twice the CPU
+time.
+
+The local engine of the hooks and of `memtrunk mcp` starts no background worker. After it stores
+turns, `memtrunk hook capture-turn` and the `memory_capture_turn` tool of `memtrunk mcp` enrich the
+inbox, so the next recall finds them. They also enrich older turns and live sessions of the same
+data directory. Each run takes at most four batches and stops between batches after 2.5 seconds.
+The capture-turn hook stores the turn first and stops its enrichment five seconds later. The
+recall hook stops its work three seconds after Python starts, and the consolidate hook 30.
+
+The MCP tool runs its enrichment in the background, so most tool calls do not wait for it. A recall
+call waits for it for at most two seconds.
+A hook with `--url` does not enrich, because the service has its own worker.
+
+## The local engine
+
+The local engine is what `memtrunk hook` and `memtrunk mcp` run in their own process, with no
+service. This section describes its defaults.
+
+### The embedding provider
+
+The local engine picks the provider in this order.
+
+1. An explicit `MEMORY_EMBEDDING_PROVIDER` wins. A blank value counts as not set.
+2. Else a set `MEMORY_EMBEDDER_URL` means `remote`.
+3. Else the engine uses `local` when it can find the package `fastembed`, and `none` when it
+   cannot. The engine looks for the package and does not import it.
+
+The settings class still defaults to `remote`. The HTTP service never applies this rule. A
+program that calls `local_memory()` itself, such as the benchmarks, also keeps the provider that
+its settings give.
+
+### The warm local service
+
+`MEMORY_LOCAL_SERVICE_IDLE_MINUTES` (default `30`, a number of minutes, `0` turns the service off)
+sets the idle time of the warm local service of the hook commands. The setting is **on by default**.
+Only the hook commands of the local engine read it. The HTTP service and `memtrunk mcp` never start the
+service, and the settings class keeps the default for every other caller.
+
+The service is one process for each user, data directory and package version. It holds the engine,
+the embedding model and the relevance gate. The hook commands reach it over a Unix socket and send the
+same `tools/call` messages that the in-process path sends to `mcp_server.handle_payload`. It serves
+`memory_recall`, `memory_capture_turn` and `memory_consolidate`, and the methods `service/hello`,
+`service/status` and `service/shutdown`. Any other tool gets an error.
+
+- **Start.** A `recall` or `capture-turn` hook that runs in process starts the service in the
+  background. Four conditions must hold. The local provider is in use. The model is in the cache. The
+  database is the SQLite file of the data directory. The value is above 0. The hook that starts the
+  service keeps its own in-process path. `consolidate` never starts the service.
+- **The lock is the start lock.** The starting hook takes an exclusive `flock` on
+  `<data-dir>/service/v<version>.lock` without waiting, and the service inherits the lock. Of two hooks
+  that start at once, one wins the lock and starts the service. The kernel frees the lock when the
+  service ends in any way, so a crash leaves no stale lock. The starting hook removes a stale socket
+  while it holds the lock.
+- **Ready.** The service opens its socket after it loads the model and the gate. A service that
+  cannot load the model leaves `v<version>.failed` and exits. No hook starts it again for 5 minutes.
+- **Idle time.** A work request restarts the timer. `service/hello` and `service/status` do not.
+  The service exits in four cases. The timer ends. The data directory, the socket file or the lock
+  file disappears. It gets SIGTERM. It gets `service/shutdown`. It removes its socket on exit.
+- **Requests.** One request on one line of JSON (at most 1 MiB) for each connection, one request at
+  a time, like the stdio server. A `memory_recall` waits up to 2 seconds for the enrichment of an
+  earlier capture, so a capture is found by the next recall.
+- **Handshake.** Each tool call carries the protocol number, a fingerprint and the id of the data
+  directory. The fingerprint is a SHA-256 of the package version, the data directory and the user id.
+  It also covers the `MEMORY_*`, `MEMTRUNK_*`, `DATABASE_*`, `DB_*`, `HF_*` and `OMP_*` variables.
+  It leaves out the idle time and every variable whose name holds `KEY`, `TOKEN`, `SECRET`,
+  `PASSWORD` or `CREDENTIAL`. A service answers only a call with its own fingerprint, so a hook with other settings
+  runs in process. The socket name holds the package version. A new package version starts its own
+  service and asks the older ones for the same data directory to exit.
+- **Security.** The directory has mode 0700 and the socket has mode 0600. The service checks the user
+  of each connection with `SO_PEERCRED` on Linux and `LOCAL_PEERCRED` on macOS, and closes a
+  connection of another user. It starts with the environment of the hook without the secret-like
+  variables, so no key reaches it, and no secret is in its arguments. The log file has mode 0600 and holds
+  no query text.
+- **Waits.** A hook waits at most 1 second for the service. A `recall` passes the rest of its 3
+  seconds to its own path through `--time-limit`. `capture-turn` and `consolidate` have no budget,
+  so a hung service costs them that 1 second.
+- **Known limits.** A service that gets `kill -9` right after `capture-turn` returns can lose the
+  enrichment of that turn, and a recall may not find it until the next `capture-turn` call. The idle
+  exit, SIGTERM and `service stop` finish the enrichment first. Two sessions with different `MEMORY_*`
+  settings can replace the service for each other once every 60 seconds while both are active. A hook
+  with no `--data-dir` in a project that has a `data/` directory creates `data/service/`.
+- **Windows.** The service does not run on Windows. The setting has no effect there, and the
+  transport for Windows is not decided yet. The CI runs on Linux.
+
+`memtrunk status` shows the service in its own lines (`service: running` with the pid, the version, the
+uptime, the idle time left and the resident memory, `service: starting`, `service: not running` or
+`service: off`). `memtrunk service stop [--data-dir DIR]` asks the service to exit and waits for it.
+The `memtrunk` command is a thin launcher (`memtrunk_launcher`) that imports the standard library
+only. It answers a hook from the service without importing this package, and it runs the full
+command line for every other call. `memtrunk-memory` and `python -m memtrunk_memory` always run the
+full command line in process.
+
+### Recall depth and cost
+
+The recall hook runs on every user prompt. The local engine, which is what the hooks and
+`memtrunk mcp` run, recalls deeper than the HTTP service. Five settings set the recall.
+
+| Setting | Local engine default | Settings class default |
+|---|---|---|
+| `MEMORY_INJECTION_MAX_CHARS` | 24000 | 8000 |
+| `MEMORY_MAX_PER_SESSION` | 0, which means no cap | 3 |
+| `MEMORY_MCP_DEFAULT_K` | 150 | 10 |
+| `MEMORY_MCP_MAX_K` | 150 | 50 |
+| `MEMORY_FUSION_RRF_K` | 10 | 60 |
+
+`MEMORY_MCP_DEFAULT_K` is the number of memories that `memory_recall` returns when a call sends no
+`k`. `MEMORY_MCP_MAX_K` is the largest `k` that a call can send. The tool schema advertises it as
+the `maximum` of `k`, and a call with a larger `k` fails with the error code -32602. A default `k`
+above the maximum is lowered to the maximum. Both settings take a value from 1 to 200.
+`MEMORY_FUSION_RRF_K` is the constant k of the reciprocal rank fusion. A smaller k gives the first
+ranks of each list more weight. It takes a value from 1 to 1000. An explicit value of any of the
+five settings wins over the local engine default. A blank value counts as not set. The HTTP service
+keeps the settings class defaults.
+
+A `k` above the number of rows that the recall can produce changes nothing. Without the gate, the
+recall produces `MEMORY_RECALL_K` rows (default 150, upper bound 200). Each of the three searches
+feeds them with at most `MEMORY_RECALL_CANDIDATES` rows (default 150, upper bound 500). So a `k`
+above 150 needs `MEMORY_RECALL_K` above 150 as well, and it needs `MEMORY_RECALL_CANDIDATES` when
+the searches return too few rows. With the gate on, the gate scores a pool of 150 rows. The code
+fixes this size, and `MEMORY_RECALL_K` and `MEMORY_RECALL_CANDIDATES` do not change it. The
+delivered rows also stop at the character budget `MEMORY_INJECTION_MAX_CHARS`. The page
+[How it works](https://github.com/pythonlessons/memtrunk/blob/main/docs/how-it-works.md#how-a-recall-works) describes the steps of a recall.
+
+`memtrunk hooks install` writes none of these values. An install that exists runs with the new
+defaults on the next hook run after an upgrade. To restore the old depth, set
+`MEMORY_INJECTION_MAX_CHARS=8000`, `MEMORY_MAX_PER_SESSION=3`, `MEMORY_MCP_DEFAULT_K=10` and
+`MEMORY_MCP_MAX_K=50`. To restore the old fusion constant, set `MEMORY_FUSION_RRF_K=60`.
+
+The hook adds a block to every prompt, so the budget sets the cost of each prompt. The old block
+had at most about 9,440 characters, which is about 2,700 tokens. The new ceiling is 24,000
+characters plus about 1,440 characters of header. That is at most about 25,440 characters, which
+is about 7,270 tokens at about 3.5 characters per token. One memory can take at most a quarter of
+the budget, which is 6,000 characters at 24,000. The budget is a ceiling and not a target. The
+size of your blocks depends on your memories and your prompts.
+
+`MEMORY_INJECTION_MAX_ROW_CHARS` caps the size of each captured conversation turn in the block. A
+digest, a fact, a procedure or a document row is not a turn, and it keeps the quarter rule. The
+default is 0, also in the local engine. The setting is opt-in. The HTTP memory service and the
+proxy keep 0.
+
+The value 0 keeps the rule above: a row ends at a quarter of the budget. A value above 0 lowers
+that ceiling to the value, so more rows fit in the same budget. The setting never raises the
+ceiling.
+
+With a value above 0, the packer drops the last row when the budget leaves less than 40 characters
+of room for it. A value from 0 upward is valid. A blank value counts as not set.
+
+`MEMORY_INJECTION_ROW_EXCERPT` takes `true` or `false`. The default is `false`, also in the local
+engine. When it is `true`, a turn that the per-row ceiling cuts shows the
+text around the words of the query. The recall tool and the hook pass the query that the recall
+used. A digest, a fact or a document row is never cut into an excerpt.
+
+The packer builds the excerpt in four steps.
+
+1. It takes the words of the query: runs of letters and digits, in lower case. It drops a word of
+   fewer than 3 characters, a stop word and a repeat.
+2. It looks for each whole word in the row, without regard to case.
+3. It picks a window of the ceiling minus 6 characters. A window starts 100 characters before a
+   match, and never so late that it runs past the end of the row. The best window holds the most
+   different words. A tie goes to the window with the most matches, then to the window that starts
+   first.
+4. It shows the window between two `...` markers. A marker at the end is left out when the window
+   reaches the end of the row.
+
+The row keeps its start in four cases. The query has no word, the row has no match, the best window
+holds no query word, or the best window starts at 0. The shipped `...` marker stays. A window with
+no query word arises only with a ceiling under about 120 characters.
+
+A row that the remaining budget cuts, and not the ceiling, keeps its start too. A row at or below
+the ceiling never changes. The stored row and its id never change. The setting changes the
+rendered block only. The length report of an excerpt row reads 0. The outcome instrument v2
+measures the start of a row, so it leaves that row unscored.
+
+`MEMORY_INJECTION_ROW_CAP_EXEMPT_ROWS` takes a whole number from 0 upward. The default is 0, also in
+the local engine. The packer counts the captured turns in packing order, best
+first. The first K of them use the ceiling of a quarter of the budget, as without a row cap. Every
+later turn uses the lower of that ceiling and `MEMORY_INJECTION_MAX_ROW_CHARS`.
+
+The head cut or the excerpt then applies to each turn as above. An empty row does not count, and a
+digest, a fact or a document row does not count. With no row cap, the setting changes nothing. A
+row cut by the remaining budget, and the stub guard, work as before.
+
+The keep floor, the row limit, the excerpt and the exempt turns are opt-in settings. They are off
+by default, also in the local engine. The gate alone decides how many rows reach the block, and a
+block that holds rows below the threshold of the gate is not the behavior of the product. The local
+gate keeps few rows, and a short block can lose the row that holds the answer in a chat history.
+The floor adds the next rows of the recall. The row limit keeps each turn short, and the excerpt
+keeps the part of a long turn that holds the words of your prompt. The four settings are one bundle
+for chat-history memories. They are not tuned for coding sessions.
+
+On LongMemEval-S with the public gate, the shipped default scores 73.3 percent with the gate on.
+The opt-in chat-history profile scores 82.3 percent. The profile is a floor of 30, a row limit of
+500, the excerpt on and 3 exempt turns. With the gate on, it costs about 18 percent more reader tokens for each
+question. It is not the product default. The gate alone decides the default size of the context.
+To turn the profile on, set `MEMORY_SELECTION_KEEP_FLOOR=30`,
+`MEMORY_INJECTION_MAX_ROW_CHARS=500`, `MEMORY_INJECTION_ROW_EXCERPT=true` and
+`MEMORY_INJECTION_ROW_CAP_EXEMPT_ROWS=3` in the environment of the hook command or the `memtrunk
+mcp` command. The row limit works with the gate off too. The floor needs the gate on.
+
+### Local selection
+
+`MEMORY_LOCAL_SELECTION` takes `on` or `off`. When it is `on`, the local engine scores the recalled
+rows in its own process and keeps the rows that score at or above a threshold, best score first.
+The scorer reads one artifact file of numbers. It needs the package `numpy`, which the `local`
+extra installs.
+
+`MEMORY_SELECTION_KEEP_FLOOR` takes a whole number from 0 upward. The default is 0, also in the
+local engine. With 0, the local gate delivers only the rows that it keeps. The floor works only when
+the local gate is on. Only the public local selection reads the floor. An add-on selector that holds
+the selection seat makes the floor inert. The row settings act in the block packer, for every
+selection provider. With a floor of N, a gate that kept at least 1 row and
+fewer than N rows gets more rows. The rows that the gate dropped fill the rest, in recall order,
+best first, until the selection holds N rows. A gate that kept no row stays empty, because an empty
+block is a decision of the gate. The scores, the weights and the threshold of the gate do not
+change. The filled rows follow the same block rules as the kept
+rows, so the character budget can still cut them. Every row that the block shows counts as read.
+The field `kept` of the selection result and the count `keptCount` of a benchmark run count the
+filled rows too. They count the rows that the selection delivered.
+
+The package ships the weights file. It sits in the folder `memtrunk_memory/selection_data/` and
+holds numbers only. You download nothing, and the loader makes no network call. The code accepts
+only a file whose SHA-256 appears in a list inside the package. The loader checks the hash and the
+size before it uses the file, and it never uses a file whose hash is not in the list.
+
+An operator can pin another registered file. The operator puts it in the folder `selection` below
+the model cache, in the file `<sha256>.json`. A file in that folder wins over the bundled file.
+A new file needs a new release of the package. `memtrunk status` says if the artifact is `bundled`
+or an `operator file`.
+
+The engine picks the value in this order.
+
+1. An explicit `MEMORY_LOCAL_SELECTION` wins. A blank value counts as not set.
+2. Else selection is `on` when all four conditions hold. The local embedder is in use, which is the
+   rule that decides dense recall above: the engine picks the provider `local`. The model files are
+   in the model cache, so dense recall can run. The package `numpy` imports. A registered artifact
+   file passes its hash and size check. If one condition fails, selection is `off`.
+
+So a lexical-only install has selection `off`, and so has an install that did not fetch the model.
+Set `MEMORY_LOCAL_SELECTION=off` to turn selection off when all four conditions hold. A hook that
+drops the model for one call, because the model does not load in time, also runs that call with
+selection `off`. The MCP server checks the rule when it starts. If the embedder fails later, a
+recall call returns the rows of the original recall, and its `selection.reason` is `no_query_vector`.
+
+The settings class defaults to `off`. The HTTP service never applies this rule, so its selection
+stays `off` until you set `MEMORY_LOCAL_SELECTION=on`. With the value `on` and a condition that
+fails, recall runs as it did before, and the recall hook prints one line that names the condition.
+With the default, the hook prints nothing.
+
+#### The selection block of `/healthz`
+
+`GET /healthz` has a `selection` block that shows which provider holds the selection seat. The
+block has the keys `source`, `mode`, `artifact` and, for some extensions, `extension`. The
+`source` is `extension` when an extension provider holds the seat. Else it is `local` when
+`MEMORY_LOCAL_SELECTION` is `on` and the artifact file is ready. Else it is `none`. The `mode` is
+`on` or `off`. The `artifact` is `null` when no registered file is installed. Else it holds the
+first 12 characters of the registered hash of the installed file and `ready`. The probe reads no
+artifact bytes. It matches the file to the registry by name and size, so the hash shows which
+registered file is present and is not a check of its content. A file is ready when an earlier
+check stamped it and `numpy` imports. A new file shows `ready` false until the first check stamps
+it. The block does not prove that the artifact loads: `source` can read `local` while recall falls
+back to no selection after a failed load. The block is open like the rest of `/healthz`, and it
+holds no query text, user ids, paths or keys. An extension provider can define the optional method `status()`.
+The service shows at most 8 of its entries as `extension`, and only entries with a plain key and a
+`bool`, `int`, `null` or short text value. The block never changes `status`.
+
+#### MCP and hook recall
+
+The tool `memory_recall` and the recall hook use the gate when selection is `on` and an artifact is
+installed. The gate keeps each recalled memory that scores at or above its threshold. The number of
+memories kept changes from one query to the next, and it can be zero. When it is zero, the result has
+no items and the hook adds nothing to the prompt.
+
+The character budget and `k` are ceilings. The kept memories go into the budget, best score first.
+A call that sends no `k` keeps every memory that fits the budget. The setting `MEMORY_MCP_DEFAULT_K`
+does not apply to it. A call that sends `k` keeps at most `k` memories. The gate scores a pool of
+150 rows, so a `k` above 150 changes nothing. The gate applies when the budget is 8000 characters or
+more. With a lower budget the gate does not apply, and recall runs as it did before. The QA grid on the
+[benchmark page](https://github.com/pythonlessons/memtrunk/blob/main/docs/benchmarks.md) measured the gate at the 8000 character budget with the session cap 3. The
+local engine budget of 24000 characters is a safety ceiling and not a quality setting. On the local
+engine the candidate pool of the gate also has no per-session cap, because
+`MEMORY_MAX_PER_SESSION` is 0 and not 3. The grid did not measure that combination. The
+[benchmark page](https://github.com/pythonlessons/memtrunk/blob/main/docs/benchmarks.md) holds QA rows at those local defaults. It also holds rows with the opt-in chat-history profile, which is not the product default. No gate-off cell has the same corpus, the same `k`
+and the same defaults as one of them.
+
+A call can send `max_chars`, a number from 200 to 8000. It lowers the budget of the returned block
+and never raises it, so a caller can lower the block but the default ceiling is the setting
+`MEMORY_INJECTION_MAX_CHARS`. The gate still scores at the budget of the setting. `max_chars`
+applies after the gate, and it applies the same way with selection `off`, so two runs can share one
+budget. When a call sends `max_chars`, `items` list only the memories that the block shows. A call
+without `max_chars` does not change.
+
+A call that sends `tiers` skips the gate, because the gate scores the pool of all tiers. That call
+returns the memories that it returns with selection `off`, and `selection` has `applied` false and
+`reason` `tiers`.
+
+The result gains a field `selection` with `applied`, `pool`, `kept`, `reason` and `scoreMs`. The
+field appears only when selection is `on` and the gate was consulted. `applied` is true when the
+gate chose the memories. When the gate cannot answer, `applied` is false, `reason` names why, and
+the call returns the memories that it returns with selection `off`. `reason` is `gate_empty` when the
+gate kept nothing. With selection `off`, the result has no `selection` field and does not change.
+The number `kept` counts the memories that the gate kept before `k` and `max_chars` apply, so
+`items` can be shorter.
+
+### Install into a coding CLI
+
+`memtrunk hooks install --client claude-code` writes the hooks into `.claude/settings.json`. It
+writes the MCP server `memtrunk` into `.mcp.json` of the project, because Claude Code reads MCP
+servers from `.mcp.json`, from `~/.claude.json` and from `claude mcp add`, and never from
+`settings.json`. Claude Code asks you to approve a project server at its next start. With
+`--scope user` the install does not edit `~/.claude.json`. It prints the command for you, for
+example `claude mcp add --scope user memtrunk -- memtrunk mcp --data-dir ~/.memtrunk`. A second
+install replaces the `memtrunk` entry in place, keeps other servers, and removes the `memtrunk`
+entry that an older install wrote into `settings.json`. The other clients keep their file: Cursor
+`.cursor/mcp.json`, Codex CLI `.codex/config.toml` and Gemini CLI `.gemini/settings.json`. The
+command also does these things.
+
+- It writes one data directory into every command that it creates. The default is `~/.memtrunk`.
+  `--data-dir` sets another one. The hook processes and the MCP process then open the same
+  database file, `memtrunk.db` in that directory, whatever their working directory is.
+- It fetches the model when the rule above gives `local`, and prints the first-use line. A failed
+  download does not fail the install. The install prints one line that says recall is lexical until
+  the model is present. `memtrunk model fetch` fetches the model later. The model cache stays in
+  `~/.memtrunk/models`. It does not follow `--data-dir`.
+- `--no-model-download` skips the fetch. `--dry-run` and `--print` write nothing and download
+  nothing.
+
+The install keeps every other setting and hook in the file. A second install replaces the memtrunk
+commands of the first in place, so a hook never runs twice. Run the install again with the same
+`--command`. An entry of another executable stays. A hook that only starts like ours, such
+as `memtrunk hook recall-extra`, stays. For Codex, the install adds each entry when it is absent.
+It also updates the `notify` entry and the `memtrunk` server arguments that an older memtrunk
+install wrote. It keeps a `notify` or a server that you own. The install prints `wrote`, `updated`
+or `unchanged` for the file, and writes nothing when the content is the same.
+`hook` and `mcp` also take `--data-dir`. `--data-dir` wins over `MEMTRUNK_CONFIG_DIR`. Without
+both, they use `./data` of the working directory.
+
+Memory that older hooks wrote to `./data` stays there and is not read after a new install. The
+install prints one line about this when `./data/memtrunk.db` exists in the working directory and
+the chosen data directory is another one. To keep the memory, run
+`hooks install --data-dir <project>/data`, or, when no `memtrunk.db` exists in `~/.memtrunk` yet,
+copy `memtrunk.db` into `~/.memtrunk`. Stop every memtrunk process before you copy. When no process
+runs, `memtrunk.db` is the only file of the database, and a copied `memtrunk.db` opens and recalls
+in the new directory.
+
+A running process keeps its newest writes in `memtrunk.db-wal` and `memtrunk.db-shm`, so copy
+those files with it. No key file belongs to the database.
+
+A memtrunk process that opens the database also makes the empty file `memtrunk.db.create.lock` next
+to it. The file holds no data. Leave it out when you copy.
+
+### Which commands download the model
+
+Only `memtrunk hooks install`, `memtrunk model fetch` and the long-lived `memtrunk mcp` server
+download the model. A hook never downloads. When the model files are not in the cache, each hook
+that can embed prints one line on stderr and runs lexical. These hooks are `recall`,
+`capture-turn` and `consolidate`, with or without `--wait`. The line is:
+
+`memtrunk hook: the embedding model is not installed, recall runs lexical. Run: memtrunk model fetch`
+
+### A turn is always recallable
+
+`memtrunk hook capture-turn` stores the turn first. Then it enriches the turn so that the next
+prompt can recall it. The in-process model needs time to load, so each hook gives it a deadline:
+four seconds for `capture-turn` and two seconds for `recall`. When the model is late or cannot
+load, the hook drops it for that process and does the work with no vector.
+
+- `capture-turn` stores the turn with no vector. Lexical recall finds the turn at once.
+- `recall` waits at most two seconds for the model, and then answers from lexical search. When the
+  model is not installed, it answers at once. The three second limit of its work starts after the
+  imports. On a loaded laptop a whole `recall` process can still take longer than three seconds,
+  see the times below.
+- A later `capture-turn` hook, or the background step of `memtrunk mcp`, gives a vector to each
+  turn that has none. This covers all rows of the database, also rows of another `--user-id`. It
+  runs at most four batches and stops after 2.5 seconds. The step never runs on the recall pool.
+
+A default hook prints nothing on stdout, except the recall block of `recall`. It prints nothing on
+stderr when all is well.
+
+### Local consolidation
+
+Consolidation turns the turns of a session into a digest with its facts and decisions. The local
+engine writes these digests only when you configure an LLM summarizer. Without one, the engine
+keeps the raw turns, writes no digest and no extractive digest, and `memory_status` says why in
+one warning. Recall of raw turns works as before.
+
+**What leaves your machine.** The engine sends the text of the turns of each consolidated session
+to the host that you named, and sends nothing else there. It writes no key to a log, to stderr, to
+stdout or to an error text. To stop, unset `MEMORY_SUMMARIZER_API_KEY` in the environment of the
+client. The engine then sends nothing, and the digests that it wrote stay in the database.
+
+The embedding library ONNX Runtime has its own usage telemetry. The package sets
+`ORT_DISABLE_TELEMETRY=1` before the library loads. If you set `ORT_DISABLE_TELEMETRY` to a value,
+your value stays.
+
+**Which directories get consolidation.** A gate on a path covers every project below it. So the
+engine opens the gate only for a project directory, and it never opens it for the file system root,
+for the home directory or for a parent of the home directory. It also refuses a directory directly
+under the root (for example `/tmp`, `/srv`, `/opt`, `/usr`), the shared temporary folders
+`/private/tmp`, `/var/tmp` and `/private/var/tmp`, and a mount root (`/Volumes/<name>`,
+`/mnt/<name>`, `/media/<name>`). A project inside them stays allowed, for example `/tmp/x`,
+`/srv/app` and `/Volumes/disk/project`. A name that is not a valid path gets no gate. The engine
+compares resolved paths, so a symlink, a trailing slash, `..` and the case of a name do not change
+the result. A gate on a directory covers every project below it, so start the client in the
+directory of one project.
+
+- A hook opens the gate for the `cwd` of its own event.
+- `memtrunk mcp` opens the gate for its own working directory. It opens it for a project that
+  an accepted `memory_capture_turn` names only when that project equals the working directory or
+  lies below it.
+- A `memory_recall` never opens a gate. It only asks the server to run a tick.
+- A server or a client that starts in the home directory gets no consolidation. Its sessions stay
+  raw, and `memtrunk status` says why in one line. Start the client in a project directory.
+
+**The rule.** The engine counts a summarizer as configured when `MEMORY_SUMMARIZER_API_KEY` is set
+in the environment of the process, and `MEMORY_SUMMARIZER_PROVIDER` is not `extractive` or `fake`.
+The memory package reads no settings file. A hook runs in the environment of the client that
+starts it, so export the key in the shell that starts the client. `hooks install` never writes a
+key into a client file. The engine opens the Deep gate for the user and the project of the hook
+only when this rule holds, and it never overrides a project that the user turned off.
+
+Set the variables below. Use the values of your provider.
+
+| Protocol | Variables | The engine posts to |
+| --- | --- | --- |
+| `anthropic` (default) | `MEMORY_SUMMARIZER_API_KEY`, optional `MEMORY_SUMMARIZER_MODEL`, optional `MEMORY_SUMMARIZER_BASE_URL` | `{base URL}/v1/messages`, with the header `x-api-key` |
+| `openai` | `MEMORY_SUMMARIZER_API_KEY`, `MEMORY_SUMMARIZER_PROTOCOL`, `MEMORY_SUMMARIZER_BASE_URL`, `MEMORY_SUMMARIZER_MODEL` | `{base URL}/chat/completions`, with the header `Authorization: Bearer` |
+
+- With the `anthropic` protocol and no base URL, the local engine calls `https://api.anthropic.com`.
+  An Anthropic key works at that host only, so the protocol names it. The HTTP service keeps its
+  own default, the gateway of its instance.
+- The `openai` protocol never has a default host. Set `MEMORY_SUMMARIZER_BASE_URL` to the part of
+  the URL before `/chat/completions`, for example a URL that ends in `/v1`. Set
+  `MEMORY_SUMMARIZER_MODEL` to a model name that this endpoint knows. The default model name is a
+  Claude name, so the engine does not use it with `openai`.
+- Any other value of `MEMORY_SUMMARIZER_PROTOCOL`, `openai` with no base URL, or `openai` with no
+  model is a config error. A hook prints one line that names the variable and exits with status 0,
+  so a hook never breaks the client. `memtrunk status` and `memtrunk mcp` print the same line and
+  exit with a non-zero status.
+
+**When a session is consolidated.** A tick takes the sessions that have been idle for
+`MEMORY_CONSOLIDATION_IDLE_SEC` seconds (default 1800), and the live sessions that hold 60
+unconsolidated turns. The tick does not take a live session after each reply, so a long chat costs
+one summarizer call for each window and not one for each reply. A session in a project that did not
+get its gate opened stays queued until a hook runs in that project. `--wait` queues the session of
+the hook and consolidates it at once. A run that finds no job, no idle session and no full window
+does nothing: it opens no gate and loads no model.
+
+**Who runs it.** No daemon runs. The `consolidate` hook (Claude Code and Gemini CLI) runs the tick
+inside a time limit. The background step of `memtrunk mcp` runs it too, once when the server starts
+and again after each capture or recall that succeeded. It never delays a reply. The rule above
+decides which gate it opens.
+
+- Codex CLI has no `consolidate` hook, because its `notify` program only captures. Codex consolidates
+  while its `memtrunk mcp` server runs. Codex starts that server, and the server runs the tick when
+  it starts and after each recall or capture call that succeeded. Codex starts the server in the
+  directory of the project, and that directory is the one whose sessions get digests. The sessions
+  of earlier days wait until the next Codex session starts the server in the same project
+  directory. A Codex session that starts in the home directory gets none.
+- Work that does not fit in the limit goes back to the queue, and the next hook or the server
+  continues it.
+- A session is never consolidated twice, because the digest and the job state are written in one
+  transaction. A stop in the middle of a summarizer call can still bill that call, and the next run
+  asks again.
+
+**The time limit.** The `consolidate` hook stops itself after 30 seconds. `--time-limit SECONDS` sets
+another limit, and it bounds `--wait` too. Without `--time-limit`, `--wait` has no limit. The
+install writes limits that sit above 30 seconds, so the hook ends itself first.
+
+| Client | What `hooks install` writes | Source |
+| --- | --- | --- |
+| Claude Code | `"async": true` and `"timeout": 60` (seconds) on the `consolidate` hook | The hooks guide of Claude Code: a command hook runs for 10 minutes by default, and `async` runs it in the background. |
+| Gemini CLI | `"timeout": 45000` (milliseconds) on the `consolidate` hook | The hooks reference of Gemini CLI: the default is 60000 ms, and every hook runs inside the agent loop. |
+| Codex CLI | No `consolidate` hook. `notify` starts `capture-turn` and does not wait for it. | The `notify` program of Codex runs detached. The server `memtrunk mcp` does the consolidation. |
+
+A hook needs the model for the vectors of new facts. It gives the model the same deadline as
+`capture-turn`, four seconds, and runs with no vector when the model is late.
+
+**Spend caps.** The caps of the memory package stay in force, and a local user gets their defaults.
+
+- The environment summarizer serves a user as the fallback summarizer. It has a cap of 1 USD for
+  each user and UTC day. No environment variable and no setting of the local engine raises this
+  cap. Only a saved fallback row, which the admin API of the HTTP service writes, carries its own
+  cap.
+- When the cap is reached, the local engine writes no extractive digest. The jobs stay queued
+  until the next UTC day, and `memory_status` says that consolidation is paused, gives the cap and
+  gives the time of the resume. The HTTP service keeps its old rule and writes extractive digests
+  past the cap.
+- A spend read that fails keeps the job queued too. The job tries again after a short delay.
+- A second cap, `dailyDigestSpendCapUsd` (default 100 USD), stops the queue for the day when the
+  estimated spend of the digests reaches it. The jobs stay queued.
+- The engine makes at most 60 summarizer calls each minute and 5 at a time
+  (`consolidationMaxRequestsPerMinute`, `consolidationMaxConcurrency`).
+
+### `memtrunk status`
+
+`memtrunk status [--data-dir DIR] [--json]` tells you which recall is live and why. It calls the
+tool `memory_status` through the local engine and prints the fields as plain lines. `--json`
+prints the whole result. The command loads no model, downloads nothing and sends no request. With
+no `--data-dir` and no `MEMTRUNK_CONFIG_DIR`, it reads `~/.memtrunk`, the default directory of
+`hooks install`. The first line of the output is the data directory that it read. The command never
+creates a database. When the directory holds none, it prints `no database at <path>` and a line
+that names `--data-dir`, and it exits with a non-zero status. It also exits with a non-zero status
+when it cannot read the settings.
+
+```text
+dataDir: ~/.memtrunk
+embeddingProvider: local
+embeddingModel: hotchpotch/bekko-embedding-v1-a25m-quint8
+denseLive: false
+modelCached: false
+consolidationEnabled: true
+summarizerProtocol: anthropic
+summarizerHost: api.anthropic.com
+embeddedCount: 0
+unembeddedCount: 41
+rerankerProvider: none
+llmEndpointConfigured: true
+tiers: working 41
+warning: Recall is lexical only: the embedding model is not in the cache. Run: memtrunk model fetch (downloads about 158 MB)
+```
+
+- `embeddingProvider` is the provider that the engine uses now. `embeddingModel` is its model.
+- `modelCached` is `true` when every pinned model file exists. It proves nothing about their bytes.
+- `denseLive` is `true` only when an embedder exists and can serve now.
+  - For `local`, the files must exist, the stamp of an earlier hash check must list every pinned
+    file with its pinned SHA-256, and no file may have changed since that check. A file that
+    changed after the stamp gives `modelCached: true` and `denseLive: false`. A cache that was
+    copied in and never checked has no stamp, so it is not live either. `memtrunk model fetch`
+    checks every file, names the one that fails and writes the stamp. A first successful model
+    load writes it too. The process must also not have dropped the model.
+  - For `remote`, the last cached health probe must not say unhealthy. `fake` is always live and
+    `none` never is.
+- `consolidationEnabled`, `summarizerProtocol` and `summarizerHost` tell whether the engine writes
+  digests and where it sends the turns. The host is the host name only. The output never shows a
+  key, a port, a path or a query. When the spend cap pauses consolidation, `consolidationEnabled`
+  is `false`, `consolidationResumesAt` gives the time, and a warning names the cap.
+- `embeddedCount` and `unembeddedCount` count your rows with and without a vector. The next
+  capture over `memtrunk mcp`, and the next recall over it, gives a vector to the rows that lack
+  one.
+- `modelCached`, `dataDir` and the consolidation fields appear for the local engine only. The
+  warnings about lexical recall and about a missing summarizer also appear in the local engine
+  only. `memory_status` of the HTTP service adds `embeddingProvider`, `embeddingModel`,
+  `embeddedCount`, `unembeddedCount`, `denseLive` and `rerankerProvider`, and its `warnings` stay
+  as before.
+- The plain output ends with one selection line, unless `MEMORY_LOCAL_SELECTION` is `off`. The line
+  is one of these six.
+  - `selection: on, artifact source: bundled`
+  - `selection: on, artifact source: operator file`
+  - `selection: off, the local embedding model is not in use`
+  - `selection: off, the local embedding model is not installed`
+  - `selection: off, numpy is not installed`
+  - `selection: off, the selection artifact is not installed`
+
+  The line is not part of `--json`. See [Local selection](#local-selection).
+- The service lines come before the selection line. `--json` adds the key `localService`. See
+  [The warm local service](#the-warm-local-service).
+
+### Measured times
+
+The numbers come from the Apple M3 Pro laptop of the developers, with 11 cores, Python 3.14 and
+the wheel of this package. Other work ran on the laptop and its load average was 6 to 11, so
+read the minimum of 15 runs as the best estimate of a quiet laptop. Each run is a whole process,
+from `exec` to exit, with the model in the cache.
+
+| Command | Minimum | Median | Maximum |
+| --- | --- | --- | --- |
+| `hook recall`, with the model | 1.37 s | 1.47 s | 7.87 s |
+| `hook recall`, no model (`none`) | 0.62 s | 0.68 s | 0.78 s |
+| `hook capture-turn`, with the model | 1.81 s | 2.02 s | 2.32 s |
+| `hook consolidate` | 0.61 s | 0.74 s | 1.11 s |
+| `memtrunk mcp`, first `memory_recall` | 0.67 s | 0.71 s | 0.86 s |
+| `memtrunk mcp`, tenth `memory_recall` | 0.010 s | 0.011 s | 0.016 s |
+
+The 7.87 s run was the first run in a new virtual environment. A second series, with an empty
+model cache, had the same effect: its first run took 7.5 s and the other four took at most 1.1 s.
+The first run in a new uv environment compiles the Python files, about 3.5 to 4 s more.
+`memtrunk hooks install` does this compile, so install first. A check on the wheel showed that
+`uv pip install` writes no compiled files, and that `memtrunk hooks install --no-model-download`
+compiles the files that every hook imports, including the package, SQLAlchemy and pydantic. It does
+not compile `fastembed`, so the first hook that loads the model compiles that. Under a load
+average of 10 or more, the median of `hook recall` rose to about 3.2 s, because the model then
+misses its deadline in some runs. A hook process with the model uses up to 860 MB of memory.
+
+With an empty model cache, a hook runs lexical. Five runs of `hook recall` took 0.72 s at the
+minimum, 0.86 s at the median and 1.06 s at the maximum, without the first run. Five runs of
+`hook capture-turn` took 0.75, 0.92 and 1.32 s.
+
+A second series, with 10 runs at a load average of 5.9 to 7.9.
+`hook recall` took 1.54 s at the minimum, 1.85 s at the median and 2.35 s at the maximum.
+`hook capture-turn` took 1.95, 2.19 and 2.74 s. Two hooks that run at the same time use about
+1.7 GiB together.
+
+One `hook recall` with the model spends its 1.4 s like this: Python starts in 0.02 s, the imports of
+this package take 0.4 s, the import of `fastembed` takes 0.18 s, the engine starts in 0.02 s, the
+model loads in 0.5 s, the query embed takes 5 ms, the search takes 0.02 s, and the exit takes
+0.2 s.
+
+Runtime knobs change live through the admin settings API (`GET` and `PUT /v1/admin/settings`) and
+apply without a restart.

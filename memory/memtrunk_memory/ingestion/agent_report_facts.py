@@ -1,0 +1,234 @@
+"""Opt-in typed-memory extraction from one committed agent report.
+
+After the worker commits an ``agent_reported`` row, this stage asks the report owner's digest
+candidate for typed claims and stores them as ``semantic`` and ``procedural`` rows through the
+shared dedup path. The derived rows carry the report project, ``originClass="agent"`` and
+``sourceIds=[report_id]``. They carry no ``sessionId``. The report row never changes.
+
+The stage fails open. A failed extraction never fails, retries or removes the report. The fence
+allows one attempt per run, so a failed extraction is not repeated.
+"""
+
+import asyncio
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from typing import Any
+
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from ..repositories import agent_report as report_repository
+from ..shared.models import MEMORY_NON_PROMOTABLE_ORIGIN_CLASSES
+from ..shared.platform.logs import logger
+from ..shared.runtime_config import agent_report_facts_enabled
+from ..shared.text_scrub import scrub_secrets_text
+from .attempt_guard import MIN_COST_USD, guarded_attempt
+from .consolidation import (
+    _DECISION_CONFIDENCE,
+    _apply_worker_statement_timeout,
+    _ingest_procedures,
+    _keep_claim,
+    _known_facts_for_digest,
+    _queue_settings,
+    fact_quality_gate_enabled,
+    ingest_facts,
+)
+from .consolidation_throttle import RateLimiter
+from .spend_meter import spend_meter_scope
+from .summarizer import (
+    ApiSummarizer,
+    _digest_user_prompt,
+    _observation_date,
+    _render_turn,
+    digest_system_prompt,
+    parse_digest_xml,
+)
+
+FACTS_VERSION = "agent-report-facts-v1"
+FACTS_FAMILY = "agent-report-facts"
+# The fence keeps one bucket per family, so this share adds to the 10 percent of the agent-report
+# family. The whole day cap still bounds every family together.
+FACTS_SHARE_PCT = 5.0
+ORIGIN_CLASS = "agent"
+MAX_TOKENS = 2048
+CALL_TIMEOUT_S = 30.0
+# The digest parser scans to the end of the text for each unclosed tag, so its cost grows with
+# length times tag count. A reply of 2048 tokens stays far below both bounds. A reply above either
+# bound is refused before the parser runs.
+MAX_REPLY_CHARS = 10_000
+MAX_REPLY_TAGS = 200
+MAX_FACTS = 20
+MAX_PROCEDURES = 10
+_LABEL = "MemoryAgentReportFacts"
+
+Claims = tuple[list[dict[str, Any]], list[str]]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReportFactsJob:
+    """One committed report and the context the worker already resolved for it."""
+
+    user_id: str
+    project: str | None
+    session_id: str
+    report_id: int
+    content: str
+    ts: str
+    subject_key: str
+    consent: str
+    pricing: dict[str, float]
+    cap: float
+    source_origins: frozenset[str | None]
+
+
+def parse_claims(reply: str, *, prompt: str) -> Claims:
+    """Decisions, facts and procedures of one digest reply, after the structural quality gate.
+
+    A reply that is too long, has too many tags or has no valid block yields no claims. The
+    parser never raises.
+    """
+    if len(reply) > MAX_REPLY_CHARS or reply.count("<") > MAX_REPLY_TAGS:
+        logger.debug(f"[{_LABEL}] reply refused before parsing: chars={len(reply)}")
+        return [], []
+    digest = parse_digest_xml(reply, prompt=prompt)
+    gate_on = fact_quality_gate_enabled()
+    facts = [
+        {**fact, "text": text}
+        for fact in (
+            [
+                {"text": decision, "type": "decision", "confidence": _DECISION_CONFIDENCE}
+                for decision in digest.get("key_decisions") or []
+            ]
+            + list(digest.get("facts") or [])
+        )
+        if _keep_claim(text := scrub_secrets_text(str(fact.get("text") or "")), gate_on=gate_on)
+    ]
+    procedures = [
+        text
+        for procedure in digest.get("procedures") or []
+        if _keep_claim(text := scrub_secrets_text(str(procedure or "")), gate_on=gate_on)
+    ]
+    return facts[:MAX_FACTS], procedures[:MAX_PROCEDURES]
+
+
+async def extract_report_facts(
+    sm: async_sessionmaker[AsyncSession],
+    job: ReportFactsJob,
+    *,
+    summarizer: ApiSummarizer,
+    eligible: Callable[[], Awaitable[bool]],
+    limiter: RateLimiter,
+) -> str:
+    """Extract and store typed rows for one report. Return a short status word.
+
+    *eligible* repeats the worker gates and the consent check. The stage calls it before the
+    paid call and again before the write. Every skip happens before any upstream call.
+    """
+    if not agent_report_facts_enabled():
+        return "off"
+    if job.project is None:
+        return "no_project"
+    if job.source_origins & MEMORY_NON_PROMOTABLE_ORIGIN_CLASSES:
+        return "untrusted_source"
+    if not await eligible():
+        return "ineligible"
+    turn = {"ts": job.ts, "role": "assistant", "content": job.content}
+    known_facts = await _known_facts_for_digest(
+        sm, user_id=job.user_id, turns=[turn], project=job.project
+    )
+    prompt = _digest_user_prompt(_render_turn(turn), _observation_date([turn]), known_facts)
+    system = digest_system_prompt()
+    reservation = max(
+        MIN_COST_USD,
+        (
+            (len((system + prompt).encode("utf-8")) + 1024) * job.pricing["input"]
+            + MAX_TOKENS * job.pricing["output"]
+        )
+        / 1_000_000,
+    )
+    await limiter.acquire()
+
+    async def call() -> Claims | None:
+        if not await eligible():
+            return None
+        async with asyncio.timeout(CALL_TIMEOUT_S):
+            reply = await asyncio.create_task(
+                summarizer.complete_single_attempt(
+                    system, prompt, max_tokens=MAX_TOKENS, no_persist=True
+                )
+            )
+        return parse_claims(reply, prompt=prompt)
+
+    with spend_meter_scope():
+        outcome = await guarded_attempt(
+            sm,
+            user_id=job.user_id,
+            family=FACTS_FAMILY,
+            subject_key=job.subject_key,
+            max_attempts=1,
+            request_prices_usd=[reservation],
+            daily_cap_usd=job.cap,
+            family_share_pct=FACTS_SHARE_PCT,
+            candidate_count=1,
+            call=call,
+            session_id=job.session_id,
+            project=job.project,
+        )
+    if outcome.status != "completed":
+        return outcome.status
+    if outcome.value is None:
+        return "ineligible"
+    facts, procedures = outcome.value
+    if not facts and not procedures:
+        return "empty"
+    if not await eligible():
+        return "ineligible"
+    try:
+        changed = await _store(sm, job, facts=facts, procedures=procedures)
+    except report_repository.RunChangedError:
+        return "ineligible"
+    logger.info(f"[{_LABEL}] report mined: kept={len(facts) + len(procedures)} changed={changed}")
+    return "written"
+
+
+async def _store(
+    sm: async_sessionmaker[AsyncSession],
+    job: ReportFactsJob,
+    *,
+    facts: list[dict[str, Any]],
+    procedures: list[str],
+) -> int:
+    """Write both tiers in one transaction that opens after the paid call.
+
+    The consent check takes the owner-row lock after both writes and just before the commit, so
+    the lock never spans the embed or the adjudicator call. A withdrawn consent rolls back.
+    """
+    async with sm() as session, session.begin():
+        await _apply_worker_statement_timeout(
+            session, int(_queue_settings()["consolidationStatementTimeoutMs"])
+        )
+        changed = await ingest_facts(
+            sm,
+            user_id=job.user_id,
+            facts=facts,
+            source_ids=[job.report_id],
+            event_ts=job.ts,
+            project=job.project,
+            session=session,
+            origin_class=ORIGIN_CLASS,
+        )
+        changed += await _ingest_procedures(
+            sm,
+            user_id=job.user_id,
+            procedures=procedures,
+            source_ids=[job.report_id],
+            event_ts=job.ts,
+            project=job.project,
+            session=session,
+            origin_class=ORIGIN_CLASS,
+        )
+        current = await report_repository.enrollment(
+            session, user_id=job.user_id, project=job.project, lock=True
+        )
+        if current != job.consent:
+            raise report_repository.RunChangedError()
+        return changed

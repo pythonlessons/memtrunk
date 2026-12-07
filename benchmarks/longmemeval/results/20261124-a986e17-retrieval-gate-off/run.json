@@ -1,0 +1,31 @@
+{
+  "run_id": "20261124-a986e17-retrieval-gate-off",
+  "kind": "retrieval",
+  "preset": "retrieval-gate-off",
+  "mode": "raw",
+  "date": "2026-11-24",
+  "smoke": false,
+  "historical": false,
+  "tree": "a986e17d1c2a8b68",
+  "models": {
+    "reader": "none",
+    "judge": "none"
+  },
+  "dataset_sha256_prefix": "d6f21ea9d60a0d56",
+  "runner_environment": {
+    "variables": {
+      "MEMORY_EMBEDDING_PROVIDER": "local",
+      "MEMORY_LOCAL_EMBEDDER_CACHE_DIR": "<set>",
+      "MEMORY_RERANKER_PROVIDER": "none",
+      "MEMTRUNK_QA_API_KEY_FILE": "<set>",
+      "MEMTRUNK_QA_AUTH_STYLE": "bearer",
+      "MEMTRUNK_QA_BASE_URL": "<set>",
+      "MEMTRUNK_QA_JUDGE_MODEL": "claude-haiku-5-5",
+      "MEMTRUNK_QA_PROTOCOL": "anthropic",
+      "MEMTRUNK_QA_PYTHON": "<set>",
+      "MEMTRUNK_QA_READER_MAX_TOKENS": "1024",
+      "MEMTRUNK_QA_READER_MODEL": "claude-haiku-5-5"
+    },
+    "ignored_inherited": []
+  }
+}

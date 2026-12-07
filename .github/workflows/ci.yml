@@ -1,0 +1,321 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [develop, main]
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  memory:
+    name: memory (py${{ matrix.python-version }})
+    runs-on: ${{ vars.CI_RUNNER && fromJSON(vars.CI_RUNNER) || 'ubuntu-latest' }}
+    # A quiet host needs about 33 minutes. Shared runners under load need up to about 50.
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13", "3.14"]
+    defaults:
+      run:
+        working-directory: memory
+    env:
+      MEMTRUNK_MEMORY_EXTENSIONS: "off"
+      PYTEST_WORKERS: ${{ vars.CI_XDIST_WORKERS }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          python-version: ${{ matrix.python-version }}
+          enable-cache: false
+      - name: Install
+        run: |
+          uv venv --clear .venv
+          source .venv/bin/activate
+          uv pip install -c requirements-dev.lock -e ".[dev]"
+          uv pip install -e ../embedder --no-deps
+          uv pip install -e .. --no-deps
+      - name: Ruff
+        run: |
+          source .venv/bin/activate
+          ruff check --config pyproject.toml memtrunk_memory ../memtrunk_launcher
+      - name: Mypy
+        run: |
+          source .venv/bin/activate
+          python -m mypy memtrunk_memory ../memtrunk_launcher
+      - name: Audit locked runtime dependencies
+        if: matrix.python-version == '3.14'
+        run: |
+          source .venv/bin/activate
+          pip-audit -r requirements.lock --no-deps --disable-pip
+      - name: Tests (SQLite)
+        run: |
+          source .venv/bin/activate
+          python -m pytest -n "${PYTEST_WORKERS:-auto}" --dist=worksteal -p no:cacheprovider -q
+
+  memory-postgres:
+    name: memory (PostgreSQL)
+    runs-on: ${{ vars.CI_RUNNER && fromJSON(vars.CI_RUNNER) || 'ubuntu-latest' }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: memory
+    env:
+      MEMTRUNK_MEMORY_EXTENSIONS: "off"
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_DB: memory_ci
+          POSTGRES_USER: memory
+          POSTGRES_PASSWORD: ci-placeholder
+        ports:
+          - 5432
+        options: >-
+          --health-cmd "pg_isready -U memory -d memory_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Point the tests at the service port
+        run: |
+          url="postgresql+asyncpg://memory:ci-placeholder@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/memory_ci"
+          {
+            echo "MEMORY_DATABASE_URL=${url}"
+            echo "MEMORY_DATABASE_DIRECT_URL=${url}"
+            echo "MEMTRUNK_TEST_PG_DIRECT_URL=${url}"
+          } >> "${GITHUB_ENV}"
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          python-version: "3.14"
+          enable-cache: false
+      - name: Install
+        run: |
+          uv venv --clear .venv
+          source .venv/bin/activate
+          uv pip install -c requirements-dev.lock -e ".[dev]"
+          uv pip install -e ../embedder --no-deps
+      - name: Alembic has exactly one head
+        run: |
+          source .venv/bin/activate
+          heads=$(python -m alembic -c alembic.ini heads)
+          echo "${heads}"
+          test "$(grep -c '(head)' <<<"${heads}")" -eq 1
+      - name: Alembic upgrade head
+        run: |
+          source .venv/bin/activate
+          python -m alembic -c alembic.ini upgrade head
+      - name: PostgreSQL tests
+        run: |
+          source .venv/bin/activate
+          python -m pytest tests/test_consolidation_statement_timeout_pg.py tests/test_dense_search_gucs_pg.py tests/test_migration_revisions_pg.py tests/test_recall_stat_health_pg.py -q -p no:cacheprovider --junitxml=pg-junit.xml
+      - name: No PostgreSQL test was skipped
+        run: |
+          source .venv/bin/activate
+          python - <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          root = ET.parse("pg-junit.xml").getroot()
+          suites = [root] if root.tag == "testsuite" else list(root)
+          tests, skipped = (sum(int(s.attrib.get(k, 0)) for s in suites) for k in ("tests", "skipped"))
+          print(f"postgres tests={tests} skipped={skipped}")
+          sys.exit(0 if tests and not skipped else 1)
+          PY
+
+  embedder:
+    name: embedder
+    runs-on: ${{ vars.CI_RUNNER && fromJSON(vars.CI_RUNNER) || 'ubuntu-latest' }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: embedder
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          python-version: "3.14"
+          enable-cache: false
+      - name: Install
+        run: |
+          uv venv --clear .venv
+          source .venv/bin/activate
+          uv pip install -c requirements-dev.lock -e ".[dev]"
+          uv pip install ruff==0.17.5
+      - name: Ruff
+        run: |
+          source .venv/bin/activate
+          ruff check embedder_service
+      - name: Mypy
+        run: |
+          source .venv/bin/activate
+          python -m mypy --python-version 3.14 --ignore-missing-imports --check-untyped-defs --warn-unused-ignores --warn-redundant-casts embedder_service
+      - name: Tests
+        run: |
+          source .venv/bin/activate
+          python -m pytest -q
+      - name: Audit gate
+        run: |
+          source .venv/bin/activate
+          python scripts/audit_gate.py
+
+  wheel:
+    name: wheel install smoke (py${{ matrix.python-version }})
+    runs-on: ${{ vars.CI_RUNNER && fromJSON(vars.CI_RUNNER) || 'ubuntu-latest' }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.14"]
+    env:
+      WHEEL_SMOKE_PYTHON: ${{ matrix.python-version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          python-version: ${{ matrix.python-version }}
+          enable-cache: false
+      - name: Build, install and run the wheel
+        run: bash scripts/wheel_smoke.sh
+
+  wheel-dense:
+    name: wheel dense smoke
+    runs-on: ${{ vars.CI_RUNNER && fromJSON(vars.CI_RUNNER) || 'ubuntu-latest' }}
+    timeout-minutes: 20
+    env:
+      MEMTRUNK_SMOKE_DENSE: "1"
+      WHEEL_SMOKE_PYTHON: "3.14"
+      MEMORY_LOCAL_EMBEDDER_CACHE_DIR: ${{ github.workspace }}/.model-cache
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          python-version: "3.14"
+          enable-cache: false
+      - name: Restore the model cache
+        id: model-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ github.workspace }}/.model-cache
+          key: embedding-model-${{ hashFiles('memory/memtrunk_memory/clients/local_embedder.py') }}
+      - name: Fetch the model after a cache miss
+        if: steps.model-cache.outputs.cache-hit != 'true'
+        run: uv run --no-project --with . memtrunk model fetch
+      - name: Build, install and run the wheel with the dense stage
+        run: bash scripts/wheel_smoke.sh
+
+  locomo-benchmark:
+    name: LoCoMo benchmark smoke
+    runs-on: ${{ vars.CI_RUNNER && fromJSON(vars.CI_RUNNER) || 'ubuntu-latest' }}
+    timeout-minutes: 15
+    env:
+      MEMTRUNK_MEMORY_EXTENSIONS: "off"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          python-version: "3.12"
+          enable-cache: false
+      - name: Install
+        run: |
+          uv venv --clear .venv
+          source .venv/bin/activate
+          uv pip install -c memory/requirements-dev.lock -e memory
+          uv pip install -e . --no-deps
+      - name: Smoke runs of both modes, offline (no key, no network)
+        run: |
+          source .venv/bin/activate
+          for preset in d2v3-raw d2v3-llm; do
+            bash benchmarks/locomo/run.sh --smoke --yes --preset "${preset}" \
+              --runs-dir "${RUNNER_TEMP}/locomo/runs" --results-dir "${RUNNER_TEMP}/locomo/results"
+          done
+          python benchmarks/locomo/scripts/verify_results.py --results "${RUNNER_TEMP}/locomo/results" \
+            --markdown "${RUNNER_TEMP}/locomo/results/INDEX.md" "${RUNNER_TEMP}/locomo/results/RESULTS.md" \
+            "${RUNNER_TEMP}"/locomo/results/*/RESULTS.md
+      - name: Check the generated tables are current
+        run: |
+          source .venv/bin/activate
+          python benchmarks/locomo/scripts/render_results.py --check
+      - name: Verify the committed results and tables
+        run: |
+          source .venv/bin/activate
+          python benchmarks/locomo/scripts/verify_results.py
+
+  longmemeval-benchmark:
+    name: LongMemEval benchmark smoke
+    runs-on: ${{ vars.CI_RUNNER && fromJSON(vars.CI_RUNNER) || 'ubuntu-latest' }}
+    timeout-minutes: 15
+    env:
+      MEMTRUNK_MEMORY_EXTENSIONS: "off"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          python-version: "3.12"
+          enable-cache: false
+      - name: Install
+        run: |
+          uv venv --clear .venv
+          source .venv/bin/activate
+          uv pip install -c memory/requirements-dev.lock -e memory
+          uv pip install -e . --no-deps
+      - name: Smoke runs of the retrieval and raw presets, offline (no key, no network)
+        run: |
+          source .venv/bin/activate
+          for preset in retrieval-gate-on retrieval-gate-off raw; do
+            bash benchmarks/longmemeval/run.sh --smoke --yes --preset "${preset}" \
+              --runs-dir "${RUNNER_TEMP}/longmemeval/runs" --results-dir "${RUNNER_TEMP}/longmemeval/results"
+          done
+          python benchmarks/longmemeval/scripts/verify_results.py --results "${RUNNER_TEMP}/longmemeval/results" \
+            --markdown "${RUNNER_TEMP}/longmemeval/results/INDEX.md" "${RUNNER_TEMP}/longmemeval/results/RESULTS.md" \
+            "${RUNNER_TEMP}"/longmemeval/results/*/RESULTS.md
+      - name: Check the generated tables are current
+        run: |
+          source .venv/bin/activate
+          python benchmarks/longmemeval/scripts/render_results.py --check
+      - name: Verify the committed results and tables
+        run: |
+          source .venv/bin/activate
+          python benchmarks/longmemeval/scripts/verify_results.py
+
+  secret-scan:
+    name: secret scan
+    runs-on: ${{ vars.CI_RUNNER && fromJSON(vars.CI_RUNNER) || 'ubuntu-latest' }}
+    timeout-minutes: 10
+    env:
+      GITLEAKS_VERSION: 8.30.1
+      GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install gitleaks
+        run: |
+          archive="${RUNNER_TEMP}/gitleaks.tar.gz"
+          curl -sSfL -o "${archive}" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  ${archive}" | sha256sum --check -
+          tar -xzf "${archive}" -C "${RUNNER_TEMP}" gitleaks
+      - name: Scan the history
+        run: '"${RUNNER_TEMP}/gitleaks" git --config .gitleaks.toml --redact --no-banner .'

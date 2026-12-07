@@ -1,0 +1,116 @@
+{
+  "benchmark": "locomo",
+  "dataset": "locomo10.json",
+  "smoke": false,
+  "metric_labels": {
+    "llm_judge_accuracy": "LLM judge accuracy (Mem0 harness prompt, commit aae5989e78a6188b3b047c104d960c9ad0927e75)",
+    "token_f1": "token F1 (MemTrunk implementation of the standard definition)"
+  },
+  "overall": {
+    "questions": 446,
+    "correct": 324,
+    "llm_judge_accuracy": 0.7265,
+    "token_f1": 0.0145,
+    "truncated_answers": 0,
+    "refused_answers": 0,
+    "judge_ambiguous": 0,
+    "partial": false
+  },
+  "by_category": {
+    "adversarial": {
+      "questions": 446,
+      "correct": 324,
+      "llm_judge_accuracy": 0.7265,
+      "token_f1": 0.0145
+    }
+  },
+  "judge_unparsed": 0,
+  "errors": {
+    "read": 0,
+    "judge": 0
+  },
+  "complete": true,
+  "usage": {
+    "reader": {
+      "calls": 446,
+      "prompt_tokens": 2373202,
+      "completion_tokens": 165405,
+      "thinking_tokens": 124302,
+      "truncated": 0,
+      "discarded_tokens": 0
+    },
+    "judge": {
+      "calls": 446,
+      "prompt_tokens": 304397,
+      "completion_tokens": 145502,
+      "thinking_tokens": 112422,
+      "truncated": 0,
+      "discarded_tokens": 0
+    }
+  },
+  "served_models": {
+    "reader": {
+      "claude-haiku-5-5": 446
+    },
+    "judge": {
+      "claude-haiku-5-5": 446
+    }
+  },
+  "excluded": {
+    "adversarial": 0
+  },
+  "delivery": {
+    "arm": {
+      "selection": "off",
+      "artifactSha256": null,
+      "k": 50,
+      "maxChars": null
+    },
+    "overall": {
+      "questions": 446,
+      "keptCount": null,
+      "deliveredCount": {
+        "mean": 51.78,
+        "median": 55,
+        "p10": 40,
+        "p90": 60
+      },
+      "readerChars": {
+        "mean": 13781.41,
+        "median": 14124,
+        "p10": 7888,
+        "p90": 18963
+      },
+      "gate_kept_nothing_share": null,
+      "reasons": {},
+      "gold_share_kept": null,
+      "delivered_not_gold_share": null,
+      "delivered_unmapped_share": null,
+      "scorer_ms": null
+    },
+    "by_category": {
+      "adversarial": {
+        "questions": 446,
+        "keptCount": null,
+        "deliveredCount": {
+          "mean": 51.78,
+          "median": 55,
+          "p10": 40,
+          "p90": 60
+        },
+        "readerChars": {
+          "mean": 13781.41,
+          "median": 14124,
+          "p10": 7888,
+          "p90": 18963
+        },
+        "gate_kept_nothing_share": null,
+        "reasons": {},
+        "gold_share_kept": null,
+        "delivered_not_gold_share": null,
+        "delivered_unmapped_share": null,
+        "scorer_ms": null
+      }
+    }
+  }
+}
