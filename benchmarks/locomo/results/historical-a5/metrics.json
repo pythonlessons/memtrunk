@@ -1,0 +1,842 @@
+{
+  "schemaVersion": 2,
+  "run": {
+    "runId": "historical-a5",
+    "benchmark": "locomo",
+    "mode": "llm",
+    "preset": "historical-a5",
+    "smoke": false,
+    "historical": true,
+    "subset": null
+  },
+  "scores": {
+    "overall": {
+      "questions": 1540,
+      "correct": 1170,
+      "accuracy": 0.75974,
+      "ci95": {
+        "method": "wilson",
+        "low": 0.737772,
+        "high": 0.780416
+      }
+    },
+    "byCategory": {
+      "multi-hop": {
+        "questions": 282,
+        "correct": 172,
+        "accuracy": 0.609929,
+        "ci95": {
+          "method": "wilson",
+          "low": 0.551886,
+          "high": 0.665017
+        }
+      },
+      "open-domain": {
+        "questions": 96,
+        "correct": 38,
+        "accuracy": 0.395833,
+        "ci95": {
+          "method": "wilson",
+          "low": 0.303832,
+          "high": 0.495851
+        }
+      },
+      "single-hop": {
+        "questions": 841,
+        "correct": 705,
+        "accuracy": 0.838288,
+        "ci95": {
+          "method": "wilson",
+          "low": 0.811874,
+          "high": 0.861625
+        }
+      },
+      "temporal": {
+        "questions": 321,
+        "correct": 255,
+        "accuracy": 0.794393,
+        "ci95": {
+          "method": "wilson",
+          "low": 0.746823,
+          "high": 0.834999
+        }
+      }
+    },
+    "bySplit": {
+      "dev": {
+        "questions": 788,
+        "correct": 603,
+        "accuracy": 0.765228,
+        "ci95": {
+          "method": "wilson",
+          "low": 0.734391,
+          "high": 0.793492
+        }
+      },
+      "held-out": {
+        "questions": 752,
+        "correct": 567,
+        "accuracy": 0.753989,
+        "ci95": {
+          "method": "wilson",
+          "low": 0.721967,
+          "high": 0.78343
+        }
+      }
+    },
+    "abstention": {
+      "value": null,
+      "nullReason": "LoCoMo category 5 is excluded by default"
+    },
+    "answerable": {
+      "value": null,
+      "nullReason": "this benchmark has no abstention bucket"
+    },
+    "taskAveraged": {
+      "value": null,
+      "nullReason": "the rows name no question type"
+    },
+    "errors": {
+      "read": 0,
+      "judge": 0,
+      "judgeUnparsed": 0,
+      "truncated": 0,
+      "refused": 0,
+      "incomplete": 0
+    }
+  },
+  "latencyMs": {
+    "basis": "In-process timers on the machine of the run. The LLM host latency of the reader, the judge and the summarizer is network-bound. mcpOverhead is recallMs minus total, gateScore and render, floored at 0. A stage that did not run is left out of its own block. The ingest percentiles of a run with several cases come from a log-bucket histogram: they are approximate, with a bucket resolution of 5 percent. Their mean and max are exact.",
+    "recallEndToEnd": {
+      "count": 0,
+      "mean": null,
+      "p50": null,
+      "p90": null,
+      "p95": null,
+      "p99": null,
+      "max": null,
+      "nullReason": "not recorded: the run predates this measurement",
+      "approximate": false
+    },
+    "recallStages": {
+      "total": {
+        "count": 0,
+        "mean": null,
+        "p50": null,
+        "p90": null,
+        "p95": null,
+        "p99": null,
+        "max": null,
+        "nullReason": "not recorded: the run predates this measurement",
+        "approximate": false
+      },
+      "gatherWall": {
+        "count": 0,
+        "mean": null,
+        "p50": null,
+        "p90": null,
+        "p95": null,
+        "p99": null,
+        "max": null,
+        "nullReason": "not recorded: the run predates this measurement",
+        "approximate": false
+      },
+      "lexical": {
+        "count": 0,
+        "mean": null,
+        "p50": null,
+        "p90": null,
+        "p95": null,
+        "p99": null,
+        "max": null,
+        "nullReason": "not recorded: the run predates this measurement",
+        "approximate": false
+      },
+      "queryEmbed": {
+        "count": 0,
+        "mean": null,
+        "p50": null,
+        "p90": null,
+        "p95": null,
+        "p99": null,
+        "max": null,
+        "nullReason": "not recorded: the run predates this measurement",
+        "approximate": false
+      },
+      "denseParent": {
+        "count": 0,
+        "mean": null,
+        "p50": null,
+        "p90": null,
+        "p95": null,
+        "p99": null,
+        "max": null,
+        "nullReason": "not recorded: the run predates this measurement",
+        "approximate": false
+      },
+      "denseChunk": {
+        "count": 0,
+        "mean": null,
+        "p50": null,
+        "p90": null,
+        "p95": null,
+        "p99": null,
+        "max": null,
+        "nullReason": "not recorded: the run predates this measurement",
+        "approximate": false
+      },
+      "concept": {
+        "count": 0,
+        "mean": null,
+        "p50": null,
+        "p90": null,
+        "p95": null,
+        "p99": null,
+        "max": null,
+        "nullReason": "not recorded: the run predates this measurement",
+        "approximate": false
+      },
+      "fusion": {
+        "count": 0,
+        "mean": null,
+        "p50": null,
+        "p90": null,
+        "p95": null,
+        "p99": null,
+        "max": null,
+        "nullReason": "not recorded: the run predates this measurement",
+        "approximate": false
+      },
+      "fetchMemories": {
+        "count": 0,
+        "mean": null,
+        "p50": null,
+        "p90": null,
+        "p95": null,
+        "p99": null,
+        "max": null,
+        "nullReason": "not recorded: the run predates this measurement",
+        "approximate": false
+      },
+      "rerank": {
+        "count": 0,
+        "mean": null,
+        "p50": null,
+        "p90": null,
+        "p95": null,
+        "p99": null,
+        "max": null,
+        "nullReason": "not recorded: the run predates this measurement",
+        "approximate": false
+      },
+      "reselectEmbeddings": {
+        "count": 0,
+        "mean": null,
+        "p50": null,
+        "p90": null,
+        "p95": null,
+        "p99": null,
+        "max": null,
+        "nullReason": "not recorded: the run predates this measurement",
+        "approximate": false
+      },
+      "finalize": {
+        "count": 0,
+        "mean": null,
+        "p50": null,
+        "p90": null,
+        "p95": null,
+        "p99": null,
+        "max": null,
+        "nullReason": "not recorded: the run predates this measurement",
+        "approximate": false
+      },
+      "sessionVote": {
+        "count": 0,
+        "mean": null,
+        "p50": null,
+        "p90": null,
+        "p95": null,
+        "p99": null,
+        "max": null,
+        "nullReason": "not recorded: the run predates this measurement",
+        "approximate": false
+      },
+      "temporalBoost": {
+        "count": 0,
+        "mean": null,
+        "p50": null,
+        "p90": null,
+        "p95": null,
+        "p99": null,
+        "max": null,
+        "nullReason": "not recorded: the run predates this measurement",
+        "approximate": false
+      },
+      "gateScore": {
+        "count": 0,
+        "mean": null,
+        "p50": null,
+        "p90": null,
+        "p95": null,
+        "p99": null,
+        "max": null,
+        "nullReason": "not recorded: the run predates this measurement",
+        "approximate": false
+      },
+      "render": {
+        "count": 0,
+        "mean": null,
+        "p50": null,
+        "p90": null,
+        "p95": null,
+        "p99": null,
+        "max": null,
+        "nullReason": "not recorded: the run predates this measurement",
+        "approximate": false
+      },
+      "mcpOverhead": {
+        "count": 0,
+        "mean": null,
+        "p50": null,
+        "p90": null,
+        "p95": null,
+        "p99": null,
+        "max": null,
+        "nullReason": "not recorded: the run predates this measurement",
+        "approximate": false
+      }
+    },
+    "ingestPerTurn": {
+      "capture": {
+        "count": 0,
+        "mean": null,
+        "p50": null,
+        "p90": null,
+        "p95": null,
+        "p99": null,
+        "max": null,
+        "nullReason": "not recorded: the run predates this measurement",
+        "approximate": false
+      },
+      "remember": {
+        "count": 0,
+        "mean": null,
+        "p50": null,
+        "p90": null,
+        "p95": null,
+        "p99": null,
+        "max": null,
+        "nullReason": "not recorded: the run predates this measurement",
+        "approximate": false
+      }
+    },
+    "ingestConsolidatePerSession": {
+      "count": 0,
+      "mean": null,
+      "p50": null,
+      "p90": null,
+      "p95": null,
+      "p99": null,
+      "max": null,
+      "nullReason": "not recorded: the run predates this measurement",
+      "approximate": false
+    },
+    "consolidationCall": {
+      "consolidation": {
+        "count": 0,
+        "mean": null,
+        "p50": null,
+        "p90": null,
+        "p95": null,
+        "p99": null,
+        "max": null,
+        "nullReason": "not recorded: the run predates this measurement",
+        "approximate": false
+      },
+      "synthesis": {
+        "count": 0,
+        "mean": null,
+        "p50": null,
+        "p90": null,
+        "p95": null,
+        "p99": null,
+        "max": null,
+        "nullReason": "not recorded: the run predates this measurement",
+        "approximate": false
+      },
+      "adjudicator": {
+        "count": 0,
+        "mean": null,
+        "p50": null,
+        "p90": null,
+        "p95": null,
+        "p99": null,
+        "max": null,
+        "nullReason": "not recorded: the run predates this measurement",
+        "approximate": false
+      }
+    },
+    "reader": {
+      "count": 0,
+      "mean": null,
+      "p50": null,
+      "p90": null,
+      "p95": null,
+      "p99": null,
+      "max": null,
+      "nullReason": "not recorded: the run predates this measurement",
+      "approximate": false
+    },
+    "judge": {
+      "count": 0,
+      "mean": null,
+      "p50": null,
+      "p90": null,
+      "p95": null,
+      "p99": null,
+      "max": null,
+      "nullReason": "not recorded: the run predates this measurement",
+      "approximate": false
+    },
+    "chainPerQuestion": {
+      "count": 0,
+      "mean": null,
+      "p50": null,
+      "p90": null,
+      "p95": null,
+      "p99": null,
+      "max": null,
+      "nullReason": "not recorded: the run predates this measurement",
+      "approximate": false
+    }
+  },
+  "size": {
+    "poolRows": {
+      "count": 0,
+      "mean": null,
+      "p50": null,
+      "p90": null,
+      "p95": null,
+      "p99": null,
+      "max": null,
+      "nullReason": "the run records no delivery fields: it used no selection option",
+      "approximate": false
+    },
+    "keptRows": {
+      "count": 0,
+      "mean": null,
+      "p50": null,
+      "p90": null,
+      "p95": null,
+      "p99": null,
+      "max": null,
+      "nullReason": "the run records no delivery fields: it used no selection option",
+      "approximate": false
+    },
+    "deliveredRows": {
+      "count": 1540,
+      "mean": 27.109091,
+      "p50": 26.0,
+      "p90": 38.0,
+      "p95": 42.0,
+      "p99": 50.0,
+      "max": 55.0,
+      "nullReason": null,
+      "approximate": false
+    },
+    "deliveredChars": {
+      "count": 1540,
+      "mean": 9195.15974,
+      "p50": 9440.0,
+      "p90": 9440.0,
+      "p95": 9440.0,
+      "p99": 9440.0,
+      "max": 9440.0,
+      "nullReason": null,
+      "approximate": false
+    },
+    "readerChars": {
+      "count": 1540,
+      "mean": 7338.718831,
+      "p50": 7516.0,
+      "p90": 8066.0,
+      "p95": 8198.0,
+      "p99": 8409.0,
+      "max": 8604.0,
+      "nullReason": null,
+      "approximate": false
+    },
+    "readerPromptTokens": {
+      "count": 1540,
+      "mean": 2816.573377,
+      "p50": 2873.0,
+      "p90": 3051.0,
+      "p95": 3100.0,
+      "p99": 3187.0,
+      "max": 3276.0,
+      "nullReason": null,
+      "approximate": false
+    },
+    "readerCompletionTokens": {
+      "count": 1540,
+      "mean": 270.954545,
+      "p50": 229.0,
+      "p90": 483.0,
+      "p95": 587.0,
+      "p99": 763.0,
+      "max": 1780.0,
+      "nullReason": null,
+      "approximate": false
+    },
+    "readerThinkingTokens": {
+      "count": 1540,
+      "mean": 208.308442,
+      "p50": 173.0,
+      "p90": 395.0,
+      "p95": 473.0,
+      "p99": 642.0,
+      "max": 1549.0,
+      "nullReason": null,
+      "approximate": false
+    },
+    "judgePromptTokens": {
+      "count": 1540,
+      "mean": 648.292208,
+      "p50": 639.0,
+      "p90": 693.0,
+      "p95": 714.0,
+      "p99": 821.0,
+      "max": 964.0,
+      "nullReason": null,
+      "approximate": false
+    },
+    "judgeCompletionTokens": {
+      "count": 1540,
+      "mean": 239.678571,
+      "p50": 214.0,
+      "p90": 360.0,
+      "p95": 432.0,
+      "p99": 532.0,
+      "max": 677.0,
+      "nullReason": null,
+      "approximate": false
+    },
+    "judgeThinkingTokens": {
+      "count": 1540,
+      "mean": 175.845455,
+      "p50": 150.0,
+      "p90": 288.0,
+      "p95": 354.0,
+      "p99": 458.0,
+      "max": 615.0,
+      "nullReason": null,
+      "approximate": false
+    }
+  },
+  "cost": {
+    "basis": "Tokens times the price per million tokens of the config. The completion tokens include thinking tokens. The summarizer calls use the reader endpoint and the reader model, so the summarizer price defaults to the reader price.",
+    "pricePerMillion": {
+      "reader": null,
+      "judge": null,
+      "summarizer": null
+    },
+    "stages": {
+      "ingestSummarizer": {
+        "promptTokens": {
+          "value": null,
+          "nullReason": "not recorded: the run predates this measurement"
+        },
+        "completionTokens": {
+          "value": null,
+          "nullReason": "not recorded: the run predates this measurement"
+        },
+        "usd": {
+          "value": null,
+          "nullReason": "not recorded: the run predates this measurement"
+        }
+      },
+      "reader": {
+        "promptTokens": {
+          "value": 4337523,
+          "nullReason": null
+        },
+        "completionTokens": {
+          "value": 417270,
+          "nullReason": null
+        },
+        "usd": {
+          "value": null,
+          "nullReason": "no price for this role in the config"
+        }
+      },
+      "judge": {
+        "promptTokens": {
+          "value": 998370,
+          "nullReason": null
+        },
+        "completionTokens": {
+          "value": 369105,
+          "nullReason": null
+        },
+        "usd": {
+          "value": null,
+          "nullReason": "no price for this role in the config"
+        }
+      }
+    },
+    "totalUsd": {
+      "value": null,
+      "nullReason": "no cost for: ingestSummarizer (not recorded: the run predates this measurement), reader (no price for this role in the config), judge (no price for this role in the config)"
+    },
+    "meterUsd": {
+      "value": null,
+      "nullReason": "the bundle does not read the loopback meter"
+    }
+  },
+  "calls": {
+    "byRole": {
+      "consolidation": {
+        "value": null,
+        "nullReason": "not recorded: the run predates this measurement"
+      },
+      "synthesis": {
+        "value": null,
+        "nullReason": "not recorded: the run predates this measurement"
+      },
+      "adjudicator": {
+        "value": null,
+        "nullReason": "not recorded: the run predates this measurement"
+      },
+      "reader": {
+        "value": 1540,
+        "nullReason": null
+      },
+      "judge": {
+        "value": 1540,
+        "nullReason": null
+      }
+    },
+    "writePathLlmCalls": {
+      "value": null,
+      "nullReason": "not recorded: the run predates this measurement"
+    },
+    "retries": {
+      "reader": {
+        "value": null,
+        "nullReason": "not recorded: the run predates this measurement"
+      },
+      "judge": {
+        "value": null,
+        "nullReason": "not recorded: the run predates this measurement"
+      },
+      "summarizer": {
+        "value": null,
+        "nullReason": "not recorded: the run predates this measurement"
+      }
+    },
+    "failures": {
+      "reader": {
+        "value": 0,
+        "nullReason": null
+      },
+      "judge": {
+        "value": 0,
+        "nullReason": null
+      },
+      "summarizer": {
+        "value": null,
+        "nullReason": "not recorded: the run predates this measurement"
+      }
+    }
+  },
+  "retrieval": {
+    "basis": "a QA run reports the answer score: see scores",
+    "k": {
+      "value": null,
+      "nullReason": "a QA run reports the answer score: see scores"
+    },
+    "hitK": {
+      "value": null,
+      "nullReason": "a QA run reports the answer score: see scores"
+    },
+    "recallAny5": {
+      "value": null,
+      "nullReason": "a QA run reports the answer score: see scores"
+    },
+    "recallAll5": {
+      "value": null,
+      "nullReason": "a QA run reports the answer score: see scores"
+    },
+    "ndcg10": {
+      "value": null,
+      "nullReason": "a QA run reports the answer score: see scores"
+    },
+    "mrr": {
+      "value": null,
+      "nullReason": "a QA run reports the answer score: see scores"
+    },
+    "abstentionProxy": {
+      "value": null,
+      "nullReason": "a QA run reports the answer score: see scores"
+    }
+  },
+  "store": {
+    "turnsIngested": {
+      "value": 5882,
+      "nullReason": null
+    },
+    "rowsByTier": {
+      "value": {
+        "episodic": 11976,
+        "procedural": 33,
+        "semantic": 1594
+      },
+      "nullReason": null
+    },
+    "rowsByRole": {
+      "value": null,
+      "nullReason": "not recorded: the run predates this measurement"
+    },
+    "digestRows": {
+      "value": null,
+      "nullReason": "not recorded: the run predates this measurement"
+    },
+    "factRows": {
+      "value": null,
+      "nullReason": "not recorded: the run predates this measurement"
+    },
+    "procedureRows": {
+      "value": null,
+      "nullReason": "not recorded: the run predates this measurement"
+    },
+    "databaseBytes": {
+      "value": null,
+      "nullReason": "not recorded: the run predates this measurement"
+    },
+    "embedding": {
+      "provider": null,
+      "dimension": {
+        "value": null,
+        "nullReason": "not recorded: the run predates this measurement"
+      },
+      "modelHash": {
+        "value": null,
+        "nullReason": "not recorded: the run predates this measurement"
+      }
+    },
+    "embeddingRowsPerSecond": {
+      "value": null,
+      "nullReason": "the run records no embedding rate: no embedding provider was set or the run predates it"
+    },
+    "ingestWallSeconds": {
+      "value": null,
+      "nullReason": "not recorded: the run predates this measurement"
+    },
+    "consolidationWallSeconds": {
+      "value": null,
+      "nullReason": "not recorded: the run predates this measurement"
+    }
+  },
+  "resources": {
+    "peakRssMiB": {
+      "ingest": {
+        "value": null,
+        "nullReason": "not recorded: the run predates this measurement"
+      },
+      "recall": {
+        "value": null,
+        "nullReason": "not recorded: the run predates this measurement"
+      },
+      "read": {
+        "value": null,
+        "nullReason": "not recorded: the run predates this measurement"
+      },
+      "judge": {
+        "value": null,
+        "nullReason": "not recorded: the run predates this measurement"
+      }
+    },
+    "cpu": {
+      "count": {
+        "value": null,
+        "nullReason": "not recorded: the run predates this measurement"
+      },
+      "model": {
+        "value": null,
+        "nullReason": "not recorded: the run predates this measurement"
+      }
+    },
+    "os": {
+      "value": null,
+      "nullReason": "not recorded: the run predates this measurement"
+    },
+    "python": {
+      "value": null,
+      "nullReason": "not recorded: the run predates this measurement"
+    },
+    "packages": {},
+    "loadAverage": {
+      "ingestStart": {
+        "value": null,
+        "nullReason": "not recorded: the run predates this measurement"
+      },
+      "ingestEnd": {
+        "value": null,
+        "nullReason": "not recorded: the run predates this measurement"
+      },
+      "recallStart": {
+        "value": null,
+        "nullReason": "not recorded: the run predates this measurement"
+      },
+      "recallEnd": {
+        "value": null,
+        "nullReason": "not recorded: the run predates this measurement"
+      }
+    },
+    "concurrentJobs": {
+      "value": null,
+      "nullReason": "not recorded: the run predates this measurement"
+    },
+    "quietHost": {
+      "value": null,
+      "nullReason": "the load average, the CPU count or the count of other runners is not recorded"
+    },
+    "quietHostRule": "quietHost is true when the load average over 1 minute at the start of ingest and of recall is below half of the CPU count and no other runner was running."
+  },
+  "reproducibility": {
+    "treeSha": {
+      "value": null,
+      "nullReason": "the git commit is not recorded"
+    },
+    "dirty": {
+      "value": null,
+      "nullReason": "the work tree state is not recorded"
+    },
+    "preset": "historical-a5",
+    "configHash": "2937b920ab5feabc",
+    "datasetSha256": {
+      "value": "79fa87e90f040813",
+      "nullReason": null
+    },
+    "promptHashes": {},
+    "weightsHash": {
+      "value": null,
+      "nullReason": "the gate weights hash is not recorded"
+    },
+    "weightsHashSource": "the gate weights hash is not recorded",
+    "sourceRunId": {
+      "value": null,
+      "nullReason": "this run does not copy the corpus of another run"
+    },
+    "sourceManifestSha256": {
+      "value": null,
+      "nullReason": "this run does not copy the corpus of another run"
+    },
+    "seeds": {
+      "sample": 0,
+      "bootstrap": 7
+    },
+    "runId": "historical-a5"
+  }
+}

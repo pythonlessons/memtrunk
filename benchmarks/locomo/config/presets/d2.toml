@@ -1,0 +1,9 @@
+# The row D2: the settings of d2v3-llm with reader prompt v2. The prompt is named so that a later
+# change of the default prompt does not move this row.
+name = "d2"
+runner = "run_qa"
+args = ["--consolidate", "--speakers", "name", "--selection", "on", "--reader-prompt", "v2"]
+
+[env]
+MEMORY_EMBEDDING_PROVIDER = "local"
+MEMORY_RERANKER_PROVIDER = "none"

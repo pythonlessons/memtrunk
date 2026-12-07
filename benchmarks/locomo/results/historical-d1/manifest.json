@@ -1,0 +1,154 @@
+{
+  "schema": 5,
+  "benchmark": "locomo",
+  "dataset": {
+    "name": "locomo10.json",
+    "sha256": "79fa87e90f040813"
+  },
+  "questions": 1540,
+  "selection": {
+    "rule": "all",
+    "per_bucket": null,
+    "seed": null,
+    "available": 1540,
+    "selected": 1540,
+    "by_bucket": {
+      "multi-hop": [
+        282,
+        282
+      ],
+      "open-domain": [
+        96,
+        96
+      ],
+      "single-hop": [
+        841,
+        841
+      ],
+      "temporal": [
+        321,
+        321
+      ]
+    },
+    "question_ids_sha256": "982cc9a68ca9c1c0"
+  },
+  "reader": {
+    "model": "claude-haiku-5-5",
+    "protocol": "anthropic",
+    "auth_style": "bearer",
+    "extra_header_names": [
+      "<redacted>",
+      "<redacted>"
+    ],
+    "served_model_check": "enforced",
+    "prompt_version": 2,
+    "prompt_sha256": "bfa67e118369a505",
+    "temperature": "not sent",
+    "request_extra": {},
+    "max_tokens": 4096
+  },
+  "judge": {
+    "model": "claude-haiku-5-5",
+    "protocol": "anthropic",
+    "auth_style": "bearer",
+    "extra_header_names": [
+      "<redacted>",
+      "<redacted>"
+    ],
+    "served_model_check": "enforced",
+    "template_sha256": "62395dd312a631df",
+    "labels": {
+      "llm_judge_accuracy": "LLM judge accuracy (Mem0 harness prompt, commit aae5989e78a6188b3b047c104d960c9ad0927e75)",
+      "token_f1": "token F1 (MemTrunk implementation of the standard definition)"
+    },
+    "temperature": "not sent",
+    "request_extra": {},
+    "max_tokens": 4096,
+    "notes": [
+      "no JSON-mode request is sent",
+      "an unparsed reply counts as wrong"
+    ],
+    "separate_endpoint": false
+  },
+  "settings": {
+    "smoke": false,
+    "k": 50,
+    "seed": 0,
+    "limit": null,
+    "include_adversarial": false,
+    "model_mismatch": "stop",
+    "captions": true,
+    "selection": {
+      "mode": "on",
+      "artifactSha256": "490ea04ba831bc98"
+    },
+    "injectionMaxChars": 24000,
+    "maxPerSession": 0
+  },
+  "memory": {
+    "embedding_provider": "local",
+    "embedder_url_set": false,
+    "embedder_url_fingerprint": null,
+    "reranker_provider": "none",
+    "retrieval": "dense and lexical while the embedder answers, lexical only when it does not",
+    "consolidation": "on",
+    "corpus": "raw turns, digests, facts and procedures",
+    "summarizer": {
+      "provider": "api",
+      "model": "claude-haiku-5-5",
+      "protocol": "anthropic",
+      "key_header": "x-api-key",
+      "extra_headers_sent": false
+    },
+    "consolidation_switches": {
+      "memorySynthesisEnabled": true,
+      "memoryDigestPitfallEnabled": true,
+      "memoryDedupAdjudicatorEnabled": true,
+      "memoryDedupAdjudicatorConfidenceBar": 0.9,
+      "memoryDedupCandidateFloor": 0.78,
+      "memoryKnownFactsEnabled": true,
+      "memoryKnownFactsK": 20,
+      "memoryKnownFactsMaxChars": 4000,
+      "memoryFactQualityGateEnabled": true,
+      "digestChunkChars": 240000,
+      "memoryConsolidationWindowChars": 100000
+    }
+  },
+  "versions": {
+    "python": "3.12.13",
+    "memtrunk": "0.7.1",
+    "memtrunk-memory": "0.14.7",
+    "memtrunk-embedder": "1.4.2",
+    "httpx": "0.28.1"
+  },
+  "preflight": {
+    "passed": false
+  },
+  "throughput": {
+    "concurrency": 4,
+    "rpm": 60,
+    "max_total_tokens": null,
+    "ceiling_history": [
+      null,
+      14000000
+    ]
+  },
+  "timing": {
+    "started_at": "2026-11-22T13:01:50+00:00",
+    "finished_at": "2026-11-22T13:53:48+00:00"
+  },
+  "from_run": {
+    "files": {
+      "store/benchmark.db": "901ece70112f365a",
+      "ingest.jsonl": "90a0beecbf4045f4",
+      "gold.jsonl": "35350fbf3d01159d"
+    }
+  },
+  "corpus_result": {
+    "measured": [
+      "consolidated"
+    ],
+    "cases": 10,
+    "digest_rows": 272
+  }
+}

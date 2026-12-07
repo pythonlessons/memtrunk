@@ -1,0 +1,411 @@
+"""Owner-scoped enrollment and atomic report products for the durable attempt guard."""
+
+from collections.abc import Sequence
+from typing import Any, Literal, cast
+
+from sqlalchemy import ColumnElement, CursorResult, delete, func, insert, or_, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from ..shared.models import (
+    IMPORTED_SIDECHAIN_AGENT_ID,
+    MemoryAgentReport,
+    MemoryAttemptFence,
+    MemoryCaptureTurn,
+    MemoryPrincipal,
+    MemoryPrincipalOrg,
+    MemoryPrincipalProject,
+    SessionMemory,
+)
+from . import session_memory
+from .session_memory import AgentRunKey
+from ..shared.memory_state import agent_report_window, deep_root_default, deep_state
+from ..shared.platform.clock import now_iso
+from ..shared.project_scope import path_segments
+
+
+class RunChangedError(Exception):
+    """The exact source set or enrollment no longer matches the paid attempt."""
+
+
+def may_consent() -> ColumnElement[bool]:
+    """A cheap SQL prefilter for the owner scan: the principal holds an opt-in stamp, or an admin
+    layer (their grant, else their org's default) turns agent memory ON. It only narrows the
+    candidates; ``_owner`` makes the real decision."""
+    org_default_on = (
+        select(MemoryPrincipalOrg.orgId)
+        .where(
+            MemoryPrincipalOrg.orgId == MemoryPrincipal.orgId,
+            MemoryPrincipalOrg.memoryDefaults[("agent", "state")].as_string() == "on",
+        )
+        .exists()
+    )
+    return or_(
+        MemoryPrincipal.agentMemoryOptInAt.is_not(None),
+        MemoryPrincipal.memoryGrants[("agent", "state")].as_string() == "on",
+        org_default_on,
+    )
+
+
+async def _owner(
+    session: AsyncSession, user_id: str, *, lock: bool = False
+) -> tuple[str, bool] | None:
+    """Owner consent for agent reports over the MIRRORED principal: ``(consent, deep_root_default)``,
+    or None when the user is not enrolled. Deliberately its own predicate, not ``memory_open``: it
+    reads ``sessionContentOptIn`` and the org's ``active`` status, and does not read
+    ``memoryEnabled``. A user or org with no mirror row is not enrolled.
+
+    ``consent`` is the forward cutoff of what may be reported (``agent_report_window``): the user's
+    own opt-in stamp, or the timestamp of an admin default they have not switched off, never an
+    admin forbid. ``deep_root_default`` is the admin Deep default agent reports fall back to for a
+    project with no explicit state; an admin Deep forbid ends enrollment, because a report is a
+    Deep-memory product. *lock* row-locks the principal and its org so a mirror write cannot slip in
+    between the decision and the write it guards.
+    """
+    principal_query = select(MemoryPrincipal).where(
+        MemoryPrincipal.userId == user_id,
+        MemoryPrincipal.enabled.is_(True),
+        MemoryPrincipal.sessionContentOptIn.is_(True),
+        MemoryPrincipal.memoryAdminEnabled.is_(True),
+        MemoryPrincipal.memorySelfEnabled.is_(True),
+    )
+    if (
+        principal := (
+            await session.scalars(
+                (principal_query.with_for_update() if lock else principal_query).execution_options(
+                    populate_existing=True
+                )
+            )
+        ).first()
+    ) is None:
+        return None
+    defaults: object = None
+    if principal.orgId is not None:
+        org_query = select(MemoryPrincipalOrg).where(
+            MemoryPrincipalOrg.orgId == principal.orgId,
+            MemoryPrincipalOrg.memoryEnabled.is_(True),
+            MemoryPrincipalOrg.active.is_(True),
+        )
+        if (
+            org := (
+                await session.scalars(
+                    (org_query.with_for_update() if lock else org_query).execution_options(
+                        populate_existing=True
+                    )
+                )
+            ).first()
+        ) is None:
+            return None
+        defaults = org.memoryDefaults
+    window = agent_report_window(
+        {
+            "agentMemoryOptInAt": principal.agentMemoryOptInAt,
+            "memoryGrants": principal.memoryGrants,
+            "memorySelf": principal.memorySelf,
+        },
+        defaults,
+    )
+    deep = deep_state(
+        {
+            "user": {
+                "enabled": True,
+                "memoryEnabled": principal.memoryEnabled,
+                "memoryGrants": principal.memoryGrants,
+                "memorySelf": principal.memorySelf,
+            },
+            "org_memory_ok": True,
+            "org_active": True,
+            "org_defaults": defaults,
+        }
+    )
+    if not window.active or window.enabled_at is None or deep.reason == "forbidden":
+        return None
+    return window.enabled_at, deep_root_default(deep)
+
+
+def _explicit_deep(user_id: str, project: str):
+    """The nearest explicitly-set Deep state of *project* or an ancestor of it: True, False, or no
+    row at all (the user never set one on this path)."""
+    segments = path_segments(project)
+    ancestors = (
+        [project]
+        if project.startswith("git:")
+        else ["/" if project.startswith("/") else ""]
+        + [
+            ("/" if project.startswith("/") else "") + "/".join(segments[:i])
+            for i in range(1, len(segments) + 1)
+        ]
+    )
+    return (
+        select(
+            MemoryPrincipalProject.deepMemoryEnabled.is_(True)
+            & MemoryPrincipalProject.deepMemoryDisabled.is_(False)
+        )
+        .where(
+            MemoryPrincipalProject.userId == user_id,
+            MemoryPrincipalProject.project.in_(ancestors),
+            or_(
+                MemoryPrincipalProject.deepMemoryEnabled.is_(True),
+                MemoryPrincipalProject.deepMemoryDisabled.is_(True),
+            ),
+        )
+        .order_by(func.length(MemoryPrincipalProject.project).desc())
+        .limit(1)
+    )
+
+
+async def enrollment(
+    session: AsyncSession, *, user_id: str, project: str | None, lock: bool = False
+) -> str | None:
+    """The owner's consent when *project* is enrolled: Deep memory is on for it (an explicit state
+    on the nearest path, else the admin default) and capture is not off for it."""
+    if not project or (owner := await _owner(session, user_id, lock=lock)) is None:
+        return None
+    consent, root_default = owner
+    explicit = await session.scalar(_explicit_deep(user_id, project))
+    if not (root_default if explicit is None else explicit):
+        return None
+    capture_off = await session.scalar(
+        select(MemoryPrincipalProject.userId)
+        .where(
+            MemoryPrincipalProject.userId == user_id,
+            MemoryPrincipalProject.project == project,
+            MemoryPrincipalProject.captureEnabled.is_(False),
+        )
+        .exists()
+        .select()
+    )
+    return None if capture_off else consent
+
+
+async def owner_consent(session: AsyncSession, *, user_id: str, lock: bool = False) -> str | None:
+    return None if (owner := await _owner(session, user_id, lock=lock)) is None else owner[0]
+
+
+async def enrolled_projects(
+    session: AsyncSession, *, user_id: str, projects: Sequence[str]
+) -> list[str]:
+    return [p for p in projects if await enrollment(session, user_id=user_id, project=p)]
+
+
+async def fence_state(
+    session: AsyncSession, *, user_id: str, subject_key: str, now_iso_value: str
+) -> Literal["none", "live", "terminal"]:
+    """``terminal``: the single paid attempt is already spent or settled without a product;
+    ``live``: another worker's unexpired claim is in flight."""
+    row = (
+        await session.execute(
+            select(MemoryAttemptFence.status, MemoryAttemptFence.leaseUntil).where(
+                MemoryAttemptFence.userId == user_id,
+                MemoryAttemptFence.family == "agent-report",
+                MemoryAttemptFence.subjectKey == subject_key,
+            )
+        )
+    ).first()
+    if row is None:
+        return "none"
+    return (
+        "live" if row.status == "started" and (row.leaseUntil or "") > now_iso_value else "terminal"
+    )
+
+
+async def skip_run(
+    session: AsyncSession,
+    *,
+    user_id: str,
+    run: AgentRunKey,
+    consent: str,
+    stamp_iso: str,
+    project_scoped: bool,
+    limit: int,
+) -> int:
+    """Stamp one run's pending rows as skipped (exact ids, sliced by the stamper) after a
+    locked recheck that the owner's consent is still the one the decision was made under.
+    Returns rows stamped; the caller commits."""
+    current = (
+        await enrollment(session, user_id=user_id, project=run.project, lock=True)
+        if project_scoped
+        else await owner_consent(session, user_id=user_id, lock=True)
+    )
+    if current != consent:
+        return 0
+    ids = await session_memory.agent_run_pending_ids(
+        session,
+        user_id=user_id,
+        session_id=run.session_id,
+        agent_id=run.agent_id,
+        project=run.project,
+        limit=limit,
+    )
+    if not ids:
+        return 0
+    return await session_memory.stamp_agent_report(
+        session, user_id=user_id, memory_ids=ids, stamp_iso=stamp_iso
+    )
+
+
+async def source_turns(
+    session: AsyncSession,
+    *,
+    user_id: str,
+    run: AgentRunKey,
+    consent: str,
+    idle_before: str,
+    limit: int,
+) -> list[dict[str, Any]] | None:
+    if not run.session_id or not run.project or run.agent_id == IMPORTED_SIDECHAIN_AGENT_ID:
+        return None
+    scope = (
+        SessionMemory.userId == user_id,
+        SessionMemory.sessionId == run.session_id,
+        SessionMemory.project == run.project,
+        SessionMemory.tier == "working",
+        SessionMemory.sessionKind == "subagent",
+        MemoryCaptureTurn.userId == user_id,
+        MemoryCaptureTurn.sessionId == run.session_id,
+        MemoryCaptureTurn.project == run.project,
+        MemoryCaptureTurn.agentId == run.agent_id,
+        MemoryCaptureTurn.sessionKind == "subagent",
+    )
+    statement = (
+        select(
+            SessionMemory.id,
+            SessionMemory.ts,
+            SessionMemory.role,
+            SessionMemory.originClass,
+            func.substr(SessionMemory.content, 1, 16_001).label("content"),
+            func.length(SessionMemory.content).label("content_chars"),
+            SessionMemory.consolidatedAt,
+            SessionMemory.agentReportAt,
+            MemoryCaptureTurn.id.label("source_id"),
+            MemoryCaptureTurn.ts.label("source_ts"),
+        )
+        .join(MemoryCaptureTurn, MemoryCaptureTurn.id == SessionMemory.sessionContentId)
+        .where(*scope)
+        .order_by(SessionMemory.ts, SessionMemory.id)
+        .limit(limit + 1)
+        .with_for_update(of=(SessionMemory, MemoryCaptureTurn))
+    )
+    turns = [dict(r._mapping) for r in (await session.execute(statement)).all()]
+    if (
+        not turns
+        or len(turns) > limit
+        or any(
+            t["consolidatedAt"] is None
+            or t["agentReportAt"] is not None
+            or t["ts"] < consent
+            or t["source_ts"] < consent
+            or t["source_ts"] >= idle_before
+            for t in turns
+        )
+    ):
+        return None
+    content_count = await session.scalar(
+        select(func.count())
+        .select_from(MemoryCaptureTurn)
+        .where(
+            MemoryCaptureTurn.userId == user_id,
+            MemoryCaptureTurn.sessionId == run.session_id,
+            MemoryCaptureTurn.project == run.project,
+            MemoryCaptureTurn.agentId == run.agent_id,
+        )
+    )
+    if content_count != len(turns):
+        return None
+    return turns
+
+
+async def persist(
+    session: AsyncSession,
+    *,
+    user_id: str,
+    run: AgentRunKey,
+    consent: str,
+    idle_before: str,
+    turns: Sequence[dict[str, Any]],
+    content: str,
+    subject_key: str,
+    provenance: dict[str, str],
+) -> int:
+    if await enrollment(session, user_id=user_id, project=run.project, lock=True) != consent:
+        raise RunChangedError()
+    current = await source_turns(
+        session,
+        user_id=user_id,
+        run=run,
+        consent=consent,
+        idle_before=idle_before,
+        limit=len(turns),
+    )
+    if current != list(turns):
+        raise RunChangedError()
+    fence_id = await session.scalar(
+        select(MemoryAttemptFence.id).where(
+            MemoryAttemptFence.userId == user_id,
+            MemoryAttemptFence.family == "agent-report",
+            MemoryAttemptFence.subjectKey == subject_key,
+            MemoryAttemptFence.status == "settled",
+        )
+    )
+    if fence_id is None:
+        raise RunChangedError()
+    stamp = now_iso()
+    values = {
+        "userId": user_id,
+        "sessionId": run.session_id,
+        "project": run.project,
+        "ts": run.newest_ts,
+        "role": "agent_reported",
+        "tier": "agent_reported",
+        "content": content,
+        "enrichedAt": stamp,
+        "consolidatedAt": stamp,
+        "originClass": "agent",
+        "sessionKind": "subagent",
+    }
+    memory_id = (
+        await session.execute(insert(SessionMemory).values(**values).returning(SessionMemory.id))
+    ).scalar_one()
+    # JSON lineage uses its mapped bind type rather than a dialect-dependent literal.
+    await session.execute(
+        update(SessionMemory)
+        .where(SessionMemory.id == memory_id, SessionMemory.userId == user_id)
+        .values(sourceIds=[t["id"] for t in turns])
+    )
+    session.add(
+        MemoryAgentReport(
+            userId=user_id,
+            memoryId=memory_id,
+            sessionId=run.session_id,
+            project=run.project,
+            agentId=run.agent_id,
+            consentAt=consent,
+            attemptFenceId=fence_id,
+            createdAt=stamp,
+            **provenance,
+        )
+    )
+    if await session_memory.stamp_agent_report(
+        session, user_id=user_id, memory_ids=[t["id"] for t in turns], stamp_iso=stamp
+    ) != len(turns):
+        raise RunChangedError()
+    await session.flush()
+    return memory_id
+
+
+async def delete_for_scope(
+    session: AsyncSession,
+    *,
+    user_id: str,
+    memory_ids=None,
+    session_id: str | None = None,
+    project: str | None = None,
+) -> int:
+    statement = delete(MemoryAgentReport).where(MemoryAgentReport.userId == user_id)
+    if memory_ids is not None:
+        statement = statement.where(MemoryAgentReport.memoryId.in_(memory_ids))
+    if session_id is not None:
+        statement = statement.where(MemoryAgentReport.sessionId == session_id)
+    if project is not None:
+        statement = statement.where(MemoryAgentReport.project == project)
+    result = await session.execute(statement)
+    return cast(CursorResult[Any], result).rowcount or 0

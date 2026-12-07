@@ -1,0 +1,1150 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "MemTrunk benchmark metrics",
+  "type": "object",
+  "$defs": {
+    "scalarNumber": {
+      "type": "object",
+      "required": [
+        "value",
+        "nullReason"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "value": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "nullReason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "scalarInteger": {
+      "type": "object",
+      "required": [
+        "value",
+        "nullReason"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "value": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "nullReason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "scalarString": {
+      "type": "object",
+      "required": [
+        "value",
+        "nullReason"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "value": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "nullReason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "scalarBoolean": {
+      "type": "object",
+      "required": [
+        "value",
+        "nullReason"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "value": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "nullReason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "scalarObject": {
+      "type": "object",
+      "required": [
+        "value",
+        "nullReason"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "value": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "nullReason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "scalarLoad": {
+      "type": "object",
+      "required": [
+        "value",
+        "nullReason"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "value": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "minItems": 3,
+          "maxItems": 3,
+          "items": {
+            "type": "number",
+            "minimum": 0
+          }
+        },
+        "nullReason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "stat": {
+      "type": "object",
+      "required": [
+        "count",
+        "mean",
+        "p50",
+        "p90",
+        "p95",
+        "p99",
+        "max",
+        "nullReason",
+        "approximate"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "mean": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "p50": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "p90": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "p95": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "p99": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "max": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "nullReason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "approximate": {
+          "type": "boolean"
+        }
+      }
+    },
+    "score": {
+      "type": "object",
+      "required": [
+        "questions",
+        "correct",
+        "accuracy",
+        "ci95"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "questions": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "correct": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "accuracy": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1
+        },
+        "ci95": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "required": [
+            "method",
+            "low",
+            "high"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "method": {
+              "const": "wilson"
+            },
+            "low": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "high": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            }
+          }
+        }
+      }
+    },
+    "costStage": {
+      "type": "object",
+      "required": [
+        "promptTokens",
+        "completionTokens",
+        "usd"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "promptTokens": {
+          "$ref": "#/$defs/scalarInteger"
+        },
+        "completionTokens": {
+          "$ref": "#/$defs/scalarInteger"
+        },
+        "usd": {
+          "$ref": "#/$defs/scalarNumber"
+        }
+      }
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "run",
+    "scores",
+    "latencyMs",
+    "size",
+    "cost",
+    "calls",
+    "retrieval",
+    "store",
+    "resources",
+    "reproducibility"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": {
+      "const": 2
+    },
+    "run": {
+      "type": "object",
+      "required": [
+        "runId",
+        "benchmark",
+        "mode",
+        "preset",
+        "smoke",
+        "subset"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "runId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "benchmark": {
+          "type": "string",
+          "minLength": 1
+        },
+        "mode": {
+          "enum": [
+            "raw",
+            "llm"
+          ]
+        },
+        "preset": {
+          "type": "string",
+          "minLength": 1
+        },
+        "smoke": {
+          "type": "boolean"
+        },
+        "historical": {
+          "type": "boolean"
+        },
+        "subset": {
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      }
+    },
+    "scores": {
+      "type": "object",
+      "required": [
+        "overall",
+        "byCategory",
+        "bySplit",
+        "abstention",
+        "answerable",
+        "taskAveraged",
+        "errors"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "overall": {
+          "$ref": "#/$defs/score"
+        },
+        "byCategory": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/score"
+          }
+        },
+        "bySplit": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/score"
+          }
+        },
+        "abstention": {
+          "$ref": "#/$defs/scalarNumber"
+        },
+        "answerable": {
+          "$ref": "#/$defs/scalarObject"
+        },
+        "taskAveraged": {
+          "$ref": "#/$defs/scalarNumber"
+        },
+        "errors": {
+          "type": "object",
+          "required": [
+            "read",
+            "judge",
+            "judgeUnparsed",
+            "truncated",
+            "refused",
+            "incomplete"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "read": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "judge": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "judgeUnparsed": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "truncated": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "refused": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "incomplete": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        }
+      }
+    },
+    "latencyMs": {
+      "type": "object",
+      "required": [
+        "basis",
+        "recallEndToEnd",
+        "recallStages",
+        "ingestPerTurn",
+        "ingestConsolidatePerSession",
+        "consolidationCall",
+        "reader",
+        "judge",
+        "chainPerQuestion"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "basis": {
+          "type": "string"
+        },
+        "recallEndToEnd": {
+          "$ref": "#/$defs/stat"
+        },
+        "recallStages": {
+          "type": "object",
+          "required": [
+            "total",
+            "gatherWall",
+            "lexical",
+            "queryEmbed",
+            "denseParent",
+            "denseChunk",
+            "concept",
+            "fusion",
+            "fetchMemories",
+            "rerank",
+            "reselectEmbeddings",
+            "finalize",
+            "sessionVote",
+            "temporalBoost",
+            "gateScore",
+            "render",
+            "mcpOverhead"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "total": {
+              "$ref": "#/$defs/stat"
+            },
+            "gatherWall": {
+              "$ref": "#/$defs/stat"
+            },
+            "lexical": {
+              "$ref": "#/$defs/stat"
+            },
+            "queryEmbed": {
+              "$ref": "#/$defs/stat"
+            },
+            "denseParent": {
+              "$ref": "#/$defs/stat"
+            },
+            "denseChunk": {
+              "$ref": "#/$defs/stat"
+            },
+            "concept": {
+              "$ref": "#/$defs/stat"
+            },
+            "fusion": {
+              "$ref": "#/$defs/stat"
+            },
+            "fetchMemories": {
+              "$ref": "#/$defs/stat"
+            },
+            "rerank": {
+              "$ref": "#/$defs/stat"
+            },
+            "reselectEmbeddings": {
+              "$ref": "#/$defs/stat"
+            },
+            "finalize": {
+              "$ref": "#/$defs/stat"
+            },
+            "sessionVote": {
+              "$ref": "#/$defs/stat"
+            },
+            "temporalBoost": {
+              "$ref": "#/$defs/stat"
+            },
+            "gateScore": {
+              "$ref": "#/$defs/stat"
+            },
+            "render": {
+              "$ref": "#/$defs/stat"
+            },
+            "mcpOverhead": {
+              "$ref": "#/$defs/stat"
+            }
+          }
+        },
+        "ingestPerTurn": {
+          "type": "object",
+          "required": [
+            "capture",
+            "remember"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "capture": {
+              "$ref": "#/$defs/stat"
+            },
+            "remember": {
+              "$ref": "#/$defs/stat"
+            }
+          }
+        },
+        "ingestConsolidatePerSession": {
+          "$ref": "#/$defs/stat"
+        },
+        "consolidationCall": {
+          "type": "object",
+          "required": [
+            "consolidation",
+            "synthesis",
+            "adjudicator"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "consolidation": {
+              "$ref": "#/$defs/stat"
+            },
+            "synthesis": {
+              "$ref": "#/$defs/stat"
+            },
+            "adjudicator": {
+              "$ref": "#/$defs/stat"
+            }
+          }
+        },
+        "reader": {
+          "$ref": "#/$defs/stat"
+        },
+        "judge": {
+          "$ref": "#/$defs/stat"
+        },
+        "chainPerQuestion": {
+          "$ref": "#/$defs/stat"
+        }
+      }
+    },
+    "size": {
+      "type": "object",
+      "required": [
+        "poolRows",
+        "keptRows",
+        "deliveredRows",
+        "deliveredChars",
+        "readerChars",
+        "readerPromptTokens",
+        "readerCompletionTokens",
+        "readerThinkingTokens",
+        "judgePromptTokens",
+        "judgeCompletionTokens",
+        "judgeThinkingTokens"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "poolRows": {
+          "$ref": "#/$defs/stat"
+        },
+        "keptRows": {
+          "$ref": "#/$defs/stat"
+        },
+        "deliveredRows": {
+          "$ref": "#/$defs/stat"
+        },
+        "deliveredChars": {
+          "$ref": "#/$defs/stat"
+        },
+        "readerChars": {
+          "$ref": "#/$defs/stat"
+        },
+        "readerPromptTokens": {
+          "$ref": "#/$defs/stat"
+        },
+        "readerCompletionTokens": {
+          "$ref": "#/$defs/stat"
+        },
+        "readerThinkingTokens": {
+          "$ref": "#/$defs/stat"
+        },
+        "judgePromptTokens": {
+          "$ref": "#/$defs/stat"
+        },
+        "judgeCompletionTokens": {
+          "$ref": "#/$defs/stat"
+        },
+        "judgeThinkingTokens": {
+          "$ref": "#/$defs/stat"
+        }
+      }
+    },
+    "cost": {
+      "type": "object",
+      "required": [
+        "basis",
+        "pricePerMillion",
+        "stages",
+        "totalUsd",
+        "meterUsd"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "basis": {
+          "type": "string"
+        },
+        "pricePerMillion": {
+          "type": "object",
+          "required": [
+            "reader",
+            "judge",
+            "summarizer"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "reader": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "minItems": 2,
+              "maxItems": 2,
+              "items": {
+                "type": "number",
+                "minimum": 0
+              }
+            },
+            "judge": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "minItems": 2,
+              "maxItems": 2,
+              "items": {
+                "type": "number",
+                "minimum": 0
+              }
+            },
+            "summarizer": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "minItems": 2,
+              "maxItems": 2,
+              "items": {
+                "type": "number",
+                "minimum": 0
+              }
+            }
+          }
+        },
+        "stages": {
+          "type": "object",
+          "required": [
+            "ingestSummarizer",
+            "reader",
+            "judge"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "ingestSummarizer": {
+              "$ref": "#/$defs/costStage"
+            },
+            "reader": {
+              "$ref": "#/$defs/costStage"
+            },
+            "judge": {
+              "$ref": "#/$defs/costStage"
+            }
+          }
+        },
+        "totalUsd": {
+          "$ref": "#/$defs/scalarNumber"
+        },
+        "meterUsd": {
+          "$ref": "#/$defs/scalarNumber"
+        }
+      }
+    },
+    "calls": {
+      "type": "object",
+      "required": [
+        "byRole",
+        "writePathLlmCalls",
+        "retries",
+        "failures"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "byRole": {
+          "type": "object",
+          "required": [
+            "consolidation",
+            "synthesis",
+            "adjudicator",
+            "reader",
+            "judge"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "consolidation": {
+              "$ref": "#/$defs/scalarInteger"
+            },
+            "synthesis": {
+              "$ref": "#/$defs/scalarInteger"
+            },
+            "adjudicator": {
+              "$ref": "#/$defs/scalarInteger"
+            },
+            "reader": {
+              "$ref": "#/$defs/scalarInteger"
+            },
+            "judge": {
+              "$ref": "#/$defs/scalarInteger"
+            }
+          }
+        },
+        "writePathLlmCalls": {
+          "$ref": "#/$defs/scalarInteger"
+        },
+        "retries": {
+          "type": "object",
+          "required": [
+            "reader",
+            "judge",
+            "summarizer"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "reader": {
+              "$ref": "#/$defs/scalarInteger"
+            },
+            "judge": {
+              "$ref": "#/$defs/scalarInteger"
+            },
+            "summarizer": {
+              "$ref": "#/$defs/scalarInteger"
+            }
+          }
+        },
+        "failures": {
+          "type": "object",
+          "required": [
+            "reader",
+            "judge",
+            "summarizer"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "reader": {
+              "$ref": "#/$defs/scalarInteger"
+            },
+            "judge": {
+              "$ref": "#/$defs/scalarInteger"
+            },
+            "summarizer": {
+              "$ref": "#/$defs/scalarInteger"
+            }
+          }
+        }
+      }
+    },
+    "retrieval": {
+      "type": "object",
+      "required": [
+        "basis",
+        "k",
+        "hitK",
+        "recallAny5",
+        "recallAll5",
+        "ndcg10",
+        "mrr",
+        "abstentionProxy"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "basis": {
+          "type": "string"
+        },
+        "k": {
+          "$ref": "#/$defs/scalarInteger"
+        },
+        "hitK": {
+          "$ref": "#/$defs/scalarInteger"
+        },
+        "recallAny5": {
+          "$ref": "#/$defs/scalarObject"
+        },
+        "recallAll5": {
+          "$ref": "#/$defs/scalarObject"
+        },
+        "ndcg10": {
+          "$ref": "#/$defs/scalarNumber"
+        },
+        "mrr": {
+          "$ref": "#/$defs/scalarNumber"
+        },
+        "abstentionProxy": {
+          "$ref": "#/$defs/scalarObject"
+        }
+      }
+    },
+    "store": {
+      "type": "object",
+      "required": [
+        "turnsIngested",
+        "rowsByTier",
+        "rowsByRole",
+        "digestRows",
+        "factRows",
+        "procedureRows",
+        "databaseBytes",
+        "embedding",
+        "embeddingRowsPerSecond",
+        "ingestWallSeconds",
+        "consolidationWallSeconds"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "turnsIngested": {
+          "$ref": "#/$defs/scalarInteger"
+        },
+        "rowsByTier": {
+          "$ref": "#/$defs/scalarObject"
+        },
+        "rowsByRole": {
+          "$ref": "#/$defs/scalarObject"
+        },
+        "digestRows": {
+          "$ref": "#/$defs/scalarInteger"
+        },
+        "factRows": {
+          "$ref": "#/$defs/scalarInteger"
+        },
+        "procedureRows": {
+          "$ref": "#/$defs/scalarInteger"
+        },
+        "databaseBytes": {
+          "$ref": "#/$defs/scalarInteger"
+        },
+        "embedding": {
+          "type": "object",
+          "required": [
+            "provider",
+            "dimension",
+            "modelHash"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "provider": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "dimension": {
+              "$ref": "#/$defs/scalarInteger"
+            },
+            "modelHash": {
+              "$ref": "#/$defs/scalarString"
+            }
+          }
+        },
+        "embeddingRowsPerSecond": {
+          "$ref": "#/$defs/scalarNumber"
+        },
+        "ingestWallSeconds": {
+          "$ref": "#/$defs/scalarNumber"
+        },
+        "consolidationWallSeconds": {
+          "$ref": "#/$defs/scalarNumber"
+        },
+        "undigestedSessions": {
+          "$ref": "#/$defs/scalarInteger"
+        }
+      }
+    },
+    "resources": {
+      "type": "object",
+      "required": [
+        "peakRssMiB",
+        "cpu",
+        "os",
+        "python",
+        "packages",
+        "loadAverage",
+        "concurrentJobs",
+        "quietHost",
+        "quietHostRule"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "peakRssMiB": {
+          "type": "object",
+          "required": [
+            "ingest",
+            "recall",
+            "read",
+            "judge"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "ingest": {
+              "$ref": "#/$defs/scalarNumber"
+            },
+            "recall": {
+              "$ref": "#/$defs/scalarNumber"
+            },
+            "read": {
+              "$ref": "#/$defs/scalarNumber"
+            },
+            "judge": {
+              "$ref": "#/$defs/scalarNumber"
+            }
+          }
+        },
+        "cpu": {
+          "type": "object",
+          "required": [
+            "count",
+            "model"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "count": {
+              "$ref": "#/$defs/scalarInteger"
+            },
+            "model": {
+              "$ref": "#/$defs/scalarString"
+            }
+          }
+        },
+        "os": {
+          "$ref": "#/$defs/scalarString"
+        },
+        "python": {
+          "$ref": "#/$defs/scalarString"
+        },
+        "packages": {
+          "type": "object",
+          "additionalProperties": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "loadAverage": {
+          "type": "object",
+          "required": [
+            "ingestStart",
+            "ingestEnd",
+            "recallStart",
+            "recallEnd"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "ingestStart": {
+              "$ref": "#/$defs/scalarLoad"
+            },
+            "ingestEnd": {
+              "$ref": "#/$defs/scalarLoad"
+            },
+            "recallStart": {
+              "$ref": "#/$defs/scalarLoad"
+            },
+            "recallEnd": {
+              "$ref": "#/$defs/scalarLoad"
+            }
+          }
+        },
+        "concurrentJobs": {
+          "$ref": "#/$defs/scalarInteger"
+        },
+        "quietHost": {
+          "$ref": "#/$defs/scalarBoolean"
+        },
+        "quietHostRule": {
+          "type": "string"
+        }
+      }
+    },
+    "reproducibility": {
+      "type": "object",
+      "required": [
+        "treeSha",
+        "dirty",
+        "preset",
+        "configHash",
+        "datasetSha256",
+        "promptHashes",
+        "weightsHash",
+        "weightsHashSource",
+        "sourceRunId",
+        "sourceManifestSha256",
+        "seeds",
+        "runId"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "treeSha": {
+          "$ref": "#/$defs/scalarString"
+        },
+        "dirty": {
+          "$ref": "#/$defs/scalarBoolean"
+        },
+        "preset": {
+          "type": "string",
+          "minLength": 1
+        },
+        "configHash": {
+          "type": "string",
+          "minLength": 1
+        },
+        "datasetSha256": {
+          "$ref": "#/$defs/scalarString"
+        },
+        "promptHashes": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "weightsHash": {
+          "$ref": "#/$defs/scalarString"
+        },
+        "weightsHashSource": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sourceRunId": {
+          "$ref": "#/$defs/scalarString"
+        },
+        "sourceManifestSha256": {
+          "$ref": "#/$defs/scalarString"
+        },
+        "recallDeadlineMs": {
+          "$ref": "#/$defs/scalarInteger"
+        },
+        "recallDeadlineIsDefault": {
+          "$ref": "#/$defs/scalarBoolean"
+        },
+        "recallDeadlineSource": {
+          "enum": [
+            "manifest",
+            "addendum",
+            null
+          ]
+        },
+        "render": {
+          "enum": [
+            "product"
+          ]
+        },
+        "injectionMaxRowChars": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "injectionRowExcerpt": {
+          "type": "boolean",
+          "const": true
+        },
+        "injectionRowCapExemptRows": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "selectionKeepFloor": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "missingShards": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "minItems": 1
+        },
+        "modelDifference": {
+          "const": true
+        },
+        "seeds": {
+          "type": "object",
+          "required": [
+            "sample",
+            "bootstrap"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "sample": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "bootstrap": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "runId": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "kind": "retrieval",
+  "benchmark": "longmemeval_bench",
+  "dataset": {
+    "name": "longmemeval_s_cleaned.json",
+    "sha256": "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442"
+  },
+  "questions": 500,
+  "settings": {
+    "smoke": false,
+    "k": 10,
+    "hitK": 5,
+    "seed": null,
+    "limit": null,
+    "unit": "session",
+    "selection": {
+      "mode": "on",
+      "artifactSha256": "490ea04ba831bc980c4eed646ef6e026fae7c5ffc183e4976efc30efcc8c229e"
+    },
+    "injectionMaxChars": 24000,
+    "maxPerSession": 0,
+    "fusionRrfK": 10
+  },
+  "memory": {
+    "embedding_provider": "local",
+    "reranker_provider": "none",
+    "consolidation": "off",
+    "corpus": "raw turns only",
+    "embedding_model": {
+      "name": "hotchpotch/bekko-embedding-v1-a25m-quint8",
+      "onnx_sha256": "0048a14dfdc9adc105920810e4faa467ce66b5311f863ebb5e22cf4842e09c3b"
+    }
+  },
+  "versions": {
+    "python": "3.13.14",
+    "memtrunk": "0.7.1",
+    "memtrunk-memory": "0.16.1",
+    "memtrunk-embedder": "unknown"
+  },
+  "write_path": {
+    "mode": "raw",
+    "summarizerCalls": 0,
+    "summarizerEnv": "absent"
+  },
+  "timing": {
+    "started_at": "2026-11-24T07:28:53+00:00",
+    "finished_at": "2026-11-24T10:15:47+00:00"
+  }
+}

@@ -1,0 +1,167 @@
+# Troubleshooting
+
+This page lists symptoms, their causes and the fix. It is for a user whose install, hook or recall does not work as expected. Run `memtrunk status` first. It prints which
+recall is live and why. It loads no model, downloads nothing and sends no request. See
+[Check the state](how-it-works.md#check-the-state).
+
+## Contents
+
+- [The command is not found](#the-command-is-not-found)
+- [The status command prints "no database at"](#the-status-command-prints-no-database-at)
+- [Recall matches words only](#recall-matches-words-only)
+- [Memory from an older install is missing](#memory-from-an-older-install-is-missing)
+- [Memory has no digests](#memory-has-no-digests)
+- [Consolidation stops for the day](#consolidation-stops-for-the-day)
+- [Recall adds nothing to the prompt](#recall-adds-nothing-to-the-prompt)
+- [Claude Code does not show the MCP server](#claude-code-does-not-show-the-mcp-server)
+- [A hook prints one line on stderr](#a-hook-prints-one-line-on-stderr)
+- [Codex CLI keeps its own notify entry](#codex-cli-keeps-its-own-notify-entry)
+- [A request to the MCP server over HTTP gets status 401](#a-request-to-the-mcp-server-over-http-gets-status-401)
+- [A background process holds memory](#a-background-process-holds-memory)
+- [`memtrunk db upgrade` does not find my database](#memtrunk-db-upgrade-does-not-find-my-database)
+- [Nothing here helps](#nothing-here-helps)
+
+## The command is not found
+
+**Symptom.** `memtrunk --help` is not found.
+
+**Cause.** `uv tool install` puts the command in the uv tool directory, and that directory is not on
+your `PATH`.
+
+**Fix.** Run `uv tool update-shell`. The install writes the command `memtrunk` into your client
+files, so keep it on your `PATH`. To use another executable, pass `--command EXECUTABLE` to
+`hooks install`. See [More install options](getting-started.md#more-install-options).
+
+## The status command prints "no database at"
+
+**Symptom.** `memtrunk status` prints `no database at <path>` and exits with status 1.
+
+**Cause.** The client has not captured a turn yet, or the command reads another data directory than the
+hooks. A bare `memtrunk status` reads `~/.memtrunk`.
+
+**Fix.** Work in your client until it captures a turn. When the hooks use another directory, pass
+`--data-dir DIR` or set `MEMTRUNK_CONFIG_DIR`. See [Check the state](how-it-works.md#check-the-state).
+
+## Recall matches words only
+
+**Symptom.** Recall finds a turn only when your prompt shares a word with it. `memtrunk status`
+prints `denseLive: false`. It also prints a warning that starts with `Recall is lexical only`.
+
+**Cause.** The embedding model is not in the cache, or the embedding provider is `none`.
+
+**Fix.** Run `memtrunk model fetch` to download the model and check the cache. `HF_HUB_OFFLINE=1`
+stops every download, and `HF_ENDPOINT` points to a mirror. A cache that you copied in has no
+stamp, so `denseLive` can stay `false` until `memtrunk model fetch` checks it. See [The lexical fallback](how-it-works.md#the-lexical-fallback).
+
+## Memory from an older install is missing
+
+**Symptom.** After a new install, recall returns nothing that older sessions stored.
+
+**Cause.** Hooks now write to `~/.memtrunk`. Older hooks wrote to `./data`, and a new install does
+not read it.
+
+**Fix.** Run `hooks install --data-dir <project>/data` to keep using the old directory. Or copy
+`memtrunk.db` into `~/.memtrunk` when no `memtrunk.db` exists there yet. Stop every memtrunk process
+first, and copy `memtrunk.db-wal` and `memtrunk.db-shm` with it. See [Upgrade notes](upgrading.md).
+
+## Memory has no digests
+
+**Symptom.** `memtrunk status` prints `consolidationEnabled: false` and a warning that starts with
+`Consolidation is off`.
+
+**Cause.** You set no LLM summarizer. Without `MEMORY_SUMMARIZER_API_KEY`, memory keeps raw
+turns and writes no digest. The local engine also writes digests only for a project directory. A
+client that starts in the home directory gets no digests.
+
+**Fix.** Set `MEMORY_SUMMARIZER_API_KEY` in the environment of your client, and start the client in
+the directory of one project. Read [What leaves your machine](how-it-works.md#what-leaves-your-machine)
+first, because the engine then sends the text of your turns to the summarizer host.
+
+## Consolidation stops for the day
+
+**Symptom.** `memtrunk status` shows a time in `consolidationResumesAt`.
+
+**Cause.** With a summarizer key, the local engine pauses consolidation past an estimated 1 USD of
+spend for each user and UTC day. No setting of the local engine raises this cap.
+
+**Fix.** Wait for the next UTC day. Consolidation resumes then.
+
+## Recall adds nothing to the prompt
+
+**Symptom.** The recall hook returns no memories for a prompt.
+
+**Cause.** The relevance gate kept no row. The count of kept rows changes from prompt to prompt and
+can be zero.
+
+**Fix.** Read the gate line of `memtrunk status`. To run recall without the gate, set
+`MEMORY_LOCAL_SELECTION=off`. See [Turn the gate on or off](relevance-gate.md#turn-the-gate-on-or-off).
+
+## Claude Code does not show the MCP server
+
+**Symptom.** The server `memtrunk` is missing in Claude Code.
+
+**Cause.** Claude Code does not read an MCP server from `.claude/settings.json`. A project install
+writes the server into `.mcp.json`, and Claude Code asks you to approve it at its next start. A
+`--scope user` install edits no file for the server.
+
+**Fix.** Start Claude Code in the project and approve the server. After a `--scope user` install,
+run the command that `hooks install` printed: `claude mcp add --scope user memtrunk -- memtrunk mcp --data-dir <dir>`.
+See [Claude Code](integrations.md#claude-code).
+
+## A hook prints one line on stderr
+
+**Symptom.** A hook prints one line on stderr, and your client keeps working.
+
+**Cause.** A hook never fails your client. A failure prints one line on stderr and the hook exits
+with status 0.
+
+**Fix.** Read the line. It names the cause, for example a missing model or a failed summarizer call.
+See [The hooks](how-it-works.md#the-hooks).
+
+## Codex CLI keeps its own notify entry
+
+**Symptom.** `hooks install --client codex` prints `codex: notify is already set; left unchanged`.
+
+**Cause.** Your `.codex/config.toml` already sets `notify`. The install never replaces an entry that
+you own.
+
+**Fix.** Merge the capture command into your own `notify` entry by hand, or remove your entry and
+run the install again. The entry that the install would write is in
+[Codex CLI](integrations.md#codex-cli).
+
+## A request to the MCP server over HTTP gets status 401
+
+**Symptom.** `POST /mcp` returns status 401.
+
+**Cause.** The request has no key, or the key is wrong. Each request needs the header
+`Authorization: Bearer <key>`.
+
+**Fix.** Mint a key with `keys create` and send it as a bearer token. See
+[MCP over HTTP](integrations.md#mcp-over-http) and
+[Mint an API key and connect a client](self-hosting.md#4-mint-an-api-key-and-connect-a-client).
+
+## A background process holds memory
+
+**Symptom.** A `memtrunk` process holds about 550 to 590 MB of memory.
+
+**Cause.** This is the warm service. It keeps the embedding model in memory, and it exits after 30
+minutes without a hook call.
+
+**Fix.** Run `memtrunk service stop`. To turn the service off, set
+`MEMORY_LOCAL_SERVICE_IDLE_MINUTES=0`. See [The warm service](how-it-works.md#the-warm-service).
+
+## `memtrunk db upgrade` does not find my database
+
+**Symptom.** `memtrunk db upgrade`, `memtrunk keys` or `memtrunk mcp` works on an empty database.
+
+**Cause.** These commands default to `./data`. The hooks use `~/.memtrunk`.
+
+**Fix.** Set `MEMTRUNK_CONFIG_DIR=~/.memtrunk` for `db upgrade` and `keys`, and pass
+`--data-dir ~/.memtrunk` to `memtrunk mcp`. Copy the file before `db upgrade`, because the command
+converts the vectors of a SQLite file one way. See [Upgrade notes](upgrading.md).
+
+## Nothing here helps
+
+Open an issue with the bug report form of the repository. Name your client, your install method and
+the output of `memtrunk status`. Remove every secret from logs first. Report a vulnerability as
+[SECURITY.md](../SECURITY.md) describes.

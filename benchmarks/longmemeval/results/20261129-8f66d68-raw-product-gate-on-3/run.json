@@ -1,0 +1,32 @@
+{
+  "run_id": "20261129-8f66d68-raw-product-gate-on-3",
+  "kind": "qa",
+  "preset": "raw-product-gate-on",
+  "mode": "raw",
+  "date": "2026-11-29",
+  "smoke": false,
+  "historical": false,
+  "tree": "8f66d68ae4075d2c",
+  "models": {
+    "reader": "claude-haiku-5-5",
+    "judge": "claude-haiku-5-5"
+  },
+  "dataset_sha256_prefix": "d6f21ea9d60a0d56",
+  "runner_environment": {
+    "variables": {
+      "MEMORY_EMBEDDING_PROVIDER": "local",
+      "MEMORY_LOCAL_EMBEDDER_CACHE_DIR": "<set>",
+      "MEMORY_RECALL_DEADLINE_MS": "60000",
+      "MEMORY_RERANKER_PROVIDER": "none",
+      "MEMTRUNK_QA_API_KEY_FILE": "<set>",
+      "MEMTRUNK_QA_AUTH_STYLE": "bearer",
+      "MEMTRUNK_QA_BASE_URL": "<set>",
+      "MEMTRUNK_QA_JUDGE_MODEL": "claude-haiku-5-5",
+      "MEMTRUNK_QA_PROTOCOL": "anthropic",
+      "MEMTRUNK_QA_PYTHON": "<set>",
+      "MEMTRUNK_QA_READER_MAX_TOKENS": "4096",
+      "MEMTRUNK_QA_READER_MODEL": "claude-haiku-5-5"
+    },
+    "ignored_inherited": []
+  }
+}

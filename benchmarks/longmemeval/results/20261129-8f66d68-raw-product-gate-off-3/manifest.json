@@ -1,0 +1,158 @@
+{
+  "schema": 5,
+  "benchmark": "longmemeval",
+  "dataset": {
+    "name": "longmemeval_s_cleaned.json",
+    "sha256": "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442"
+  },
+  "questions": 500,
+  "selection": {
+    "rule": "all",
+    "per_bucket": null,
+    "seed": null,
+    "available": 500,
+    "selected": 500,
+    "by_bucket": {
+      "abstention": [
+        30,
+        30
+      ],
+      "knowledge-update": [
+        72,
+        72
+      ],
+      "multi-session": [
+        121,
+        121
+      ],
+      "single-session-assistant": [
+        56,
+        56
+      ],
+      "single-session-preference": [
+        30,
+        30
+      ],
+      "single-session-user": [
+        64,
+        64
+      ],
+      "temporal-reasoning": [
+        127,
+        127
+      ]
+    },
+    "question_ids_sha256": "307196baf949490fde3ab8465569c4bda2d917746251a5a939d2a3fbb1b05b93"
+  },
+  "reader": {
+    "model": "claude-haiku-5-5",
+    "protocol": "anthropic",
+    "auth_style": "bearer",
+    "extra_header_names": [],
+    "served_model_check": "enforced",
+    "prompt_version": "product",
+    "prompt_sha256": "36cbb4ab8c00ea82a2b714800a3d9aa328ca9c3f8b94dfcff85e5d9829c54777",
+    "temperature": "not sent",
+    "request_extra": {},
+    "max_tokens": 4096
+  },
+  "judge": {
+    "model": "claude-haiku-5-5",
+    "protocol": "anthropic",
+    "auth_style": "bearer",
+    "extra_header_names": [],
+    "served_model_check": "enforced",
+    "template_sha256": "4f4a89de21cca13d247ed5d482e70da54d99f54b14178fd6a4de664ef3b25f01",
+    "labels": {
+      "accuracy": "LLM judge accuracy (LongMemEval upstream prompts, commit 9e0b455f4ef0e2ab8f2e582289761153549043fc)"
+    },
+    "temperature": "not sent",
+    "request_extra": {},
+    "max_tokens": 1024,
+    "notes": [],
+    "separate_endpoint": false
+  },
+  "settings": {
+    "smoke": false,
+    "k": 150,
+    "seed": 0,
+    "limit": null,
+    "include_adversarial": false,
+    "model_mismatch": "stop",
+    "render": "product",
+    "injectionMaxChars": 24000,
+    "maxPerSession": 0,
+    "fusionRrfK": 10,
+    "injectionMaxRowChars": 500,
+    "injectionRowExcerpt": true,
+    "injectionRowCapExemptRows": 3
+  },
+  "memory": {
+    "embedding_provider": "local",
+    "embedder_url_set": false,
+    "embedder_url_fingerprint": null,
+    "reranker_provider": "none",
+    "retrieval": "dense and lexical while the embedder answers, lexical only when it does not",
+    "consolidation": "off",
+    "corpus": "raw turns only",
+    "embedding_model": {
+      "name": "hotchpotch/bekko-embedding-v1-a25m-quint8",
+      "onnx_sha256": "0048a14dfdc9adc105920810e4faa467ce66b5311f863ebb5e22cf4842e09c3b"
+    }
+  },
+  "recall_deadline": {
+    "effective_ms": 60000,
+    "shipped_ms": 6000
+  },
+  "versions": {
+    "python": "3.13.12",
+    "memtrunk": "0.7.1",
+    "memtrunk-memory": "0.18.1",
+    "memtrunk-embedder": "unknown",
+    "httpx": "0.28.1"
+  },
+  "preflight": {
+    "passed": true,
+    "endpoint_fingerprint": "7d945dea44414500",
+    "consolidation_checked": false
+  },
+  "throughput": {
+    "concurrency": 4,
+    "rpm": 60,
+    "max_total_tokens": null,
+    "ceiling_history": [
+      null,
+      6000000,
+      6000000,
+      6000000,
+      6000000,
+      6000000
+    ]
+  },
+  "timing": {
+    "started_at": "2026-11-29T02:14:36+00:00",
+    "finished_at": "2026-11-29T02:33:17+00:00"
+  },
+  "from_run": {
+    "files": {
+      "store/benchmark.db": "34baec3175c25fcac53567e372df1e08cc68e282c274dff47ad5ca20dbef328d",
+      "ingest.jsonl": "425a52c6bb6e7b626746c0540124775f0a4184c940963260334a92735b00115e",
+      "gold.jsonl": "1d21ace9fb750dec3793cb276503a9929f3f0a8e9fa0559c86300ff1d88a9eec"
+    },
+    "runId": "20261128-e165596-raw",
+    "manifestSha256": "e3914a1369acdb7bf23e79313b52949545e05a040ce8eacc392804188970554e"
+  },
+  "corpus_result": {
+    "measured": [
+      "raw"
+    ],
+    "cases": 500,
+    "digest_rows": 0
+  },
+  "write_path": {
+    "mode": "raw",
+    "switches": null,
+    "summarizerEnv": "absent",
+    "summarizerCalls": 0
+  }
+}

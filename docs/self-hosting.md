@@ -1,0 +1,150 @@
+# Run the services
+
+This page shows how to run the memory service and the embedder yourself, with or without Docker Compose. It is for an operator who runs the services apart from the coding CLI.
+
+The `memtrunk` install also gives you two services that you can run apart from your coding CLI.
+
+| Service | Package | Command | Default port | Purpose |
+|---------|---------|---------|--------------|---------|
+| Memory | `memtrunk_memory` (`memory/`) | `memtrunk-memory` | `8084` | Capture inbox, enrichment, hybrid recall, injection, consolidation, a REST API under `/v1/*` and an MCP server at `POST /mcp` |
+| Embedder | `embedder_service` (`embedder/`) | `memtrunk-embedder` | `8082` | ONNX embedding and reranking behind `/embed`, `/rerank` and `/healthz` |
+
+The memory service calls the embedder over HTTP, so the embedder can run on another machine. Memory
+keeps its own database and Alembic history. Both services have no TLS. Both bind to
+`127.0.0.1` by default, so only the local machine reaches them. See
+[Reach a service from another machine](#reach-a-service-from-another-machine) to change that.
+
+## Contents
+
+- [1. Start the embedder](#1-start-the-embedder)
+- [2. Choose a database and migrate](#2-choose-a-database-and-migrate)
+- [3. Run the memory service](#3-run-the-memory-service)
+- [4. Mint an API key and connect a client](#4-mint-an-api-key-and-connect-a-client)
+- [Docker Compose](#docker-compose)
+- [Reach a service from another machine](#reach-a-service-from-another-machine)
+
+## 1. Start the embedder
+
+```bash
+memtrunk-embedder
+```
+
+The command starts a server on port 8082 and downloads the ONNX embedding model on first start.
+Settings are environment variables, for example `EMBEDDER_SERVICE_PORT`, `MEMORY_EMBEDDING_MODEL`,
+`MEMORY_RERANKER_MODEL` and `MEMORY_EMBEDDER_AUTH_TOKEN`.
+See [embedder/README.md](../embedder/README.md).
+`FASTEMBED_CACHE_PATH` sets the model cache.
+
+## 2. Choose a database and migrate
+
+With no database variable set, the memory service uses SQLite at `./data/memtrunk.db`.
+`MEMTRUNK_CONFIG_DIR` moves the directory. PostgreSQL with the `pgvector` extension is the
+production choice.
+
+```bash
+export MEMORY_DATABASE_URL='postgresql+asyncpg://memtrunk:<password>@localhost:5432/memtrunk_memory'
+export MEMORY_EMBEDDER_URL=http://127.0.0.1:8082
+memtrunk-memory db upgrade
+memtrunk-memory db current
+```
+
+Behind PgBouncer, also set `MEMORY_DATABASE_DIRECT_URL` to a direct connection. On SQLite,
+`db upgrade` creates the tables. On PostgreSQL it creates the database when it is missing and runs
+Alembic.
+
+## 3. Run the memory service
+
+```bash
+memtrunk-memory
+curl http://127.0.0.1:8084/healthz
+```
+
+`MEMORY_ROLE` is `api`, `worker` or `all` (the default). The server runs as one process. The file
+[memory/.env.example](../memory/.env.example) lists the memory settings. The file
+[.env.example](../.env.example) holds the Docker Compose keys.
+
+## 4. Mint an API key and connect a client
+
+Each MCP client of a running service needs a per-user API key. The command prints the key once.
+
+```bash
+memtrunk-memory keys create --user-id alice --scope mcp
+memtrunk-memory keys list
+memtrunk-memory keys revoke <key-id>
+```
+
+`--scope ingest` also lets a key call `POST /v1/ingest`. The `/v1/*` routes and `/metrics` accept
+`Authorization: Bearer <MEMORY_SERVICE_AUTH_TOKEN>`. `POST /mcp` also accepts a service API key.
+
+Point the client at `http://127.0.0.1:8084/mcp` and send the key as a bearer token.
+
+**Claude Code**
+
+```bash
+claude mcp add --transport http memtrunk http://127.0.0.1:8084/mcp \
+  --header "Authorization: Bearer <key>"
+```
+
+**Cursor** (`~/.cursor/mcp.json`)
+
+```json
+{
+  "mcpServers": {
+    "memtrunk": {
+      "url": "http://127.0.0.1:8084/mcp",
+      "headers": { "Authorization": "Bearer <key>" }
+    }
+  }
+}
+```
+
+**Codex CLI** (`~/.codex/config.toml`)
+
+```toml
+[mcp_servers.memtrunk]
+url = "http://127.0.0.1:8084/mcp"
+bearer_token_env_var = "MEMTRUNK_API_KEY"
+```
+
+Export `MEMTRUNK_API_KEY=<key>` in the shell that starts Codex. Client config formats change between
+releases. If a snippet no longer matches, supply the URL, the `Authorization: Bearer <key>` header
+and the Streamable HTTP transport.
+
+## Docker Compose
+
+`docker-compose.yml` runs PostgreSQL with pgvector, the embedder and the memory service as one
+stack. The memory container migrates its database before it starts.
+
+```bash
+cp .env.example .env         # then set POSTGRES_PASSWORD (required)
+docker compose up -d --build
+curl http://127.0.0.1:8084/healthz
+docker compose exec memtrunk-memory python -m memtrunk_memory keys create --user-id alice --scope mcp
+```
+
+The first start downloads the embedding model into the `embedder-model-cache` volume. The embedder
+downloads the reranker model only when `MEMORY_RERANKER_PROVIDER=onnx` is set. Published ports come
+from `MEMORY_SERVICE_PORT` (default `8084`) and `EMBEDDER_SERVICE_PORT` (default `8082`). Set
+`MEMORY_SERVICE_AUTH_TOKEN` to protect `/v1/*` and `/metrics`. Set `MEMORY_ENDPOINT_ENCRYPTION_KEY`
+(a Fernet key) to let users store LLM endpoint credentials.
+
+Inside the containers both services bind to `0.0.0.0`, because `docker-compose.yml` and the images
+set `HOST=0.0.0.0`. The stack publishes both ports on the host loopback address `127.0.0.1` by
+default. Set `MEMTRUNK_PUBLISH_ADDRESS=0.0.0.0` in `.env` to publish the memory port on all host
+interfaces. The embedder port always stays on `127.0.0.1`, because compose sets no auth token for the
+embedder. The memory container reaches the embedder over the compose network.
+
+## Reach a service from another machine
+
+By default each service accepts connections from the local machine only. Do these steps to change that.
+
+1. Set `HOST=0.0.0.0` for the service, or pass `--host 0.0.0.0` to `memtrunk mcp --http`. With
+   Docker Compose, set `MEMTRUNK_PUBLISH_ADDRESS=0.0.0.0` instead. The variable opens the memory port
+   only. The memory container reaches the embedder over the compose network, so other machines need only
+   the memory port. Compose keeps the embedder port on `127.0.0.1`.
+2. Protect the memory service. Set `MEMORY_SERVICE_AUTH_TOKEN` for `/v1/*` and `/metrics`. Mint an API
+   key for each MCP client, as in section 4.
+3. Protect an embedder that you run outside Compose. Set `MEMORY_EMBEDDER_AUTH_TOKEN` on the embedder.
+   Without it the embedder accepts every request. Set the same variable on the memory service, so that
+   it sends the token.
+4. Put a reverse proxy with TLS in front of each service. Neither service has TLS.

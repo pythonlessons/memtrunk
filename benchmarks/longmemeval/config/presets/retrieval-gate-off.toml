@@ -1,0 +1,9 @@
+# The retrieval arm with the gate off. It is the diagnostic twin of retrieval-gate-on: only the
+# gate differs. It calls no LLM at all and costs nothing.
+name = "retrieval-gate-off"
+runner = "retrieval"
+args = ["--selection", "off"]
+
+[env]
+MEMORY_EMBEDDING_PROVIDER = "local"
+MEMORY_RERANKER_PROVIDER = "none"

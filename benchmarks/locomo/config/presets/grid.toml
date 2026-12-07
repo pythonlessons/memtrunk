@@ -1,0 +1,16 @@
+# The cells of the gate grid on the consolidated corpus: gate off and on, k 10, 25, 50 and none,
+# a budget of 8,000 characters, session cap 3 and fusion constant 60, reader prompt v2.
+# The runner makes its own run directories for a grid. The script run.sh prints the estimate for this
+# preset and does not start it.
+name = "grid"
+runner = "grid"
+args = [
+  "--grid", "--grid-selector", "off,on", "--grid-k", "10,25,50,none", "--max-chars", "8000",
+  "--consolidate", "--reader-prompt", "v2",
+]
+
+[env]
+MEMORY_EMBEDDING_PROVIDER = "local"
+MEMORY_RERANKER_PROVIDER = "none"
+MEMORY_MAX_PER_SESSION = "3"
+MEMORY_FUSION_RRF_K = "60"

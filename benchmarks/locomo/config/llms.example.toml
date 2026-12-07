@@ -1,0 +1,78 @@
+# The models of a LoCoMo run. Copy this file to llms.toml in this directory and edit it.
+# git ignores llms.toml. The file holds no key: key_file names a file that holds the key.
+#
+# How each field reaches the runner (python -m memtrunk_benchmarks.qa_bench). The script
+# run.sh sets the variables for the run and for no other process. Nothing goes on a command line
+# except the effort options.
+#
+#   [reader] protocol    MEMTRUNK_QA_PROTOCOL            "anthropic" or "openai"
+#   [reader] base_url    MEMTRUNK_QA_BASE_URL            the URL of the API, for anthropic it ends with /v1
+#   [reader] key_file    MEMTRUNK_QA_API_KEY_FILE        a file with the key, mode 0600 or tighter
+#   [reader] model       MEMTRUNK_QA_READER_MODEL        the model name
+#   [reader] auth_style  MEMTRUNK_QA_AUTH_STYLE          "x-api-key" or "bearer"
+#   [reader] max_tokens  MEMTRUNK_QA_READER_MAX_TOKENS   the output limit of one reader call
+#   [reader] effort      --reader-effort                 low, medium, high, xhigh or max (anthropic only)
+#
+#   [judge]  model       MEMTRUNK_QA_JUDGE_MODEL         the model name, required
+#   [judge]  protocol    MEMTRUNK_QA_JUDGE_PROTOCOL      set only when it differs from the reader
+#   [judge]  base_url    MEMTRUNK_QA_JUDGE_BASE_URL      set only when it differs from the reader
+#   [judge]  key_file    MEMTRUNK_QA_JUDGE_API_KEY_FILE  required when the judge URL differs
+#   [judge]  auth_style  MEMTRUNK_QA_JUDGE_AUTH_STYLE    set only when it differs from the reader
+#   [judge]  max_tokens  MEMTRUNK_QA_JUDGE_MAX_TOKENS    the output limit of one judge call
+#   [judge]  effort      --judge-effort                  as for the reader
+#
+# price_in and price_out (USD for each million tokens) are optional. The script passes them to the
+# estimate (--price-in and --price-out) and uses them for the cost column of results/INDEX.md. With
+# no price, the cost shows as "n/a". The script never fills in a price for you.
+#
+# A committed result never names your host. The export replaces the host of base_url with
+# llm.example.com. The real host stays in the local run directory only.
+
+[reader]
+protocol = "anthropic"
+base_url = "https://api.anthropic.com/v1"
+key_file = "~/.config/memtrunk/reader.key"
+model = "claude-haiku-5-5"
+auth_style = "x-api-key"
+# The headline run used 4096. A model that thinks needs room for the thinking tokens.
+max_tokens = 4096
+# effort = "medium"
+# price_in = 0.0
+# price_out = 0.0
+
+[judge]
+model = "claude-haiku-5-5"
+max_tokens = 4096
+# effort = "medium"
+# price_in = 0.0
+# price_out = 0.0
+
+# The consolidated presets summarize each session with the reader endpoint and the reader model.
+# This block is optional. When it exists, protocol, base_url, key_file and model must equal the
+# reader values. A separate summarizer endpoint is not decided yet.
+# [summarizer]
+# protocol = "anthropic"
+# base_url = "https://api.anthropic.com/v1"
+# key_file = "~/.config/memtrunk/reader.key"
+# model = "claude-haiku-5-5"
+
+# A gateway host that speaks the Anthropic protocol and wants a bearer token. The consolidated
+# presets work with it. Use these values in place of the [reader] block above.
+# [reader]
+# protocol = "anthropic"
+# base_url = "https://llm.example.com/v1"
+# key_file = "~/.config/memtrunk/reader.key"
+# model = "your-model-name"
+# auth_style = "bearer"
+
+# An OpenAI-compatible host. The summarizer of a consolidated ingest needs the anthropic protocol,
+# so this form works only with a preset that does not consolidate. None of the four presets of
+# this folder is such a preset yet.
+# [reader]
+# protocol = "openai"
+# base_url = "https://llm.example.com/v1"
+# key_file = "~/.config/memtrunk/reader.key"
+# model = "your-model-name"
+#
+# [judge]
+# model = "your-model-name"

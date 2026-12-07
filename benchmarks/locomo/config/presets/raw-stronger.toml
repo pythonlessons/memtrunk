@@ -1,0 +1,16 @@
+# The raw mode read and judged by the models of your config. It copies the corpus of the newest
+# finished d2v3-raw run. The ingest, the recall settings, the gate and reader prompt v3 are those
+# of d2v3-raw. The reader and the judge are other models than the ones of that run. Pass a
+# --config with the stronger model names and their prices. This preset names no model. The manifest
+# records modelDifference. The generated mode tables never show the run as the newest run of a
+# preset. The result is a paired comparison with d2v3-raw and has no claim to adopt either model.
+name = "raw-stronger"
+runner = "run_qa"
+from_preset = "d2v3-raw"
+only_gate_differs = false
+allow_model_difference = true
+args = ["--speakers", "name", "--selection", "on", "--reader-prompt", "v3"]
+
+[env]
+MEMORY_EMBEDDING_PROVIDER = "local"
+MEMORY_RERANKER_PROVIDER = "none"

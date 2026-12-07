@@ -1,0 +1,43 @@
+{
+  "git": {
+    "commit": "78be133cc0a0fd84",
+    "dirty": false,
+    "tree": "cdc1c9d3b8b8685e"
+  },
+  "hashes": {
+    "embedding_model": {
+      "files": {
+        "config.json": "1719a7afae7032fd",
+        "onnx/model_quint8_avx2_not_recommended.onnx": "0048a14dfdc9adc1",
+        "special_tokens_map.json": "6e3204c5a4004719",
+        "tokenizer.json": "8bd47075711f75a1",
+        "tokenizer_config.json": "2ee40d1066ac855e"
+      },
+      "model": "hotchpotch/bekko-embedding-v1-a25m-quint8"
+    },
+    "gate_weights": {
+      "490ea04ba831bc98": "490ea04ba831bc98"
+    },
+    "prompts": {
+      "judge": "62395dd312a631df",
+      "reader_v2": "bfa67e118369a505",
+      "reader_v3": "045beace194f2c26"
+    }
+  },
+  "implementation": "CPython",
+  "packages": {
+    "fastembed": "0.9.1",
+    "httpx": "0.28.1",
+    "memtrunk": "0.7.1",
+    "memtrunk-memory": "0.16.1",
+    "numpy": "2.5.5",
+    "onnxruntime": "1.32.0"
+  },
+  "python": "3.13.14",
+  "system": {
+    "cpu_count": 11,
+    "machine": "arm64",
+    "os": "Darwin",
+    "release": "24.6.0"
+  }
+}

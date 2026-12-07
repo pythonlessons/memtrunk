@@ -1,0 +1,15 @@
+# The product arm with the gate off, read and judged by the models of your config. It copies the
+# corpus of the newest finished raw run and differs from raw-product-gate-on-stronger in the gate
+# only. The reader and the judge are other models than the ones of that run: pass a --config with
+# the stronger model names and their prices. This preset names no model. The manifest records
+# modelDifference, and the generated mode tables never show the run as the newest run of a preset.
+name = "raw-product-gate-off-stronger"
+runner = "run_qa"
+from_preset = "raw"
+only_gate_differs = false
+allow_model_difference = true
+args = ["--selection", "off", "--render", "product"]
+
+[env]
+MEMORY_EMBEDDING_PROVIDER = "local"
+MEMORY_RERANKER_PROVIDER = "none"

@@ -1,0 +1,84 @@
+[project]
+name = "memtrunk-memory"
+version = "0.25.0"
+license = "Apache-2.0"
+description = "MemTrunk memory — long-term memory: a capture inbox, on-device enrichment, hybrid recall, injection and consolidation, with its own database and Alembic history. Self-contained: it imports nothing from the application that hosts it."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "sqlalchemy[asyncio]>=2.0",
+    "aiosqlite>=0.20",
+    "asyncpg>=0.29",
+    "alembic>=1.13",
+    "pydantic>=2.7",
+    "pydantic-settings>=2.10",
+    "httpx[http2]>=0.27",  # shared/platform/http.py builds its clients with http2=True
+    "prometheus-client>=0.20",
+    "cryptography>=42.0",
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "pgvector>=0.3",  # shared/platform/vector_type.py: the vector(384) embedding columns on PostgreSQL
+    "zstandard>=0.22",  # shared/zstd_codec.py: the compressed text of the inactive-memory archive
+]
+
+[project.scripts]
+memtrunk-memory = "memtrunk_memory.__main__:main"
+
+[project.optional-dependencies]
+local = [
+    "fastembed>=0.9.1",  # clients/local_embedder.py: the in-process embedder of MEMORY_EMBEDDING_PROVIDER=local
+    "huggingface-hub>=0.24",  # the first-use model download of that provider
+    "numpy>=1.26",  # shared/selection_scoring.py: the local recall selection scorer
+]
+dev = [
+    "numpy>=1.26",  # the local recall selection scorer and its tests
+    "pytest>=8.2",
+    "pytest-asyncio>=0.23",
+    "pytest-timeout>=2.3",  # global per-test timeout — a hung test fails fast, never wedges CI
+    "pytest-xdist>=3.6",
+    "respx>=0.21",
+    "ruff>=0.5",
+    "mypy>=1.10",
+    "pip-audit>=2.7",
+]
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["memtrunk_memory"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+pythonpath = ["."]
+# Per-test timeout: a hung test fails in <=120s instead of hanging the CI runner.
+timeout = 120
+
+[tool.mypy]
+python_version = "3.12"
+ignore_missing_imports = true
+files = ["memtrunk_memory"]
+
+[[tool.mypy.overrides]]
+# shared/platform/vector_type.py lazily imports pgvector.sqlalchemy (optional) — mypy still
+# follows the import statically even though it is function-local at runtime. pgvector has no
+# first-party code here that needs its exported types checked.
+module = ["pgvector.*"]
+follow_imports = "skip"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+# Pinned to ruff's documented default rule set (the gate must not move under the tool). PLC0415
+# is added on top: function-local imports are the only way a dependency edge hides from a
+# reader, so each one carries an explicit noqa.
+select = ["E4", "E7", "E9", "F", "PLC0415"]
+
+[tool.ruff.lint.per-file-ignores]
+# PLC0415 gates memtrunk_memory/ only: tests re-import inside test bodies on purpose.
+"tests/**" = ["PLC0415"]

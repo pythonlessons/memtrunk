@@ -1,0 +1,537 @@
+"""Tier-2 integration proof of the three half-precision parent builders on live PostgreSQL.
+
+Runs ONLY against a live Postgres bed, skipped unless MEMTRUNK_TEST_PG_DIRECT_URL is set (the
+switch of test_migration_revisions_pg.py). The module migrates its own scratch database to head,
+so the half-precision index of revision 0011_halfvec_parent_hnsw exists. The SQL-text tests in
+test_dense_search_sql.py cannot show these facts:
+
+* the rows that ``nearest_semantic_facts``, ``dense_search`` and ``top_known_facts`` return equal
+  a brute-force cosine reference, with the full-precision similarity;
+* the index scan stops at LIMIT instead of running to ``hnsw.max_scan_tuples`` when few rows
+  clear the floor, because the floor does not sit in the scan;
+* the three parent builders plan on ``ix_session_memory_embedding_hnsw_half`` and the chunk
+  builder does not;
+* a real cancelled statement reaches ``is_statement_timeout`` through asyncpg and SQLAlchemy, so
+  the lexical and the concept leg return empty and never raise;
+* the capped postings statement of the concept leg (UNION ALL of limited counts) runs on
+  PostgreSQL and marks the same hubs as on SQLite.
+
+Every test seeds its own rows under a fresh random ``userId`` and deletes them afterwards.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import math
+import os
+import random
+import uuid
+from collections.abc import Iterator
+from typing import Any
+
+import asyncpg
+import pytest
+import pytest_asyncio
+from sqlalchemy import delete, text
+
+from memtrunk_memory.repositories import session_memory as sm_repo
+from memtrunk_memory.repositories.session_memory import (
+    _apply_hnsw_scan_gucs,
+    _build_dense_search_chunks_sql,
+    _build_dense_search_sql,
+    _build_nearest_semantic_facts_sql,
+    _build_top_known_facts_sql,
+    _pgvector_literal,
+    _project_sql_params,
+    _tier_list,
+    concept_search,
+    dense_search,
+    insert_concepts,
+    insert_memories,
+    lexical_search,
+    nearest_semantic_facts,
+    reset_hnsw_capability_for_testing,
+    top_known_facts,
+)
+from memtrunk_memory.shared.models import SessionMemory
+from memtrunk_memory.shared.platform import engine as db_engine
+from memtrunk_memory.shared.platform.vector_type import VECTOR_DIM
+from memtrunk_memory.shared.settings import get_memory_settings
+from tests.test_migration_revisions_pg import _dsn, _execute, _migrate, _url
+
+_DIRECT_URL = os.environ.get("MEMTRUNK_TEST_PG_DIRECT_URL")
+
+pytestmark = pytest.mark.skipif(
+    not _DIRECT_URL, reason="requires MEMTRUNK_TEST_PG_DIRECT_URL (live PG bed)"
+)
+
+_MODEL = "test-nearest-semantic-facts-model"
+_FLOOR = 0.78
+_HNSW_INDEX = "ix_session_memory_embedding_hnsw_half"
+_DEFAULT_TIERS = ("semantic", "procedural")
+# Each batch is one transaction, so HNSW inserts stay under the memory pool's statement timeout.
+_SEED_BATCH = 100
+
+
+@pytest.fixture(scope="module")
+def migrated_url() -> Iterator[str]:
+    name = f"mthalf_{uuid.uuid4().hex[:10]}"
+    _execute(_url("postgres"), f'CREATE DATABASE "{name}"')
+    try:
+        _migrate(_url(name), "upgrade", "head")
+        yield _url(name)
+    finally:
+        _execute(_url("postgres"), f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+
+
+@pytest_asyncio.fixture
+async def pg_sessionmaker(monkeypatch, migrated_url):
+    """Point settings at the migrated scratch database and yield the memory sessionmaker."""
+    monkeypatch.setenv("MEMORY_DATABASE_URL", migrated_url)
+    monkeypatch.setenv("MEMORY_DATABASE_DIRECT_URL", migrated_url)
+    get_memory_settings.cache_clear()
+    db_engine.reset_memory_engine_for_testing()
+    reset_hnsw_capability_for_testing()
+
+    yield db_engine.get_memory_sessionmaker()
+
+    await db_engine.dispose_memory_engine()
+    db_engine.reset_memory_engine_for_testing()
+    reset_hnsw_capability_for_testing()
+    get_memory_settings.cache_clear()
+
+
+@pytest_asyncio.fixture
+async def user_id(pg_sessionmaker):
+    """A fresh owner id whose rows are deleted on teardown, also when the test fails."""
+    owner = f"test-nsf-{uuid.uuid4().hex}"
+    yield owner
+    async with pg_sessionmaker() as session:
+        await session.execute(delete(SessionMemory).where(SessionMemory.userId == owner))
+        await session.commit()
+
+
+def _unit(rng: random.Random) -> list[float]:
+    vec = [rng.gauss(0, 1) for _ in range(VECTOR_DIM)]
+    norm = math.sqrt(sum(x * x for x in vec))
+    return [x / norm for x in vec]
+
+
+def _at_similarity(query: list[float], similarity: float, rng: random.Random) -> list[float]:
+    """A unit vector whose cosine with the unit *query* is *similarity*."""
+    other = _unit(rng)
+    dot = sum(a * b for a, b in zip(other, query, strict=True))
+    ortho = [a - dot * b for a, b in zip(other, query, strict=True)]
+    norm = math.sqrt(sum(x * x for x in ortho))
+    side = math.sqrt(1 - similarity**2)
+    return [similarity * b + side * a / norm for a, b in zip(ortho, query, strict=True)]
+
+
+def _cosine(a: list[float], b: list[float]) -> float:
+    return sum(x * y for x, y in zip(a, b, strict=True))
+
+
+async def _seed(sm, owner: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Insert *rows* (keys: vec, tier, project, latest, model) and return them with ids."""
+    orm_rows = [
+        SessionMemory(
+            userId=owner,
+            ts="2026-01-01T00:00:00Z",
+            role="assistant",
+            content=f"fact {i}",
+            enrichedAt="2026-01-01T00:00:00Z",
+            tier=row["tier"],
+            project=row["project"],
+            embedding=row["vec"],
+            embeddingModel=row.get("model", _MODEL),
+            isLatest=row.get("latest", True),
+        )
+        for i, row in enumerate(rows)
+    ]
+    ids: list[int] = []
+    for start in range(0, len(orm_rows), _SEED_BATCH):
+        batch = orm_rows[start : start + _SEED_BATCH]
+        async with sm() as session:
+            session.add_all(batch)
+            await session.flush()
+            ids += [orm.id for orm in batch]
+            await session.commit()
+    return [
+        {**row, "id": row_id, "content": f"fact {i}"}
+        for i, (row, row_id) in enumerate(zip(rows, ids, strict=True))
+    ]
+
+
+def _reference(
+    rows: list[dict[str, Any]],
+    query: list[float],
+    *,
+    project: str,
+    tiers: tuple[str, ...] | None,
+    limit: int,
+    floor: float | None = _FLOOR,
+    latest_only: bool = True,
+) -> list[tuple[int, float]]:
+    """Brute-force top-*limit* (id, cosine), at or above *floor* when one is given."""
+    scored = [
+        (row["id"], _cosine(row["vec"], query))
+        for row in rows
+        if (row.get("latest", True) or not latest_only)
+        and row.get("model", _MODEL) == _MODEL
+        and row["project"] == project
+        and (tiers is None or row["tier"] in tiers)
+    ]
+    return sorted((s for s in scored if floor is None or s[1] >= floor), key=lambda s: -s[1])[
+        :limit
+    ]
+
+
+def _pool(rng: random.Random, query: list[float], query_few: list[float]) -> list[dict[str, Any]]:
+    """Rows around *query* (eight above the floor) and *query_few* (two above it).
+
+    Similarities sit at least 0.02 away from the floor and 0.01 from each other, so float4 and
+    half-precision rounding in pgvector cannot reorder or flip a row against the Python
+    reference."""
+    rows = [
+        {"vec": _at_similarity(query, sim, rng), "tier": tier, "project": "pA"}
+        for sim, tier in [
+            (0.99, "semantic"),
+            (0.96, "procedural"),
+            (0.93, "semantic"),
+            (0.90, "semantic"),
+            (0.87, "procedural"),
+            (0.84, "semantic"),
+            (0.82, "semantic"),
+            (0.80, "procedural"),
+            (0.75, "semantic"),
+            (0.70, "semantic"),
+            (0.60, "procedural"),
+        ]
+    ]
+    rows += [
+        {"vec": _at_similarity(query_few, sim, rng), "tier": "semantic", "project": "pA"}
+        for sim in (0.91, 0.83)
+    ]
+    rows += [
+        {"vec": _at_similarity(query, 0.97, rng), "tier": "episodic", "project": "pA"},
+        {"vec": _at_similarity(query, 0.985, rng), "tier": "semantic", "project": "pB"},
+        {
+            "vec": _at_similarity(query, 0.999, rng),
+            "tier": "semantic",
+            "project": "pA",
+            "latest": False,
+        },
+        {
+            "vec": _at_similarity(query, 0.998, rng),
+            "tier": "semantic",
+            "project": "pA",
+            "model": "other",
+        },
+    ]
+    return rows
+
+
+@pytest.mark.parametrize(
+    ("which", "project", "tiers", "limit"),
+    [
+        ("main", "pA", _DEFAULT_TIERS, 5),
+        ("main", "pA", _DEFAULT_TIERS, 6),
+        ("main", "pA", _DEFAULT_TIERS, 20),
+        ("few", "pA", _DEFAULT_TIERS, 5),
+        ("main", "pA", ("episodic",), 5),
+        ("main", "pA", None, 5),
+        ("main", "pB", _DEFAULT_TIERS, 5),
+    ],
+    ids=[
+        "above-limit5",
+        "above-limit6",
+        "all-above-floor",
+        "fewer-than-limit",
+        "tier-filter",
+        "no-tier-filter",
+        "project-filter",
+    ],
+)
+async def test_nearest_semantic_facts_returns_the_exact_reference_rows(
+    pg_sessionmaker, user_id, which, project, tiers, limit
+) -> None:
+    rng = random.Random(20261119)
+    query, query_few = _unit(rng), _unit(rng)
+    rows = await _seed(pg_sessionmaker, user_id, _pool(rng, query, query_few))
+
+    probe = query if which == "main" else query_few
+    got = await nearest_semantic_facts(
+        pg_sessionmaker,
+        user_id=user_id,
+        query_vector=probe,
+        embedding_model=_MODEL,
+        project=project,
+        tiers=tiers,
+        limit=limit,
+        min_similarity=_FLOOR,
+    )
+
+    expected = _reference(rows, probe, project=project, tiers=tiers, limit=limit)
+    assert expected, "the case must exercise at least one row"
+    assert [row["id"] for row in got] == [row_id for row_id, _ in expected]
+    assert [row["similarity"] for row in got] == pytest.approx([s for _, s in expected], abs=1e-5)
+
+
+async def test_nearest_semantic_facts_returns_empty_when_no_row_passes_the_floor(
+    pg_sessionmaker, user_id
+) -> None:
+    rng = random.Random(20261119)
+    query, query_few = _unit(rng), _unit(rng)
+    await _seed(pg_sessionmaker, user_id, _pool(rng, query, query_few))
+
+    got = await nearest_semantic_facts(
+        pg_sessionmaker,
+        user_id=user_id,
+        query_vector=_unit(rng),
+        embedding_model=_MODEL,
+        project="pA",
+        limit=5,
+        min_similarity=_FLOOR,
+    )
+
+    assert got == []
+
+
+async def test_dense_search_returns_the_reference_rows_with_full_precision_similarity(
+    pg_sessionmaker, user_id
+) -> None:
+    rng = random.Random(20261119)
+    query, query_few = _unit(rng), _unit(rng)
+    rows = await _seed(pg_sessionmaker, user_id, _pool(rng, query, query_few))
+
+    got = await dense_search(
+        pg_sessionmaker,
+        user_id=user_id,
+        query_vector=query,
+        embedding_model=_MODEL,
+        project="pA",
+        limit=6,
+    )
+
+    expected = _reference(
+        rows, query, project="pA", tiers=None, limit=6, floor=None, latest_only=False
+    )
+    assert [item_id for item_id, _ in got] == [row_id for row_id, _ in expected]
+    assert [similarity for _, similarity in got] == pytest.approx(
+        [s for _, s in expected], abs=1e-5
+    )
+
+
+async def test_top_known_facts_returns_the_reference_order(pg_sessionmaker, user_id) -> None:
+    rng = random.Random(20261119)
+    query, query_few = _unit(rng), _unit(rng)
+    rows = await _seed(pg_sessionmaker, user_id, _pool(rng, query, query_few))
+
+    got = await top_known_facts(
+        pg_sessionmaker,
+        user_id=user_id,
+        query_vector=query,
+        embedding_model=_MODEL,
+        project="pA",
+        limit=5,
+    )
+
+    expected = _reference(rows, query, project="pA", tiers=_DEFAULT_TIERS, limit=5, floor=None)
+    content_by_id = {row["id"]: row["content"] for row in rows}
+    assert [row["content"] for row in got] == [content_by_id[row_id] for row_id, _ in expected]
+
+
+def _find_node(node: dict[str, Any], index_name: str) -> dict[str, Any] | None:
+    if node.get("Index Name") == index_name:
+        return node
+    for child in node.get("Plans", []):
+        if (found := _find_node(child, index_name)) is not None:
+            return found
+    return None
+
+
+async def test_nearest_semantic_facts_stops_at_limit_when_few_rows_pass_the_floor(
+    pg_sessionmaker, user_id
+) -> None:
+    rng = random.Random(20261119)
+    query = _unit(rng)
+    far = [{"vec": _unit(rng), "tier": "semantic", "project": "pA"} for _ in range(3000)]
+    near = [{"vec": _at_similarity(query, 0.95, rng), "tier": "semantic", "project": "pA"}]
+    await _seed(pg_sessionmaker, user_id, far + near)
+
+    sql = _build_nearest_semantic_facts_sql(
+        VECTOR_DIM, _tier_list(_DEFAULT_TIERS), "pA", user_id=user_id
+    )
+    params = {
+        "qvec": _pgvector_literal(query),
+        "user_id": user_id,
+        "emb_model": _MODEL,
+        "min_similarity": _FLOOR,
+        "limit": 5,
+        **_project_sql_params("pA"),
+    }
+    async with pg_sessionmaker() as session:
+        await _apply_hnsw_scan_gucs(session)
+        for guc in ("enable_seqscan", "enable_bitmapscan", "enable_sort"):
+            await session.execute(text(f"SET LOCAL {guc} = off"))
+        doc = (
+            await session.execute(text(f"EXPLAIN (ANALYZE, FORMAT JSON) {sql}"), params)
+        ).scalar_one()
+    plan = json.loads(doc) if isinstance(doc, str) else doc
+
+    scan = _find_node(plan[0]["Plan"], _HNSW_INDEX)
+    assert scan is not None, "the plan must use the HNSW index"
+    assert "<=>" not in scan.get("Filter", "")
+    removed = scan.get("Rows Removed by Filter", 0)
+    assert removed < len(far) // 10, f"the scan must stop at LIMIT, removed {removed} rows"
+
+
+async def _explain(sm, sql: str, params: dict[str, Any]) -> dict[str, Any]:
+    """The EXPLAIN plan of *sql* with the scan GUCs set and the non-index paths priced out."""
+    async with sm() as session:
+        await _apply_hnsw_scan_gucs(session)
+        for guc in ("enable_seqscan", "enable_bitmapscan", "enable_sort"):
+            await session.execute(text(f"SET LOCAL {guc} = off"))
+        doc = (await session.execute(text(f"EXPLAIN (FORMAT JSON) {sql}"), params)).scalar_one()
+    plan = json.loads(doc) if isinstance(doc, str) else doc
+    return plan[0]["Plan"]
+
+
+@pytest.mark.parametrize("builder", ["dense", "nearest", "top_known", "chunks"])
+async def test_the_builders_plan_on_the_half_precision_index_and_the_chunk_builder_does_not(
+    pg_sessionmaker, user_id, builder
+) -> None:
+    rng = random.Random(20261119)
+    query = _unit(rng)
+    await _seed(
+        pg_sessionmaker,
+        user_id,
+        [{"vec": _unit(rng), "tier": "semantic", "project": "pA"} for _ in range(300)],
+    )
+    scope = {"qvec": _pgvector_literal(query), "user_id": user_id, "emb_model": _MODEL}
+    project = _project_sql_params("pA")
+    sql, params = {
+        "dense": (
+            _build_dense_search_sql(VECTOR_DIM, None, "pA", user_id=user_id),
+            {**scope, "limit": 5, **project},
+        ),
+        "nearest": (
+            _build_nearest_semantic_facts_sql(VECTOR_DIM, None, "pA", user_id=user_id),
+            {**scope, "limit": 5, "min_similarity": _FLOOR, **project},
+        ),
+        "top_known": (
+            _build_top_known_facts_sql(VECTOR_DIM, "pA", user_id=user_id),
+            {**scope, "limit": 5, **project},
+        ),
+        "chunks": (
+            _build_dense_search_chunks_sql(VECTOR_DIM, "pA", user_id=user_id),
+            {**scope, "fanout": 50, "limit": 5, **project},
+        ),
+    }[builder]
+
+    plan = await _explain(pg_sessionmaker, sql, params)
+
+    assert (_find_node(plan, _HNSW_INDEX) is not None) is (builder != "chunks")
+
+
+_TS = "2026-07-11T00:00:00.000Z"
+
+
+def _mem_row(index: int, owner: str, content: str = "storage engine") -> dict:
+    return {
+        "sessionContentId": index,
+        "userId": owner,
+        "sessionId": f"s{index}",
+        "ts": _TS,
+        "role": "user",
+        "content": content,
+        "embedding": None,
+        "importance": None,
+        "concepts": None,
+        "enrichedAt": _TS,
+    }
+
+
+async def _seed_concepts(
+    sm, owner: str, postings: dict[str, int]
+) -> tuple[int, dict[str, list[int]]]:
+    """One seed row that posts every concept, plus ``total - 1`` extra rows for each concept."""
+    rows = [_mem_row(1, owner)]
+    owners: list[str] = []
+    for concept, total in postings.items():
+        for _ in range(total - 1):
+            rows.append(_mem_row(len(rows) + 1, owner))
+            owners.append(concept)
+    async with sm() as session:
+        ids = await insert_memories(session, rows)
+        seed_id, extra_ids = ids[0], ids[1:]
+        posters: dict[str, list[int]] = {concept: [] for concept in postings}
+        links = [{"memoryId": seed_id, "concept": c, "userId": owner} for c in postings]
+        for memory_id, concept in zip(extra_ids, owners, strict=True):
+            posters[concept].append(memory_id)
+            links.append({"memoryId": memory_id, "concept": concept, "userId": owner})
+        await insert_concepts(session, links)
+        await session.commit()
+    return seed_id, posters
+
+
+async def _hold_table_lock(
+    url: str, *tables: str
+) -> tuple[asyncpg.Connection, asyncpg.connection.transaction.Transaction]:
+    conn = await asyncpg.connect(**_dsn(url))
+    transaction = conn.transaction()
+    await transaction.start()
+    for table in tables:
+        await conn.execute(f"LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE")
+    return conn, transaction
+
+
+async def test_the_capped_postings_statement_marks_the_hubs_on_postgresql(
+    pg_sessionmaker, user_id, monkeypatch
+) -> None:
+    monkeypatch.setattr(sm_repo, "_CONCEPT_HUB_MAX_POSTINGS", 3)
+    counts = {"rare": 2, "at_limit": 3, "over_limit": 4, "big_hub": 9}
+    seed_id, posters = await _seed_concepts(pg_sessionmaker, user_id, counts)
+
+    results = await concept_search(pg_sessionmaker, user_id=user_id, seed_memory_ids=[seed_id])
+
+    expected = sorted(m for c, ids in posters.items() if counts[c] <= 3 for m in ids)
+    assert sorted(mid for mid, _ in results) == expected
+
+
+async def test_all_hub_seed_set_keeps_the_three_rarest_on_postgresql(
+    pg_sessionmaker, user_id, monkeypatch
+) -> None:
+    monkeypatch.setattr(sm_repo, "_CONCEPT_HUB_MAX_POSTINGS", 1)
+    counts = {"c_busiest": 6, "c_third": 4, "c_rarest": 2, "c_busy": 5, "c_second": 3}
+    seed_id, posters = await _seed_concepts(pg_sessionmaker, user_id, counts)
+
+    results = await concept_search(pg_sessionmaker, user_id=user_id, seed_memory_ids=[seed_id])
+
+    expected = sorted(m for c in ("c_rarest", "c_second", "c_third") for m in posters[c])
+    assert sorted(mid for mid, _ in results) == expected
+
+
+async def test_a_real_statement_timeout_empties_the_lexical_and_the_concept_leg(
+    pg_sessionmaker, user_id, migrated_url, monkeypatch
+) -> None:
+    monkeypatch.setattr(sm_repo, "_RECALL_SIDE_LEG_TIMEOUT_MS", 150)
+    seed_id, _ = await _seed_concepts(pg_sessionmaker, user_id, {"shared": 2})
+    sm_repo._last_leg_timeout_log_bucket.clear()
+    conn, transaction = await _hold_table_lock(migrated_url, "session_memory", "memory_concept")
+    try:
+        lexical, concept = await asyncio.gather(
+            lexical_search(pg_sessionmaker, user_id=user_id, query="storage engine"),
+            concept_search(pg_sessionmaker, user_id=user_id, seed_memory_ids=[seed_id]),
+        )
+    finally:
+        await transaction.rollback()
+        await conn.close()
+
+    assert lexical == []
+    assert concept == []
+    assert set(sm_repo._last_leg_timeout_log_bucket) == {"lexical", "concept"}
+
+    assert await lexical_search(pg_sessionmaker, user_id=user_id, query="storage engine")
+    assert await concept_search(pg_sessionmaker, user_id=user_id, seed_memory_ids=[seed_id])

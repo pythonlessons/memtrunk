@@ -1,0 +1,17 @@
+# The product arm of the raw preset with the gate on, the shipped default. It runs the shipped
+# default: it sets none of the four opt-in chat-history settings. The preset
+# raw-product-gate-on-chat turns them on. It copies the corpus of the newest finished raw run, so
+# the store is the same. It recalls again, then reads and judges all 500 questions with --render
+# product: the reader gets the block that the product injects, capped at 24,000 characters, then the
+# question and one wrapper sentence. There is no reader prompt, so the option --reader-prompt does
+# not apply. The result is a paired comparison with the raw run and has no claim to adopt either
+# setting.
+name = "raw-product-gate-on"
+runner = "run_qa"
+from_preset = "raw"
+only_gate_differs = false
+args = ["--selection", "on", "--render", "product"]
+
+[env]
+MEMORY_EMBEDDING_PROVIDER = "local"
+MEMORY_RERANKER_PROVIDER = "none"
