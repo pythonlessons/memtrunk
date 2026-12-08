@@ -25,6 +25,6 @@ from __future__ import annotations
 
 from .shared.extensions import install_overlay_finder
 
-__version__ = "0.27.0"
+__version__ = "0.28.0"
 
 install_overlay_finder()

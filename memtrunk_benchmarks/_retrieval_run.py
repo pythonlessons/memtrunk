@@ -105,6 +105,7 @@ def build_manifest(
             ),
             **{key: changes[name] for name, key in _RECALL_KEYS.items() if name in changes},
             **({"selectionKeepFloor": keep_floor} if keep_floor else {}),
+            **({"packerMode": args.packer_mode} if args.selection == "on" else {}),
         },
         "memory": {
             "embedding_provider": embedding,
@@ -285,7 +286,7 @@ async def run_into(
         _common.use_local_engine_recall_defaults()
         async with local_memory():
             _common.check_engine()
-            _common.apply_selection(args.selection)
+            _common.apply_selection(args.selection, args.packer_mode)
             for number, case in enumerate(todo, 1):
                 await _run_case(run, clock, case, args)
                 if number % 10 == 0 or number == len(todo):
@@ -327,6 +328,8 @@ def main(benchmark: Benchmark, argv: Sequence[str] | None = None, *, with_out: b
     out = getattr(args, "out", None)
     args.artifact_sha256 = None
     try:
+        if problem := _qa_selection.packer_mode_problem(args.selection, args.packer_mode):
+            raise RunRefused(problem)
         args.summarizer_env = (
             None
             if args.consolidate

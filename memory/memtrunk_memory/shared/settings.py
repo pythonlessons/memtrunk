@@ -651,6 +651,11 @@ class MemorySettings(BaseSettings):
     # it is also what a pgvector < 0.8.0 server gets regardless, since the GUC does
     # not exist there (capability-probed, never assumed).
     memory_hnsw_iterative_scan: Literal["off", "relaxed_order", "strict_order"] = "relaxed_order"
+    # The order in which the local gate hands its kept rows to the block packer. `density` puts
+    # the rows with the most gate probability per charged character first, so the packer fits
+    # more evidence into the budget, and the block lists the rows in that order. `score` keeps
+    # the gate order, best probability first, and the block lists the rows by time.
+    memory_packer_mode: Literal["score", "density"] = "density"
     # --- memory: <recalled_memory> injection
     # --- max characters of recalled content packed into the injected
     # block body (bounds the added request size). The block is part of the request

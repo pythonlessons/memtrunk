@@ -46,8 +46,8 @@ STRONG_READER, STRONG_JUDGE = "stronger-reader", "stronger-judge"
 FLAG = "--allow-model-difference"
 ALLOWED = (
     "fusionRrfK, injectionMaxChars, injectionMaxRowChars, injectionRowCapExemptRows, "
-    "injectionRowExcerpt, k, maxChars, maxPerSession, render, selection, selectionKeepFloor, "
-    "timings"
+    "injectionRowExcerpt, k, maxChars, maxPerSession, packerMode, render, selection, "
+    "selectionKeepFloor, timings"
 )
 
 

@@ -2,7 +2,10 @@
 # change of the default prompt does not move this row.
 name = "d2"
 runner = "run_qa"
-args = ["--consolidate", "--speakers", "name", "--selection", "on", "--reader-prompt", "v2"]
+args = [
+  "--consolidate", "--speakers", "name", "--selection", "on", "--packer-mode", "density",
+  "--reader-prompt", "v2",
+]
 
 [env]
 MEMORY_EMBEDDING_PROVIDER = "local"

@@ -29,7 +29,7 @@ __all__ = ["gate", "qa_env"]
 KEY = "selectionKeepFloor"
 ENV = "MEMORY_SELECTION_KEEP_FLOOR"
 FLAG = "--keep-floor"
-ON = ("--selection", "on", "--max-chars", "8000")
+ON = ("--selection", "on", "--packer-mode", "density", "--max-chars", "8000")
 
 
 @pytest.fixture(autouse=True)

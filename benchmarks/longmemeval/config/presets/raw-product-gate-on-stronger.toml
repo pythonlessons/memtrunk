@@ -9,7 +9,7 @@ runner = "run_qa"
 from_preset = "raw"
 only_gate_differs = false
 allow_model_difference = true
-args = ["--selection", "on", "--render", "product"]
+args = ["--selection", "on", "--packer-mode", "density", "--render", "product"]
 
 [env]
 MEMORY_EMBEDDING_PROVIDER = "local"

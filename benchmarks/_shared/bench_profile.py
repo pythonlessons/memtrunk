@@ -106,6 +106,8 @@ LONGMEMEVAL: Final = Profile(
         "raw": "raw",
         "raw-gate-off": "raw",
         "raw-product-gate-on": "raw",
+        "raw-product-gate-on-score": "raw",
+        "raw-product-gate-on-density": "raw",
         "raw-product-gate-off": "raw",
         "raw-product-gate-on-chat": "raw",
         "raw-product-gate-off-chat": "raw",

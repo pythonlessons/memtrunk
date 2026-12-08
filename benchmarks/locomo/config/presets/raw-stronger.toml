@@ -9,7 +9,9 @@ runner = "run_qa"
 from_preset = "d2v3-raw"
 only_gate_differs = false
 allow_model_difference = true
-args = ["--speakers", "name", "--selection", "on", "--reader-prompt", "v3"]
+args = [
+  "--speakers", "name", "--selection", "on", "--packer-mode", "density", "--reader-prompt", "v3",
+]
 
 [env]
 MEMORY_EMBEDDING_PROVIDER = "local"

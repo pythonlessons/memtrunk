@@ -626,13 +626,19 @@ def render_injection_block(
     now: str | None,
     max_chars: int | None,
     query: str | None = None,
+    pack_order: bool = False,
 ) -> str:
     """The block that the hook injects for *rows*, with *now* as the current date. Empty with no rows.
 
-    *query* is the text that the recall used. The row excerpt setting reads it."""
+    *query* is the text that the recall used. The row excerpt setting reads it. With *pack_order*
+    the block lists the rows in the order of *rows* and not by time."""
     return (
         build_recalled_memory_block_with_ids(
-            [dict(row) for row in rows], now=now, max_chars=max_chars, query=query
+            [dict(row) for row in rows],
+            now=now,
+            max_chars=max_chars,
+            query=query,
+            pack_order=pack_order,
         ).text
         or ""
     )

@@ -202,7 +202,9 @@ The two modes have the same meaning as on LoCoMo.
 | `retrieval-gate-off` | raw | off | none | The same with the gate off. A diagnostic twin. Free. |
 | `raw` | raw | on | reader, judge | The question answering arm on all 500 questions. |
 | `raw-gate-off` | raw | off | reader, judge | The diagnostic twin of `raw`. It copies the corpus of the newest finished `raw` run. |
-| `raw-product-gate-on` | raw | on | reader, judge | A product arm of `raw`: the reader gets the block that the product injects. It runs the shipped default and sets none of the four opt-in chat-history settings. It copies the corpus of the newest finished `raw` run. |
+| `raw-product-gate-on` | raw | on | reader, judge | A product arm of `raw`: the reader gets the block that the product injects. It names the density packer and sets none of the four opt-in chat-history settings. It copies the corpus of the newest finished `raw` run. |
+| `raw-product-gate-on-score` | raw | on | reader, judge | The arm `raw-product-gate-on` with the score packer (`--packer-mode score`). It is the twin of `raw-product-gate-on-density`, and the two differ in the packer mode only. |
+| `raw-product-gate-on-density` | raw | on | reader, judge | The arm `raw-product-gate-on` with the density packer (`--packer-mode density`). It is the twin of `raw-product-gate-on-score`. |
 | `raw-product-gate-off` | raw | off | reader, judge | The same arm with the gate off. It runs the shipped default. |
 | `raw-product-gate-on-chat` | raw | on | reader, judge | The chat-history profile of `raw-product-gate-on`. It is opt-in and not the product default. It sets the keep floor of 30, the row limit of 500, the excerpt and 3 exempt rows. See [The chat-history profile (opt-in)](#the-chat-history-profile-opt-in). |
 | `raw-product-gate-off-chat` | raw | off | reader, judge | The chat-history profile of `raw-product-gate-off`. It sets the row limit of 500, the excerpt and 3 exempt rows. The keep floor does not act with the gate off. |
@@ -210,6 +212,8 @@ The two modes have the same meaning as on LoCoMo.
 | `raw-product-gate-off-stronger` | raw | off | reader, judge | The arm `raw-product-gate-off` with the reader and the judge of your config. |
 | `llm` | llm | on | summarizer, reader, judge | The question answering arm on a subset, with consolidation. |
 | `llm-large` | llm | on | summarizer, reader, judge | The same arm on a larger stratified sample of 390 of the 500 questions. It is meant for the sharded runner. |
+
+Every preset with the gate on names its packer mode, so a run never reads the shipped default. The presets `raw`, `retrieval-gate-on`, `llm`, `llm-large` and the product arms with the gate on pass `--packer-mode density`. A run with the gate on names its packer mode with `--packer-mode score` or `--packer-mode density`. The manifest records it as `packerMode`. The runs before memtrunk-memory 0.28.0 packed in score order. Their manifests have no `packerMode`, and the tools read a missing key as "not recorded". To repeat such a score-order run, use the preset `raw-product-gate-on-score` or pass `--packer-mode score`.
 
 The presets are the files in `config/presets`. A preset names a runner, the options of the runner
 and the environment variables. The `llm` preset takes 10 questions of each of the seven buckets with
@@ -263,8 +267,8 @@ The presets `raw-product-gate-on` and `raw-product-gate-off` run the question an
 then the question and one wrapper sentence. The block is rendered with the real injection renderer
 and the question date of LongMemEval, so its header and its row order are those of the product.
 Each recalled row gets the date of its session as its time, because the ingest of the runner cannot
-set the time of a turn. The lines are then oldest first by session date, as in an install, and
-turns of one session keep their order of storage. The character budget of the block is the shipped
+set the time of a turn. With `--packer-mode score` or with the gate off, the lines are then oldest
+first by session date, as in an install. With `--packer-mode density` they are in pack order. Turns of one session keep their order of storage. The character budget of the block is the shipped
 24,000 characters, and `--max-chars` can only lower it. The reader gets no reader
 prompt and no system prompt, and the judge reads the text after the last `Answer:` of the reply. The
 option `--reader-prompt` does not apply to these presets, and the runner refuses it with
@@ -359,7 +363,7 @@ questions of a stratified sample. See the section Large llm run (partial). Neith
 comparable with the 500-question rows. A row on a sample shows its size in
 the Questions column, as `(subset: per_type N, seed S)`.
 
-<!-- results:begin modes benchmark=longmemeval presets=retrieval-gate-on,retrieval-gate-off,raw,raw-gate-off,raw-product-gate-on,raw-product-gate-off,raw-product-gate-on-chat,raw-product-gate-off-chat,raw-product-gate-on-stronger,raw-product-gate-off-stronger,llm,llm-large -->
+<!-- results:begin modes benchmark=longmemeval presets=retrieval-gate-on,retrieval-gate-off,raw,raw-gate-off,raw-product-gate-on,raw-product-gate-on-score,raw-product-gate-on-density,raw-product-gate-off,raw-product-gate-on-chat,raw-product-gate-off-chat,raw-product-gate-on-stronger,raw-product-gate-off-stronger,llm,llm-large -->
 | Mode | Preset | Questions | Accuracy % | 95 percent interval | Write-path LLM calls | Write-path cost USD | Reader and judge cost USD | Total cost USD | Recall p50 / p95 ms | Run |
 |---|---|---|---|---|---|---|---|---|---|---|
 | raw | `retrieval-gate-on` | 470 | 94.04 | 91.5 to 95.8 | 0 | 0.00 | n/a | n/a | 1053.8 / 3386.3 (host not quiet) | `20261124-a986e17-retrieval-gate-on` |
@@ -367,6 +371,8 @@ the Questions column, as `(subset: per_type N, seed S)`.
 | raw | `raw` | 500 | 71.40 | 67.3 to 75.2 | 0 | 0.00 | 0.36 | 0.36 | 378.0 / 1232.7 (host not quiet) | `20261125-8b11a44-raw` |
 | raw | `raw-gate-off` | 500 | 86.60 | 83.3 to 89.3 | 0 | 0.00 | 2.66 | 2.66 | 1106.3 / 4535.2 (host not quiet) | `20261125-a986e17-raw-gate-off` |
 | raw | `raw-product-gate-on` | 500 | 73.80 | 69.8 to 77.5 | 0 | 0.00 | 0.37 | 0.37 | 426.9 / 1382.2 | `20261125-49e7431-raw-product-gate-on` |
+| raw | `raw-product-gate-on-score` | no run yet | - | - | - | - | - | - | - | - |
+| raw | `raw-product-gate-on-density` | no run yet | - | - | - | - | - | - | - | - |
 | raw | `raw-product-gate-off` | 500 | 80.80 | 77.1 to 84.0 | 0 | 0.00 | 0.60 | 0.60 | 398.0 / 1384.4 | `20261125-49e7431-raw-product-gate-off` |
 | raw | `raw-product-gate-on-chat` | no run yet | - | - | - | - | - | - | - | - |
 | raw | `raw-product-gate-off-chat` | no run yet | - | - | - | - | - | - | - | - |
@@ -424,7 +430,7 @@ and no system prompt, so the reader prompt version 3 does not apply. The judge r
 the last `Answer:` line of the reply.
 
 The runner uses the session dates of the dataset as the times of the rows, so the block is in
-chronological order. The stored content of a row still starts with the dataset prefix
+chronological order. These runs packed in score order. The stored content of a row still starts with the dataset prefix
 `[date] speaker:`. The prefix takes 31 characters for a user turn and 36 for an assistant turn. It
 takes that much of the budget for each row. A row in an install has no such prefix.
 

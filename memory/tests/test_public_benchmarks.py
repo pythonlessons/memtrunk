@@ -183,7 +183,13 @@ def test_the_cli_passes_the_consolidate_option_to_the_run(
     seen: list[bool] = []
 
     async def fake_run(
-        benchmark: Any, cases: Any, dataset: str, *, consolidate: bool, selection: Any
+        benchmark: Any,
+        cases: Any,
+        dataset: str,
+        *,
+        consolidate: bool,
+        selection: Any,
+        packer_mode: Any,
     ) -> Any:
         seen.append(consolidate)
         return {"benchmark": benchmark.name, "dataset": dataset}

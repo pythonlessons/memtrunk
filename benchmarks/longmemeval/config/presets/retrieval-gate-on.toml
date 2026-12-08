@@ -1,9 +1,10 @@
 # The retrieval arm with the gate on. It ingests the raw turns, recalls 10 memories for each question
 # and scores the sessions. It calls no LLM at all and costs nothing. The recall settings are the
-# shipped local defaults (24,000 characters, session cap 0, fusion constant 10).
+# shipped local defaults (24,000 characters, session cap 0, fusion constant 10). The gate packs its
+# rows in density order.
 name = "retrieval-gate-on"
 runner = "retrieval"
-args = ["--selection", "on"]
+args = ["--selection", "on", "--packer-mode", "density"]
 
 [env]
 MEMORY_EMBEDDING_PROVIDER = "local"

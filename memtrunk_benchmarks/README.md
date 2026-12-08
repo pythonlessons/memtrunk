@@ -105,11 +105,13 @@ its session and not to a `dia_id`.
 | `--smoke` | Lexical only (FTS5), no embedder, no reranker, no network, no LLM. No wait on consolidation | A deterministic regression check that finishes in seconds |
 | `--dataset` | Whatever your memory configuration provides (`MEMORY_EMBEDDER_URL`, the reranker setting, ...). No wait on consolidation | Real retrieval numbers; the full LongMemEval_S set is ~115k tokens of haystack per question, so expect hours |
 | `--selection on` or `--selection off` | The gate of the local engine. Without the option the environment decides | The gate arm of the retrieval bench |
+| `--packer-mode score` or `--packer-mode density` | The order in which the gate hands its rows to the block packer. Required with `--selection on`. Refused otherwise | The packer arm of the retrieval bench. The order changes the rank of the sessions |
 | `--smoke --consolidate` or `--dataset ... --consolidate` | The same retrieval as the mode it is combined with, over a corpus that waits on consolidation | The consolidated corpus. Needs the per-project consolidation gate and a summarizer |
 
 `locomo_bench` and `longmemeval_bench` apply the recall defaults of the local engine (24,000 characters,
 no per-session cap, fusion constant 10), as `qa_bench` does. The keep floor is opt-in and off by default.
 With `--selection on` and `MEMORY_SELECTION_KEEP_FLOOR` above 0, the manifest records `selectionKeepFloor`. The recall still asks for 10 memories.
+With `--selection on` the manifest always records `packerMode`. The runs before memtrunk-memory 0.28.0 packed in score order, and their manifests have no `packerMode`.
 The retrieval benches use two exit codes. A store error (a store in the wrong place or an empty store) prints `error:` and returns 1, as `qa_bench` does. A refused setting prints `refused:` and returns 2.
 `--selection on` stops a run that has no embedder, such as `--smoke`, because the gate would not run.
 `longmemeval_bench --out RUN_DIR [--resume]` writes the evidence files of a run: `manifest.json`,
@@ -903,8 +905,9 @@ in the recall stage.
 | `--k N` or `none` | `150` | With `--selection on`, a hard ceiling on the delivered items. `none` removes it, so the character budget is the only ceiling. `none` needs `--selection on`. With `--selection off`, the base count: more items can arrive. The tool refuses a value above the setting `MEMORY_MCP_MAX_K`, which is 150 in the runner, so a higher value needs that setting. A value above the rows that the pool holds changes nothing: see [How a recall works](../docs/how-it-works.md#how-a-recall-works). |
 | `--row-excerpt` | off | Shows a row that the per-row ceiling cuts as the text around the words of the question, not as its start. A row that the remaining budget cuts keeps its start. It sets `MEMORY_INJECTION_ROW_EXCERPT` for the run. The product render passes the question to the packer as the query. The manifest records `injectionRowExcerpt: true` only when it is on, and `metrics.json` records `reproducibility.injectionRowExcerpt` the same way. It needs `--render product`. The runner refuses it with the reader render, also when the variable `MEMORY_INJECTION_ROW_EXCERPT` sets it. `--from-run` accepts it as a settings difference, and a resume needs the same value. Without it, the environment value applies. The default is off, also in the local engine. |
 | `--row-exempt-rows K` | none | Lets the first `K` captured turns of the product block keep the shipped ceiling of a quarter of the budget, so that `--max-row-chars` cuts only the later rows. `K` is at least 1. It needs `--render product` and a row cap, from `--max-row-chars` or `MEMORY_INJECTION_MAX_ROW_CHARS`. It sets `MEMORY_INJECTION_ROW_CAP_EXEMPT_ROWS` for the run. The manifest records `injectionRowCapExemptRows` only when `K` is above 0, and `metrics.json` records `reproducibility.injectionRowCapExemptRows` the same way. The runner refuses it with the reader render and without a row cap, also when the variable sets it. `--from-run` accepts it as a settings difference, and a resume needs the same value. Without it, the environment value applies. The default is off, also in the local engine. |
+| `--packer-mode score` or `density` | none | The order in which the local gate hands its rows to the block packer. `score` keeps the gate order. `density` puts the rows with the most gate probability per charged character first. It is required with `--selection on`, so a run never reads the shipped default (`density` since memtrunk-memory 0.28.0). The runner refuses it without `--selection on`. It overrides `MEMORY_PACKER_MODE` for the run. The manifest records `packerMode` when the gate is on, and `metrics.json` records `reproducibility.packerMode` the same way. A run before memtrunk-memory 0.28.0 packed in score order and has no `packerMode`. A `--from-run` copy may differ from its source in `packerMode`. With `--grid` the option goes to the cells with the gate on, and it is required when the grid has such a cell. The product render lists the rows in the packer order. |
 | `--keep-floor N` | none | Lets the local gate deliver at least `N` rows when it keeps one row or more. The rows that the gate dropped fill the rest in recall order. A gate that keeps no row stays empty. `N` is at least 1. It needs `--selection on`, and it sets `MEMORY_SELECTION_KEEP_FLOOR` for the run. The manifest records `selectionKeepFloor` only when `N` is above 0, and `metrics.json` records `reproducibility.selectionKeepFloor` the same way. The runner refuses it without `--selection on`, also when the variable sets it. `--from-run` accepts it as a settings difference, and a resume needs the same value. In a run with a floor, `keptCount` counts the filled rows too. Without it, the environment value applies. The default is off, also in the local engine. |
-| `--from-run DIR` | none | Copies the corpus of the finished run `DIR` into the new run directory `--out`, and stops. `--k`, `--selection`, `--max-chars`, `--reader-prompt`, `--render`, `--reader-effort`, `--judge-effort` and the recall settings below may differ from that run. The copy reads with the reader prompt that this command names, v3 by default, also when the source run read with v2. |
+| `--from-run DIR` | none | Copies the corpus of the finished run `DIR` into the new run directory `--out`, and stops. `--k`, `--selection`, `--packer-mode`, `--max-chars`, `--reader-prompt`, `--render`, `--reader-effort`, `--judge-effort` and the recall settings below may differ from that run. The copy reads with the reader prompt that this command names, v3 by default, also when the source run read with v2. |
 | `--allow-model-difference` | off | Needs `--from-run`. Lets the model name and the output limit (`max_tokens`) of the reader and the judge differ from the source run, and no other model setting. The copy refuses when both model names equal those of the source run. The manifest then holds `modelDifference: true` beside `from_run`. It does not combine with `--only-gate-differs`. See [A stronger reader and judge](#a-stronger-reader-and-judge). |
 | `--render reader` or `product` | `reader` | `reader` sends the benchmark reader prompt. `product` sends the block that the product injects, then the question and one wrapper sentence. See [The product render](#the-product-render). Not with `--reader-prompt`. |
 | `--grid`, `--grid-selector LIST`, `--grid-k LIST` | off | One corpus and several arms. `--grid-selector` defaults to `off,on` and `--grid-k` to `10,25,50`. |
@@ -917,6 +920,8 @@ reproduce a run that was made before this default, pass `--k 10` and set
 `MEMORY_INJECTION_MAX_CHARS=8000`, `MEMORY_MAX_PER_SESSION=3` and `MEMORY_FUSION_RRF_K=60`. A
 `--resume` that differs in one of these settings names the variable in its refusal. A `--from-run`
 arm can change them.
+
+A run with the gate on that was made before memtrunk-memory 0.28.0 has no stored `packerMode`. This runner cannot resume it. Start a new `--out`, or copy its corpus with `--from-run`.
 
 `--selection on` needs three things: the selection artifact, the `numpy` package and the local
 embedder. The package ships the artifact in `memtrunk_memory/selection_data/`, so you download
@@ -972,7 +977,7 @@ when they exist, `ingest.jsonl`, `gold.jsonl`, `resume.key` and `preflight.json`
 a lock file. It refuses unless all of these hold:
 
 - The source has `DONE`, the run lock is free and the ingest holds every case of the plan.
-- The dataset options and every setting except `--k`, `--selection`, `--max-chars` and the recall
+- The dataset options and every setting except `--k`, `--selection`, `--packer-mode`, `--max-chars` and the recall
   depth settings of the next paragraph equal those of the source.
 - The target does not exist or is an empty directory.
 
@@ -1066,7 +1071,8 @@ The default reader prompt is v3, the constant `READER_PROMPT_V3` in `_qa_llm.py`
 chosen prompt. The reader gets the question, the question date when the dataset has one (LongMemEval)
 and the memories that `memory_recall` returned, in the relevance order of the recall. Each memory is
 its stored text, which can run over several lines. The production injection block differs: it puts
-each memory on one line, sorts the memories by time and adds a header. The reader does not get the
+each memory on one line, adds a header and lists the memories by time. With the density packer the
+block lists them in pack order. The reader does not get the
 `The current date` line of that block. The line holds the clock of the ingest run, not a date of
 the dataset.
 
@@ -1145,7 +1151,8 @@ from the row cap. The three flags apply to captured turns only. These settings a
 are opt-in. They are off by default, also in the local engine, so a product render uses none of them
 without a flag or a variable. `memory/README.md` has the details. The manifest names a setting only
 when it is on, the row settings only in the product render and the keep floor only with `--selection on`. The product orders the rows in the block
-as it does for a client: by time, with the newest last. The runner does not reorder them.
+as it does for a client. With `--packer-mode score` or with the gate off, the rows are by time, with
+the newest last. With `--packer-mode density` they are in pack order. The runner does not reorder them.
 
 The manifest records `settings.render` only for `product`. For `product`, the version of the reader
 prompt in the manifest is `product`, and the sha256 is the one of the message template.

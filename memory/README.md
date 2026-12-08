@@ -358,9 +358,17 @@ mcp` command. The row limit works with the gate off too. The floor needs the gat
 ### Local selection
 
 `MEMORY_LOCAL_SELECTION` takes `on` or `off`. When it is `on`, the local engine scores the recalled
-rows in its own process and keeps the rows that score at or above a threshold, best score first.
-The scorer reads one artifact file of numbers. It needs the package `numpy`, which the `local`
-extra installs.
+rows in its own process and keeps the rows that score at or above a threshold. The scorer reads one
+artifact file of numbers. It needs the package `numpy`, which the `local` extra installs.
+
+`MEMORY_PACKER_MODE` takes `density` or `score`. The default is `density`. In `density` the gate
+puts the kept rows in the order of probability per charged character, highest first. A row costs
+the length of its line prefix plus its content up to the per-row ceiling. The ceiling comes from
+`MEMORY_INJECTION_MAX_CHARS` and `MEMORY_INJECTION_MAX_ROW_CHARS`, because the gate cannot see the
+`max_chars` of one call. Rows with the same value keep the gate order. The block lists the rows in
+that order and not by time. A call with `k` keeps the first `k` rows of that order. In `score` the
+kept rows stay best score first, and the block lists them by time. With the gate off, the mode has
+no effect. An invalid stored value falls back to the environment value.
 
 `MEMORY_SELECTION_KEEP_FLOOR` takes a whole number from 0 upward. The default is 0, also in the
 local engine. With 0, the local gate delivers only the rows that it keeps. The floor works only when
@@ -428,7 +436,7 @@ installed. The gate keeps each recalled memory that scores at or above its thres
 memories kept changes from one query to the next, and it can be zero. When it is zero, the result has
 no items and the hook adds nothing to the prompt.
 
-The character budget and `k` are ceilings. The kept memories go into the budget, best score first.
+The character budget and `k` are ceilings. The kept memories go into the budget in the packer order: probability per charged character by default, best score first with `MEMORY_PACKER_MODE=score`.
 A call that sends no `k` keeps every memory that fits the budget. The setting `MEMORY_MCP_DEFAULT_K`
 does not apply to it. A call that sends `k` keeps at most `k` memories. The gate scores a pool of
 150 rows, so a `k` above 150 changes nothing. The gate applies when the budget is 8000 characters or
@@ -451,8 +459,9 @@ A call that sends `tiers` skips the gate, because the gate scores the pool of al
 returns the memories that it returns with selection `off`, and `selection` has `applied` false and
 `reason` `tiers`.
 
-The result gains a field `selection` with `applied`, `pool`, `kept`, `reason` and `scoreMs`. The
-field appears only when selection is `on` and the gate was consulted. `applied` is true when the
+The result gains a field `selection` with `applied`, `pool`, `kept`, `reason`, `scoreMs` and
+`packOrder`. `packOrder` is true when the gate ordered the memories by density and the block lists
+them in that order. The field appears only when selection is `on` and the gate was consulted. `applied` is true when the
 gate chose the memories. When the gate cannot answer, `applied` is false, `reason` names why, and
 the call returns the memories that it returns with selection `off`. `reason` is `gate_empty` when the
 gate kept nothing. With selection `off`, the result has no `selection` field and does not change.

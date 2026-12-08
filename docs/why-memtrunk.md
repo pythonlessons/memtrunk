@@ -62,7 +62,7 @@ The gate is a keep-or-drop decision for each recalled row. The [relevance gate p
 **Where it sits.** A recall runs in seven steps. See [How a recall works](how-it-works.md#how-a-recall-works).
 
 1. Steps 1 to 5 run three searches and fuse the lists with reciprocal rank fusion. They skip the reranker by default, apply the session cap and take a pool.
-2. Step 6 is the gate. With the gate on, the pool holds about 150 rows. The gate keeps the rows at or above the threshold, best score first.
+2. Step 6 is the gate. With the gate on, the pool holds about 150 rows. The gate keeps the rows at or above the threshold, ordered by probability per charged character (best score first with `MEMORY_PACKER_MODE=score`).
 3. Step 7 cuts the list with `k` and with the character budget.
 
 **What it decides.** The count of kept rows changes from prompt to prompt. It can be zero. When it is zero, the recall hook adds nothing to the prompt.

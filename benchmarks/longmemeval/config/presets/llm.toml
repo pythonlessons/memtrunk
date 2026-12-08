@@ -1,12 +1,12 @@
 # The llm mode on a subset: every LLM call of the write path is on. The ingest consolidates each
 # session. The subset takes 10 questions of each of the seven buckets with seed 0, so it holds 70
 # questions. The ids are a subset of the raw run, so the comparison with raw is paired. The recall
-# gate is on at the shipped local defaults. Reader prompt v3.
+# gate is on at the shipped local defaults and packs its rows in density order. Reader prompt v3.
 name = "llm"
 runner = "run_qa"
 args = [
   "--consolidate", "--sample-per-type", "10", "--seed", "0", "--selection", "on",
-  "--reader-prompt", "v3",
+  "--packer-mode", "density", "--reader-prompt", "v3",
 ]
 
 [env]

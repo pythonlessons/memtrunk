@@ -953,6 +953,9 @@ KNOBS: tuple[Knob, ...] = (
     # A closed string set, so the bound is the Literal on MemorySettingsUpdate and the
     # HNSW_ITERATIVE_SCAN_MODES whitelist at the SET LOCAL interpolation site rather than lo/hi.
     Knob(key="memoryHnswIterativeScan", settings_attr="memory_hnsw_iterative_scan", kind="str"),
+    # A closed string set, bound by the Literal on MemorySettingsUpdate. The resolver
+    # effective_packer_mode() falls back to the env default for any other stored value.
+    Knob(key="memoryPackerMode", settings_attr="memory_packer_mode", kind="str"),
     # lo=100 keeps a digest title-sized at minimum; a 0 budget would store the empty string.
     Knob(
         key="memorySummaryMaxChars",

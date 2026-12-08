@@ -103,7 +103,7 @@ def test_a_longmemeval_preset_states_the_settings_of_its_committed_runs(
     preset: str, runs: tuple[str, ...], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     wanted = effective_settings(preset, LME, "longmemeval", monkeypatch)
-    assert all(comparable(recorded(LME_RESULTS, name)) == wanted for name in runs)
+    assert all(comparable(recorded(LME_RESULTS, name)) == comparable(wanted) for name in runs)
 
 
 def test_the_chat_profile_runs_record_the_four_settings_with_the_gate_on() -> None:
@@ -127,9 +127,12 @@ def test_the_off_preset_never_passes_the_floor_and_differs_from_the_on_preset_in
     on = list(run.load_preset("raw-product-gate-on-chat", profile=LME).args)
     off = list(run.load_preset("raw-product-gate-off-chat", profile=LME).args)
     assert "--keep-floor" not in off
-    floor = on.index("--keep-floor")
-    without_floor = [*on[:floor], *on[floor + 2 :]]
+    floor, packer = on.index("--keep-floor"), on.index("--packer-mode")
+    without_floor = [
+        arg for i, arg in enumerate(on) if i not in {floor, floor + 1, packer, packer + 1}
+    ]
     assert off == ["off" if arg == "on" else arg for arg in without_floor]
+    assert "--packer-mode" not in off
 
 
 def test_the_default_presets_set_none_of_the_four_options() -> None:
@@ -144,7 +147,7 @@ def test_the_locomo_chat_preset_states_the_floor_of_its_committed_run(
 ) -> None:
     wanted = effective_settings("d2v3-raw-chat", LOCOMO, "locomo", monkeypatch)
     assert wanted["selectionKeepFloor"] == 30
-    assert comparable(recorded(LOCOMO_RESULTS, LOCOMO_PROFILE)) == wanted
+    assert comparable(recorded(LOCOMO_RESULTS, LOCOMO_PROFILE)) == comparable(wanted)
 
 
 def test_the_locomo_default_preset_states_the_settings_of_its_committed_runs(
@@ -152,7 +155,9 @@ def test_the_locomo_default_preset_states_the_settings_of_its_committed_runs(
 ) -> None:
     wanted = effective_settings("d2v3-raw", LOCOMO, "locomo", monkeypatch)
     assert "selectionKeepFloor" not in wanted
-    assert all(comparable(recorded(LOCOMO_RESULTS, name)) == wanted for name in LOCOMO_DEFAULT)
+    assert all(
+        comparable(recorded(LOCOMO_RESULTS, name)) == comparable(wanted) for name in LOCOMO_DEFAULT
+    )
 
 
 @pytest.mark.parametrize(
@@ -183,3 +188,50 @@ def test_a_chat_preset_says_that_it_is_opt_in_and_not_the_product_default(
     text = (folder / "config" / "presets" / f"{name}.toml").read_text(encoding="utf-8")
     comment = " ".join(re.findall(r"^# ?(.*)$", text, flags=re.MULTILINE))
     assert "opt-in" in comment and "not the product default" in comment
+
+
+@pytest.mark.parametrize(
+    ("name", "profile", "benchmark", "mode"),
+    [
+        ("raw-product-gate-on", LME, "longmemeval", "density"),
+        ("raw-product-gate-on-density", LME, "longmemeval", "density"),
+        ("raw-product-gate-on-score", LME, "longmemeval", "score"),
+        ("raw-product-gate-on-chat", LME, "longmemeval", "density"),
+        ("d2v3-raw", LOCOMO, "locomo", "density"),
+    ],
+)
+def test_a_preset_with_the_gate_on_records_its_packer_mode(
+    name: str, profile: Any, benchmark: str, mode: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert effective_settings(name, profile, benchmark, monkeypatch)["packerMode"] == mode
+
+
+def test_a_preset_with_the_gate_off_records_no_packer_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("raw-product-gate-off", "raw-product-gate-off-chat"):
+        assert "packerMode" not in effective_settings(name, LME, "longmemeval", monkeypatch)
+
+
+def test_the_two_packer_presets_differ_in_the_packer_mode_only() -> None:
+    score = run.load_preset("raw-product-gate-on-score", profile=LME)
+    density = run.load_preset("raw-product-gate-on-density", profile=LME)
+    assert [("density" if a == "score" else a) for a in score.args] == list(density.args)
+    assert (score.runner, score.from_preset, score.only_gate_differs, dict(score.env)) == (
+        density.runner,
+        density.from_preset,
+        density.only_gate_differs,
+        dict(density.env),
+    )
+    assert (score.from_preset, score.only_gate_differs) == ("raw", False)
+
+
+def test_every_preset_with_the_gate_on_names_its_packer_mode() -> None:
+    for profile in (LME, LOCOMO):
+        for path in sorted((profile.folder / "config" / "presets").glob("*.toml")):
+            args = list(run.load_preset(path.stem, profile=profile).args)
+            gate_on = (
+                "on" in args[args.index("--selection") + 1 :][:1]
+                if "--selection" in args
+                else False
+            )
+            grid_on = "--grid-selector" in args and "on" in args[args.index("--grid-selector") + 1]
+            assert ("--packer-mode" in args) == (gate_on or grid_on), path.name

@@ -120,6 +120,7 @@ MEMORY_KNOB_DEFAULTS: dict[str, Any] = {
     "memoryMmrLambda": None,
     "memoryHnswEfSearch": None,
     "memoryHnswIterativeScan": None,
+    "memoryPackerMode": None,
     "memorySummaryMaxChars": None,
     "memoryContaminationShadowEnabled": None,
     "memoryInjectionSignalScanIntervalSec": None,

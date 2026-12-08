@@ -309,7 +309,17 @@ async def test_a_grid_k_above_the_tool_maximum_is_refused_before_any_stage(
     tmp_path: Path, qa_env: None, capsys: pytest.CaptureFixture[str]
 ) -> None:
     out = tmp_path / "grid"
-    argv = _smoke_args(out, "locomo", "--grid", "--max-chars", "8000", "--grid-k", "10,200")
+    argv = _smoke_args(
+        out,
+        "locomo",
+        "--grid",
+        "--packer-mode",
+        "density",
+        "--max-chars",
+        "8000",
+        "--grid-k",
+        "10,200",
+    )
     assert await _qa(*argv) == 1
     error = capsys.readouterr().err
     assert "MEMORY_MCP_MAX_K" in error and "--grid-k 200" in error and "150" in error
@@ -452,7 +462,21 @@ async def test_the_on_arm_records_what_the_gate_kept_and_what_was_delivered(
     gate: Path, tmp_path: Path
 ) -> None:
     out = tmp_path / "on"
-    assert await _qa(*_smoke_args(out, "locomo", "--selection", "on", "--max-chars", "8000")) == 0
+    assert (
+        await _qa(
+            *_smoke_args(
+                out,
+                "locomo",
+                "--selection",
+                "on",
+                "--packer-mode",
+                "density",
+                "--max-chars",
+                "8000",
+            )
+        )
+        == 0
+    )
     rows = list(recall_rows(out).values())
     assert all(DELIVERY_FIELDS <= row.keys() for row in rows)
     assert len({row["keptCount"] for row in rows}) >= 3
@@ -474,7 +498,21 @@ async def test_the_summary_of_an_on_arm_adds_the_delivery_numbers_and_keeps_the_
     gate: Path, tmp_path: Path
 ) -> None:
     out, base = tmp_path / "on", tmp_path / "base"
-    assert await _qa(*_smoke_args(out, "locomo", "--selection", "on", "--max-chars", "8000")) == 0
+    assert (
+        await _qa(
+            *_smoke_args(
+                out,
+                "locomo",
+                "--selection",
+                "on",
+                "--packer-mode",
+                "density",
+                "--max-chars",
+                "8000",
+            )
+        )
+        == 0
+    )
     assert await _qa(*_smoke_args(base, "locomo")) == 0
     summary = _summary(out)
     delivery = summary.pop("delivery")
@@ -498,8 +536,17 @@ async def test_the_summary_of_an_on_arm_adds_the_delivery_numbers_and_keeps_the_
 @needs_numpy
 async def test_k_none_lets_the_gate_and_the_budget_decide(gate: Path, tmp_path: Path) -> None:
     capped, open_ended = tmp_path / "capped", tmp_path / "open"
-    assert await _qa(*_smoke_args(capped, "locomo", "--selection", "on", "--k", "1")) == 0
-    argv = _smoke_args(open_ended, "locomo", "--selection", "on", "--k", "none")
+    assert (
+        await _qa(
+            *_smoke_args(
+                capped, "locomo", "--selection", "on", "--packer-mode", "density", "--k", "1"
+            )
+        )
+        == 0
+    )
+    argv = _smoke_args(
+        open_ended, "locomo", "--selection", "on", "--packer-mode", "density", "--k", "none"
+    )
     assert await _qa(*argv) == 0
     assert max(r["deliveredCount"] for r in recall_rows(capped).values()) == 1
     assert max(r["deliveredCount"] for r in recall_rows(open_ended).values()) > 1
@@ -525,7 +572,9 @@ async def _refused(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], *extra: str
 ) -> tuple[str, Stub, Path]:
     stub, out = Stub(), tmp_path / "run"
-    argv = _real_args(out, _locomo_file(tmp_path), "--selection", "on", *extra)
+    argv = _real_args(
+        out, _locomo_file(tmp_path), "--selection", "on", "--packer-mode", "density", *extra
+    )
     assert await _qa(*argv, client_options=_client_options(stub, FakeTime())) == 1
     return capsys.readouterr().err, stub, out
 
@@ -591,7 +640,9 @@ async def test_a_stage_without_recall_checks_the_artifact_but_makes_no_probe(
     gate: Path, tmp_path: Path, endpoint_env: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(ls, "current_embedder_model", lambda: "another-model")
-    argv = _real_args(tmp_path / "run", _locomo_file(tmp_path), "--selection", "on")
+    argv = _real_args(
+        tmp_path / "run", _locomo_file(tmp_path), "--selection", "on", "--packer-mode", "density"
+    )
     assert await _qa(*argv, "--stages", "ingest", client_options={}) == 0
 
 
@@ -646,7 +697,9 @@ async def test_a_recall_that_falls_back_to_the_control_rows_stops_the_run(
     monkeypatch.setattr(_qa_selection, "probe", no_probe)
     monkeypatch.setattr(ls, "current_embedder_model", lambda: "another-model")
     out = tmp_path / "run"
-    assert await _qa(*_smoke_args(out, "locomo", "--selection", "on")) == 1
+    assert (
+        await _qa(*_smoke_args(out, "locomo", "--selection", "on", "--packer-mode", "density")) == 1
+    )
     assert "the gate did not apply (reason 'no_plan')" in capsys.readouterr().err
     assert not (out / "recall.jsonl").exists() or not rows_of(out, "recall")
 
@@ -662,9 +715,18 @@ async def test_a_recall_that_falls_back_to_the_control_rows_stops_the_run(
         (("--max-chars", "8000"), (), "settings.maxChars"),
         (("--max-chars", "8000"), ("--max-chars", "4000"), "settings.maxChars"),
         ((), ("--k", "5"), "settings.k"),
-        ((), ("--selection", "on"), "settings.selection"),
-        (("--selection", "on"), (), "settings.selection"),
-        (("--selection", "on"), ("--selection", "on", "--k", "none"), "settings.k"),
+        ((), ("--selection", "on", "--packer-mode", "density"), "settings.packerMode"),
+        (("--selection", "on", "--packer-mode", "density"), (), "settings.packerMode"),
+        (
+            ("--selection", "on", "--packer-mode", "score"),
+            ("--selection", "on", "--packer-mode", "density"),
+            "settings.packerMode",
+        ),
+        (
+            ("--selection", "on", "--packer-mode", "density"),
+            ("--selection", "on", "--packer-mode", "density", "--k", "none"),
+            "settings.k",
+        ),
     ],
 )
 async def test_a_changed_selection_setting_is_refused_on_resume(
@@ -687,7 +749,16 @@ async def test_a_resume_with_the_same_selection_settings_finishes_the_run(
     gate: Path, tmp_path: Path
 ) -> None:
     out = tmp_path / "run"
-    options = ("--selection", "on", "--max-chars", "8000", "--k", "none")
+    options = (
+        "--selection",
+        "on",
+        "--packer-mode",
+        "density",
+        "--max-chars",
+        "8000",
+        "--k",
+        "none",
+    )
     assert await _qa(*_smoke_args(out, "locomo", *options, "--stages", "ingest,recall")) == 0
     assert await _qa(*_smoke_args(out, "locomo", *options, "--resume")) == 0
     assert (out / "DONE").exists()

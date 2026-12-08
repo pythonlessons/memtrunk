@@ -276,6 +276,7 @@ def build_schema() -> dict[str, Any]:
                         "injectionRowExcerpt": {"type": "boolean", "const": True},
                         "injectionRowCapExemptRows": {"type": "integer", "minimum": 1},
                         "selectionKeepFloor": {"type": "integer", "minimum": 1},
+                        "packerMode": {"enum": ["score", "density"]},
                         "missingShards": {
                             "type": "array",
                             "items": {"type": "integer", "minimum": 1},
@@ -294,6 +295,7 @@ def build_schema() -> dict[str, Any]:
                         "injectionRowExcerpt",
                         "injectionRowCapExemptRows",
                         "selectionKeepFloor",
+                        "packerMode",
                         "missingShards",
                         "modelDifference",
                     ),
