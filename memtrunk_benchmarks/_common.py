@@ -706,10 +706,13 @@ def ingest_timings(timer: IngestTimer, wall_s: float, embedding: str) -> dict[st
     }
 
 
-def apply_selection(mode: LocalSelectionMode | None) -> None:
-    """Set the gate for the local engine. None leaves the setting to the environment."""
+def apply_selection(mode: LocalSelectionMode | None, packer_mode: str | None) -> None:
+    """Set the gate and its packer mode for the local engine. None leaves a setting to the
+    environment."""
     if mode is not None:
         get_memory_settings().memory_local_selection = mode
+    if packer_mode is not None:
+        get_memory_settings().memory_packer_mode = packer_mode
 
 
 async def _run_local(
@@ -719,11 +722,12 @@ async def _run_local(
     *,
     consolidate: bool,
     selection: LocalSelectionMode | None,
+    packer_mode: str | None,
 ) -> dict[str, Any]:
     use_local_engine_recall_defaults()
     async with local_memory():
         check_engine()
-        apply_selection(selection)
+        apply_selection(selection, packer_mode)
         return await run_benchmark(
             benchmark, cases, local_transport, dataset=dataset, consolidate=consolidate
         )
@@ -744,6 +748,13 @@ def build_parser(benchmark: Benchmark) -> argparse.ArgumentParser:
         "--selection",
         choices=("on", "off"),
         help="set the gate of the local engine (default: the environment decides)",
+    )
+    parser.add_argument(
+        "--packer-mode",
+        choices=("score", "density"),
+        help="the order in which the local gate hands its rows to the block packer. Required "
+        "with --selection on and refused otherwise. A run before memtrunk-memory 0.28.0 packed "
+        "in score order",
     )
     return parser
 
@@ -770,6 +781,7 @@ def run(benchmark: Benchmark, args: argparse.Namespace) -> int:
                     "smoke" if args.smoke else args.dataset.name,
                     consolidate=args.consolidate,
                     selection=args.selection,
+                    packer_mode=args.packer_mode,
                 )
             )
     except StoreError as refusal:

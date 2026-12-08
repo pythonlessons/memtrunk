@@ -3,7 +3,7 @@
 # shipped local defaults (24,000 characters, session cap 0, fusion constant 10).
 name = "retrieval-gate-on"
 runner = "retrieval"
-args = ["--selection", "on"]
+args = ["--selection", "on", "--packer-mode", "density"]
 
 [env]
 MEMORY_EMBEDDING_PROVIDER = "local"

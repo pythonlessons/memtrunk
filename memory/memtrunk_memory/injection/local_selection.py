@@ -1,13 +1,15 @@
 """The in-process provider of the recall-selection seam.
 
 The provider scores the rows that recall returned with a verified artifact and keeps the rows at or
-above the artifact's threshold, best score first. The gate alone decides how many rows reach the
-block. With the opt-in setting ``MEMORY_SELECTION_KEEP_FLOOR`` above 0, a short selection gets the
-dropped rows as a fill. The default is 0, because rows below the threshold are not the behavior of
-the product. This is the only reader of the floor. It answers only when the setting
-``MEMORY_LOCAL_SELECTION`` is ``on`` and a registered artifact file is installed. Otherwise
-``local_selection_provider`` returns ``NoSelection`` and recall runs as before. ``select`` may
-raise. Core then delivers the rows that recall chose.
+above the artifact's threshold. In the packer mode ``score`` the kept rows stay best score first.
+In the default mode ``density`` they go by probability per charged character, and the block keeps
+that order. The gate alone decides how many rows reach the block. With the opt-in setting
+``MEMORY_SELECTION_KEEP_FLOOR`` above 0, a short selection gets the dropped rows as a fill. The
+default is 0, because rows below the threshold are not the behavior of the product. This is the
+only reader of the floor. It answers only when the setting ``MEMORY_LOCAL_SELECTION`` is ``on`` and
+a registered artifact file is installed. Otherwise ``local_selection_provider`` returns
+``NoSelection`` and recall runs as before. ``select`` may raise. Core then delivers the rows that
+recall chose.
 """
 
 from __future__ import annotations
@@ -54,7 +56,12 @@ from ..shared.selection_scoring import (
     keep_order,
     selection_scores,
 )
-from .injection import effective_injection_max_chars, effective_selection_keep_floor
+from .injection import (
+    effective_injection_max_chars,
+    effective_injection_max_row_chars,
+    effective_selection_keep_floor,
+)
+from .pack_density import density_order, effective_packer_mode
 
 POOL_SIZE: Final = 150
 MIN_INJECTION_CHARS: Final = 8000
@@ -168,10 +175,20 @@ class LocalSelectionProvider:
             extra,
             deadline=_scoring_deadline(plan.started),
         )
+        probabilities = {row["id"]: p for row, p in zip(rows, scores, strict=True)}
         kept = [rows[i] for i in keep_order(scores, self._model.threshold)]
+        packed = effective_packer_mode() == "density"
+        if packed:
+            kept = density_order(
+                kept,
+                probabilities,
+                budget=effective_injection_max_chars(),
+                row_cap=effective_injection_max_row_chars(),
+            )
         return Selection(
             rows=fill_to_floor(kept, rows, effective_selection_keep_floor()),
-            scores={row["id"]: p for row, p in zip(rows, scores, strict=True)},
+            scores=probabilities,
+            pack_order=packed,
         )
 
     def finalize(

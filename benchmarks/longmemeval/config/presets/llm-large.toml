@@ -9,7 +9,7 @@ name = "llm-large"
 runner = "run_qa"
 args = [
   "--consolidate", "--sample-per-type", "70", "--seed", "0", "--selection", "on",
-  "--reader-prompt", "v3",
+  "--packer-mode", "density", "--reader-prompt", "v3",
 ]
 
 [env]

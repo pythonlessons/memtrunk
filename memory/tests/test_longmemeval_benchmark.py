@@ -35,6 +35,8 @@ FOLDER = LME.folder
 RUN_SH = FOLDER / "run.sh"
 ARMS = (
     "raw-product-gate-on",
+    "raw-product-gate-on-score",
+    "raw-product-gate-on-density",
     "raw-product-gate-off",
     "raw-product-gate-on-chat",
     "raw-product-gate-off-chat",
@@ -100,7 +102,7 @@ def read_rows(path: Path) -> list[dict[str, Any]]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
 
 
-def test_the_folder_has_the_twelve_presets_and_no_more() -> None:
+def test_the_folder_has_the_fourteen_presets_and_no_more() -> None:
     names = sorted(p.stem for p in (FOLDER / "config" / "presets").glob("*.toml"))
     assert names == sorted(PRESETS)
     assert tuple(LME.presets) == PRESETS
@@ -143,10 +145,13 @@ def test_only_the_twin_and_the_arms_copy_a_corpus_and_the_subset_is_fixed() -> N
 def test_a_retrieval_preset_runs_the_retrieval_module_without_qa_options() -> None:
     preset = run.load_preset("retrieval-gate-on", profile=LME)
     assert run.runner_arguments(preset, None, Path("d.json"), smoke=False, profile=LME) == [
-        "--dataset", "d.json", "--selection", "on",
+        "--dataset", "d.json", "--selection", "on", "--packer-mode", "density",
     ]  # fmt: skip
     command = run.render_command(preset, "d.json", LME)
-    assert "memtrunk_benchmarks.longmemeval_bench --dataset d.json --selection on" in command
+    assert (
+        "memtrunk_benchmarks.longmemeval_bench --dataset d.json --selection on --packer-mode density"
+        in command
+    )
     assert "--benchmark" not in command
     qa = run.runner_arguments(
         run.load_preset("raw", profile=LME), None, Path("d.json"), smoke=False, profile=LME
@@ -208,11 +213,11 @@ def test_an_arm_has_no_smoke_path(tmp_path: Path, name: str) -> None:
     assert "has no smoke path" in done.stdout + done.stderr
 
 
-def test_the_modes_table_lists_the_twelve_presets_with_their_modes() -> None:
-    assert [tables.mode_of_preset(name) for name in PRESETS] == ["raw"] * 10 + ["llm"] * 2
+def test_the_modes_table_lists_the_fourteen_presets_with_their_modes() -> None:
+    assert [tables.mode_of_preset(name) for name in PRESETS] == ["raw"] * 12 + ["llm"] * 2
     block = tables.modes_block("longmemeval", PRESETS, FOLDER / "results")
     assert [line.split("|")[1].strip() for line in block.splitlines()[3:-1]] == [
-        "raw", "raw", "raw", "raw", "raw", "raw", "raw", "raw", "raw", "raw", "llm", "llm",
+        *["raw"] * 12, "llm", "llm",
     ]  # fmt: skip
 
 
@@ -820,6 +825,24 @@ def test_the_metrics_record_the_keep_floor_only_when_a_run_used_it() -> None:
     repro = schema["properties"]["reproducibility"]
     assert repro["properties"]["selectionKeepFloor"] == {"type": "integer", "minimum": 1}
     assert "selectionKeepFloor" not in repro["required"]
+
+
+def test_the_metrics_record_the_packer_mode_only_when_a_run_names_it() -> None:
+    score = {"settings": {"packerMode": "score"}}
+    density = {"settings": {"packerMode": "density"}}
+    old = {"settings": {}}
+    sections = {
+        name: build.reproducibility_section("run", "raw-product-gate-on", manifest, {}, (), {})
+        for name, manifest in (("score", score), ("density", density), ("old", old))
+    }
+    assert sections["score"]["packerMode"] == "score"
+    assert sections["density"]["packerMode"] == "density"
+    assert "packerMode" not in sections["old"]
+    assert len({section["configHash"] for section in sections.values()}) == 3
+    schema = json.loads((support.SHARED / "metrics.schema.json").read_text(encoding="utf-8"))
+    repro = schema["properties"]["reproducibility"]
+    assert repro["properties"]["packerMode"] == {"enum": ["score", "density"]}
+    assert "packerMode" not in repro["required"]
 
 
 def test_a_retrieval_chain_runs_the_retrieval_module_and_asks_for_nothing(

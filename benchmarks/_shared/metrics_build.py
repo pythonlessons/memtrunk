@@ -719,6 +719,7 @@ def reproducibility_section(
     row_excerpt = (manifest.get("settings") or {}).get("injectionRowExcerpt")
     exempt_rows = (manifest.get("settings") or {}).get("injectionRowCapExemptRows")
     keep_floor = (manifest.get("settings") or {}).get("selectionKeepFloor")
+    packer_mode = (manifest.get("settings") or {}).get("packerMode")
     return {
         "treeSha": su.scalar(git.get("commit"), "the git commit is not recorded"),
         "dirty": su.scalar(git.get("dirty"), "the work tree state is not recorded"),
@@ -743,6 +744,7 @@ def reproducibility_section(
         **({"injectionRowExcerpt": True} if row_excerpt else {}),
         **({"injectionRowCapExemptRows": exempt_rows} if exempt_rows else {}),
         **({"selectionKeepFloor": keep_floor} if keep_floor else {}),
+        **({"packerMode": packer_mode} if packer_mode else {}),
         **({"missingShards": missing} if (missing := manifest.get("missing_shards")) else {}),
         **({"modelDifference": True} if manifest.get("modelDifference") is True else {}),
         "seeds": {

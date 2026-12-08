@@ -1,6 +1,6 @@
 [project]
 name = "memtrunk-memory"
-version = "0.27.0"
+version = "0.28.0"
 license = "Apache-2.0"
 description = "MemTrunk memory — long-term memory: a capture inbox, on-device enrichment, hybrid recall, injection and consolidation, with its own database and Alembic history. Self-contained: it imports nothing from the application that hosts it."
 readme = "README.md"

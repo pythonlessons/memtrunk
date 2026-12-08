@@ -1,0 +1,15 @@
+# The product arm with the gate on and the score packer. The packer keeps the gate order of the rows.
+# Memtrunk-memory before 0.28.0 packed in this order. The preset raw-product-gate-on-density is its
+# twin with the density packer. The two presets differ in the packer mode only. Each copies the
+# corpus of the newest finished raw run, then recalls again, reads and judges all 500 questions with
+# --render product. There is no reader prompt, so the option --reader-prompt does not apply. The
+# result is a paired comparison and has no claim to adopt either packer.
+name = "raw-product-gate-on-score"
+runner = "run_qa"
+from_preset = "raw"
+only_gate_differs = false
+args = ["--selection", "on", "--packer-mode", "score", "--render", "product"]
+
+[env]
+MEMORY_EMBEDDING_PROVIDER = "local"
+MEMORY_RERANKER_PROVIDER = "none"

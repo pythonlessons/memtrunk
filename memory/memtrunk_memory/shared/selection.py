@@ -34,12 +34,15 @@ class RecallContext:
 @dataclass(slots=True)
 class Selection:
     """What ``select`` decided: the delivery ``rows``, the event's ``experiment`` annotation, the
-    ``snapshot`` stored with the event and the per-row ``scores`` keyed by row id."""
+    ``snapshot`` stored with the event and the per-row ``scores`` keyed by row id. ``pack_order``
+    is true when ``rows`` are in the order the packer must take them. The block then lists its
+    rows in that order and not by time."""
 
     rows: list[dict[str, Any]]
     experiment: dict[str, Any] | None = None
     snapshot: dict[str, Any] | None = None
     scores: dict[Any, float] = field(default_factory=dict)
+    pack_order: bool = False
 
 
 class RenderedBlock(Protocol):

@@ -364,7 +364,8 @@ async def test_the_grid_estimate_uses_the_chosen_prompt(
 ) -> None:
     rows = []
     for extra in ([], [*V2]):
-        argv = ["--benchmark", "locomo", "--smoke", "--grid", "--estimate", "--json"]
+        argv = ["--benchmark", "locomo", "--smoke", "--grid", "--packer-mode", "density"]
+        argv += ["--estimate", "--json"]
         assert await _qa(*argv, "--out", str(tmp_path / "grid"), *OPTIONS, *extra) == 0
         rows.append(json.loads(capsys.readouterr().out))
     default, v2 = rows

@@ -45,7 +45,9 @@ RECALL_SETTING_KEYS: Final = {
     "memory_injection_row_excerpt": "injectionRowExcerpt",
     "memory_injection_row_cap_exempt_rows": "injectionRowCapExemptRows",
     "memory_selection_keep_floor": "selectionKeepFloor",
+    "memory_packer_mode": "packerMode",
 }
+PACKER_MODES: Final = ("score", "density")
 RENDER_KEY: Final = "render"
 MAX_CHARS_LOW: Final = 200
 MAX_CHARS_HIGH: Final = 8000
@@ -148,6 +150,32 @@ def keep_floor_of(args: argparse.Namespace) -> int:
     return args.keep_floor or MemorySettings().memory_selection_keep_floor
 
 
+def apply_packer_mode(value: str | None) -> None:
+    """Set the packer mode of the local gate for the open engine. An explicit setting beats any
+    environment variable. None leaves the setting to the environment, which a gate-off run never
+    reads."""
+    if value is not None:
+        get_memory_settings().memory_packer_mode = value
+
+
+def packer_mode_problem(selection: str | None, packer_mode: str | None) -> str | None:
+    """A reason when the packer mode does not fit the gate of the run, else None.
+
+    A run with the gate on names its packer mode, because the shipped default decides the order of
+    the delivered rows and a run must not depend on it. A run with the gate off has no packer."""
+    if selection == "on" and packer_mode is None:
+        return (
+            "--selection on needs --packer-mode score or density. The packer mode decides the "
+            "order of the rows that the gate delivers, so the run names it and does not read the "
+            "shipped default"
+        )
+    if selection != "on" and packer_mode is not None:
+        return (
+            "--packer-mode needs --selection on. Without the local gate no packer orders the rows"
+        )
+    return None
+
+
 def manifest_settings(args: argparse.Namespace) -> dict[str, Any]:
     """The manifest settings that a default run leaves out, so that it keeps its fingerprint.
 
@@ -156,7 +184,8 @@ def manifest_settings(args: argparse.Namespace) -> dict[str, Any]:
     values keeps the manifest that it had before the rule. The four opt-in settings appear with
     their effective value, the flag or else the environment, and only when it is not the default:
     the per-row cap and the number of exempt rows above 0, the row excerpt when it is on and the
-    keep floor above 0. A default run records none of them."""
+    keep floor above 0. A default run records none of them. The packer mode is no default: a run
+    with the gate on always records it, and a run with the gate off never does."""
     extra: dict[str, Any] = {}
     if args.selection == "on":
         extra["selection"] = {"mode": "on", "artifactSha256": args.artifact_sha256}
@@ -173,6 +202,8 @@ def manifest_settings(args: argparse.Namespace) -> dict[str, Any]:
         changes = changes | {"memory_injection_row_cap_exempt_rows": exempt_rows}
     if keep_floor := keep_floor_of(args):
         changes = changes | {"memory_selection_keep_floor": keep_floor}
+    if args.selection == "on":
+        changes = changes | {"memory_packer_mode": args.packer_mode}
     return extra | {
         key: changes[name] for name, key in RECALL_SETTING_KEYS.items() if name in changes
     }

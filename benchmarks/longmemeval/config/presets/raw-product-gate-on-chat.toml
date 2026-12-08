@@ -9,7 +9,7 @@ runner = "run_qa"
 from_preset = "raw"
 only_gate_differs = false
 args = [
-    "--selection", "on", "--render", "product",
+    "--selection", "on", "--packer-mode", "density", "--render", "product",
     "--keep-floor", "30", "--max-row-chars", "500", "--row-excerpt", "--row-exempt-rows", "3",
 ]
 

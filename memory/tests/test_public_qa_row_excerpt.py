@@ -243,7 +243,9 @@ async def _smoke(tmp_path: Path, *extra: str) -> int:
     return await _qa(*_smoke_args(tmp_path / "run", "locomo", *extra))
 
 
-@pytest.mark.parametrize("extra", [(), ("--max-chars", "200"), ("--selection", "on")])
+@pytest.mark.parametrize(
+    "extra", [(), ("--max-chars", "200"), ("--selection", "on", "--packer-mode", "density")]
+)
 async def test_the_reader_render_refuses_the_flag(
     extra: tuple[str, ...], tmp_path: Path, qa_env: None, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -21,6 +21,7 @@ from typing import Any, Final
 
 from . import _qa_selection, _qa_store
 
+PACKER_MODE_KEY: Final = _qa_selection.RECALL_SETTING_KEYS["memory_packer_mode"]
 ALLOWED_SETTINGS: Final = frozenset(
     {
         "k",
@@ -69,7 +70,7 @@ _OPTIONAL: Final = (
     f"{_qa_selection.GOLD_STAGE}.jsonl",
 )
 _PRIVATE: Final = ("resume.key", "preflight.json")
-_GRID_OPTIONS_WITH_VALUE: Final = ("--grid-selector", "--grid-k", "--out")
+_GRID_OPTIONS_WITH_VALUE: Final = ("--grid-selector", "--grid-k", "--out", "--packer-mode")
 _MISSING: Final = object()
 
 
@@ -83,8 +84,11 @@ def _leaves(value: Any, prefix: str = "") -> dict[str, Any]:
     return {prefix.removesuffix("."): value}
 
 
+GATE_SETTINGS: Final = frozenset({"selection", PACKER_MODE_KEY})
+
+
 def _comparable(manifest: Mapping[str, Any]) -> dict[str, Any]:
-    settings = {k: v for k, v in (manifest.get("settings") or {}).items() if k != "selection"}
+    settings = {k: v for k, v in (manifest.get("settings") or {}).items() if k not in GATE_SETTINGS}
     kept = {key: value for key, value in manifest.items() if key not in TWIN_IGNORED}
     return _leaves({**kept, "settings": settings})
 
@@ -92,8 +96,9 @@ def _comparable(manifest: Mapping[str, Any]) -> dict[str, Any]:
 def twin_differences(stored: Mapping[str, Any], manifest: Mapping[str, Any]) -> list[str]:
     """The settings of *manifest* that differ from the source run, besides the gate.
 
-    A twin must differ from its source in the recall gate only. The time, the throughput, the
-    preflight, the write path and the result of the source are the identity of a run, not settings."""
+    A twin must differ from its source in the recall gate only. The packer mode is a setting of
+    the gate, so it may differ. The time, the throughput, the preflight, the write path and the
+    result of the source are the identity of a run, not settings."""
     old, new = _comparable(stored), _comparable(manifest)
     if "recall_deadline" not in stored:
         new = {k: v for k, v in new.items() if not k.startswith("recall_deadline")}
@@ -294,8 +299,13 @@ async def run_grid(
     grid: Sequence[Cell],
     run: Callable[[list[str]], Awaitable[int]],
     say: Callable[[str], None],
+    *,
+    packer_mode: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Build the master corpus, then run each cell. A cell that fails does not stop the others."""
+    """Build the master corpus, then run each cell. A cell that fails does not stop the others.
+
+    *packer_mode* goes to the cells with the gate on. The master and the cells with the gate off
+    get none."""
     base, master = base_argv(argv), root / MASTER
     root.mkdir(parents=True, exist_ok=True)
     states: list[dict[str, Any]] = [
@@ -313,7 +323,7 @@ async def run_grid(
         directory = root / cell.name
         state["path"] = str(directory)
         say(f"grid: cell {cell.name}")
-        state["state"] = await _run_cell(base, master, directory, cell, run, say)
+        state["state"] = await _run_cell(base, master, directory, cell, run, say, packer_mode)
         _write_report(root, master, states)
     return states
 
@@ -332,8 +342,17 @@ async def _run_cell(
     cell: Cell,
     run: Callable[[list[str]], Awaitable[int]],
     say: Callable[[str], None],
+    packer_mode: str | None,
 ) -> str:
-    options = ["--k", cell.k_text, "--selection", cell.selection, "--out", str(directory)]
+    options = [
+        "--k",
+        cell.k_text,
+        "--selection",
+        cell.selection,
+        *(["--packer-mode", packer_mode] if cell.selection == "on" and packer_mode else []),
+        "--out",
+        str(directory),
+    ]
     if (directory / "DONE").exists():
         return "done"
     try:
