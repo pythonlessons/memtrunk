@@ -756,11 +756,12 @@ def test_an_aborted_interaction_stops_at_its_next_tool_call_and_writes_no_memory
     for name in ("capture_turn", "queue_consolidation", "remember"):
         monkeypatch.setattr(MemoryHarness, name, lambda *a, _n=name, **k: writes.append(_n))
     rig = build([text_reply("never sent")], options={"memory_mode": mode})
-    release, outcome = threading.Event(), []
+    release, first_call, outcome = threading.Event(), threading.Event(), []
 
     class LateAgent:
         def run(self, *, ids: Any, system: Any, user_message: str, tools: Any, call_tool: Any):
             call_tool("calendar_list", {})
+            first_call.set()
             release.wait(10)
             try:
                 call_tool("calendar_list", {})
@@ -771,10 +772,13 @@ def test_an_aborted_interaction_stops_at_its_next_tool_call_and_writes_no_memory
             return agent_loop.ConversationResult(settings, [reply], [], 0.0, 1)
 
     async def leave() -> None:
-        interaction = rig.harness._interact(
-            request("ingestion", "000001", HIKING), rig.app.host, LateAgent()
+        interaction = asyncio.ensure_future(
+            rig.harness._interact(
+                request("ingestion", "000001", HIKING), rig.app.host, LateAgent()
+            )
         )
-        await asyncio.wait_for(interaction, timeout=0.5)
+        assert await asyncio.to_thread(first_call.wait, 30)
+        await asyncio.wait_for(interaction, timeout=0.2)
 
     with pytest.raises(TimeoutError):
         asyncio.run(leave())
