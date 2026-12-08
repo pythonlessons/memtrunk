@@ -4,9 +4,9 @@ All notable changes to this project are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-No version is published yet.
-
 ## [Unreleased]
+
+## [0.8.0] - 2026-12-08
 
 ### Added
 
@@ -365,3 +365,6 @@ No version is published yet.
 - The retention batch delete now applies the expiry clause again to the ids that it read. A memory that was recalled, or that an add-on held, between the read and the delete now survives. The children go with the rows that the delete returned.
 - The admin overview of the memory service failed on PostgreSQL with "Object of type Decimal is not JSON serializable". The cause was `health_aggregate`, which feeds the overview key `memoryHealth`. It summed the `BigInteger` column `count` with `SUM`. PostgreSQL returns `numeric` for `SUM` of a `bigint`, and asyncpg returns `Decimal` for it. The JSON encoder of the memory service refuses `Decimal`. The query now casts the sum to `BigInteger` in SQL, so the result holds plain integers. SQLite returned integers before, so only the new PostgreSQL test `tests/test_recall_stat_health_pg.py` shows the fault. The memory package version is now 0.18.2.
 - Known limit: a `memoryRetentionDays` value shorter than `memoryCaptureRetentionDays` can loop re-enrichment. The retention sweep can delete a memory while its capture turn is still in the inbox, and the enrichment worker can then enrich that turn again. The default of `memoryRetentionDays` is 36500 days, so a default install does not meet this. Keep `memoryRetentionDays` at or above `memoryCaptureRetentionDays`.
+
+[Unreleased]: https://github.com/pythonlessons/memtrunk/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/pythonlessons/memtrunk/releases/tag/v0.8.0
