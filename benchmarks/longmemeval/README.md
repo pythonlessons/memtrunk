@@ -213,7 +213,7 @@ The two modes have the same meaning as on LoCoMo.
 | `llm` | llm | on | summarizer, reader, judge | The question answering arm on a subset, with consolidation. |
 | `llm-large` | llm | on | summarizer, reader, judge | The same arm on a larger stratified sample of 390 of the 500 questions. It is meant for the sharded runner. |
 
-Every preset with the gate on names its packer mode, so a run never reads the shipped default. The presets `raw`, `retrieval-gate-on`, `llm`, `llm-large` and the product arms with the gate on pass `--packer-mode density`. A run with the gate on names its packer mode with `--packer-mode score` or `--packer-mode density`. The manifest records it as `packerMode`. The runs before memtrunk-memory 0.28.0 packed in score order. Their manifests have no `packerMode`, and the tools read a missing key as "not recorded".
+Every preset with the gate on names its packer mode, so a run never reads the shipped default. The presets `raw`, `retrieval-gate-on`, `llm`, `llm-large` and the product arms with the gate on pass `--packer-mode density`. A run with the gate on names its packer mode with `--packer-mode score` or `--packer-mode density`. The manifest records it as `packerMode`. The runs before memtrunk-memory 0.28.0 packed in score order. Their manifests have no `packerMode`, and the tools read a missing key as "not recorded". To repeat such a score-order run, use the preset `raw-product-gate-on-score` or pass `--packer-mode score`.
 
 The presets are the files in `config/presets`. A preset names a runner, the options of the runner
 and the environment variables. The `llm` preset takes 10 questions of each of the seven buckets with
@@ -267,8 +267,8 @@ The presets `raw-product-gate-on` and `raw-product-gate-off` run the question an
 then the question and one wrapper sentence. The block is rendered with the real injection renderer
 and the question date of LongMemEval, so its header and its row order are those of the product.
 Each recalled row gets the date of its session as its time, because the ingest of the runner cannot
-set the time of a turn. The lines are then oldest first by session date, as in an install, and
-turns of one session keep their order of storage. The character budget of the block is the shipped
+set the time of a turn. With `--packer-mode score` or with the gate off, the lines are then oldest
+first by session date, as in an install. With `--packer-mode density` they are in pack order. Turns of one session keep their order of storage. The character budget of the block is the shipped
 24,000 characters, and `--max-chars` can only lower it. The reader gets no reader
 prompt and no system prompt, and the judge reads the text after the last `Answer:` of the reply. The
 option `--reader-prompt` does not apply to these presets, and the runner refuses it with
@@ -430,7 +430,7 @@ and no system prompt, so the reader prompt version 3 does not apply. The judge r
 the last `Answer:` line of the reply.
 
 The runner uses the session dates of the dataset as the times of the rows, so the block is in
-chronological order. The stored content of a row still starts with the dataset prefix
+chronological order. These runs packed in score order. The stored content of a row still starts with the dataset prefix
 `[date] speaker:`. The prefix takes 31 characters for a user turn and 36 for an assistant turn. It
 takes that much of the budget for each row. A row in an install has no such prefix.
 

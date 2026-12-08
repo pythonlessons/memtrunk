@@ -299,7 +299,13 @@ def test_the_headline_has_short_sentences_and_short_paragraphs() -> None:
 
 
 def test_the_modes_table_lists_the_product_arms_with_their_numbers() -> None:
-    rows = [ln for ln in README.splitlines() if ln.startswith("| raw | `raw-product-gate-o")]
+    packer_twins = ("`raw-product-gate-on-score`", "`raw-product-gate-on-density`")
+    rows = [
+        ln
+        for ln in README.splitlines()
+        if ln.startswith("| raw | `raw-product-gate-o")
+        and ln.split("|")[2].strip() not in packer_twins
+    ]
     arms = [ln for ln in rows if "-stronger`" not in ln and "-chat`" not in ln]
     chat = [ln for ln in rows if "-chat`" in ln]
     assert len(arms) == 2 and len(chat) == 2

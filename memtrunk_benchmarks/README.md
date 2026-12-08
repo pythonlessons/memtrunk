@@ -921,6 +921,8 @@ reproduce a run that was made before this default, pass `--k 10` and set
 `--resume` that differs in one of these settings names the variable in its refusal. A `--from-run`
 arm can change them.
 
+A run with the gate on that was made before memtrunk-memory 0.28.0 has no stored `packerMode`. This runner cannot resume it. Start a new `--out`, or copy its corpus with `--from-run`.
+
 `--selection on` needs three things: the selection artifact, the `numpy` package and the local
 embedder. The package ships the artifact in `memtrunk_memory/selection_data/`, so you download
 nothing. An operator file in the model cache can replace it, when its hash is registered in this
@@ -975,7 +977,7 @@ when they exist, `ingest.jsonl`, `gold.jsonl`, `resume.key` and `preflight.json`
 a lock file. It refuses unless all of these hold:
 
 - The source has `DONE`, the run lock is free and the ingest holds every case of the plan.
-- The dataset options and every setting except `--k`, `--selection`, `--max-chars` and the recall
+- The dataset options and every setting except `--k`, `--selection`, `--packer-mode`, `--max-chars` and the recall
   depth settings of the next paragraph equal those of the source.
 - The target does not exist or is an empty directory.
 
@@ -1069,7 +1071,8 @@ The default reader prompt is v3, the constant `READER_PROMPT_V3` in `_qa_llm.py`
 chosen prompt. The reader gets the question, the question date when the dataset has one (LongMemEval)
 and the memories that `memory_recall` returned, in the relevance order of the recall. Each memory is
 its stored text, which can run over several lines. The production injection block differs: it puts
-each memory on one line, sorts the memories by time and adds a header. The reader does not get the
+each memory on one line, adds a header and lists the memories by time. With the density packer the
+block lists them in pack order. The reader does not get the
 `The current date` line of that block. The line holds the clock of the ingest run, not a date of
 the dataset.
 
@@ -1148,7 +1151,8 @@ from the row cap. The three flags apply to captured turns only. These settings a
 are opt-in. They are off by default, also in the local engine, so a product render uses none of them
 without a flag or a variable. `memory/README.md` has the details. The manifest names a setting only
 when it is on, the row settings only in the product render and the keep floor only with `--selection on`. The product orders the rows in the block
-as it does for a client: by time, with the newest last. The runner does not reorder them.
+as it does for a client. With `--packer-mode score` or with the gate off, the rows are by time, with
+the newest last. With `--packer-mode density` they are in pack order. The runner does not reorder them.
 
 The manifest records `settings.render` only for `product`. For `product`, the version of the reader
 prompt in the manifest is `product`, and the sha256 is the one of the message template.
