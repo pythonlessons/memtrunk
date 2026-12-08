@@ -312,7 +312,7 @@ async def test_density_mode_orders_the_kept_rows_by_density_and_sets_pack_order(
 
 
 @needs_numpy
-async def test_score_mode_keeps_the_gate_order_and_does_not_set_pack_order(
+async def test_score_mode_keeps_the_order_of_the_gate_and_does_not_set_pack_order(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, armed: list[dict[str, Any]]
 ) -> None:
     ctx, selection = await _select(tmp_path, monkeypatch, mode="score")
