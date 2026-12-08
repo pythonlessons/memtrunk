@@ -64,6 +64,7 @@ from a clone), which installs the `memtrunk_benchmarks` package next to `memtrun
   - [Dataset licenses](#dataset-licenses)
   - [What you can compare](#what-you-can-compare)
   - [Results](#results-1)
+- [DolphinBench runner](#dolphinbench-runner)
 
 ## What a run does
 
