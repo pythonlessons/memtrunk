@@ -89,6 +89,19 @@ for benchmark in longmemeval locomo; do "${py}" -m memtrunk_benchmarks.qa_bench 
 step "memtrunk_benchmarks.qa_bench --smoke --consolidate"
 "${py}" -m memtrunk_benchmarks.qa_bench --benchmark locomo --smoke --consolidate >/dev/null
 
+step "memtrunk_benchmarks.dolphinbench smoke (no clone, no key, no network)"
+"${py}" -m memtrunk_benchmarks.dolphinbench smoke
+"${py}" - <<'PY'
+from pathlib import Path
+
+import memtrunk_benchmarks.dolphinbench as package
+
+script = Path(package.__file__).with_name("run_dolphinbench.sh")
+if not script.is_file():
+    raise SystemExit(f"the wheel does not ship {script.name}")
+print(f"{script.name}: ok")
+PY
+
 smoke_home="${work}/home"
 mkdir "${smoke_home}"
 

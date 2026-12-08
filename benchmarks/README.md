@@ -8,6 +8,7 @@ This folder holds the scripts around the runners, the settings, and the committe
 |-----------|------------------|-------|
 | [LoCoMo](locomo/README.md) | Question answering over ten long conversations. A reader model answers from the memories that MemTrunk recalls. A judge model grades each answer. | Eight runs of the presets and 43 historical runs are committed. Two of the eight are canonical. One command repeats a run. |
 | [LongMemEval_S](longmemeval/README.md) | Retrieval and question answering over long chat histories. The retrieval arm needs no LLM. | Twenty-two runs are committed: two of the retrieval arm and twenty of the question answering arm. Seventeen of the question answering runs are in the mode `raw`. Three runs are in the mode `llm`. Two of them use a subset of 70 questions. One is a partial run of 325 questions. One command repeats a run. |
+| [DolphinBench](../memtrunk_benchmarks/dolphinbench/README.md) | An agent keeps a rule from about 13,500 dated chat messages and applies it later in 600 tool-using tests. | Runner written. Not run yet. Its code, README and results folder are in `memtrunk_benchmarks/dolphinbench/`. |
 
 ## Contents
 

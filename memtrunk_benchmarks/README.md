@@ -64,6 +64,7 @@ from a clone), which installs the `memtrunk_benchmarks` package next to `memtrun
   - [Dataset licenses](#dataset-licenses)
   - [What you can compare](#what-you-can-compare)
   - [Results](#results-1)
+- [DolphinBench runner](#dolphinbench-runner)
 
 ## What a run does
 
@@ -1375,3 +1376,9 @@ The LongMemEval_S raw arm has twelve committed `qa_bench` runs with the product 
 | LongMemEval_S, raw turns | 500 | default | 73.27% (mean of three runs: 369, 365 and 365 of 500) with the gate on, the shipped default, and 80.53% (404, 399 and 405 of 500) with the gate off. Product render. The opt-in chat-history profile is not the product default. It scored 82.27% (415, 411 and 408 of 500) with the gate on and 85.80% (426, 428 and 433 of 500) with the gate off. <!-- QA-RESULTS: longmemeval-s-raw --> |
 | LongMemEval_S, consolidated, stratified subset (`--sample-per-type 30 --seed 0`) | 210 | default | not measured yet <!-- QA-RESULTS: longmemeval-s-consolidated-subset --> |
 | LongMemEval_S, consolidated, stratified subset (`--sample-per-type 10 --seed 0`) | 70 | default | 56 of 70 correct (80.00%). Mode `llm`, two runs. The second run scored 59 of 70. Not comparable with the 500-question rows. <!-- QA-RESULTS: longmemeval-s-consolidated-subset-70 --> |
+
+## DolphinBench runner
+
+The [`dolphinbench/`](dolphinbench/README.md) subpackage runs MemTrunk memory on DolphinBench, an
+agent-memory benchmark by mem0. It is not run yet, so no result exists. Its README explains why a
+result is not like-for-like with any leaderboard row.
