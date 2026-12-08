@@ -12,6 +12,7 @@ build/
 data/
 memory/data/
 embedder/.cache/
+memtrunk_benchmarks/dolphinbench/runs/
 .DS_Store
 .claude/
 .vscode/

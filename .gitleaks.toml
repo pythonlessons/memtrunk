@@ -40,8 +40,6 @@ paths = ['''(^|/)memory/tests/test_local_service\.py$''']
 commits = ["64725478542e434a150555d94a571aac93623007"]
 
 [[allowlists]]
-description = "A fake endpoint key in the first commit of the DolphinBench rehearsal test, on another branch. The test starts a stub server and checks that the key stays out of the logs. The scan reads every branch, so it reads this commit."
-condition = "AND"
+description = "A fake endpoint key in the DolphinBench rehearsal test. The test starts a stub server and checks that the key stays out of the logs."
 targetRules = ["generic-api-key"]
 paths = ['''(^|/)memory/tests/test_public_dolphinbench_rehearsal\.py$''']
-commits = ["6df7272d2fbbead209fd37a957ec8d1d27b42a15"]
