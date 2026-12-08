@@ -11,6 +11,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The README, the get-started guide, the FAQ and `SECURITY.md` now say that the package `memtrunk` is on PyPI. The install command is `uv tool install --compile-bytecode memtrunk`. The quickstart has three commands.
 - The bug report form has the install method `pip install from PyPI`.
 
+### Fixed
+
+- `memtrunk-embedder --help` prints the usage and exits. Before, the command ignored its arguments, started the server and downloaded the embedding model. The command now rejects an unknown argument with exit status 2. Compose and the container image pass no argument, so they are not affected.
+
 ## [0.8.0] - 2026-12-08
 
 ### Added
