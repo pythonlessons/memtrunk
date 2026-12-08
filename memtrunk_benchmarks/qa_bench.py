@@ -783,12 +783,17 @@ def _require_speakers(option: str, stored: Mapping[str, Any], manifest: Mapping[
         )
 
 
-def _require_shard(option: str, stored: Mapping[str, Any], manifest: Mapping[str, Any]) -> None:
+def _require_shard(
+    option: str,
+    stored: Mapping[str, Any],
+    manifest: Mapping[str, Any],
+    remedy: str = "pass the same --shard, or start a new --out",
+) -> None:
     """Stop when the stored run is another shard than this run, or a shard when this run is not."""
     if (old := stored.get("shard")) != (new := manifest.get("shard")):
         raise RunRefused(
             f"{option}: the stored run is {_shard_name(old)} and this run asks for "
-            f"{_shard_name(new)}: pass the same --shard, or start a new --out"
+            f"{_shard_name(new)}: {remedy}"
         )
 
 
@@ -1699,7 +1704,9 @@ def _parser() -> argparse.ArgumentParser:
         "selectionKeepFloor and packerMode may differ from that run, and so may --render. The "
         "copy reads with the prompt that this command "
         "names (v3 by default), also when the source run read with v2. With "
-        "--allow-model-difference the models may differ too",
+        "--allow-model-difference the models may differ too. A source that is shard I of N of a "
+        "run needs --shard I/N with the same selection options: the copy is then shard I of N "
+        "too. A source that is no shard takes no --shard",
     )
     parser.add_argument(
         "--only-gate-differs",
@@ -1750,7 +1757,8 @@ def _parser() -> argparse.ArgumentParser:
         help="run only the questions of shard I of N (1-based): the questions whose position in "
         "the selected plan, modulo N, is I-1. Start N runs with N run directories, then join them "
         "with memtrunk_benchmarks.merge_shards. A shard run cannot be exported alone. One selected "
-        "question for each case is required (LongMemEval)",
+        "question for each case is required (LongMemEval). With --from-run the option names the "
+        "shard of the source run. It does not combine with --grid",
     )
     parser.add_argument(
         "--max-total-tokens",
@@ -2074,6 +2082,12 @@ def _derive(
         _require_captions("--from-run", stored, manifest)
         _require_ingest("--from-run", stored, manifest)
         _require_speakers("--from-run", stored, manifest)
+        _require_shard(
+            "--from-run",
+            stored,
+            manifest,
+            "pass --shard I/N of the source run, and none for a source that is no shard",
+        )
         if name := _arm_differences(stored, manifest, model_difference=args.allow_model_difference):
             allowed = ", ".join(sorted(_qa_arms.ALLOWED_SETTINGS))
             may = "the reader prompt and the effort options"
@@ -2308,8 +2322,8 @@ async def amain(
         parser.error("--allow-model-difference needs --from-run")
     if args.allow_model_difference and args.only_gate_differs:
         parser.error("--allow-model-difference does not combine with --only-gate-differs")
-    if args.shard and (args.grid or args.from_run is not None):
-        parser.error("--shard cannot combine with --grid or --from-run")
+    if args.shard and args.grid:
+        parser.error("--shard cannot combine with --grid")
     if args.ingest == "hook" and args.consolidate:
         parser.error(
             "--ingest hook cannot combine with --consolidate: the consolidated hook arm is not "
