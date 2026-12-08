@@ -10,6 +10,7 @@ No version is published yet.
 
 ### Added
 
+- The workflow `release.yml` builds the package, checks it and uploads it to PyPI by Trusted Publishing when a maintainer pushes a tag `vX.Y.Z`. A manual run publishes to TestPyPI. The Releases section of `CONTRIBUTING.md` lists the steps.
 - `memtrunk-memory` is version 0.28.0.
 - The setting `MEMORY_PACKER_MODE` (stored key `memoryPackerMode`) takes `density` (the default) or `score`. The function `effective_packer_mode()` in `memtrunk_memory.injection.pack_density` reads it. The stored value wins, and any stored value that is not a packer mode falls back to the env default.
 - `Selection` has the new field `pack_order` (default false). When it is true, the render lists the rows in the order of the selection and not by time. A selection that sets `packOrder` in its `experiment` annotation still works.
