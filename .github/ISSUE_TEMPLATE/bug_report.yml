@@ -20,6 +20,7 @@ body:
     attributes:
       label: Install method
       options:
+        - pip install from PyPI
         - pip install from GitHub
         - uv tool install
         - Editable install from a clone

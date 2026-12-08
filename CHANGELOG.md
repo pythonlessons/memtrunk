@@ -6,6 +6,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- The README, the get-started guide, the FAQ and `SECURITY.md` now say that the package `memtrunk` is on PyPI. The install command is `uv tool install --compile-bytecode memtrunk`. The quickstart has three commands.
+- The bug report form has the install method `pip install from PyPI`.
+
 ## [0.8.0] - 2026-12-08
 
 ### Added

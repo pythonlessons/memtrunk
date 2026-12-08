@@ -20,9 +20,9 @@ This page answers the questions that the other pages already answer. It is for r
 
 Not yet stated as stable. The package is in the `Development Status :: 3 - Alpha` class of
 [pyproject.toml](../pyproject.toml). The memory package is pre-1.0, and its public surface,
-`memtrunk_memory.api`, is not stable yet ([memory/README.md](../memory/README.md)). No version is
-published yet ([CHANGELOG.md](../CHANGELOG.md)). The release process is not decided yet
-([CONTRIBUTING.md](../CONTRIBUTING.md#releases)).
+`memtrunk_memory.api`, is not stable yet ([memory/README.md](../memory/README.md)). The package
+`memtrunk` is on PyPI, and [CHANGELOG.md](../CHANGELOG.md) lists the releases. The release steps are in
+[CONTRIBUTING.md](../CONTRIBUTING.md#releases).
 
 ## What data leaves my machine?
 
