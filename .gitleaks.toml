@@ -45,3 +45,10 @@ condition = "AND"
 targetRules = ["generic-api-key"]
 paths = ['''(^|/)memory/tests/test_public_dolphinbench_rehearsal\.py$''']
 commits = ["6df7272d2fbbead209fd37a957ec8d1d27b42a15"]
+
+[[allowlists]]
+description = "The same fake endpoint key in a later commit of the DolphinBench rehearsal test, on another branch. The scan reads every branch, so it reads this commit."
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = ['''(^|/)memory/tests/test_public_dolphinbench_rehearsal\.py$''']
+commits = ["f5cb7a90d9f3e8a2b43f846a3534c1c78bb0495e"]
