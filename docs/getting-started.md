@@ -1,10 +1,10 @@
 # Get started
 
 This page shows how to install MemTrunk, wire it into your coding CLI and check that it works. It is for a developer who sets up MemTrunk for the first time. The
-root [README](../README.md) holds the four-command quickstart.
+root [README](../README.md) holds the three-command quickstart.
 
-MemTrunk needs Python 3.12 or newer and [`uv`](https://docs.astral.sh/uv/). The project has no version
-on a package index yet, so you install it from a clone.
+MemTrunk needs Python 3.12 or newer and [`uv`](https://docs.astral.sh/uv/). The package `memtrunk`
+is on [PyPI](https://pypi.org/project/memtrunk/).
 
 ## Contents
 
@@ -18,8 +18,7 @@ on a package index yet, so you install it from a clone.
 1. Install the `memtrunk` command.
 
    ```bash
-   git clone https://github.com/pythonlessons/memtrunk.git
-   uv tool install --compile-bytecode ./memtrunk
+   uv tool install --compile-bytecode memtrunk
    ```
 
 2. Wire MemTrunk into your coding CLI. Run this command in your project directory.
@@ -69,8 +68,9 @@ on a package index yet, so you install it from a clone.
 
 ## More install options
 
-- With access to the repository, this one command replaces the clone and the first install line:
-  `uv tool install --compile-bytecode "git+https://github.com/pythonlessons/memtrunk.git"`.
+- To run the code of the repository before the next release, install from GitHub:
+  `uv tool install --compile-bytecode "git+https://github.com/pythonlessons/memtrunk.git"`. Or clone
+  the repository and run `uv tool install --compile-bytecode ./memtrunk`.
 - `--compile-bytecode` moves a one-time compile cost from your first hook to the install.
 - The install writes the command `memtrunk` into your client files. Keep `memtrunk` on your `PATH`.
   `uv tool install` puts it in the uv tool directory. Run `uv tool update-shell` when

@@ -26,7 +26,7 @@ Include these details in your report:
 
 ## Supported versions
 
-Only the latest release receives security fixes. No version is published yet ([CHANGELOG.md](CHANGELOG.md)), so no release receives fixes today.
+Only the latest release receives security fixes. [CHANGELOG.md](CHANGELOG.md) lists the releases, and the latest one is on [PyPI](https://pypi.org/project/memtrunk/).
 
 ## Default network exposure
 
