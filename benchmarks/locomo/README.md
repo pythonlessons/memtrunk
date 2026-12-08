@@ -278,7 +278,7 @@ Preset `d2v3-llm`:
 ```bash
 MEMORY_EMBEDDING_PROVIDER=local MEMORY_RERANKER_PROVIDER=none \
   python -m memtrunk_benchmarks.qa_bench --benchmark locomo --dataset locomo10.json \
-  --consolidate --speakers name --selection on --reader-prompt v3
+  --consolidate --speakers name --selection on --packer-mode density --reader-prompt v3
 ```
 
 Preset `d2v3-raw`:
@@ -287,7 +287,7 @@ Preset `d2v3-raw`:
 ```bash
 MEMORY_EMBEDDING_PROVIDER=local MEMORY_RERANKER_PROVIDER=none \
   python -m memtrunk_benchmarks.qa_bench --benchmark locomo --dataset locomo10.json \
-  --speakers name --selection on --reader-prompt v3
+  --speakers name --selection on --packer-mode density --reader-prompt v3
 ```
 
 Preset `d2v3-raw-chat`:
@@ -296,7 +296,7 @@ Preset `d2v3-raw-chat`:
 ```bash
 MEMORY_EMBEDDING_PROVIDER=local MEMORY_RERANKER_PROVIDER=none \
   python -m memtrunk_benchmarks.qa_bench --benchmark locomo --dataset locomo10.json \
-  --speakers name --selection on --reader-prompt v3 --keep-floor 30
+  --speakers name --selection on --packer-mode density --reader-prompt v3 --keep-floor 30
 ```
 
 Preset `raw-stronger`:
@@ -305,7 +305,7 @@ Preset `raw-stronger`:
 ```bash
 MEMORY_EMBEDDING_PROVIDER=local MEMORY_RERANKER_PROVIDER=none \
   python -m memtrunk_benchmarks.qa_bench --benchmark locomo --dataset locomo10.json \
-  --speakers name --selection on --reader-prompt v3
+  --speakers name --selection on --packer-mode density --reader-prompt v3
 ```
 
 Preset `d2`:
@@ -314,7 +314,7 @@ Preset `d2`:
 ```bash
 MEMORY_EMBEDDING_PROVIDER=local MEMORY_RERANKER_PROVIDER=none \
   python -m memtrunk_benchmarks.qa_bench --benchmark locomo --dataset locomo10.json \
-  --consolidate --speakers name --selection on --reader-prompt v2
+  --consolidate --speakers name --selection on --packer-mode density --reader-prompt v2
 ```
 
 Preset `a10`:
@@ -332,13 +332,18 @@ Preset `grid`:
 ```bash
 MEMORY_EMBEDDING_PROVIDER=local MEMORY_FUSION_RRF_K=60 MEMORY_MAX_PER_SESSION=3 MEMORY_RERANKER_PROVIDER=none \
   python -m memtrunk_benchmarks.qa_bench --benchmark locomo --dataset locomo10.json \
-  --grid --grid-selector off,on --grid-k 10,25,50,none --max-chars 8000 --consolidate --reader-prompt v2
+  --grid --grid-selector off,on --grid-k 10,25,50,none --max-chars 8000 --consolidate --reader-prompt v2 --packer-mode density
 ```
 
 The environment of each preset also sets `MEMORY_EMBEDDING_PROVIDER=local` and
 `MEMORY_RERANKER_PROVIDER=none`: the embeddings come from the in-process model and the reranker is off.
-The smoke path ignores the environment of the preset and drops `--selection on`, because the gate
-needs the local model.
+The smoke path ignores the environment of the preset and drops `--selection on` and
+`--packer-mode`, because the gate needs the local model.
+
+Every preset with the gate on names the density packer with `--packer-mode density`, so a run does
+not depend on the shipped default. The committed runs before memtrunk-memory 0.28.0 packed in score
+order. Their manifests have no `packerMode`. To read a corpus with the other order, copy it with
+`--from-run` and pass `--packer-mode score`.
 
 ### A stronger reader and judge
 

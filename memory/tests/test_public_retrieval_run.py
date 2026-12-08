@@ -94,6 +94,7 @@ def _capture_settings(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
             max_k=settings.memory_mcp_max_k,
             fusion=settings.memory_fusion_rrf_k,
             gate=settings.memory_local_selection,
+            packer=settings.memory_packer_mode,
         )
         return {
             "benchmark": "stub",
@@ -136,8 +137,11 @@ def test_the_selection_option_sets_the_gate_for_the_run(
 
     monkeypatch.setattr(_qa_selection, "preflight", no_probe)
     args = ["--dataset", str(dataset), "--selection", mode]
+    if mode == "on":
+        args += ["--packer-mode", "score"]
     _retrieval_run.main(longmemeval_bench.BENCHMARK, args, with_out=False)
     assert seen["gate"] == mode
+    assert (seen["packer"] == "score") == (mode == "on")
 
 
 def test_the_run_function_refuses_the_gate_where_no_embedder_runs(
@@ -149,15 +153,31 @@ def test_the_run_function_refuses_the_gate_where_no_embedder_runs(
         return _common.build_parser(benchmark).parse_args(list(argv))
 
     bench = longmemeval_bench.BENCHMARK
-    assert _common.run(bench, parsed(bench, "--smoke", "--selection", "on")) == 2
+    assert (
+        _common.run(
+            bench, parsed(bench, "--smoke", "--selection", "on", "--packer-mode", "density")
+        )
+        == 2
+    )
     assert "the gate needs the local embedding model" in capsys.readouterr().err
     dataset = tmp_path / "set.json"
     dataset.write_text(json.dumps(longmemeval_bench.smoke_entries()), encoding="utf-8")
     os.environ["MEMORY_EMBEDDING_PROVIDER"] = "none"
-    assert _common.run(bench, parsed(bench, "--dataset", str(dataset), "--selection", "on")) == 2
     assert (
         _common.run(
-            locomo_bench.BENCHMARK, parsed(locomo_bench.BENCHMARK, "--smoke", "--selection", "on")
+            bench,
+            parsed(
+                bench, "--dataset", str(dataset), "--selection", "on", "--packer-mode", "density"
+            ),
+        )
+        == 2
+    )
+    assert (
+        _common.run(
+            locomo_bench.BENCHMARK,
+            parsed(
+                locomo_bench.BENCHMARK, "--smoke", "--selection", "on", "--packer-mode", "density"
+            ),
         )
         == 2
     )
@@ -168,7 +188,7 @@ def test_the_command_line_refuses_the_gate_where_no_embedder_runs(
 ) -> None:
     pytest.importorskip("numpy")
     for bench in (longmemeval_bench, locomo_bench):
-        assert bench.main(["--smoke", "--selection", "on"]) == 2
+        assert bench.main(["--smoke", "--selection", "on", "--packer-mode", "density"]) == 2
         assert "refused:" in capsys.readouterr().err
 
 
@@ -222,6 +242,7 @@ def _arguments(dataset: Path | None, **extra: Any) -> argparse.Namespace:
         "dataset": dataset,
         "consolidate": False,
         "selection": None,
+        "packer_mode": "density",
         "artifact_sha256": None,
         "summarizer_env": "absent",
     }
@@ -258,6 +279,39 @@ def test_a_gate_off_manifest_names_no_gate_weights(
         longmemeval_bench.BENCHMARK, _arguments(dataset, selection="off"), []
     )
     assert off["settings"]["selection"] == {"mode": "off"}
+
+
+def test_the_retrieval_manifest_names_the_packer_mode_only_with_the_gate_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dataset = tmp_path / "set.json"
+    dataset.write_text("[]", encoding="utf-8")
+    monkeypatch.setenv("MEMORY_EMBEDDING_PROVIDER", "local")
+
+    def settings(**extra: object) -> dict[str, object]:
+        manifest = _retrieval_run.build_manifest(
+            longmemeval_bench.BENCHMARK, _arguments(dataset, **extra), []
+        )
+        return manifest["settings"]
+
+    gate = {"selection": "on", "artifact_sha256": "ab" * 32}
+    assert settings(**gate, packer_mode="score")["packerMode"] == "score"
+    assert settings(**gate, packer_mode="density")["packerMode"] == "density"
+    assert "packerMode" not in settings(selection="off", packer_mode=None)
+    assert "packerMode" not in settings(selection=None, packer_mode=None)
+
+
+def test_the_retrieval_run_needs_the_packer_mode_with_the_gate_and_refuses_it_without(
+    tmp_path: Path, isolated: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = tmp_path / "run"
+    assert _bench("--smoke", "--out", out, "--selection", "on") == 2
+    assert "--selection on needs --packer-mode" in capsys.readouterr().err
+    assert _bench("--smoke", "--out", out, "--packer-mode", "score") == 2
+    assert "--packer-mode needs --selection on" in capsys.readouterr().err
+    assert _bench("--smoke", "--out", out, "--selection", "off", "--packer-mode", "score") == 2
+    assert "--packer-mode needs --selection on" in capsys.readouterr().err
+    assert not out.exists()
 
 
 def test_the_retrieval_manifest_names_the_keep_floor_only_with_the_gate_on(
@@ -392,7 +446,12 @@ def test_the_gate_cannot_start_a_smoke_run_without_the_embedder(
     tmp_path: Path, isolated: None, capsys: pytest.CaptureFixture[str]
 ) -> None:
     pytest.importorskip("numpy")
-    assert _bench("--smoke", "--out", tmp_path / "run", "--selection", "on") == 2
+    assert (
+        _bench(
+            "--smoke", "--out", tmp_path / "run", "--selection", "on", "--packer-mode", "density"
+        )
+        == 2
+    )
     assert "refused" in capsys.readouterr().err
 
 

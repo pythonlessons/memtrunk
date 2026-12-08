@@ -224,12 +224,12 @@ async def test_a_copy_can_run_the_on_arm_over_the_corpus_of_an_off_arm(
 ) -> None:
     source = await finished(tmp_path)
     target = tmp_path / "on"
-    assert await copy(source, target, "--selection", "on") == 0
+    assert await copy(source, target, "--selection", "on", "--packer-mode", "density") == 0
     assert manifest_of(target)["settings"]["selection"] == {
         "mode": "on",
         "artifactSha256": gate.stem,
     }
-    assert await finish_copy(target, "--selection", "on") == 0
+    assert await finish_copy(target, "--selection", "on", "--packer-mode", "density") == 0
     assert recall_rows(target).keys() == recall_rows(source).keys()
     assert all(r["selectionApplied"] for r in recall_rows(target).values())
     assert all(r["selectionApplied"] is None for r in recall_rows(source).values())
@@ -472,7 +472,9 @@ def test_a_grid_refuses_what_a_cell_sets_for_itself(
     extra: tuple[str, ...],
     message: str,
 ) -> None:
-    argv = _smoke_args(tmp_path / "grid", "locomo", "--grid", *OPTIONS, *extra)
+    argv = _smoke_args(
+        tmp_path / "grid", "locomo", "--grid", "--packer-mode", "density", *OPTIONS, *extra
+    )
     with pytest.raises(SystemExit):
         qa_bench.main(argv)
     assert message in capsys.readouterr().err
@@ -488,7 +490,9 @@ async def test_the_estimate_of_a_grid_makes_no_model_call(
     tmp_path: Path, endpoint_env: None, capsys: pytest.CaptureFixture[str]
 ) -> None:
     stub, out = CountingStub(), tmp_path / "grid"
-    argv = _real_args(out, _locomo_file(tmp_path), "--grid", *OPTIONS, "--estimate")
+    argv = _real_args(
+        out, _locomo_file(tmp_path), "--grid", "--packer-mode", "density", *OPTIONS, "--estimate"
+    )
     options = {"transport": httpx.MockTransport(stub), "sleep": FakeTime().sleep}
     assert await _qa(*argv, "--grid-k", "10,25,50,none", client_options=options) == 0
     printed = capsys.readouterr().out
@@ -576,7 +580,21 @@ async def test_a_grid_runs_the_cells_in_order_over_one_corpus(
 ) -> None:
     steps = in_process(monkeypatch)
     out = tmp_path / "grid"
-    assert await _qa(*_smoke_args(out, "locomo", "--grid", *OPTIONS, "--grid-k", "2,4,none")) == 0
+    assert (
+        await _qa(
+            *_smoke_args(
+                out,
+                "locomo",
+                "--grid",
+                "--packer-mode",
+                "density",
+                *OPTIONS,
+                "--grid-k",
+                "2,4,none",
+            )
+        )
+        == 0
+    )
     cells = ["off-k2", "on-k2", "off-k4", "on-k4", "on-knone"]
     assert [target_of(s) for s in steps if "--from-run" in s] == cells
     assert [target_of(s) for s in steps] == ["master", *(c for c in cells for _ in (0, 1))]
@@ -611,7 +629,14 @@ async def test_a_cell_that_fails_does_not_stop_the_others(
         return await _qa(*argv)
 
     monkeypatch.setattr(qa_bench, "_run_step", step)
-    assert await _qa(*_smoke_args(out, "locomo", "--grid", *OPTIONS, "--grid-k", "2,4")) == 1
+    assert (
+        await _qa(
+            *_smoke_args(
+                out, "locomo", "--grid", "--packer-mode", "density", *OPTIONS, "--grid-k", "2,4"
+            )
+        )
+        == 1
+    )
     report = {c["cell"]: c["state"] for c in json.loads((out / "grid.json").read_text())["cells"]}
     assert report == {
         "off-k2": "done",
@@ -634,7 +659,14 @@ async def test_a_cell_that_does_not_apply_the_gate_fails_and_the_off_cells_finis
     monkeypatch.setattr(_qa_selection, "probe", no_probe)
     monkeypatch.setattr(ls, "current_embedder_model", lambda: "another-model")
     out = tmp_path / "grid"
-    assert await _qa(*_smoke_args(out, "locomo", "--grid", *OPTIONS, "--grid-k", "2,4")) == 1
+    assert (
+        await _qa(
+            *_smoke_args(
+                out, "locomo", "--grid", "--packer-mode", "density", *OPTIONS, "--grid-k", "2,4"
+            )
+        )
+        == 1
+    )
     report = {c["cell"]: c["state"] for c in json.loads((out / "grid.json").read_text())["cells"]}
     assert report == {
         "off-k2": "done",

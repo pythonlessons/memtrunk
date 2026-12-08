@@ -236,6 +236,8 @@ the gate off. So the gate sends about half of the context.
 
 The chat-history profile is not the product default. It is opt-in and off unless you set it. It is not tuned for coding sessions. The four settings change the block of the local engine. The presets `raw-product-gate-on-chat` and `raw-product-gate-off-chat` of the [LongMemEval README](../benchmarks/longmemeval/README.md#the-chat-history-profile-opt-in) state them. The committed runs of the profile ran before these presets existed. Their manifests record the same settings.
 
+Every benchmark run with the gate on names its packer mode with `--packer-mode score` or `--packer-mode density`, and the manifest records it as `packerMode`. The runs in this page ran before memtrunk-memory 0.28.0. They packed in score order, and their manifests have no `packerMode`. To repeat one of them, add `--packer-mode score` to the command.
+
 1. **A floor of 30 rows** (`MEMORY_SELECTION_KEEP_FLOOR=30`). A gate may keep 1 to 29 rows. Then the
    next rows of the recall fill the block up to 30. A gate that keeps no row stays empty.
 

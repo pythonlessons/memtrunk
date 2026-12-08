@@ -56,6 +56,7 @@ from ..ingestion.summarizer import (
 from ..injection.injection import effective_injection_max_chars
 from ..injection.live_sessions import memory_live_sessions_enabled
 from ..injection.loop_reading import loop_reading_enabled
+from ..injection.pack_density import effective_packer_mode
 from ..observability.injection_signal_worker import (
     effective_injection_signal_batch_size,
     effective_injection_signal_scan_interval_sec,
@@ -665,6 +666,10 @@ def setting_status(server: dict[str, Any]) -> dict[str, dict[str, Any]]:
             "effective": effective_hnsw_iterative_scan(),
             "inherited": server.get("memoryHnswIterativeScan") is None,
         },
+        "memoryPackerMode": {
+            "effective": effective_packer_mode(),
+            "inherited": server.get("memoryPackerMode") is None,
+        },
         "memorySummaryMaxChars": {
             "effective": effective_summary_max_chars(),
             "inherited": server.get("memorySummaryMaxChars") is None,
@@ -894,6 +899,8 @@ def memory_settings_view(server: dict[str, Any]) -> dict[str, Any]:
     view["memoryContaminationShadowEnabled"] = contamination_shadow_enabled()
     view["memoryInjectionSignalScanIntervalSec"] = effective_injection_signal_scan_interval_sec()
     view["memoryInjectionEventSweepIntervalSec"] = effective_injection_event_sweep_interval_sec()
+    # A stored value shows verbatim: a host add-on can store a mode this package does not run.
+    view["memoryPackerMode"] = server.get("memoryPackerMode") or effective_packer_mode()
     # Additive, unlike the overwrites above: the Memory page binds this field's
     # <input> to defaultValue={gates.memoryEnrichmentThrottleMs} with an onBlur PUT and
     # no diff guard, so replacing the raw value with the effective one would silently

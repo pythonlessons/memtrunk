@@ -1,10 +1,11 @@
 # The raw mode: no LLM call anywhere in the write path. The ingest captures and stores each turn.
 # The reader and the judge answer and grade all 500 questions. The recall gate is on at the shipped
 # local defaults (k 150, 24,000 characters, session cap 0, fusion constant 10). Reader prompt v3.
+# The gate packs its rows in density order (--packer-mode density).
 # The runner stops when a MEMORY_SUMMARIZER_* variable is set, so this preset sets none.
 name = "raw"
 runner = "run_qa"
-args = ["--selection", "on", "--reader-prompt", "v3"]
+args = ["--selection", "on", "--packer-mode", "density", "--reader-prompt", "v3"]
 
 [env]
 MEMORY_EMBEDDING_PROVIDER = "local"

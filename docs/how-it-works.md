@@ -135,8 +135,10 @@ A recall turns a prompt into a block of memories for the client. It runs in seve
 5. **The recall keeps the first rows of the list.** This is the pool. Without the gate, the pool
    holds `MEMORY_RECALL_K` rows. The default is 150 and the upper bound is 200.
 6. **The gate is optional.** When it is on, it scores each row of the pool with a file of numbers.
-   It keeps the rows that score at or above a threshold, best score first. With the gate on, the
-   pool holds about 150 rows. `MEMORY_RECALL_K` and `MEMORY_RECALL_CANDIDATES` do not change that
+   It keeps the rows that score at or above a threshold. By default it orders them by probability
+   per charged character (`MEMORY_PACKER_MODE=density`), and the block lists them in that order.
+   `MEMORY_PACKER_MODE=score` keeps the best-score order and lists the block by time. With the
+   gate on, the pool holds about 150 rows. `MEMORY_RECALL_K` and `MEMORY_RECALL_CANDIDATES` do not change that
    size. See [The relevance gate](relevance-gate.md#the-relevance-gate) and
    [Local selection](../memory/README.md#local-selection).
 7. **Two ceilings cut the list.** First, `k` limits the number of rows. Then the character budget
@@ -184,6 +186,7 @@ the gate off, it gets about 150 rows within the same budget.
 | `memory_fusion_rrf_k` | `MEMORY_FUSION_RRF_K` | 60 | 10 |
 | `memory_selection_keep_floor` | `MEMORY_SELECTION_KEEP_FLOOR` | 0, which adds no row | 0, opt-in, with the local gate on |
 | `memory_local_selection` | `MEMORY_LOCAL_SELECTION` | `off` | `on` when the four conditions hold, else `off` |
+| `memory_packer_mode` | `MEMORY_PACKER_MODE` | `density` | `density` |
 
 The local engine is what the hooks and `memtrunk mcp` run. An explicit value of a setting wins over
 the local engine default. The HTTP service keeps the settings class defaults.

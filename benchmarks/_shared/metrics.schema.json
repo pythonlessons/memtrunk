@@ -1109,6 +1109,12 @@
           "type": "integer",
           "minimum": 1
         },
+        "packerMode": {
+          "enum": [
+            "score",
+            "density"
+          ]
+        },
         "missingShards": {
           "type": "array",
           "items": {

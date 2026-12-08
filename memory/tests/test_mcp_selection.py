@@ -284,6 +284,7 @@ async def test_a_gate_that_keeps_nothing_delivers_nothing(
         "kept": 0,
         "reason": "gate_empty",
         "scoreMs": _selection(result)["scoreMs"],
+        "packOrder": True,
     }
     assert result["content"][0]["text"] == "No relevant memories found."
     assert (persisted[0]["rows"], persisted[0]["rendered_ids"]) == ([], [])
@@ -344,6 +345,7 @@ async def test_an_unsupported_budget_gives_the_original_result_and_says_why(
         "kept": 0,
         "reason": "no_plan",
         "scoreMs": 0.0,
+        "packOrder": False,
     }
     assert recall.wide == [] and [call["k"] for call in recall.original] == [10]
     assert _ids(result) == [*POOL_IDS, JOINED_ID]
@@ -633,8 +635,11 @@ async def test_with_the_gate_on_the_local_cap_cuts_the_kept_rows_of_an_explicit_
 ) -> None:
     kept = [_row(number) for number in range(1, 261)]
 
-    async def gate(*_args: Any, **_kwargs: Any) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-        return kept, {"applied": True, "pool": 260, "kept": 260, "reason": None, "scoreMs": 0.0}
+    async def gate(
+        *_args: Any, **_kwargs: Any
+    ) -> tuple[list[dict[str, Any]], bool, dict[str, Any]]:
+        field = {"applied": True, "pool": 260, "kept": 260, "reason": None, "scoreMs": 0.0}
+        return kept, False, field | {"packOrder": False}
 
     monkeypatch.setattr(ri, "_mcp_gate", gate)
     hooks_cli.use_local_engine_recall_defaults()
@@ -760,6 +765,7 @@ async def test_a_call_with_tiers_skips_the_gate_and_says_so(
         "kept": 0,
         "reason": "tiers",
         "scoreMs": 0.0,
+        "packOrder": False,
     }
     assert recall.wide == []
     assert [(call["k"], call["tiers"]) for call in recall.original] == [(10, tiers)]

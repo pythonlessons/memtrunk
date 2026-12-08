@@ -4,12 +4,13 @@
 #
 # The sample holds the 70 ids of the `llm` preset. Both are a part of the raw run, so each pairs with
 # raw on the same ids. The recall gate is on at the shipped local defaults, with reader prompt v3.
+# The gate packs its rows in density order.
 # Use the sharded runner, `run_sharded.sh`, for this preset.
 name = "llm-large"
 runner = "run_qa"
 args = [
   "--consolidate", "--sample-per-type", "70", "--seed", "0", "--selection", "on",
-  "--reader-prompt", "v3",
+  "--packer-mode", "density", "--reader-prompt", "v3",
 ]
 
 [env]

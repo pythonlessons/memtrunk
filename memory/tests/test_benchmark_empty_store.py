@@ -642,7 +642,15 @@ def test_the_plain_mode_refuses_a_gate_that_cannot_run(
     dataset.write_text(json.dumps(longmemeval_bench.smoke_entries()), encoding="utf-8")
     monkeypatch.setenv("MEMORY_EMBEDDING_PROVIDER", "local")
     for bench in (longmemeval_bench, locomo_bench):
-        args = ["--dataset", str(dataset), "--selection", "on", "--json"]
+        args = [
+            "--dataset",
+            str(dataset),
+            "--selection",
+            "on",
+            "--packer-mode",
+            "density",
+            "--json",
+        ]
         assert bench.main(args) == 2
         assert GATE_REFUSED in capsys.readouterr().err
 
@@ -651,7 +659,12 @@ def test_the_plain_mode_refuses_the_gate_in_a_smoke_run(
     isolated: None, capsys: pytest.CaptureFixture[str]
 ) -> None:
     pytest.importorskip("numpy")
-    assert longmemeval_bench.main(["--smoke", "--selection", "on", "--json"]) == 2
+    assert (
+        longmemeval_bench.main(
+            ["--smoke", "--selection", "on", "--packer-mode", "density", "--json"]
+        )
+        == 2
+    )
     assert "refused:" in capsys.readouterr().err
 
 

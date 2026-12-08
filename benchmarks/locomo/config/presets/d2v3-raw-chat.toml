@@ -5,7 +5,10 @@
 # existed. Its manifest records the same keep floor under the preset name d2v3-raw.
 name = "d2v3-raw-chat"
 runner = "run_qa"
-args = ["--speakers", "name", "--selection", "on", "--reader-prompt", "v3", "--keep-floor", "30"]
+args = [
+  "--speakers", "name", "--selection", "on", "--packer-mode", "density", "--reader-prompt", "v3",
+  "--keep-floor", "30",
+]
 
 [env]
 MEMORY_EMBEDDING_PROVIDER = "local"

@@ -60,7 +60,9 @@ def _manifest(*argv: str) -> dict[str, object]:
 
 
 @pytest.mark.parametrize("render", ["reader", "product"])
-@pytest.mark.parametrize("selection", [[], ["--selection", "on"], ["--selection", "off"]])
+@pytest.mark.parametrize(
+    "selection", [[], ["--selection", "on", "--packer-mode", "density"], ["--selection", "off"]]
+)
 def test_a_default_run_names_none_of_the_four_settings(render: str, selection: list[str]) -> None:
     settings = _manifest("--render", render, *selection)
     assert not OPT_IN_KEYS & settings.keys()
@@ -71,7 +73,7 @@ def test_a_default_product_run_keeps_the_manifest_settings_of_the_runs_before_th
     None
 ):
     assert _manifest("--render", "product") == RULE_RECORD | {"render": "product"}
-    gated = _manifest("--render", "product", "--selection", "on")
+    gated = _manifest("--render", "product", "--selection", "on", "--packer-mode", "density")
     assert RULE_RECORD.items() <= gated.items()
     assert not OPT_IN_KEYS & gated.keys()
 
@@ -82,7 +84,7 @@ def test_the_environment_names_each_setting_with_its_effective_value(
     for name, value in ENV_ON.items():
         monkeypatch.setenv(name, value)
     reset_settings_caches()
-    settings = _manifest("--render", "product", "--selection", "on")
+    settings = _manifest("--render", "product", "--selection", "on", "--packer-mode", "density")
     assert ON_RECORD.items() <= settings.items()
 
 
@@ -92,7 +94,7 @@ def test_one_setting_in_the_environment_names_only_that_setting(
 ) -> None:
     monkeypatch.setenv(name, ENV_ON[name])
     reset_settings_caches()
-    settings = _manifest("--render", "product", "--selection", "on")
+    settings = _manifest("--render", "product", "--selection", "on", "--packer-mode", "density")
     assert len(OPT_IN_KEYS & settings.keys()) == 1
 
 
@@ -102,7 +104,7 @@ def test_each_setting_is_left_out_when_its_environment_value_is_off(
     for name, value in ENV_OFF.items():
         monkeypatch.setenv(name, value)
     reset_settings_caches()
-    settings = _manifest("--render", "product", "--selection", "on")
+    settings = _manifest("--render", "product", "--selection", "on", "--packer-mode", "density")
     assert not OPT_IN_KEYS & settings.keys()
 
 

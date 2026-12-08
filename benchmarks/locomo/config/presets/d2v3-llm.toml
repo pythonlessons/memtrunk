@@ -3,7 +3,10 @@
 # defaults (k 150, 24,000 characters, session cap 0, fusion constant 10). Reader prompt v3.
 name = "d2v3-llm"
 runner = "run_qa"
-args = ["--consolidate", "--speakers", "name", "--selection", "on", "--reader-prompt", "v3"]
+args = [
+  "--consolidate", "--speakers", "name", "--selection", "on", "--packer-mode", "density",
+  "--reader-prompt", "v3",
+]
 
 [env]
 MEMORY_EMBEDDING_PROVIDER = "local"

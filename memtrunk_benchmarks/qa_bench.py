@@ -97,6 +97,7 @@ _RECALL_SETTING_VARIABLES: Final = {
     "settings.injectionRowExcerpt": "MEMORY_INJECTION_ROW_EXCERPT",
     "settings.injectionRowCapExemptRows": "MEMORY_INJECTION_ROW_CAP_EXEMPT_ROWS",
     "settings.selectionKeepFloor": "MEMORY_SELECTION_KEEP_FLOOR",
+    "settings.packerMode": "--packer-mode",
 }
 MANIFEST_SCHEMA: Final = 5
 ERRORS_NAME: Final = "errors"
@@ -984,6 +985,7 @@ async def _recall(
     _qa_selection.apply_row_excerpt(arm.row_excerpt)
     _qa_selection.apply_row_exempt_rows(arm.row_exempt_rows)
     _qa_selection.apply_keep_floor(arm.keep_floor)
+    _qa_selection.apply_packer_mode(arm.packer_mode)
     recording = _qa_selection.recording(arm, manifest)
     hook = manifest["settings"].get("ingest") == "hook"
     gold = run.rows(_qa_selection.GOLD_STAGE) if recording else {}
@@ -1033,7 +1035,11 @@ async def _recall(
                 )
             )
             row["block"] = _qa_render.product_block(
-                dated, now=item.date, max_chars=arm.max_chars, query=item.question
+                dated,
+                now=item.date,
+                max_chars=arm.max_chars,
+                query=item.question,
+                pack_order=bool(selection and selection["packOrder"]),
             )
         if recording:
             if (case_gold := gold.get(stored["store_user"])) is None:
@@ -1674,14 +1680,24 @@ def _parser() -> argparse.ArgumentParser:
         "records it as selectionKeepFloor (default: no floor, the gate decides)",
     )
     parser.add_argument(
+        "--packer-mode",
+        choices=_qa_selection.PACKER_MODES,
+        help="the order in which the local gate hands its rows to the block packer: score keeps "
+        "the gate order, density puts the rows with the most gate probability per charged "
+        "character first. The option is required with --selection on, so that a run never reads "
+        "the shipped default, and refused without it. The manifest records it as packerMode. A "
+        "run before memtrunk-memory 0.28.0 packed in score order and has no packerMode",
+    )
+    parser.add_argument(
         "--from-run",
         type=Path,
         metavar="DIR",
         help="copy the corpus of the finished run DIR into the new run directory --out and stop. "
         "Only --k, --selection, --max-chars, --reader-prompt, --reader-effort, --judge-effort "
         "and the manifest settings injectionMaxChars, maxPerSession, fusionRrfK, "
-        "injectionMaxRowChars, injectionRowExcerpt, injectionRowCapExemptRows and "
-        "selectionKeepFloor may differ from that run, and so may --render. The copy reads with the prompt that this command "
+        "injectionMaxRowChars, injectionRowExcerpt, injectionRowCapExemptRows, "
+        "selectionKeepFloor and packerMode may differ from that run, and so may --render. The "
+        "copy reads with the prompt that this command "
         "names (v3 by default), also when the source run read with v2. With "
         "--allow-model-difference the models may differ too",
     )
@@ -1689,7 +1705,8 @@ def _parser() -> argparse.ArgumentParser:
         "--only-gate-differs",
         action="store_true",
         help="with --from-run: refuse unless the new run equals the source run in every setting "
-        "besides --selection. This makes the copy a twin of the source that differs in the gate only",
+        "besides --selection and --packer-mode. This makes the copy a twin of the source that "
+        "differs in the gate only",
     )
     parser.add_argument(
         "--allow-model-difference",
@@ -2176,7 +2193,9 @@ async def _grid(args: argparse.Namespace, tokens: Sequence[str], spec: Spec, pla
         args.selection = "on"
         await _qa_selection.preflight(args, ["recall"])
 
-    states = await _qa_arms.run_grid(tokens, args.out, grid, _run_step, say)
+    states = await _qa_arms.run_grid(
+        tokens, args.out, grid, _run_step, say, packer_mode=args.packer_mode
+    )
     print(_qa_arms.format_states(states))
     return 0 if all(state["state"] == "done" for state in states) else 1
 
@@ -2195,6 +2214,13 @@ def _grid_checks(
         parser.error(f"--grid sets {', '.join(own)} for each cell: leave them out")
     if None in args.grid_k and "on" not in args.grid_selector:
         parser.error("--grid-k none needs the on selector in --grid-selector")
+
+
+def _check_packer_mode(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
+    """Refuse a gate-on run without a packer mode and a packer mode without the gate."""
+    gate = "on" if args.selection == "on" or (args.grid and "on" in args.grid_selector) else "off"
+    if problem := _qa_selection.packer_mode_problem(gate, args.packer_mode):
+        parser.error(problem)
 
 
 def _check_k_limit(args: argparse.Namespace) -> None:
@@ -2260,6 +2286,7 @@ async def amain(
     if args.preflight:
         if args.out is None or args.smoke:
             parser.error("--preflight needs --out and no --smoke: it makes real calls")
+        _check_packer_mode(args, parser)
         return await _preflight_command(args, client_options or {})
     if args.benchmark is None or not (args.smoke or args.dataset):
         parser.error("--benchmark and one of --smoke or --dataset are required")
@@ -2299,6 +2326,7 @@ async def amain(
         )
     if args.grid:
         _grid_checks(args, tokens, parser)
+    _check_packer_mode(args, parser)
     stages = _stages(args.stages, parser)
     spec = SPECS[args.benchmark]
     try:

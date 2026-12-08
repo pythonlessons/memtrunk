@@ -135,7 +135,18 @@ See [memtrunk_benchmarks/README.md](memtrunk_benchmarks/README.md) for the full 
 
 ## Releases
 
-The release process is not decided yet. A later change adds it to this file.
+A release publishes the package `memtrunk` to PyPI. The workflow `.github/workflows/release.yml` does the upload. It uses PyPI Trusted Publishing, so the repository holds no PyPI token.
+
+To make a release, a maintainer does these steps:
+
+1. Open a pull request that sets `version` in `pyproject.toml`. In `CHANGELOG.md`, rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD`. Add an empty `## [Unreleased]` above it.
+2. Merge the pull request to `develop`. Then promote `develop` to `main` with a pull request.
+3. Optional dry run: run the workflow `Release` by hand on a branch that sets a pre-release version, such as `0.8.0rc1`. The workflow publishes to TestPyPI. TestPyPI also accepts each version once.
+4. Create the tag `vX.Y.Z` on `main` and push it. The tag must equal `version` in `pyproject.toml`. The tagged commit must be on `main`.
+5. Approve the deployment in the `pypi` environment. The workflow then uploads the files.
+6. In a clean virtual environment, run `pip install memtrunk==X.Y.Z` and check that `memtrunk --help` works.
+
+A published version is permanent. PyPI never accepts a deleted file again. To withdraw a bad release, yank it. Then publish a fixed version.
 
 ## Security
 

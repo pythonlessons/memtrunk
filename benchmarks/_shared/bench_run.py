@@ -236,12 +236,14 @@ def render_command(
 
 
 def smoke_args(args: Sequence[str]) -> list[str]:
-    """The preset args for the offline stub path: the gate needs the local model, so it goes."""
+    """The preset args for the offline stub path: the gate needs the local model, so it goes with
+    its packer mode."""
     out = list(args)
-    for index in range(len(out) - 1):
-        if out[index] == "--selection":
-            del out[index : index + 2]
-            break
+    for flag in ("--selection", "--packer-mode"):
+        for index in range(len(out) - 1):
+            if out[index] == flag:
+                del out[index : index + 2]
+                break
     return out
 
 

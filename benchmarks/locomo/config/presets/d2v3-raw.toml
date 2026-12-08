@@ -5,7 +5,9 @@
 # set, so this preset sets none.
 name = "d2v3-raw"
 runner = "run_qa"
-args = ["--speakers", "name", "--selection", "on", "--reader-prompt", "v3"]
+args = [
+  "--speakers", "name", "--selection", "on", "--packer-mode", "density", "--reader-prompt", "v3",
+]
 
 [env]
 MEMORY_EMBEDDING_PROVIDER = "local"

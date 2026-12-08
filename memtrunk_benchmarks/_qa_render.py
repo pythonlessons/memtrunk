@@ -45,11 +45,16 @@ def product_block(
     now: str | None,
     max_chars: int | None,
     query: str | None = None,
+    pack_order: bool = False,
 ) -> str:
     """The block of the product for *rows*, with *now* as the current date. Empty with no rows.
 
-    *query* is the question that the recall used. The row excerpt setting reads it."""
-    return render_injection_block(rows, now=now, max_chars=max_chars, query=query)
+    *query* is the question that the recall used. The row excerpt setting reads it. With
+    *pack_order* the block lists the rows in the order of *rows*, as the recall result of a gate
+    with the density packer does."""
+    return render_injection_block(
+        rows, now=now, max_chars=max_chars, query=query, pack_order=pack_order
+    )
 
 
 def product_prompt(block: str, question: str) -> str:

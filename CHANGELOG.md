@@ -4,12 +4,20 @@ All notable changes to this project are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-No version is published yet.
-
 ## [Unreleased]
+
+## [0.8.0] - 2026-12-08
 
 ### Added
 
+- The workflow `release.yml` builds the package, checks it and uploads it to PyPI by Trusted Publishing when a maintainer pushes a tag `vX.Y.Z`. A manual run publishes to TestPyPI. The Releases section of `CONTRIBUTING.md` lists the steps.
+- `memtrunk-memory` is version 0.28.0.
+- The setting `MEMORY_PACKER_MODE` (stored key `memoryPackerMode`) takes `density` (the default) or `score`. The function `effective_packer_mode()` in `memtrunk_memory.injection.pack_density` reads it. The stored value wins, and any stored value that is not a packer mode falls back to the env default.
+- `Selection` has the new field `pack_order` (default false). When it is true, the render lists the rows in the order of the selection and not by time. A selection that sets `packOrder` in its `experiment` annotation still works.
+- `render_injection_block` takes the keyword `pack_order` (default false).
+- The result of an MCP `memory_recall` call has the new key `packOrder` in the field `selection`. It is true when the gate ordered its rows by density and the block lists them in that order.
+- The benchmark runners `qa_bench`, `locomo_bench` and `longmemeval_bench` take the option `--packer-mode score|density`. A run with `--selection on` must name it, and the runners refuse it without `--selection on`. The manifest records it as `settings.packerMode`, and `metrics.json` records `reproducibility.packerMode`. A run before memtrunk-memory 0.28.0 packed in score order, and its manifest has no `packerMode`. The tools read a missing key as "not recorded", so the committed results still verify. A `--from-run` copy may differ from its source in `packerMode`, and `--only-gate-differs` counts it as a gate setting. With `--grid` the option goes to the cells with the gate on. The product render lists the rows in the pack order that the recall result reports.
+- The LongMemEval presets `raw-product-gate-on-score` and `raw-product-gate-on-density` run the product arm with one packer mode each. Every other preset with the gate on passes `--packer-mode density`. The offline smoke path drops the option with `--selection`.
 - `memtrunk-memory` is version 0.27.0.
 - The memory migration `0019_session_memory_agent_id` adds the nullable column `agentId` to `session_memory`. The column has no default, no index and no backfill. Enrichment copies the `agentId` of the capture turn onto the new row. A row that existed before the migration reads NULL, and so does a row of a root turn. The migration is purely additive. A lock timeout of 3 s applies, and the downgrade drops the column.
 - The column is target-only for the data hand-off from a gateway database (`TARGET_ONLY_COLUMNS`).
@@ -184,6 +192,7 @@ No version is published yet.
 
 ### Changed
 
+- The local gate now packs its kept rows in density order by default. The order is the gate probability divided by the characters that the row uses from the budget, highest first. The characters are the prefix of the line plus the content up to the per-row ceiling. The block then lists the rows in that pack order and not in time order. An MCP call with `k` keeps the first `k` rows of that order. `MEMORY_PACKER_MODE=score` restores the old order. With the gate off, nothing changes.
 - The memory service (`python -m memtrunk_memory`), the embedder service (`python -m embedder_service`) and `memtrunk mcp --http` now bind to `127.0.0.1` when `HOST` is unset. Before, they bound to `0.0.0.0`, so other machines could reach them. Set `HOST=0.0.0.0`, or pass `--host 0.0.0.0` to `memtrunk mcp --http`, to get the old behavior. Put an auth token or a reverse proxy in front of a service that other machines reach. The `memtrunk mcp --http` help text and the pages `SECURITY.md`, `docs/self-hosting.md` and `docs/integrations.md` say the new default.
 - `docker-compose.yml` sets `HOST=0.0.0.0` for the memory and embedder services, and the two Dockerfiles keep `ENV HOST=0.0.0.0`. A container still accepts traffic from the compose network. Compose now publishes both ports on the host address `127.0.0.1` by default. Before, it published them on all host interfaces. Set `MEMTRUNK_PUBLISH_ADDRESS=0.0.0.0` in `.env` to publish the memory port on all interfaces again. The embedder port stays on `127.0.0.1`.
 - The root README is shorter, and the detail moved to the pages in `docs/`. The new pages are `getting-started.md`, `integrations.md`, `faq.md` and `troubleshooting.md`. The benchmark generators now write the marked blocks of the benchmark tables into `docs/benchmarks.md`.
@@ -356,3 +365,6 @@ No version is published yet.
 - The retention batch delete now applies the expiry clause again to the ids that it read. A memory that was recalled, or that an add-on held, between the read and the delete now survives. The children go with the rows that the delete returned.
 - The admin overview of the memory service failed on PostgreSQL with "Object of type Decimal is not JSON serializable". The cause was `health_aggregate`, which feeds the overview key `memoryHealth`. It summed the `BigInteger` column `count` with `SUM`. PostgreSQL returns `numeric` for `SUM` of a `bigint`, and asyncpg returns `Decimal` for it. The JSON encoder of the memory service refuses `Decimal`. The query now casts the sum to `BigInteger` in SQL, so the result holds plain integers. SQLite returned integers before, so only the new PostgreSQL test `tests/test_recall_stat_health_pg.py` shows the fault. The memory package version is now 0.18.2.
 - Known limit: a `memoryRetentionDays` value shorter than `memoryCaptureRetentionDays` can loop re-enrichment. The retention sweep can delete a memory while its capture turn is still in the inbox, and the enrichment worker can then enrich that turn again. The default of `memoryRetentionDays` is 36500 days, so a default install does not meet this. Keep `memoryRetentionDays` at or above `memoryCaptureRetentionDays`.
+
+[Unreleased]: https://github.com/pythonlessons/memtrunk/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/pythonlessons/memtrunk/releases/tag/v0.8.0

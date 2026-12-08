@@ -1304,7 +1304,8 @@ async def _select_and_render_block(
             selection.rows,
             now=request_now,
             query=query_text,
-            pack_order=(selection.experiment or {}).get("packOrder") is True,
+            pack_order=selection.pack_order
+            or (selection.experiment or {}).get("packOrder") is True,
         )
     finalized = outcome.provider.finalize(ctx, selection, rendered)
     return _RenderedSelection(
@@ -2013,6 +2014,7 @@ def _selection_field(
     kept: int = 0,
     reason: str | None = None,
     score_ms: float = 0.0,
+    pack_order: bool = False,
 ) -> dict[str, Any]:
     return {
         "applied": applied,
@@ -2020,6 +2022,7 @@ def _selection_field(
         "kept": kept,
         "reason": reason,
         "scoreMs": round(score_ms, 2),
+        "packOrder": pack_order,
     }
 
 
@@ -2042,10 +2045,11 @@ async def _mcp_gate(
     question_type: str | None,
     request_now: str,
     session_id: str | None,
-) -> tuple[list[dict[str, Any]] | None, dict[str, Any]]:
-    """The rows the gate kept (None when the control rows must be delivered) and the result field."""
+) -> tuple[list[dict[str, Any]] | None, bool, dict[str, Any]]:
+    """The rows the gate kept (None when the control rows must be delivered), whether the block
+    lists them in that order, and the result field."""
     if (plan := await provider.plan(user_id, session_id or "")) is None:
-        return None, _selection_field(applied=False, reason="no_plan")
+        return None, False, _selection_field(applied=False, reason="no_plan")
     pool_ids: list[Any] = []
     features_by_id: dict[int, dict[str, Any]] = {}
     rows = await _recall_in_scope(
@@ -2086,13 +2090,18 @@ async def _mcp_gate(
         if reason == "refused" and not plan.query_vector:
             reason = "no_query_vector"
         field = _selection_field(applied=False, pool=len(rows), reason=reason, score_ms=score_ms)
-        return None, field
-    return selection.rows, _selection_field(
-        applied=True,
-        pool=len(rows),
-        kept=len(selection.rows),
-        reason=None if selection.rows else "gate_empty",
-        score_ms=score_ms,
+        return None, False, field
+    return (
+        selection.rows,
+        selection.pack_order,
+        _selection_field(
+            applied=True,
+            pool=len(rows),
+            kept=len(selection.rows),
+            reason=None if selection.rows else "gate_empty",
+            score_ms=score_ms,
+            pack_order=selection.pack_order,
+        ),
     )
 
 
@@ -2126,7 +2135,9 @@ async def execute_mcp_recall(
     no *k* the recall keeps ``memory_mcp_default_k`` rows.
     When the local selection provider is on, no extension provides its own, and the provider
     accepts the request, the gate chooses the rows instead. Then no *k* means the character budget
-    is the only ceiling, and an explicit *k* is a second one. The result gains a ``selection``
+    is the only ceiling, and an explicit *k* is a second one. In the packer mode ``density`` the
+    gate orders its rows by probability per charged character, and *k* keeps the first *k* rows of
+    that order. The block lists the rows in that order too. The result gains a ``selection``
     field. When the gate cannot answer, the rows are those of the same call with selection off. A
     call with *tiers* skips the gate, because the gate scores the unrestricted pool, and reports
     the reason ``tiers``.
@@ -2152,12 +2163,13 @@ async def execute_mcp_recall(
     scope = await _recall_scope(carrier, user_id, project)
     request_now = now_iso()
     kept: list[dict[str, Any]] | None = None
+    pack_order = False
     selection: dict[str, Any] | None = None
     if (provider := await _mcp_local_provider()) is not None:
         if tiers is not None:
             selection = _selection_field(applied=False, reason="tiers")
         else:
-            kept, selection = await _mcp_gate(
+            kept, pack_order, selection = await _mcp_gate(
                 provider,
                 scope,
                 user_id=user_id,
@@ -2181,7 +2193,7 @@ async def execute_mcp_recall(
         rows = kept if k is None else kept[: _mcp_k(k)]
     with recall_timing.stage(recall_timing.RENDER):
         rendered = build_recalled_memory_block_with_ids(
-            rows, now=request_now, max_chars=max_chars, query=query_text
+            rows, now=request_now, max_chars=max_chars, query=query_text, pack_order=pack_order
         )
     if kept is not None or max_chars is not None:
         shown = set(rendered.rendered_ids)

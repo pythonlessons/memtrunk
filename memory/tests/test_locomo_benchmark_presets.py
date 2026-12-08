@@ -48,6 +48,8 @@ def test_the_headline_preset_uses_the_shipped_local_defaults() -> None:
         "name",
         "--selection",
         "on",
+        "--packer-mode",
+        "density",
         "--reader-prompt",
         "v3",
     ]
@@ -85,7 +87,7 @@ def test_an_unknown_preset_names_the_known_ones() -> None:
         run.load_preset("nope")
 
 
-def test_smoke_drops_the_gate_option_only() -> None:
+def test_smoke_drops_the_gate_option_and_its_packer_mode_only() -> None:
     assert run.smoke_args(run.load_preset("d2v3-llm").args) == [
         "--consolidate", "--speakers", "name", "--reader-prompt", "v3",
     ]  # fmt: skip

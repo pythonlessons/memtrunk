@@ -17,7 +17,7 @@ from memtrunk_memory.shared.extensions import InblockDropEvidence, MemoryExtensi
 from memtrunk_memory.shared.models import MemoryInjectionEvent
 from memtrunk_memory.shared.platform.engine import get_memory_sessionmaker
 from memtrunk_memory.shared.project_scope import ProjectInjectScope
-from memtrunk_memory.shared.selection import Finalized
+from memtrunk_memory.shared.selection import Finalized, Selection
 
 VECTORS = {1: [1.0, 0.0], 2: [1.0, 0.0], 3: [0.0, 1.0], 4: [0.0, 1.0]}
 
@@ -255,7 +255,7 @@ class _FoldingSelection:
         return None
 
     async def select(self, ctx: Any, plan: Any) -> SimpleNamespace:
-        return SimpleNamespace(rows=ctx.rows, experiment=None, snapshot=None)
+        return Selection(rows=ctx.rows)
 
     def finalize(self, ctx: Any, selection: Any, rendered: Any) -> Finalized:
         return Finalized()

@@ -67,6 +67,7 @@ from typing import Any
 from ..shared.render_text import rendered_row_content
 from ..shared.row_class import row_class
 from ..shared.runtime_config import bool_setting, get_settings, int_setting
+from .pack_density import render_prefix, row_ceilings
 from .placement import place_block, tail_user_index
 from .row_excerpt import excerpt_row, query_terms
 
@@ -244,9 +245,8 @@ def _pack_rows_for_render(
     budget = effective_injection_max_chars()
     if max_chars is not None:
         budget = min(budget, max_chars)
-    quarter_ceiling = row_ceiling = max(1, budget // 4)
-    if row_cap := effective_injection_max_row_chars():
-        row_ceiling = min(row_ceiling, row_cap)
+    row_cap = effective_injection_max_row_chars()
+    quarter_ceiling, row_ceiling = row_ceilings(budget, row_cap)
     exempt_rows = effective_injection_row_cap_exempt_rows()
     terms = query_terms(query) if query and effective_injection_row_excerpt() else ()
     entries: list[_PackEntry] = []
@@ -262,11 +262,8 @@ def _pack_rows_for_render(
         content = rendered_row_content(str(row.get("content") or ""))
         if not content:
             continue
-        # Typed knowledge rows surface their type as the speaker tag
-        # ([decision]/[constraint]/...) — provenance-graded context for the model.
-        speaker = row.get("knowledgeType") or row.get("role") or ""
         ts = str(row.get("ts") or "")
-        prefix = f"[{ts}] {speaker}: "
+        prefix = render_prefix(row)
         avail = budget - used - len(prefix)
         if avail <= 4:  # no room for even a few chars + the "..." marker
             break
