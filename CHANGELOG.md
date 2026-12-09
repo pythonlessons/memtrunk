@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- The setting `consolidationLookahead` (default 1, from 1 to 8) overlaps the digest calls of one user in a consolidation batch. The sessions still store in claim order, and the stored result is the same for every value. With known facts on, the setting has no effect and the run stays sequential.
 - `qa_bench --from-run SRC --shard I/N` copies shard I of N of a sharded run, and the copy is shard I of N too. The runner refuses any other shard mismatch. `merge_shards` joins such copies, and the joined manifest lists their sources in `from_run_shards`.
 
 ### Changed
