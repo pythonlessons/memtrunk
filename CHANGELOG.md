@@ -12,6 +12,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `qa_bench --consolidation-lookahead N` (1 to 8, default 1) queues every session of a case and lets the memory package run the digest calls of the case together. The stored result is the same for every `N`. The option needs `--consolidate` and known facts off, and the run stops while known facts are on. The manifest records the value in `write_path.consolidationLookahead`, and `--from-run`, `--resume` and `merge_shards` accept other values only between values above 1, because a lookahead build is a known-facts-off profile.
 - `qa_bench --from-run SRC --shard I/N` copies shard I of N of a sharded run, and the copy is shard I of N too. The runner refuses any other shard mismatch. `merge_shards` joins such copies, and the joined manifest lists their sources in `from_run_shards`.
 
+- The LongMemEval presets `llm-all-score` and `llm-all-density` run the `llm` mode on all 500 questions with `--consolidate --selection on --render product` and one packer mode each. They are meant for `run_sharded.sh` with 10 shards. The density arm copies the shards of the score arm with `qa_bench --from-run SHARD --shard I/N`.
+- The LoCoMo presets `d2v3-raw-score` and `d2v3-llm-score` are the twins of `d2v3-raw` and `d2v3-llm` with `--packer-mode score`. The presets `d2v3-raw` and `d2v3-llm` keep the density packer.
+- `reproducibility.sourceRunId` and `reproducibility.sourceManifestSha256` of a joined twin run now say in their reason text that the run copies the corpus of N source shards. The text names the field `from_run_shards` in `manifest.json`. Before, the text said that the run copies no corpus. `verify_results.py` refuses a joined twin whose reason text does not name the field. The Corpus column of a repeats table shows `source shards` for such a run.
+
 ### Changed
 
 - The README, the get-started guide, the FAQ and `SECURITY.md` now say that the package `memtrunk` is on PyPI. The install command is `uv tool install --compile-bytecode memtrunk`. The quickstart has three commands.

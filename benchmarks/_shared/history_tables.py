@@ -19,6 +19,7 @@ from typing import Any
 
 import bench_stats as stats
 import gate_tables
+import metrics_build
 import tables
 from bench_profile import PROFILES, Profile
 
@@ -321,6 +322,15 @@ REPEATS_HEADER = (
 )  # fmt: skip
 
 
+def corpus_label(origin: Mapping[str, Any]) -> str:
+    """The Corpus cell: the source run, the source shards of a joined twin, or an own ingest."""
+    if origin["value"]:
+        return f"`{origin['value']}`"
+    if metrics_build.SOURCE_SHARDS_FIELD in (origin["nullReason"] or ""):
+        return "source shards"
+    return "own ingest"
+
+
 def repeats_table(spec: Mapping[str, Any], ctx: Context) -> str:
     """The runs of one preset, then their mean and their range.
 
@@ -332,14 +342,14 @@ def repeats_table(spec: Mapping[str, Any], ctx: Context) -> str:
         directory = run_directory(ctx.results, name)
         metrics = json.loads((directory / tables.METRICS_NAME).read_text("utf-8"))
         tree = json.loads((directory / "run.json").read_text("utf-8"))["tree"][:7]
-        source = metrics["reproducibility"]["sourceRunId"]["value"]
+        corpus = corpus_label(metrics["reproducibility"]["sourceRunId"])
         rows = ctx.rows(name)
         right = sum(bool(r["correct"]) for r in rows.values())
         counts.append((right, len(rows)))
         found = ctx.pair(names[0], name, "all") if position else None
         body.append(
             [
-                f"`{name}`", f"`{tree}`", f"`{source}`" if source else "own ingest",
+                f"`{name}`", f"`{tree}`", corpus,
                 metrics["resources"]["quietHost"]["value"],
                 metrics["resources"]["concurrentJobs"]["value"], f"{right:,} of {len(rows):,}",
                 f"{percent(right, len(rows)):.2f}",
