@@ -57,6 +57,7 @@ from memtrunk_memory.hooks_cli import (
     local_engine_max_k,
     local_memory,
     local_transport,
+    set_local_memory_settings,
     use_local_engine_recall_defaults,
 )
 
@@ -82,6 +83,7 @@ ASSUME_YES_ENV: Final = "MEMTRUNK_QA_ASSUME_YES"
 SHELL_ENV: Final = "MEMTRUNK_QA_VIA_SHELL"
 DEFAULT_STAGES: Final = ",".join(_qa_store.STAGES)
 _VOLATILE: Final = frozenset({"timing", "throughput", "preflight", "write_path"})
+MAX_LOOKAHEAD: Final = 8
 PREFLIGHT_NAME: Final = "preflight.json"
 _EMBEDDER_URL_VARIABLES: Final = (
     "MEMORY_EMBEDDER_URL",
@@ -880,6 +882,7 @@ async def _ingest(
     hook: bool = False,
     speakers: _common.Speakers = "role",
     timings: bool = True,
+    lookahead: int = 1,
 ) -> float:
     """Ingest the cases that have no row. Return the seconds that their consolidation took."""
     done, launch = run.rows("ingest"), secrets.token_hex(4)
@@ -893,6 +896,8 @@ async def _ingest(
         client = _common.McpClient(_qa_consolidate.draining(send) if setup else send)
         if setup:
             await enable_local_deep_memory(store_user, _common.PROJECT)
+            if lookahead > 1:
+                await set_local_memory_settings({_qa_consolidate.LOOKAHEAD_KEY: lookahead})
         stored_case = dataclasses.replace(case, user_id=store_user)
         timer = _common.IngestTimer() if timings else None
         started = time.perf_counter()
@@ -904,6 +909,7 @@ async def _ingest(
                 remember=not hook,
                 speakers=speakers,
                 timer=timer,
+                lookahead=lookahead,
             )
             wall_s = time.perf_counter() - started
             if hook:
@@ -1509,6 +1515,7 @@ async def _run(
                                 hook=args.ingest == "hook",
                                 speakers=args.speakers,
                                 timings=not args.no_timings,
+                                lookahead=args.consolidation_lookahead,
                             )
                         clock.nested("consolidate", consolidating, within="ingest")
                     if "recall" in stages:
@@ -1556,6 +1563,7 @@ async def _run(
         if write_path:
             manifest["write_path"] = {
                 **write_path,
+                **_built_lookahead(manifest),
                 "summarizerCalls": len(run.rows("summarizer_calls")),
             }
         manifest["timing"]["finished_at"] = _now()
@@ -1564,9 +1572,27 @@ async def _run(
         return summary
 
 
+def _built_lookahead(manifest: Mapping[str, Any]) -> dict[str, Any]:
+    """The lookahead that a stored manifest names, as a ``write_path`` fragment.
+
+    A ``--from-run`` copy keeps the value of its source. Without a stored value, the launch that
+    writes the report records its own value."""
+    return {
+        name: value
+        for name, value in (manifest.get("write_path") or {}).items()
+        if name == _qa_consolidate.LOOKAHEAD_KEY
+    }
+
+
 def _positive(text: str) -> int:
     if (value := int(text)) < 1:
         raise argparse.ArgumentTypeError("must be at least 1")
+    return value
+
+
+def _lookahead(text: str) -> int:
+    if not 1 <= (value := int(text)) <= MAX_LOOKAHEAD:
+        raise argparse.ArgumentTypeError(f"must be from 1 to {MAX_LOOKAHEAD}")
     return value
 
 
@@ -1771,6 +1797,17 @@ def _parser() -> argparse.ArgumentParser:
         "--consolidate",
         action="store_true",
         help="consolidate each session with an LLM summarizer (the reader endpoint and model)",
+    )
+    parser.add_argument(
+        "--consolidation-lookahead",
+        type=_lookahead,
+        default=1,
+        metavar="N",
+        help="with --consolidate, queue every session of a case and let the memory package run "
+        "the digest calls of the case together, N at a time (1 to 8, default 1: one session at a "
+        "time). The stored result is the same for every N. The option needs known facts off "
+        "(MEMORY_KNOWN_FACTS_ENABLED=false or MEMORY_KNOWN_FACTS_K=0) and the run stops while "
+        "they are on",
     )
     parser.add_argument(
         "--ingest",
@@ -2079,6 +2116,8 @@ def _derive(
             run, settings, key, setup, limits(args), require=args.require_preflight
         )
         manifest = build_manifest(args, spec, plan, settings, key, setup, preflight)
+        if built := _built_lookahead(stored):
+            manifest["write_path"] = built
         _require_captions("--from-run", stored, manifest)
         _require_ingest("--from-run", stored, manifest)
         _require_speakers("--from-run", stored, manifest)
@@ -2324,6 +2363,8 @@ async def amain(
         parser.error("--allow-model-difference does not combine with --only-gate-differs")
     if args.shard and args.grid:
         parser.error("--shard cannot combine with --grid")
+    if args.consolidation_lookahead > 1 and not args.consolidate:
+        parser.error("--consolidation-lookahead needs --consolidate: a raw run makes no digest")
     if args.ingest == "hook" and args.consolidate:
         parser.error(
             "--ingest hook cannot combine with --consolidate: the consolidated hook arm is not "
@@ -2416,7 +2457,10 @@ async def amain(
         if args.from_run is not None:
             return _derive(args, spec, plan, settings, setup)
         write_path = _qa_consolidate.check_write_path(
-            setup, os.environ, allow_env=args.allow_summarizer_env
+            setup,
+            os.environ,
+            allow_env=args.allow_summarizer_env,
+            lookahead=args.consolidation_lookahead,
         )
         if setup and settings and (settings.reader.headers or settings.judge.headers):
             say(

@@ -239,6 +239,7 @@ RESIDUAL_SETTING_KEYS = (
     "consolidationPromoteChunkSize",
     "consolidationMaxRequestsPerMinute",
     "consolidationMaxConcurrency",
+    "consolidationLookahead",
     "consolidationBackoffBaseSec",
     "consolidationBackoffMaxSec",
     "consolidationStallTimeoutSec",

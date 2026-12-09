@@ -173,6 +173,28 @@ async def test_the_helper_refuses_a_database_that_is_not_sqlite(
         await hooks_cli.enable_local_deep_memory("u1", PROJECT)
 
 
+async def test_the_settings_helper_writes_in_the_open_store_and_in_no_other(
+    tmp_path: Path, store_env: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with _store(tmp_path / "a.db", monkeypatch):
+        await hooks_cli.set_local_memory_settings({"consolidationLookahead": 3})
+        assert knob_store.knob_snapshot()["consolidationLookahead"] == 3
+    async with _store(tmp_path / "b.db", monkeypatch):
+        assert knob_store.knob_snapshot()["consolidationLookahead"] == 1
+
+
+async def test_the_settings_helper_refuses_a_database_that_is_not_sqlite(
+    store_env: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Engine:
+        class dialect:  # noqa: N801
+            name = "postgresql"
+
+    monkeypatch.setattr(hooks_cli, "get_memory_engine", lambda: Engine)
+    with pytest.raises(ValueError, match="local SQLite store only"):
+        await hooks_cli.set_local_memory_settings({"consolidationLookahead": 3})
+
+
 async def test_a_project_row_for_deep_memory_leaves_recall_and_project_state_unchanged(
     tmp_path: Path, store_env: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:

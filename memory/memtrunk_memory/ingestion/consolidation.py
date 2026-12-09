@@ -34,6 +34,7 @@ import math
 import os
 import socket
 import time
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, NamedTuple, cast
 
@@ -94,8 +95,9 @@ from .consolidation_throttle import RateLimiter, limiter_for
 from .contamination import ALGORITHM_VERSION, score_contamination
 from .dedup_label_hook import emit_ingest_labels
 from .fact_quality import claim_reject_reason
-from .spend_meter import current_spend_meter, spend_meter_scope
+from .spend_meter import SpendMeter, current_spend_meter, spend_meter_scope
 from .summarizer import (
+    ProgressCallback,
     Summarizer,
     SummarizerUnavailableError,
     digest_chunk_settings,
@@ -169,6 +171,8 @@ _PROGRESS_WRITE_MAX_INTERVAL_SEC = 30.0
 # The run_periodic label this worker ticks under — shared with touch_heartbeat so a
 # progressing item keeps the watchdog's view of this worker fresh.
 _WORKER_LABEL = "MemoryConsolidation"
+# The upper bound of consolidationLookahead: digest calls of one user in flight together.
+_MAX_LOOKAHEAD = 8
 
 # Runtime queue tunables — API-only server settings, each read with a
 # fail-safe default so a partial/monkeypatched settings dict still resolves.
@@ -221,6 +225,7 @@ _QUEUE_DEFAULTS: dict[str, Any] = {
     # because a rate cap did, and vice versa. The default sits ON that ceiling, so it spends
     # the whole "at most half the pool" allowance on digests.
     "consolidationMaxConcurrency": 5,
+    "consolidationLookahead": 1,
     "consolidationBackoffBaseSec": 60.0,
     "consolidationBackoffMaxSec": 3600.0,
     # How long an item may publish NO progress before it is cancelled. This,
@@ -816,6 +821,17 @@ def _origin_promotable(turn: dict[str, Any]) -> bool:
     )
 
 
+def _split_promotable(
+    turns: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """*turns* split into the ones the digest may read and the ones withheld from it."""
+    promotable: list[dict[str, Any]] = []
+    withheld: list[dict[str, Any]] = []
+    for turn in turns:
+        (promotable if _origin_promotable(turn) else withheld).append(turn)
+    return promotable, withheld
+
+
 _contamination_log_times: dict[str, float] = {}
 
 
@@ -871,6 +887,18 @@ def effective_known_facts_k() -> int:
     )
 
 
+def _digest_known_facts_k() -> int:
+    """How many stored claims the next digest prompt carries: 0 while the block is off."""
+    return effective_known_facts_k() if known_facts_enabled() else 0
+
+
+def digest_input_is_session_local() -> bool:
+    """True when the digest prompt holds nothing that an earlier session wrote, so the digest
+    call is a pure function of its own session's turns. ``_known_facts_for_digest`` reads the
+    same count, so this answer and the prompt cannot drift apart."""
+    return _digest_known_facts_k() <= 0
+
+
 def effective_dedup_candidates_per_fact() -> int:
     """Stored candidates offered to the adjudicator per incoming claim."""
     return optional_int_setting(
@@ -902,9 +930,7 @@ async def _known_facts_for_digest(
     are attacker-influenced (a stored fact can carry markup planted in the session that
     produced it) and the summarizer prompt is a new place for them to surface.
     """
-    if not known_facts_enabled():
-        return []
-    if (k := effective_known_facts_k()) <= 0:
+    if (k := _digest_known_facts_k()) <= 0:
         return []
     from ..repositories.session_memory import top_known_facts  # noqa: PLC0415
 
@@ -976,6 +1002,66 @@ class _Runnable(NamedTuple):
     # None means "no reduce pass for this item" — synthesis off, the session is still live,
     # or the user resolved no candidate chain at all.
     synthesis_candidates: list[Summarizer] | None
+
+
+class _ProgressRelay:
+    """The progress sink of a digest call that starts before its job is applied.
+
+    A report made before ``bind`` is dropped. The stall window of the item opens when its job is
+    applied, so only the reports after that moment keep the item alive."""
+
+    def __init__(self) -> None:
+        self._sink: ProgressCallback | None = None
+
+    def bind(self, sink: ProgressCallback) -> None:
+        self._sink = sink
+
+    async def __call__(self, phase: str) -> None:
+        if self._sink is not None:
+            await self._sink(phase)
+
+
+@dataclass(frozen=True, slots=True)
+class _DigestResult:
+    digest: dict[str, Any]
+    served: Summarizer
+    meter: SpendMeter
+
+
+@dataclass(frozen=True, slots=True)
+class _DigestPrefetch:
+    task: asyncio.Task[_DigestResult]
+    relay: _ProgressRelay
+
+
+def _start_digest_prefetch(
+    item: _Runnable, limiter: RateLimiter, slots: asyncio.Semaphore
+) -> _DigestPrefetch:
+    """Start the failover digest call of *item* ahead of its job. It holds no database session
+    and reads no known facts, so it is valid only while ``digest_input_is_session_local``.
+
+    The task takes one of the batch-wide *slots* around the call only, so starting a prefetch
+    never blocks the caller.
+
+    The task opens its own spend meter, because a task keeps the context of its creator and the
+    meter of the job does not exist yet. ``_digest_and_store`` absorbs it into the meter of the
+    job, which gives the charge of the sequential run."""
+    promotable, _ = _split_promotable(item.turns)
+    relay = _ProgressRelay()
+
+    async def _digest_call(s: Summarizer) -> dict[str, Any]:
+        await limiter.acquire()
+        return await s.digest_session(promotable, known_facts=[], progress=relay)
+
+    async def _run() -> _DigestResult:
+        async with slots:
+            with spend_meter_scope() as meter:
+                digest, served = await _run_with_failover_served(
+                    item.candidates, "digest", _digest_call
+                )
+        return _DigestResult(digest, served, meter)
+
+    return _DigestPrefetch(asyncio.create_task(_run()), relay)
 
 
 def _mean_importance(prior: list[dict[str, Any]], digest_importance: float | None) -> float | None:
@@ -1129,6 +1215,7 @@ async def _digest_and_store(
     synthesis_candidates: list[Summarizer] | None = None,
     bucket_day: str = "",
     limiter: RateLimiter | None = None,
+    prefetched: _DigestPrefetch | None = None,
 ) -> tuple[int, str] | None:
     """Digest one claimed session and store the results, then mark the job done.
 
@@ -1200,6 +1287,12 @@ async def _digest_and_store(
     ``_synthesize_and_supersede``. It is best-effort in the strict sense: it runs after the
     digest call and before the transaction opens, and any failure leaves the windows
     standing, which is exactly the result without synthesis rather than a lost digest.
+
+    *prefetched* (the ordered lookahead of ``_process_user_group``) is a digest call that
+    already started for this job. The function awaits it in place of the known-facts read and the
+    failover call, so a failure of that call surfaces here and takes the failure path of a
+    sequential call. A cancel of this function cancels the awaited call too. Everything after the
+    call is unchanged.
     """
     user_id, session_id, job_id = job["userId"], job["sessionId"], job["id"]
     from ..repositories import consolidation_jobs  # noqa: PLC0415
@@ -1214,10 +1307,7 @@ async def _digest_and_store(
         if progress is not None:
             await progress.report(phase)
 
-    promotable: list[dict[str, Any]] = []
-    withheld: list[dict[str, Any]] = []
-    for turn in turns:
-        (promotable if _origin_promotable(turn) else withheld).append(turn)
+    promotable, withheld = _split_promotable(turns)
 
     if contamination_shadow_enabled():
         for turn in promotable:
@@ -1228,16 +1318,23 @@ async def _digest_and_store(
 
     digest: dict[str, Any] = {}
     if promotable:
-        known_facts = await _known_facts_for_digest(
-            sm, user_id=user_id, turns=promotable, project=project
-        )
+        if prefetched is None:
+            known_facts = await _known_facts_for_digest(
+                sm, user_id=user_id, turns=promotable, project=project
+            )
 
-        async def _digest_call(s: Summarizer) -> dict[str, Any]:
-            if limiter is not None:
-                await limiter.acquire()
-            return await s.digest_session(promotable, known_facts=known_facts, progress=_step)
+            async def _digest_call(s: Summarizer) -> dict[str, Any]:
+                if limiter is not None:
+                    await limiter.acquire()
+                return await s.digest_session(promotable, known_facts=known_facts, progress=_step)
 
-        digest, served = await _run_with_failover_served(candidates, "digest", _digest_call)
+            digest, served = await _run_with_failover_served(candidates, "digest", _digest_call)
+        else:
+            prefetched.relay.bind(_step)
+            ready = await prefetched.task
+            digest, served = ready.digest, ready.served
+            if (meter := current_spend_meter()) is not None:
+                meter.absorb(ready.meter)
         if (meter := current_spend_meter()) is not None:
             meter.served_llm = _is_llm_summarizer(served)
     stamp = now_iso()
@@ -1763,6 +1860,7 @@ async def _process_claimed_job(
     bucket_day: str,
     semaphore: asyncio.Semaphore,
     limiter: RateLimiter,
+    prefetched: _DigestPrefetch | None = None,
 ) -> bool:
     """Digest and store one admitted job in the digest pass; return True if consolidated."""
     from ..repositories import consolidation_jobs, digest_spend  # noqa: PLC0415
@@ -1806,6 +1904,7 @@ async def _process_claimed_job(
                             synthesis_candidates=synthesis_candidates,
                             bucket_day=bucket_day,
                             limiter=limiter,
+                            prefetched=prefetched,
                         )
             except MemoryGateDiscard as exc:
                 discarded = exc
@@ -1948,6 +2047,93 @@ async def _process_claimed_job(
         return True
 
 
+def _lookahead_for(cfg: dict[str, Any]) -> int:
+    """consolidationLookahead as a width from 1 to 8, the bound of the setting."""
+    return max(1, min(_MAX_LOOKAHEAD, int(cfg["consolidationLookahead"])))
+
+
+def _user_groups(runnable: list[_Runnable]) -> list[list[_Runnable]]:
+    """*runnable* split by user. A group keeps the claim order of its jobs, and the groups keep
+    the claim order of their first jobs."""
+    groups: dict[str, list[_Runnable]] = {}
+    for item in runnable:
+        groups.setdefault(item.job["userId"], []).append(item)
+    return list(groups.values())
+
+
+async def _process_user_group(
+    sm: async_sessionmaker[AsyncSession],
+    group: list[_Runnable],
+    *,
+    cfg: dict[str, Any],
+    bucket_day: str,
+    semaphore: asyncio.Semaphore,
+    limiter: RateLimiter,
+    lookahead: int,
+    prefetch_slots: asyncio.Semaphore,
+) -> list[bool]:
+    """Apply the jobs of one user strictly in claim order, with their digest calls overlapped.
+
+    The call of the job that is applied and the calls of the next ``lookahead - 1`` jobs may run
+    together. The job in front runs its own call inline, under the semaphore, unless an earlier
+    window already started it. The calls ahead hold no semaphore slot and no database session.
+    They share the batch-wide *prefetch_slots*. Each store step runs only after the store step
+    of the previous job, so the stored result equals the sequential run.
+
+    Before each prefetch the group reads the memory gate of its user again, because a prefetch
+    sends the transcript to the provider ahead of the check of its own job. The latch closes, and
+    no prefetch starts for the rest of the group, when that read says off or fails, when a
+    prefetch raises, or when a job returns False. Calls already in flight finish, and every later
+    job runs its own call inline like a sequential job.
+    """
+    prefetches: dict[int, _DigestPrefetch] = {}
+    closed = False
+
+    def _note_outcome(task: asyncio.Task[_DigestResult]) -> None:
+        nonlocal closed
+        if not task.cancelled() and task.exception() is not None:
+            closed = True
+
+    async def _launch(index: int) -> None:
+        nonlocal closed
+        item = group[index]
+        if closed or index in prefetches or not _split_promotable(item.turns)[0]:
+            return
+        off, error = await memory_off_verdict(sm, {item.job["userId"]})
+        if closed or off or error is not None:
+            closed = True
+            return
+        prefetch = _start_digest_prefetch(item, limiter, prefetch_slots)
+        prefetch.task.add_done_callback(_note_outcome)
+        prefetches[index] = prefetch
+
+    outcomes: list[bool] = []
+    try:
+        for index, item in enumerate(group):
+            for ahead in range(index + 1, min(index + lookahead, len(group))):
+                await _launch(ahead)
+            try:
+                consolidated = await _process_claimed_job(
+                    sm,
+                    item,
+                    cfg=cfg,
+                    bucket_day=bucket_day,
+                    semaphore=semaphore,
+                    limiter=limiter,
+                    prefetched=prefetches.get(index),
+                )
+                outcomes.append(consolidated)
+                closed = closed or not consolidated
+            finally:
+                if (used := prefetches.pop(index, None)) is not None:
+                    used.task.cancel()
+    finally:
+        for prefetch in prefetches.values():
+            prefetch.task.cancel()
+        await asyncio.gather(*(p.task for p in prefetches.values()), return_exceptions=True)
+    return outcomes
+
+
 async def _execute_consolidation_batch(
     sm: async_sessionmaker[AsyncSession],
     runnable: list[_Runnable],
@@ -1955,9 +2141,43 @@ async def _execute_consolidation_batch(
     cfg: dict[str, Any],
     bucket_day: str,
 ) -> int:
-    """Digest pass (bounded-concurrent): digest and store all admitted jobs."""
+    """Digest pass (bounded-concurrent): digest and store all admitted jobs.
+
+    With ``consolidationLookahead`` above 1, a digest prompt without known facts and a user that
+    holds 2 or more jobs, the users run as concurrent groups and each group applies its jobs in
+    order (``_process_user_group``). Every other batch takes the unchanged path below."""
     semaphore = asyncio.Semaphore(max(1, int(cfg["consolidationMaxConcurrency"])))
     limiter = limiter_for(_digest_rate_limit(cfg))
+    lookahead = _lookahead_for(cfg)
+    groups = _user_groups(runnable)
+    overlap_possible = len(groups) < len(runnable)
+    if lookahead > 1 and overlap_possible and not digest_input_is_session_local():
+        logger.info(
+            f"[MemoryConsolidation] consolidationLookahead={lookahead} not applied: "
+            "the digest prompt carries known facts, so each digest waits for the store "
+            "of the session before it"
+        )
+        lookahead = 1
+    if lookahead > 1 and overlap_possible:
+        # Every job after the first of a group is itself a prefetch, so one user needs
+        # `lookahead` slots to keep `lookahead` calls in flight.
+        prefetch_slots = asyncio.Semaphore(lookahead)
+        by_group = await asyncio.gather(
+            *(
+                _process_user_group(
+                    sm,
+                    group,
+                    cfg=cfg,
+                    bucket_day=bucket_day,
+                    semaphore=semaphore,
+                    limiter=limiter,
+                    lookahead=lookahead,
+                    prefetch_slots=prefetch_slots,
+                )
+                for group in groups
+            )
+        )
+        return sum(1 for outcomes in by_group for ok in outcomes if ok)
     outcomes = await asyncio.gather(
         *(
             _process_claimed_job(
