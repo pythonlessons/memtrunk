@@ -1,6 +1,6 @@
 # MemTrunk documentation
 
-This index lists the pages in this folder in reading order. The root [README](../README.md) holds the four-command quickstart.
+This index lists the pages in this folder in reading order. The root [README](../README.md) holds the three-command quickstart.
 
 - [Get started](getting-started.md): install options, first use and what the install gives you.
 - [Integrations](integrations.md): the files that `hooks install` writes for Claude Code, Codex CLI, Gemini CLI and Cursor, the MCP server and the seven tools.

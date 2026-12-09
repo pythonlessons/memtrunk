@@ -25,21 +25,20 @@ commands.
 
 ## Quickstart
 
-MemTrunk needs Python 3.12 or newer and [`uv`](https://docs.astral.sh/uv/). The project has no
-version on a package index yet, so you install it from a clone. Four commands give a first result.
+MemTrunk needs Python 3.12 or newer and [`uv`](https://docs.astral.sh/uv/). The package `memtrunk`
+is on [PyPI](https://pypi.org/project/memtrunk/). Three commands give a first result.
 
 ```bash
-git clone https://github.com/pythonlessons/memtrunk.git
-uv tool install --compile-bytecode ./memtrunk
+uv tool install --compile-bytecode memtrunk
 memtrunk hooks install --client claude-code --target-dir /path/to/your/project
 memtrunk status
 ```
 
-- Command 3 writes the recall and capture hooks and the MCP server entry. It also fetches the
+- Command 2 writes the recall and capture hooks and the MCP server entry. It also fetches the
   embedding model once (about 158 MB).
 - In Claude Code, start the client in your project and approve the project server `memtrunk`.
 - Work as usual. The next prompt recalls what earlier turns stored. Each project keeps its own memory.
-- Command 4 prints which recall is live and why. Before the first captured turn, it prints
+- Command 3 prints which recall is live and why. Before the first captured turn, it prints
   `no database at ...` and exits with status 1.
 - Capture and recall need no API key. The model download needs network access once, and it needs no
   key. Consolidation writes digests with an LLM, so it needs a summarizer that you configure, normally
@@ -149,7 +148,7 @@ summarizer host gets the text of your turns only when you set `MEMORY_SUMMARIZER
 
 ## Status
 
-MemTrunk is alpha software. The project has no published version yet, and the public surface of the
+MemTrunk is alpha software. The package `memtrunk` is on PyPI, and the public surface of the
 memory package is not stable yet. Read the [FAQ](https://github.com/pythonlessons/memtrunk/blob/main/docs/faq.md#is-memtrunk-ready-for-production) for
 the sources of this statement.
 

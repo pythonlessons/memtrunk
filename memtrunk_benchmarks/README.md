@@ -907,7 +907,7 @@ in the recall stage.
 | `--row-exempt-rows K` | none | Lets the first `K` captured turns of the product block keep the shipped ceiling of a quarter of the budget, so that `--max-row-chars` cuts only the later rows. `K` is at least 1. It needs `--render product` and a row cap, from `--max-row-chars` or `MEMORY_INJECTION_MAX_ROW_CHARS`. It sets `MEMORY_INJECTION_ROW_CAP_EXEMPT_ROWS` for the run. The manifest records `injectionRowCapExemptRows` only when `K` is above 0, and `metrics.json` records `reproducibility.injectionRowCapExemptRows` the same way. The runner refuses it with the reader render and without a row cap, also when the variable sets it. `--from-run` accepts it as a settings difference, and a resume needs the same value. Without it, the environment value applies. The default is off, also in the local engine. |
 | `--packer-mode score` or `density` | none | The order in which the local gate hands its rows to the block packer. `score` keeps the gate order. `density` puts the rows with the most gate probability per charged character first. It is required with `--selection on`, so a run never reads the shipped default (`density` since memtrunk-memory 0.28.0). The runner refuses it without `--selection on`. It overrides `MEMORY_PACKER_MODE` for the run. The manifest records `packerMode` when the gate is on, and `metrics.json` records `reproducibility.packerMode` the same way. A run before memtrunk-memory 0.28.0 packed in score order and has no `packerMode`. A `--from-run` copy may differ from its source in `packerMode`. With `--grid` the option goes to the cells with the gate on, and it is required when the grid has such a cell. The product render lists the rows in the packer order. |
 | `--keep-floor N` | none | Lets the local gate deliver at least `N` rows when it keeps one row or more. The rows that the gate dropped fill the rest in recall order. A gate that keeps no row stays empty. `N` is at least 1. It needs `--selection on`, and it sets `MEMORY_SELECTION_KEEP_FLOOR` for the run. The manifest records `selectionKeepFloor` only when `N` is above 0, and `metrics.json` records `reproducibility.selectionKeepFloor` the same way. The runner refuses it without `--selection on`, also when the variable sets it. `--from-run` accepts it as a settings difference, and a resume needs the same value. In a run with a floor, `keptCount` counts the filled rows too. Without it, the environment value applies. The default is off, also in the local engine. |
-| `--from-run DIR` | none | Copies the corpus of the finished run `DIR` into the new run directory `--out`, and stops. `--k`, `--selection`, `--packer-mode`, `--max-chars`, `--reader-prompt`, `--render`, `--reader-effort`, `--judge-effort` and the recall settings below may differ from that run. The copy reads with the reader prompt that this command names, v3 by default, also when the source run read with v2. |
+| `--from-run DIR` | none | Copies the corpus of the finished run `DIR` into the new run directory `--out`, and stops. `--k`, `--selection`, `--packer-mode`, `--max-chars`, `--reader-prompt`, `--render`, `--reader-effort`, `--judge-effort` and the recall settings below may differ from that run. The copy reads with the reader prompt that this command names, v3 by default, also when the source run read with v2. A source that is shard I of N needs `--shard I/N`, and the copy is that shard too (see [Shards](#shards)). |
 | `--allow-model-difference` | off | Needs `--from-run`. Lets the model name and the output limit (`max_tokens`) of the reader and the judge differ from the source run, and no other model setting. The copy refuses when both model names equal those of the source run. The manifest then holds `modelDifference: true` beside `from_run`. It does not combine with `--only-gate-differs`. See [A stronger reader and judge](#a-stronger-reader-and-judge). |
 | `--render reader` or `product` | `reader` | `reader` sends the benchmark reader prompt. `product` sends the block that the product injects, then the question and one wrapper sentence. See [The product render](#the-product-render). Not with `--reader-prompt`. |
 | `--grid`, `--grid-selector LIST`, `--grid-k LIST` | off | One corpus and several arms. `--grid-selector` defaults to `off,on` and `--grid-k` to `10,25,50`. |
@@ -1217,7 +1217,14 @@ selected questions whose position in the plan, counted from 0, gives I-1 when di
 plan is the order of the dataset after `--limit` or `--sample-per-type`. The N shards are disjoint
 and together hold every question once. `--shard 1/1` is the whole run, with a `shard` key in the
 manifest. A shard needs one selected question for each case, so the runner refuses a LoCoMo shard.
-It also refuses `--shard` with `--grid` or `--from-run`.
+It also refuses `--shard` with `--grid`.
+
+`--from-run SRC --shard I/N` copies one shard of a sharded run. SRC must be shard I of N of the same
+plan, with the same questions, seed, limit, sample per type and dataset. The copy is shard I of N
+too, so `--resume --shard I/N` runs its stages. The runner refuses a source with another shard, a
+shard source without `--shard`, and a source that is no shard with `--shard`. The other settings
+follow the rules of `--from-run`. Copy every shard of the run, then join the N copies with
+`merge_shards`.
 
 - The manifest of a shard holds `shard: {index, count}`. A run that is no shard has no such key.
 - The `selection` block of a shard describes the questions of that shard, so its
@@ -1241,13 +1248,17 @@ command only reads the shard directories. It refuses in these cases:
   compares only that an embedder URL is set in every shard or in none.
 - A shard holds other questions than the plan gives it, or a question that belongs to another
   shard.
+- Some shards are `--from-run` copies and others are not. A copy has no `ingest` stage in
+  `stages.json`, so the stage check skips it for a copy.
 - `--out` holds files.
 
 The merge writes the rows of every stage in the order of the plan. It runs the normal report stage
 on them, so `summary.json` comes from the same code as in any run and equals the summary of one
 process. The manifest of the joined run is the manifest of shard 1 with `shards: N`,
 `shard_run_ids` (the names of the shard directories) and the first start and the last finish of
-the shards. `throughput.max_total_tokens` is the sum of the ceilings. `stages.json` holds the runs
+the shards. When the shards are copies, the key `from_run` of shard 1 does not carry over, and
+`from_run_shards` lists the `from_run` blocks of the shards in shard order.
+`throughput.max_total_tokens` is the sum of the ceilings. `stages.json` holds the runs
 of every shard. For each stage `wallSeconds` is the sum over the shards, as `ingestWallSeconds` is
 in `metrics.json`, and `elapsedWallSeconds` is the longest shard. The joined run has more than one
 concurrent runner while the shards overlap, so `metrics.json` reports `quietHost: false` for such

@@ -51,6 +51,7 @@ _PER_SHARD: Final = frozenset(
         "preflight",
         "write_path",
         "corpus_result",
+        "from_run",
     }
 )
 _SELECTION_RULE: Final = ("rule", "per_bucket", "seed", "available")
@@ -109,8 +110,13 @@ def _load(path: Path) -> Shard:
             f"{path.name}: the shard is not finished (no DONE file or an incomplete summary): "
             "resume it first"
         )
+    copied = "from_run" in manifest  # a copy ingests nothing, so its stages.json has no ingest run
     if stages is not None and (
-        open_stages := [name for name in _qa_store.STAGES if not _finished(stages, name)]
+        open_stages := [
+            name
+            for name in _qa_store.STAGES
+            if not (copied and name == "ingest") and not _finished(stages, name)
+        ]
     ):
         raise RunRefused(
             f"{path.name}: the shard has no completed run of the stage {', '.join(open_stages)}"
@@ -210,6 +216,7 @@ def _ordered(shards: Sequence[Shard], without: Sequence[int] = ()) -> list[Shard
 def _comparable(manifest: Mapping[str, Any]) -> dict[str, Any]:
     """The manifest without what differs by design between shards of one run."""
     kept = {key: value for key, value in manifest.items() if key not in _PER_SHARD}
+    kept["from_run"] = "from_run" in manifest
     if manifest["dataset"]["name"] == "smoke":
         kept["dataset"] = {"name": "smoke"}
     kept["selection"] = {key: manifest["selection"].get(key) for key in _SELECTION_RULE}
@@ -400,7 +407,11 @@ def _joined_manifest(
     first = shards[0].manifest
     ceilings = [shard.manifest["throughput"]["max_total_tokens"] for shard in shards]
     ceiling = None if None in ceilings else sum(ceilings)
-    manifest = {key: value for key, value in first.items() if key not in {"shard", "corpus_result"}}
+    manifest = {
+        key: value
+        for key, value in first.items()
+        if key not in {"shard", "corpus_result", "from_run"}
+    }
     manifest |= {
         "questions": len(plan.items),
         "selection": dict(plan.selection),
@@ -424,6 +435,8 @@ def _joined_manifest(
     }
     if "write_path" in first:
         manifest["write_path"] = {**first["write_path"], "summarizerCalls": calls}
+    if "from_run" in first:
+        manifest["from_run_shards"] = [shard.manifest["from_run"] for shard in shards]
     if missing := [i for i in range(1, shards[0].count + 1) if i not in {s.index for s in shards}]:
         manifest |= {
             "missing_shards": missing,
