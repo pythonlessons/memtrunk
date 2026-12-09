@@ -224,13 +224,13 @@ async def test_the_option_sets_the_knob_in_each_case_store_and_the_default_write
     tmp_path: Path, qa_env: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     written: list[dict[str, Any]] = []
-    real = set_memory_settings
+    real = hooks_cli.set_local_memory_settings
 
     async def spy(values: dict[str, Any]) -> Any:
         written.append(dict(values))
         return await real(values)
 
-    monkeypatch.setattr(qa_bench, "set_memory_settings", spy)
+    monkeypatch.setattr(qa_bench, "set_local_memory_settings", spy)
     assert await _qa(*_smoke(tmp_path / "one")) == 0
     assert written == []
     _env(monkeypatch, **FACTS_OFF)

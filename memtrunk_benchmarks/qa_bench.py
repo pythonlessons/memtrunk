@@ -50,7 +50,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
 
-from memtrunk_memory.api import set_memory_settings
 from memtrunk_memory.hooks_cli import (
     collect_summarizer_calls,
     digest_sessions,
@@ -58,6 +57,7 @@ from memtrunk_memory.hooks_cli import (
     local_engine_max_k,
     local_memory,
     local_transport,
+    set_local_memory_settings,
     use_local_engine_recall_defaults,
 )
 
@@ -897,7 +897,7 @@ async def _ingest(
         if setup:
             await enable_local_deep_memory(store_user, _common.PROJECT)
             if lookahead > 1:
-                await set_memory_settings({_qa_consolidate.LOOKAHEAD_KEY: lookahead})
+                await set_local_memory_settings({_qa_consolidate.LOOKAHEAD_KEY: lookahead})
         stored_case = dataclasses.replace(case, user_id=store_user)
         timer = _common.IngestTimer() if timings else None
         started = time.perf_counter()

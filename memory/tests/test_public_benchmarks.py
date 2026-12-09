@@ -974,9 +974,6 @@ _PUBLIC_SURFACE = {"memtrunk_memory.hooks_cli"}
 _NAMED_ALLOWANCES = {
     # A read-only diagnostics collector: it proves each recall ran the arm that was asked for.
     "scale_bench.py": {"memtrunk_memory.shared.recall_timing"},
-    # The one write to the store of a case that the public MCP tools and hooks_cli do not offer:
-    # --consolidation-lookahead sets the memory setting of that name in the throwaway store.
-    "qa_bench.py": {"memtrunk_memory.api"},
 }
 
 
@@ -997,5 +994,4 @@ def test_the_benchmarks_import_nothing_proprietary_and_only_the_public_cli_surfa
         )
         allowed = _PUBLIC_SURFACE | _NAMED_ALLOWANCES.get(module.name, set())
         assert {name for name in imported if name.startswith("memtrunk_memory")} <= allowed, module
-    for name, allowance in _NAMED_ALLOWANCES.items():
-        assert allowance <= _imports(modules[0].parent / name)
+    assert _NAMED_ALLOWANCES["scale_bench.py"] <= _imports(modules[0].parent / "scale_bench.py")

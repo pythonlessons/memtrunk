@@ -54,6 +54,7 @@ from .api import (
     memory_direct_database_url,
     memory_database_url,
     run_memory_migrations_upgrade_head,
+    set_memory_settings,
 )
 from .ingestion.adjudicator import (
     _ADJUDICATION_MAX_TOKENS,
@@ -272,6 +273,16 @@ async def enable_local_deep_memory(user_id: str, project: str) -> None:
             .values(userId=user_id, project=project, **opened)
             .on_conflict_do_update(index_elements=["userId", "project"], set_=opened)
         )
+
+
+async def set_local_memory_settings(values: Mapping[str, Any]) -> None:
+    """Write memory settings into the local SQLite store that is open.
+
+    The values live in that store only, so no default of the service changes. Any other database
+    refuses."""
+    if get_memory_engine().dialect.name != "sqlite":
+        raise ValueError("set_local_memory_settings changes a local SQLite store only")
+    await set_memory_settings(dict(values))
 
 
 async def _digest_rows(user_id: str) -> list[tuple[str | None, str]]:
