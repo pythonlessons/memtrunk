@@ -657,15 +657,22 @@ A hook needs the model for the vectors of new facts. It gives the model the same
   estimated spend of the digests reaches it. The jobs stay queued.
 - The engine makes at most 60 summarizer calls each minute and 5 at a time
   (`consolidationMaxRequestsPerMinute`, `consolidationMaxConcurrency`).
-- `consolidationLookahead` (default 1, from 1 to 8) lets the digest calls of one user overlap.
-  The engine still stores the sessions of that user one after another in claim order, so the
-  stored result is the same for every value. A value above 1 starts the calls for the next
-  sessions while the engine stores the current one. Those calls pass the same
-  `consolidationMaxRequestsPerMinute` pacing, and `consolidationMaxConcurrency` does not count
-  them. With known facts on (`memoryKnownFactsEnabled` and `memoryKnownFactsK` above 0), the
-  setting has no effect and the run stays sequential, because each digest reads the facts that
-  the sessions before it stored. The stall window and the item ceiling of a session open when the
-  engine applies the session, not when its call starts. The stall floor formula is unchanged.
+- `consolidationLookahead` (default 1) lets the digest calls of one user overlap. The host bound
+  is 1 to 8, and the engine clamps a stored value to the same range. The engine still stores the
+  sessions of that user one after another in claim order, so the stored result is the same for
+  every value. A value above 1 starts the calls for the next sessions while the engine stores the
+  current one. Those calls pass the same `consolidationMaxRequestsPerMinute` pacing. All of them
+  share `lookahead - 1` slots in one batch, so a batch has at most `lookahead - 1` such calls in
+  flight plus `consolidationMaxConcurrency` calls of the sessions that the engine stores.
+- With known facts on (`memoryKnownFactsEnabled` and `memoryKnownFactsK` above 0), the lookahead
+  has no effect. The batch then runs exactly as it runs with a lookahead of 1, because each
+  digest reads the facts that the sessions before it stored.
+- Before each early call, the engine reads the memory gate of the user again. It starts no more
+  early calls for that user when the gate is off, when the read fails, when a call fails, or when
+  a session is not consolidated. An early call that is already in flight when an admin turns
+  memory off still completes, as an inline call does today.
+- The stall window and the item ceiling of a session open when the engine applies the session,
+  not when its call starts. The stall floor formula is unchanged.
 
 ### `memtrunk status`
 

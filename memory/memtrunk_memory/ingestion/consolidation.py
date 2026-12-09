@@ -1034,9 +1034,14 @@ class _DigestPrefetch:
     relay: _ProgressRelay
 
 
-def _start_digest_prefetch(item: _Runnable, limiter: RateLimiter) -> _DigestPrefetch:
+def _start_digest_prefetch(
+    item: _Runnable, limiter: RateLimiter, slots: asyncio.Semaphore
+) -> _DigestPrefetch:
     """Start the failover digest call of *item* ahead of its job. It holds no database session
     and reads no known facts, so it is valid only while ``digest_input_is_session_local``.
+
+    The task takes one of the batch-wide *slots* around the call only, so starting a prefetch
+    never blocks the caller.
 
     The task opens its own spend meter, because a task keeps the context of its creator and the
     meter of the job does not exist yet. ``_digest_and_store`` absorbs it into the meter of the
@@ -1049,10 +1054,11 @@ def _start_digest_prefetch(item: _Runnable, limiter: RateLimiter) -> _DigestPref
         return await s.digest_session(promotable, known_facts=[], progress=relay)
 
     async def _run() -> _DigestResult:
-        with spend_meter_scope() as meter:
-            digest, served = await _run_with_failover_served(
-                item.candidates, "digest", _digest_call
-            )
+        async with slots:
+            with spend_meter_scope() as meter:
+                digest, served = await _run_with_failover_served(
+                    item.candidates, "digest", _digest_call
+                )
         return _DigestResult(digest, served, meter)
 
     return _DigestPrefetch(asyncio.create_task(_run()), relay)
@@ -2064,17 +2070,21 @@ async def _process_user_group(
     semaphore: asyncio.Semaphore,
     limiter: RateLimiter,
     lookahead: int,
+    prefetch_slots: asyncio.Semaphore,
 ) -> list[bool]:
     """Apply the jobs of one user strictly in claim order, with their digest calls overlapped.
 
     The call of the job that is applied and the calls of the next ``lookahead - 1`` jobs may run
     together. The job in front runs its own call inline, under the semaphore, unless an earlier
     window already started it. The calls ahead hold no semaphore slot and no database session.
-    Each store step runs only after the store step of the previous job, so the stored result
-    equals the sequential run.
+    They share the batch-wide *prefetch_slots*. Each store step runs only after the store step
+    of the previous job, so the stored result equals the sequential run.
 
-    The first prefetch that raises closes the group to new prefetches. The calls already in
-    flight finish, and every later job runs its own call inline like a sequential job.
+    Before each prefetch the group reads the memory gate of its user again, because a prefetch
+    sends the transcript to the provider ahead of the check of its own job. The latch closes, and
+    no prefetch starts for the rest of the group, when that read says off or fails, when a
+    prefetch raises, or when a job returns False. Calls already in flight finish, and every later
+    job runs its own call inline like a sequential job.
     """
     prefetches: dict[int, _DigestPrefetch] = {}
     closed = False
@@ -2084,11 +2094,16 @@ async def _process_user_group(
         if not task.cancelled() and task.exception() is not None:
             closed = True
 
-    def _launch(index: int) -> None:
+    async def _launch(index: int) -> None:
+        nonlocal closed
         item = group[index]
         if closed or index in prefetches or not _split_promotable(item.turns)[0]:
             return
-        prefetch = _start_digest_prefetch(item, limiter)
+        off, error = await memory_off_verdict(sm, {item.job["userId"]})
+        if closed or off or error is not None:
+            closed = True
+            return
+        prefetch = _start_digest_prefetch(item, limiter, prefetch_slots)
         prefetch.task.add_done_callback(_note_outcome)
         prefetches[index] = prefetch
 
@@ -2096,19 +2111,19 @@ async def _process_user_group(
     try:
         for index, item in enumerate(group):
             for ahead in range(index + 1, min(index + lookahead, len(group))):
-                _launch(ahead)
+                await _launch(ahead)
             try:
-                outcomes.append(
-                    await _process_claimed_job(
-                        sm,
-                        item,
-                        cfg=cfg,
-                        bucket_day=bucket_day,
-                        semaphore=semaphore,
-                        limiter=limiter,
-                        prefetched=prefetches.get(index),
-                    )
+                consolidated = await _process_claimed_job(
+                    sm,
+                    item,
+                    cfg=cfg,
+                    bucket_day=bucket_day,
+                    semaphore=semaphore,
+                    limiter=limiter,
+                    prefetched=prefetches.get(index),
                 )
+                outcomes.append(consolidated)
+                closed = closed or not consolidated
             finally:
                 if (used := prefetches.pop(index, None)) is not None:
                     used.task.cancel()
@@ -2128,21 +2143,23 @@ async def _execute_consolidation_batch(
 ) -> int:
     """Digest pass (bounded-concurrent): digest and store all admitted jobs.
 
-    With ``consolidationLookahead`` above 1 and a user that holds 2 or more jobs, the users run
-    as concurrent groups and each group applies its jobs in order (``_process_user_group``).
-    Every other batch takes the unchanged path below."""
+    With ``consolidationLookahead`` above 1, a digest prompt without known facts and a user that
+    holds 2 or more jobs, the users run as concurrent groups and each group applies its jobs in
+    order (``_process_user_group``). Every other batch takes the unchanged path below."""
     semaphore = asyncio.Semaphore(max(1, int(cfg["consolidationMaxConcurrency"])))
     limiter = limiter_for(_digest_rate_limit(cfg))
     lookahead = _lookahead_for(cfg)
     groups = _user_groups(runnable)
-    if lookahead > 1 and len(groups) < len(runnable):
-        if not digest_input_is_session_local():
-            logger.info(
-                f"[MemoryConsolidation] consolidationLookahead={lookahead} not applied: "
-                "the digest prompt carries known facts, so each digest waits for the store "
-                "of the session before it"
-            )
-            lookahead = 1
+    overlap_possible = len(groups) < len(runnable)
+    if lookahead > 1 and overlap_possible and not digest_input_is_session_local():
+        logger.info(
+            f"[MemoryConsolidation] consolidationLookahead={lookahead} not applied: "
+            "the digest prompt carries known facts, so each digest waits for the store "
+            "of the session before it"
+        )
+        lookahead = 1
+    if lookahead > 1 and overlap_possible:
+        prefetch_slots = asyncio.Semaphore(lookahead - 1)
         by_group = await asyncio.gather(
             *(
                 _process_user_group(
@@ -2153,6 +2170,7 @@ async def _execute_consolidation_batch(
                     semaphore=semaphore,
                     limiter=limiter,
                     lookahead=lookahead,
+                    prefetch_slots=prefetch_slots,
                 )
                 for group in groups
             )

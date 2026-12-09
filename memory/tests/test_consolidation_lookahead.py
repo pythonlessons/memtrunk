@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import gc
 import logging
 import os
 import re
@@ -46,6 +47,7 @@ PROJECT = "/work/lookahead"
 USER = hooks_cli.DEFAULT_USER
 SHARED_FACT = "The user lives in the city of Vilnius."
 REAL_STORE = consolidation._digest_and_store
+REAL_START = consolidation._start_digest_prefetch
 
 COMPARED = (
     "id",
@@ -166,6 +168,11 @@ class Trace:
     log: list[tuple[str, int]] = field(default_factory=list)
     in_flight: int = 0
     max_in_flight: int = 0
+    prefetch_tasks: list[asyncio.Task[Any]] = field(default_factory=list)
+    prefetch_in_flight: int = 0
+    max_prefetch_in_flight: int = 0
+    launched: asyncio.Event = field(default_factory=asyncio.Event)
+    launch_goal: int = 0
 
     def position(self, kind: str, n: int) -> int:
         return self.log.index((kind, n))
@@ -205,6 +212,9 @@ class Stub(summarizer.ApiSummarizer):
         trace.log.append(("call", n))
         trace.in_flight += 1
         trace.max_in_flight = max(trace.max_in_flight, trace.in_flight)
+        ahead = asyncio.current_task() in trace.prefetch_tasks
+        trace.prefetch_in_flight += ahead
+        trace.max_prefetch_in_flight = max(trace.max_prefetch_in_flight, trace.prefetch_in_flight)
         try:
             if progress is not None:
                 await progress("digest")
@@ -222,6 +232,7 @@ class Stub(summarizer.ApiSummarizer):
             raise
         finally:
             trace.in_flight -= 1
+            trace.prefetch_in_flight -= ahead
 
 
 class CountingLimiter(RateLimiter):
@@ -253,8 +264,16 @@ def _install(monkeypatch: pytest.MonkeyPatch, stub: Stub, trace: Trace) -> None:
         trace.log.append(("store_end", n))
         return result
 
+    def start(*args: Any, **kwargs: Any) -> Any:
+        prefetch = REAL_START(*args, **kwargs)
+        trace.prefetch_tasks.append(prefetch.task)
+        if len(trace.prefetch_tasks) == trace.launch_goal:
+            trace.launched.set()
+        return prefetch
+
     monkeypatch.setattr(consolidation, "resolve_summarizer_for_user", resolve)
     monkeypatch.setattr(consolidation, "_digest_and_store", store)
+    monkeypatch.setattr(consolidation, "_start_digest_prefetch", start)
 
 
 async def _drain() -> int:
@@ -301,6 +320,7 @@ async def _run(
     sessions: int = 6,
     settings: dict[str, Any] | None = None,
     usage: float | None = None,
+    concurrency: int | None = None,
 ) -> Outcome:
     trace = Trace()
     async with _store(path, monkeypatch):
@@ -308,7 +328,7 @@ async def _run(
             sessions,
             {
                 "consolidationLookahead": lookahead,
-                "consolidationMaxConcurrency": 1 if lookahead == 1 else 5,
+                "consolidationMaxConcurrency": concurrency or (1 if lookahead == 1 else 5),
                 **(settings or KNOWN_FACTS_OFF),
             },
         )
@@ -387,7 +407,7 @@ async def test_the_prefetch_meter_is_its_own_not_the_meter_of_the_creator() -> N
         None,
     )
     with spend_meter_scope() as creator:
-        prefetch = consolidation._start_digest_prefetch(item, RateLimiter())
+        prefetch = consolidation._start_digest_prefetch(item, RateLimiter(), asyncio.Semaphore(1))
         ready = await prefetch.task
     assert creator.attempts == 0
     assert (ready.meter.attempts, ready.meter.known_subtotal) == (1, 0.25)
@@ -406,28 +426,49 @@ async def test_a_lookahead_run_stores_what_the_sequential_run_stores(
     assert overlapped.trace.numbers("store_end") == list(range(6))
 
 
-async def test_with_known_facts_on_the_run_stays_sequential_and_stores_the_same_rows(
+def _without_ids(rows: list[dict[str, Any]]) -> list[tuple[Any, ...]]:
+    """The rows without the columns that hold row ids, which differ when stores interleave."""
+    keep = [c for c in COMPARED if c not in {"id", "sourceIds", "supersededBy"}]
+    return sorted((tuple(str(row[c]) for c in keep) for row in rows))
+
+
+async def test_with_known_facts_on_the_batch_runs_as_it_runs_with_a_lookahead_of_one(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    async def stored_facts(sm: Any, **_: Any) -> list[str]:
-        async with sm() as session:
-            query = select(SessionMemory.content).where(SessionMemory.tier == "semantic")
-            return list((await session.execute(query.order_by(SessionMemory.id))).scalars())
+    groups: list[int] = []
+
+    async def group(*_: Any, **__: Any) -> list[bool]:
+        groups.append(1)
+        return []
+
+    async def stored_facts(*_: Any, **__: Any) -> list[str]:
+        return ["The user keeps bees."]
 
     monkeypatch.setattr(consolidation, "_known_facts_for_digest", stored_facts)
-    sequential = await _run(
-        tmp_path / "a" / "m.db", monkeypatch, lookahead=1, settings=KNOWN_FACTS_ON
-    )
-    with caplog.at_level(logging.INFO, logger="memtrunk_memory"):
-        overlapped = await _run(
-            tmp_path / "b" / "m.db", monkeypatch, lookahead=4, settings=KNOWN_FACTS_ON
-        )
-    assert overlapped.rows == sequential.rows
-    assert any("Known facts:" in str(row["content"]) for row in sequential.rows)
-    log = overlapped.trace.log
-    for n in range(1, 6):
-        assert log.index(("store_end", n - 1)) < log.index(("call", n))
-    assert overlapped.trace.max_in_flight == 1
+    peaks: list[int] = []
+    rows: list[list[tuple[Any, ...]]] = []
+    for lookahead in (1, 4):
+        monkeypatch.setattr(consolidation, "_process_user_group", group)
+        trace = Trace()
+        everyone = asyncio.Event()
+
+        async def hold(n: int, trace: Trace = trace, everyone: asyncio.Event = everyone) -> None:
+            if trace.in_flight == 3:
+                everyone.set()
+            await everyone.wait()
+
+        async with _store(tmp_path / f"l{lookahead}" / "m.db", monkeypatch):
+            settings = {"consolidationLookahead": lookahead, "consolidationMaxConcurrency": 5}
+            await _seed(3, {**settings, **KNOWN_FACTS_ON})
+            _install(monkeypatch, Stub(trace, hold=hold), trace)
+            with caplog.at_level(logging.INFO, logger="memtrunk_memory"):
+                assert await _drain() == 3
+            peaks.append(trace.max_in_flight)
+            rows.append(_without_ids(await _rows()))
+    assert peaks == [3, 3]
+    assert rows[0] == rows[1]
+    assert any("Known facts:" in str(row) for row in rows[0])
+    assert groups == []
     assert sum("consolidationLookahead=4 not applied" in m for m in caplog.messages) == 1
 
 
@@ -606,3 +647,137 @@ async def test_a_cancelled_tick_cancels_every_call_that_it_started(
         await asyncio.sleep(0)
     assert sorted(trace.numbers("cancelled")) == [0, 1, 2]
     assert trace.in_flight == 0
+
+
+class MemoryGate:
+    """A stand-in for ``memory_off_verdict`` that an admin flips from inside a stub call."""
+
+    def __init__(self) -> None:
+        self.off: set[str] = set()
+
+    async def __call__(self, _sm: Any, user_ids: Any) -> tuple[set[str], None]:
+        return {u for u in user_ids if u in self.off}, None
+
+
+async def _memory_off_run(
+    path: Path, monkeypatch: pytest.MonkeyPatch, *, lookahead: int, mode: str
+) -> tuple[Trace, list[tuple[str, str, str | None, int]], list[dict[str, Any]]]:
+    trace, gate, never = Trace(), MemoryGate(), asyncio.Event()
+    leaks: list[dict[str, Any]] = []
+    asyncio.get_running_loop().set_exception_handler(lambda _loop, ctx: leaks.append(ctx))
+
+    async def hold(n: int) -> None:
+        if n == 0:
+            gate.off.add(USER)
+        if n == 1 and mode == "blocked":
+            await never.wait()
+
+    monkeypatch.setattr(consolidation, "memory_off_verdict", gate)
+    async with _store(path, monkeypatch):
+        await _seed(
+            5,
+            {
+                "consolidationLookahead": lookahead,
+                "consolidationMaxConcurrency": 1 if lookahead == 1 else 5,
+                **KNOWN_FACTS_OFF,
+            },
+        )
+        stub = Stub(trace, hold=hold, fail_on={1} if mode == "failed" else set())
+        _install(monkeypatch, stub, trace)
+        assert await _drain() == 1
+        jobs = await _jobs()
+    gc.collect()
+    await asyncio.sleep(0)
+    return trace, jobs, leaks
+
+
+@pytest.mark.parametrize("mode", ["blocked", "failed"])
+async def test_memory_turned_off_between_jobs_starts_no_later_call_and_leaks_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    _, sequential_jobs, _ = await _memory_off_run(
+        tmp_path / "a" / "m.db", monkeypatch, lookahead=1, mode=mode
+    )
+    trace, jobs, leaks = await _memory_off_run(
+        tmp_path / "b" / "m.db", monkeypatch, lookahead=2, mode=mode
+    )
+    assert jobs == sequential_jobs
+    assert [state[1] for state in jobs] == ["done", "pending", "pending", "pending", "pending"]
+    assert {state[2] for state in jobs[1:]} == {"user_memory_off"}
+    assert sorted(trace.numbers("call")) == [0, 1]
+    assert [task for task in trace.prefetch_tasks if not task.done()] == []
+    assert len(trace.prefetch_tasks) == 1
+    assert leaks == []
+    if mode == "blocked":
+        assert trace.numbers("cancelled") == [1]
+
+
+async def test_a_failed_first_job_closes_the_group_and_the_later_jobs_run_in_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    trace = Trace()
+    async with _store(tmp_path / "m.db", monkeypatch):
+        await _seed(5, {"consolidationLookahead": 3, **KNOWN_FACTS_OFF})
+        _install(monkeypatch, Stub(trace, fail_on={0}), trace)
+        assert await _drain() == 4
+        jobs = await _jobs()
+    log = trace.log
+    assert len(trace.prefetch_tasks) == 2
+    assert trace.numbers("store_end") == [1, 2, 3, 4]
+    assert log.index(("store_end", 2)) < log.index(("call", 3))
+    assert log.index(("store_end", 3)) < log.index(("call", 4))
+    assert jobs[0] == ("s0", "pending", "summarizer_unavailable", 1)
+    assert {state[1] for state in jobs[1:]} == {"done"}
+
+
+async def _seed_users(users: int, sessions: int, settings: dict[str, Any]) -> None:
+    await api.set_memory_settings({"consolidationMaxRequestsPerMinute": 0.0, **settings})
+    for user in range(users):
+        for n in range(sessions):
+            await _capture(f"user-{user}", n)
+
+
+async def _rows_by_user() -> dict[str, list[tuple[Any, ...]]]:
+    rows = await _rows()
+    keep = [c for c in COMPARED if c not in {"id", "sourceIds", "supersededBy"}]
+    return {
+        user: [tuple(str(row[c]) for c in keep) for row in rows if row["userId"] == user]
+        for user in sorted({row["userId"] for row in rows})
+    }
+
+
+async def test_one_batch_holds_at_most_lookahead_minus_one_calls_ahead_across_users(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    users, sessions = 4, 4
+    reference_trace = Trace()
+    async with _store(tmp_path / "a" / "m.db", monkeypatch):
+        await _seed_users(
+            users,
+            sessions,
+            {"consolidationLookahead": 1, "consolidationMaxConcurrency": 1, **KNOWN_FACTS_OFF},
+        )
+        _install(monkeypatch, Stub(reference_trace), reference_trace)
+        assert await _drain() == users * sessions
+        reference = await _rows_by_user()
+
+    trace, release = Trace(launch_goal=users * 2), asyncio.Event()
+
+    async def hold(_n: int) -> None:
+        if asyncio.current_task() in trace.prefetch_tasks:
+            await release.wait()
+
+    async with _store(tmp_path / "b" / "m.db", monkeypatch):
+        await _seed_users(users, sessions, {"consolidationLookahead": 3, **KNOWN_FACTS_OFF})
+        _install(monkeypatch, Stub(trace, hold=hold), trace)
+        tick = asyncio.create_task(_drain())
+        await trace.launched.wait()
+        for _ in range(50):
+            await asyncio.sleep(0)
+        assert trace.prefetch_in_flight == 2
+        release.set()
+        assert await tick == users * sessions
+        overlapped = await _rows_by_user()
+    assert trace.max_prefetch_in_flight == 2
+    assert overlapped == reference
+    assert all(len(rows) for rows in reference.values())

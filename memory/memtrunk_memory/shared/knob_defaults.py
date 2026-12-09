@@ -454,9 +454,9 @@ MEMORY_KNOB_DEFAULTS: dict[str, Any] = {
     # memory/ingestion/consolidation_throttle.py.
     "consolidationMaxRequestsPerMinute": 60.0,
     "consolidationMaxConcurrency": 5,  # in-flight digests per tick (semaphore)
-    # Digest calls of ONE user that may be in flight together, from 1 to 8. 1 is the sequential
-    # run. Above 1 the calls of one user overlap and the results still store in claim order.
-    # No effect while known facts are on. See consolidation.py's _lookahead_for.
+    # Digest calls of ONE user that may be in flight together. The host bound is 1 to 8 and
+    # _lookahead_for clamps to the same range. 1 is the sequential run. Above 1 the calls of one
+    # user overlap and the results still store in claim order. No effect while known facts are on.
     "consolidationLookahead": 1,
     "consolidationBackoffBaseSec": 60,  # failed-job retry backoff base (x 2**attempts)
     "consolidationBackoffMaxSec": 3600,  # backoff ceiling
