@@ -130,9 +130,7 @@ async def _capture(user: str, n: int, project: str = PROJECT) -> None:
 
 
 async def _seed(sessions: int, settings: dict[str, Any] | None = None) -> None:
-    await api.set_memory_settings(
-        {"consolidationMaxRequestsPerMinute": 0.0, **(settings or {})}
-    )
+    await api.set_memory_settings({"consolidationMaxRequestsPerMinute": 0.0, **(settings or {})})
     for n in range(sessions):
         await _capture(USER, n)
 
@@ -578,8 +576,12 @@ async def test_a_lookahead_run_charges_the_spend_of_the_sequential_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     for usage in (0.02, -1.0):
-        sequential = await _run(tmp_path / f"a{usage}" / "m.db", monkeypatch, lookahead=1, usage=usage)
-        overlapped = await _run(tmp_path / f"b{usage}" / "m.db", monkeypatch, lookahead=4, usage=usage)
+        sequential = await _run(
+            tmp_path / f"a{usage}" / "m.db", monkeypatch, lookahead=1, usage=usage
+        )
+        overlapped = await _run(
+            tmp_path / f"b{usage}" / "m.db", monkeypatch, lookahead=4, usage=usage
+        )
         assert sequential.spend > 0
         assert overlapped.spend == sequential.spend
 
@@ -650,12 +652,17 @@ async def test_a_cancelled_tick_cancels_every_call_that_it_started(
 
 
 class MemoryGate:
-    """A stand-in for ``memory_off_verdict`` that an admin flips from inside a stub call."""
+    """A stand-in for ``memory_off_verdict`` that flips from inside a stub call.
+
+    It turns a user off, or it makes the read fail like a database error does."""
 
     def __init__(self) -> None:
         self.off: set[str] = set()
+        self.error: Exception | None = None
 
-    async def __call__(self, _sm: Any, user_ids: Any) -> tuple[set[str], None]:
+    async def __call__(self, _sm: Any, user_ids: Any) -> tuple[set[str], Exception | None]:
+        if self.error is not None:
+            return set(), self.error
         return {u for u in user_ids if u in self.off}, None
 
 
@@ -667,7 +674,9 @@ async def _memory_off_run(
     asyncio.get_running_loop().set_exception_handler(lambda _loop, ctx: leaks.append(ctx))
 
     async def hold(n: int) -> None:
-        if n == 0:
+        if n == 0 and mode == "read_failed":
+            gate.error = RuntimeError("gate read failed")
+        elif n == 0:
             gate.off.add(USER)
         if n == 1 and mode == "blocked":
             await never.wait()
@@ -691,8 +700,8 @@ async def _memory_off_run(
     return trace, jobs, leaks
 
 
-@pytest.mark.parametrize("mode", ["blocked", "failed"])
-async def test_memory_turned_off_between_jobs_starts_no_later_call_and_leaks_nothing(
+@pytest.mark.parametrize("mode", ["blocked", "failed", "read_failed"])
+async def test_a_closed_memory_gate_between_jobs_starts_no_later_call_and_leaks_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
 ) -> None:
     _, sequential_jobs, _ = await _memory_off_run(
@@ -703,7 +712,8 @@ async def test_memory_turned_off_between_jobs_starts_no_later_call_and_leaks_not
     )
     assert jobs == sequential_jobs
     assert [state[1] for state in jobs] == ["done", "pending", "pending", "pending", "pending"]
-    assert {state[2] for state in jobs[1:]} == {"user_memory_off"}
+    reason = "turn_load_error" if mode == "read_failed" else "user_memory_off"
+    assert {state[2] for state in jobs[1:]} == {reason}
     assert sorted(trace.numbers("call")) == [0, 1]
     assert [task for task in trace.prefetch_tasks if not task.done()] == []
     assert len(trace.prefetch_tasks) == 1
