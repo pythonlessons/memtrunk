@@ -746,7 +746,7 @@ async def _rows_by_user() -> dict[str, list[tuple[Any, ...]]]:
     }
 
 
-async def test_one_batch_holds_at_most_lookahead_minus_one_calls_ahead_across_users(
+async def test_one_batch_holds_at_most_lookahead_early_calls_across_users(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     users, sessions = 4, 4
@@ -774,10 +774,10 @@ async def test_one_batch_holds_at_most_lookahead_minus_one_calls_ahead_across_us
         await trace.launched.wait()
         for _ in range(50):
             await asyncio.sleep(0)
-        assert trace.prefetch_in_flight == 2
+        assert trace.prefetch_in_flight == 3
         release.set()
         assert await tick == users * sessions
         overlapped = await _rows_by_user()
-    assert trace.max_prefetch_in_flight == 2
+    assert trace.max_prefetch_in_flight == 3
     assert overlapped == reference
     assert all(len(rows) for rows in reference.values())

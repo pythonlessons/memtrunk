@@ -2159,7 +2159,9 @@ async def _execute_consolidation_batch(
         )
         lookahead = 1
     if lookahead > 1 and overlap_possible:
-        prefetch_slots = asyncio.Semaphore(lookahead - 1)
+        # Every job after the first of a group is itself a prefetch, so one user needs
+        # `lookahead` slots to keep `lookahead` calls in flight.
+        prefetch_slots = asyncio.Semaphore(lookahead)
         by_group = await asyncio.gather(
             *(
                 _process_user_group(

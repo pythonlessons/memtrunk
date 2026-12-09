@@ -661,9 +661,9 @@ A hook needs the model for the vectors of new facts. It gives the model the same
   is 1 to 8, and the engine clamps a stored value to the same range. The engine still stores the
   sessions of that user one after another in claim order, so the stored result is the same for
   every value. A value above 1 starts the calls for the next sessions while the engine stores the
-  current one. Those calls pass the same `consolidationMaxRequestsPerMinute` pacing. All of them
-  share `lookahead - 1` slots in one batch, so a batch has at most `lookahead - 1` such calls in
-  flight plus `consolidationMaxConcurrency` calls of the sessions that the engine stores.
+  current one. Those early calls pass the same `consolidationMaxRequestsPerMinute` pacing. All of
+  them share `lookahead` slots in one batch. A batch has at most `lookahead` early calls in flight,
+  plus up to `consolidationMaxConcurrency` inline calls of the sessions that the engine stores.
 - With known facts on (`memoryKnownFactsEnabled` and `memoryKnownFactsK` above 0), the lookahead
   has no effect. The batch then runs exactly as it runs with a lookahead of 1, because each
   digest reads the facts that the sessions before it stored.
