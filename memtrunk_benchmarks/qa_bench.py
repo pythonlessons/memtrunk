@@ -1573,10 +1573,10 @@ async def _run(
 
 
 def _built_lookahead(manifest: Mapping[str, Any]) -> dict[str, Any]:
-    """The lookahead that a stored manifest names for its corpus.
+    """The lookahead that a stored manifest names, as a ``write_path`` fragment.
 
-    A copy made with ``--from-run`` carries the value of its source, and that value wins over the
-    option of the later commands, which build nothing."""
+    A ``--from-run`` copy keeps the value of its source. Without a stored value, the launch that
+    writes the report records its own value."""
     return {
         name: value
         for name, value in (manifest.get("write_path") or {}).items()

@@ -901,7 +901,7 @@ in the recall stage.
 | Option | Default | Meaning |
 |--------|---------|---------|
 | `--selection off` or `on` | `off` | `on` turns the gate on for the recall stage. |
-| `--consolidation-lookahead N` | `1` | Needs `--consolidate`. `N` is from 1 to 8. Above 1, `ingest` queues every session of a case, then waits on one consolidation of the case. The memory package then runs `N` digest calls of the case together. The stored result is the same for every `N`. The option needs known facts off (`MEMORY_KNOWN_FACTS_ENABLED=false` or `MEMORY_KNOWN_FACTS_K=0`). With known facts on, the run stops before any call. |
+| `--consolidation-lookahead N` | `1` | Needs `--consolidate`. `N` is from 1 to 8. Above 1, `ingest` queues every session of a case. It then calls consolidation until one call consolidates no session. The memory package runs `N` digest calls of the case together. The stored result is the same for every `N`. The option needs known facts off (`MEMORY_KNOWN_FACTS_ENABLED=false` or `MEMORY_KNOWN_FACTS_K=0`). With known facts on, the run stops before any call. |
 | `--max-chars N` | none | The character budget of the recall result, from 200 to 8000. It applies to both arms and only lowers the budget of the setting `MEMORY_INJECTION_MAX_CHARS`. Without it, the budget is that setting, which is 24,000 in the runner. `--grid` needs `--max-chars`, so grid cells do not run at the 24,000 default. Without it, the off arm is unchanged. |
 | `--max-row-chars N` | none | Caps each row of the product block at `N` characters for each captured turn, with the same `...` marker as the shipped cut. It only lowers the ceiling of a quarter of the budget, so more rows fit in the same budget. It sets `MEMORY_INJECTION_MAX_ROW_CHARS` for the run. The manifest records `injectionMaxRowChars` only when the value is above 0, and `metrics.json` records `reproducibility.injectionMaxRowChars` the same way. It needs `--render product`. The runner refuses it with the reader render, also when the variable `MEMORY_INJECTION_MAX_ROW_CHARS` sets it. `--from-run` accepts it as a settings difference, and a resume needs the same value. Without it, the environment value applies. The default is off, also in the local engine. |
 | `--k N` or `none` | `150` | With `--selection on`, a hard ceiling on the delivered items. `none` removes it, so the character budget is the only ceiling. `none` needs `--selection on`. With `--selection off`, the base count: more items can arrive. The tool refuses a value above the setting `MEMORY_MCP_MAX_K`, which is 150 in the runner, so a higher value needs that setting. A value above the rows that the pool holds changes nothing: see [How a recall works](../docs/how-it-works.md#how-a-recall-works). |
@@ -1059,7 +1059,7 @@ ceiling does not count the consolidation calls: set a limit on the key too.
 
 | Stage | What it does |
 |-------|--------------|
-| `ingest` | Loads each case into a store in the run directory, with the ingestion of the retrieval runners. With `--consolidate` it waits on consolidation and checks each case. With `--consolidation-lookahead` above 1 it queues every session first, then waits on one consolidation of the case. |
+| `ingest` | Loads each case into a store in the run directory, with the ingestion of the retrieval runners. With `--consolidate` it waits on consolidation and checks each case. With `--consolidation-lookahead` above 1 it queues every session first. It then calls consolidation until one call consolidates no session. |
 | `recall` | One `memory_recall` for each question. |
 | `read` | The reader answers each question from the recalled memories. With `--render product` it answers from the block of the product. |
 | `judge` | The judge grades each answer against the gold answer. |
@@ -1329,10 +1329,13 @@ what it stores. With `N` above 1 the run needs known facts off, so it replaces t
 `MEMORY_KNOWN_FACTS_ENABLED` with a check that known facts are off. It stops before any call when
 `MEMORY_KNOWN_FACTS_ENABLED` is true and `MEMORY_KNOWN_FACTS_K` is above 0. The other four switches
 stay on. The manifest records the value as `write_path.consolidationLookahead`, also when it is 1.
-The value is a build fact, so a `--from-run` copy, a `--resume` and a merge of shards accept other
-values. A copy keeps the value of its source. A merge records one number, or the sorted numbers when
-the shards differ. Give the option to every command of one run, because known facts must be off for
-the stages after `ingest` as well. The option does not change `consolidationMaxRequestsPerMinute`.
+The value is the one of the launch that writes the report. A `--from-run` copy keeps the value of its
+source. A lookahead build is a known-facts-off profile, and `memory.consolidation_switches` records
+that. So a `--from-run` copy, a `--resume` and a merge of shards accept other values only between
+values above 1. A mix of 1 and a value above 1 is refused. A merge records one number, or the sorted
+numbers when the shards differ. Give the option to every command of one run, because known facts
+must be off for the stages after `ingest` as well. The option does not change
+`consolidationMaxRequestsPerMinute`.
 
 ### What the judges are
 

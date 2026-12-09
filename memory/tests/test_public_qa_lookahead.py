@@ -18,7 +18,12 @@ from sqlalchemy import select
 from memtrunk_memory import hooks_cli
 from memtrunk_memory.api import set_memory_settings
 from memtrunk_memory.ingestion import consolidation
-from memtrunk_memory.shared.models import SessionMemory
+from memtrunk_memory.shared.models import (
+    MemoryEntity,
+    MemoryEntityMention,
+    MemoryRelation,
+    SessionMemory,
+)
 from memtrunk_memory.shared.platform.engine import get_memory_sessionmaker
 from tests import locomo_benchmark_support as support
 from tests.test_consolidation_lookahead import Stub, Trace, _install, _store
@@ -43,6 +48,7 @@ bench_run = support.load_script("bench_run")
 __all__ = ["qa_env"]
 SESSIONS = 6
 WALL_CLOCK = {"consolidatedAt", "enrichedAt", "lastReinforcedAt", "updatedAt"}
+SEEN = {"firstSeenTs", "lastSeenTs"}
 FACTS_OFF = {"MEMORY_KNOWN_FACTS_ENABLED": "false"}
 KEY = _qa_consolidate.LOOKAHEAD_KEY
 MAX_CHARS = ("--max-chars", "8000")
@@ -83,37 +89,74 @@ class Recorder:
         return status, reply
 
 
-async def _rows() -> list[dict[str, Any]]:
-    """The rows of ``session_memory`` in id order, without the clock columns of the engine.
+def _remembered(row: dict[str, Any]) -> bool:
+    """A turn that ``memory_remember`` stored: it starts with the date and the speaker name."""
+    return row["role"] == "user" and row["content"].startswith("[")
 
-    The ``ts`` of a remembered turn is the clock of the ingest, so it is masked. The ``ts`` of
-    every other row comes from the dataset."""
+
+async def _table(model: Any) -> list[dict[str, Any]]:
     async with get_memory_sessionmaker()() as session:
-        found = (await session.execute(select(SessionMemory).order_by(SessionMemory.id))).scalars()
-        rows = [
-            {c.name: getattr(row, c.name) for c in SessionMemory.__table__.columns} for row in found
-        ]
-    return [
-        {k: v for k, v in row.items() if k not in WALL_CLOCK}
-        | {"ts": row["ts"] if str(row["ts"]).startswith("2020") else "ingest clock"}
-        for row in rows
-    ]
+        found = (await session.execute(select(model).order_by(model.id))).scalars()
+        return [{c.name: getattr(row, c.name) for c in model.__table__.columns} for row in found]
 
 
-def _by_stable_key(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Replace each row id by (session, tier, role, content), so two arms compare without ids."""
+async def _state() -> dict[str, list[dict[str, Any]]]:
+    """The memory tables that consolidation writes, in id order, without the clock columns.
+
+    An entity keeps the first and last ``ts`` of its mentions, so a mention of a remembered turn
+    gives it the clock of the ingest. Only a remembered turn may carry the clock of the ingest, so only its ``ts`` is masked. The
+    ``ts`` of every other row, digest and fact rows included, must come from the dataset."""
+    rows = []
+    for row in await _table(SessionMemory):
+        row = {k: v for k, v in row.items() if k not in WALL_CLOCK}
+        if _remembered(row):
+            row["ts"] = "ingest clock"
+        else:
+            assert str(row["ts"]).startswith("2020"), f"row {row['id']} has the ingest clock: {row}"
+        rows.append(row)
+    return {
+        "rows": rows,
+        "entities": [
+            {
+                k: v if k not in SEEN or str(v).startswith("2020") else "ingest clock"
+                for k, v in entity.items()
+            }
+            for entity in await _table(MemoryEntity)
+        ],
+        "mentions": await _table(MemoryEntityMention),
+        "relations": await _table(MemoryRelation),
+    }
+
+
+def _by_stable_key(state: dict[str, list[dict[str, Any]]]) -> dict[str, Any]:
+    """Replace each row id by (session, tier, role, content), so two arms compare without ids.
+
+    An entity id becomes its normalised name, and a mention names its row by the same key."""
+    rows = state["rows"]
     key = {r["id"]: (r["sessionId"], r["tier"], r["role"], r["content"]) for r in rows}
     assert len(set(key.values())) == len(rows)
-    return sorted(
-        (
-            {k: v for k, v in r.items() if k not in {"id", "sourceIds", "supersededBy"}}
-            | {"key": key[r["id"]]}
-            | {"sourceKeys": sorted(key[i] for i in r["sourceIds"] or [])}
-            | {"supersededByKey": key.get(r["supersededBy"])}
-            for r in rows
+    name = {e["id"]: e["normalizedName"] for e in state["entities"]}
+    assert len(set(name.values())) == len(name)
+    return {
+        "rows": sorted(
+            (
+                {k: v for k, v in r.items() if k not in {"id", "sourceIds", "supersededBy"}}
+                | {"key": key[r["id"]]}
+                | {"sourceKeys": sorted(key[i] for i in r["sourceIds"] or [])}
+                | {"supersededByKey": key.get(r["supersededBy"])}
+                for r in rows
+            ),
+            key=lambda r: repr(r["key"]),
         ),
-        key=lambda r: repr(r["key"]),
-    )
+        "entities": sorted(
+            ({k: v for k, v in e.items() if k != "id"} for e in state["entities"]),
+            key=lambda e: e["normalizedName"],
+        ),
+        "mentions": sorted(
+            (name[m["entityId"]], key[m["memoryId"]], m["userId"]) for m in state["mentions"]
+        ),
+        "relations": state["relations"],
+    }
 
 
 async def _arm(
@@ -123,7 +166,7 @@ async def _arm(
     driver: int,
     knob: int,
     overlap: bool = False,
-) -> tuple[list[dict[str, Any]], Recorder, Trace]:
+) -> tuple[dict[str, list[dict[str, Any]]], Recorder, Trace]:
     """Ingest the case with a driver width and a stored knob. *overlap* makes each digest call
     yield, without a clock, until a second call is in flight."""
     trace, case = Trace(), _case()
@@ -154,7 +197,7 @@ async def _arm(
         recorder = Recorder(hooks_cli.local_transport(case.user_id))
         client = _common.McpClient(_qa_consolidate.draining(recorder))
         await _common.ingest(client, case, consolidate=True, lookahead=driver)
-        return await _rows(), recorder, trace
+        return await _state(), recorder, trace
 
 
 async def test_the_queue_all_driver_stores_the_rows_of_the_per_session_driver(
@@ -166,7 +209,10 @@ async def test_the_queue_all_driver_stores_the_rows_of_the_per_session_driver(
 
     assert queued_4 == queued_1
     assert _by_stable_key(queued_1) == _by_stable_key(sequential)
-    assert [r["role"] for r in queued_4].count("summary") == SESSIONS
+    assert [r["role"] for r in queued_4["rows"]].count("summary") == SESSIONS
+    stable = _by_stable_key(queued_1)
+    assert stable["entities"] and stable["mentions"]
+    assert stable["relations"] == [], "the stub digest writes a relation now: compare its rows"
     assert p_calls.calls == [(f"s{n}", True, 1) for n in range(SESSIONS)]
     last = f"s{SESSIONS - 1}"
     for calls in (b1_calls.calls, b4_calls.calls):
