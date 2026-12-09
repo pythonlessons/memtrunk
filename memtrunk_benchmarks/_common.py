@@ -388,10 +388,14 @@ async def ingest(
     remember: bool = True,
     speakers: Speakers = "role",
     timer: IngestTimer | None = None,
+    lookahead: int = 1,
 ) -> dict[int, str]:
     """Load every session of *case* through the public tools; the memory id -> evidence ref map.
 
     A session is only queued for consolidation unless *consolidate* is set, which waits on it.
+    With *consolidate* and a *lookahead* above 1 the sessions are all queued first. Then
+    ``memory_consolidate`` runs with ``wait`` until a tick consolidates nothing, so one tick holds
+    many jobs of the user and the memory package can overlap their digest calls.
     With ``remember=False`` no ``memory_remember`` call runs and the map is empty: the caller
     reads the ids back from the store. The *speakers* mode changes the captured copy only: the
     remembered copy always starts with the speaker name. A *timer* records the time of each step.
@@ -400,6 +404,7 @@ async def ingest(
     memory package. A tool that refuses a turn raises ``RuntimeError`` with its message.
     """
     ref_by_id: dict[int, str] = {}
+    queue_only = consolidate and lookahead > 1
     for session in case.sessions:
         for start in range(0, len(session.turns), _CAPTURE_BATCH):
             batch = session.turns[start : start + _CAPTURE_BATCH]
@@ -442,10 +447,19 @@ async def ingest(
         began = time.perf_counter()
         await client.tool(
             "memory_consolidate",
-            {"session_id": session.id, "project": PROJECT, "wait": consolidate},
+            {"session_id": session.id, "project": PROJECT, "wait": consolidate and not queue_only},
         )
         if timer:
             timer.record("consolidate", began)
+    if queue_only:
+        arguments = {"session_id": case.sessions[-1].id, "project": PROJECT, "wait": True}
+        while True:
+            began = time.perf_counter()
+            result = await client.tool("memory_consolidate", arguments)
+            if timer:
+                timer.record("consolidate", began)
+            if not result["structuredContent"]["consolidatedSessions"]:
+                break
     return ref_by_id
 
 

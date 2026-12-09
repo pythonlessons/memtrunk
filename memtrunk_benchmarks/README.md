@@ -835,6 +835,7 @@ below applies to one case alone:
 | Estimated spend of the env summarizer for one user in one UTC day | 1.00 USD | Digests come from the extractive summarizer with no error. The runner stops after the case. | A stored fallback summarizer row with its own `dailyCapUsd`. That row carries its own endpoint key, so the runner does not set it. |
 | `dailyDigestSpendCapUsd`, estimated spend for one user in one UTC day | 100.0 USD | A session gets no digest until the next UTC day. The adjudicator then treats each fact as distinct, which the runner cannot see. | The memory setting `dailyDigestSpendCapUsd`. The runner leaves it at the default. |
 | `consolidationMaxRequestsPerMinute` | 60 | Digest calls start at least one second apart in the process. This slows the ingest stage and stops nothing. | The memory setting. The runner leaves it at the default. |
+| `consolidationLookahead` | 1 | With 1, the digest calls of a user run one after the other. Above 1, up to that many calls of one user run together, and the memory package still stores the results in session order. The stored result is the same for every value. The setting has no effect while known facts are on. | The runner option `--consolidation-lookahead N` sets it in the store of each case. It needs known facts off, and the run stops while they are on. |
 | `consolidationStallTimeoutSec` and `consolidationItemDeadlineMaxSec` | 300 s and 2400 s | The memory package cancels a session that makes no progress for 300 s, or that runs longer than 2400 s. The session has no digest, so the runner stops. | The memory settings. |
 
 The estimate of the memory package for a digest is its own number, not your invoice. It uses the
@@ -900,6 +901,7 @@ in the recall stage.
 | Option | Default | Meaning |
 |--------|---------|---------|
 | `--selection off` or `on` | `off` | `on` turns the gate on for the recall stage. |
+| `--consolidation-lookahead N` | `1` | Needs `--consolidate`. `N` is from 1 to 8. Above 1, `ingest` queues every session of a case, then waits on one consolidation of the case. The memory package then runs `N` digest calls of the case together. The stored result is the same for every `N`. The option needs known facts off (`MEMORY_KNOWN_FACTS_ENABLED=false` or `MEMORY_KNOWN_FACTS_K=0`). With known facts on, the run stops before any call. |
 | `--max-chars N` | none | The character budget of the recall result, from 200 to 8000. It applies to both arms and only lowers the budget of the setting `MEMORY_INJECTION_MAX_CHARS`. Without it, the budget is that setting, which is 24,000 in the runner. `--grid` needs `--max-chars`, so grid cells do not run at the 24,000 default. Without it, the off arm is unchanged. |
 | `--max-row-chars N` | none | Caps each row of the product block at `N` characters for each captured turn, with the same `...` marker as the shipped cut. It only lowers the ceiling of a quarter of the budget, so more rows fit in the same budget. It sets `MEMORY_INJECTION_MAX_ROW_CHARS` for the run. The manifest records `injectionMaxRowChars` only when the value is above 0, and `metrics.json` records `reproducibility.injectionMaxRowChars` the same way. It needs `--render product`. The runner refuses it with the reader render, also when the variable `MEMORY_INJECTION_MAX_ROW_CHARS` sets it. `--from-run` accepts it as a settings difference, and a resume needs the same value. Without it, the environment value applies. The default is off, also in the local engine. |
 | `--k N` or `none` | `150` | With `--selection on`, a hard ceiling on the delivered items. `none` removes it, so the character budget is the only ceiling. `none` needs `--selection on`. With `--selection off`, the base count: more items can arrive. The tool refuses a value above the setting `MEMORY_MCP_MAX_K`, which is 150 in the runner, so a higher value needs that setting. A value above the rows that the pool holds changes nothing: see [How a recall works](../docs/how-it-works.md#how-a-recall-works). |
@@ -1057,7 +1059,7 @@ ceiling does not count the consolidation calls: set a limit on the key too.
 
 | Stage | What it does |
 |-------|--------------|
-| `ingest` | Loads each case into a store in the run directory, with the ingestion of the retrieval runners. With `--consolidate` it waits on consolidation and checks each case. |
+| `ingest` | Loads each case into a store in the run directory, with the ingestion of the retrieval runners. With `--consolidate` it waits on consolidation and checks each case. With `--consolidation-lookahead` above 1 it queues every session first, then waits on one consolidation of the case. |
 | `recall` | One `memory_recall` for each question. |
 | `read` | The reader answers each question from the recalled memories. With `--render product` it answers from the block of the product. |
 | `judge` | The judge grades each answer against the gold answer. |
@@ -1301,7 +1303,7 @@ Old runs lack these keys. No command needs them, and `--resume` accepts a run th
 | `summarizer_calls.jsonl` | `ms`, `prompt_tokens`, `completion_tokens`, `attempts`, `truncated`, `ok` | ms, tokens, count | The time of the call, the tokens that the reply reports, the position of the call in a retry (2 for the call after a cut reply), a cut reply, and a call that gave a reply. The file holds no prompt, no reply and no query. A case that a stop interrupts has no rows. |
 | `stages.json` | `environment` | none | The CPU count, the CPU model, the system, the Python version and the package versions of the last launch. |
 | `stages.json` | `stages.<name>.runs[]` | s, bytes | For `ingest`, `consolidate`, `recall`, `read`, `judge` and `report`: `startUtc`, `endUtc`, `wallSeconds`, `loadAverageStart`, `loadAverageEnd`, `peakRssBytes` and `concurrentRunners`. Each launch adds one entry. `consolidate` runs inside `ingest`, so it has no start and no end. `peakRssBytes` is the peak of the whole process up to the end of the stage. The runner writes the entry when the stage starts, with `completed` set to `false` and no `endUtc`, and replaces it when the stage ends. A run that a SIGTERM or a SIGKILL stopped keeps its open entry. |
-| `manifest.json` | `write_path` | none | `mode` (`raw` or `llm`), the five `switches` of an `llm` run, `summarizerEnv` of a `raw` run and `summarizerCalls`, the count of rows in `summarizer_calls.jsonl`. |
+| `manifest.json` | `write_path` | none | `mode` (`raw` or `llm`), the five `switches` of an `llm` run, `consolidationLookahead` of an `llm` run, `summarizerEnv` of a `raw` run and `summarizerCalls`, the count of rows in `summarizer_calls.jsonl`. |
 
 A value that a host cannot give is `{"value": null, "nullReason": "..."}`. A probe never stops a run.
 
@@ -1321,6 +1323,16 @@ their defaults. The manifest records them in `memory.consolidation_switches`.
 
 The retry after a cut summarizer reply shows as `attempts` 2 in `summarizer_calls.jsonl`. It has no
 switch and no check.
+
+`--consolidation-lookahead N` (1 to 8, default 1) changes how the run builds the corpus and never
+what it stores. With `N` above 1 the run needs known facts off, so it replaces the check of
+`MEMORY_KNOWN_FACTS_ENABLED` with a check that known facts are off. It stops before any call when
+`MEMORY_KNOWN_FACTS_ENABLED` is true and `MEMORY_KNOWN_FACTS_K` is above 0. The other four switches
+stay on. The manifest records the value as `write_path.consolidationLookahead`, also when it is 1.
+The value is a build fact, so a `--from-run` copy, a `--resume` and a merge of shards accept other
+values. A copy keeps the value of its source. A merge records one number, or the sorted numbers when
+the shards differ. Give the option to every command of one run, because known facts must be off for
+the stages after `ingest` as well. The option does not change `consolidationMaxRequestsPerMinute`.
 
 ### What the judges are
 

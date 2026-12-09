@@ -38,6 +38,7 @@ _NO_GATEWAY: Final = "http://qa-runner.invalid"
 _NAMES: Final = (_PROVIDER, _BASE_URL, _MODEL, _KEY, _GATEWAY)
 _NAMED_IDS: Final = 5
 _VERSION_SUFFIX: Final = "/v1"
+LOOKAHEAD_KEY: Final = "consolidationLookahead"
 _SUMMARIZER_PREFIX: Final = "MEMORY_SUMMARIZER_"
 # The switches that turn an LLM write-path feature on, with the variable that sets each one.
 WRITE_PATH_SWITCHES: Final = {
@@ -81,18 +82,32 @@ def plan(settings: _qa_llm.QaSettings | None) -> Setup:
     return Setup(False, reader.model, reader.base_url.removesuffix(_VERSION_SUFFIX), reader.api_key)
 
 
-def check_switches(values: Mapping[str, Any] | None = None) -> dict[str, bool]:
+def check_switches(
+    values: Mapping[str, Any] | None = None, *, lookahead: int = 1
+) -> dict[str, bool]:
     """Stop a consolidated run when a write-path switch is off. Return the five values.
 
-    A run with a switch off writes another corpus than the one that the shipped settings write."""
+    A run with a switch off writes another corpus than the one that the shipped settings write.
+    A run with a *lookahead* above 1 is the one exception: it needs known facts off, because the
+    lookahead has no effect while the digest prompt carries known facts. It stops when they are on."""
     values = consolidation_switches() if values is None else values
-    if off := [name for name in WRITE_PATH_SWITCHES if values[name] is not True]:
+    if lookahead <= 1:
+        exempt: frozenset[str] = frozenset()
+    elif values["memoryKnownFactsEnabled"] is True and values["memoryKnownFactsK"] > 0:
+        raise ConsolidationError(
+            f"--consolidation-lookahead {lookahead} has no effect while known facts are on: each "
+            "digest then waits for the sessions before it. Set MEMORY_KNOWN_FACTS_ENABLED=false "
+            "(or MEMORY_KNOWN_FACTS_K=0), or drop the option"
+        )
+    else:
+        exempt = frozenset({"memoryKnownFactsEnabled"})
+    if off := [n for n in WRITE_PATH_SWITCHES if n not in exempt and values[n] is not True]:
         named = ", ".join(f"{name} ({WRITE_PATH_SWITCHES[name]})" for name in off)
         raise ConsolidationError(
             f"--consolidate needs every write-path switch on, and these are off: {named}. Set "
             "each one to true, or leave its variable unset"
         )
-    return dict.fromkeys(WRITE_PATH_SWITCHES, True)
+    return {name: values[name] is True for name in WRITE_PATH_SWITCHES}
 
 
 def check_summarizer_env(env: Mapping[str, str], *, allow: bool) -> str:
@@ -112,11 +127,19 @@ def check_summarizer_env(env: Mapping[str, str], *, allow: bool) -> str:
 
 
 def check_write_path(
-    setup: Setup | None, env: Mapping[str, str], *, allow_env: bool
+    setup: Setup | None, env: Mapping[str, str], *, allow_env: bool, lookahead: int = 1
 ) -> dict[str, Any]:
-    """Run the check of the mode and return what the manifest records about the write path."""
+    """Run the check of the mode and return what the manifest records about the write path.
+
+    A consolidated run records its *lookahead* as a build fact, also when it is 1: the stored
+    corpus is the same for every value, so the value is volatile and no twin or merge compares it."""
     if setup:
-        return {"mode": "llm", "switches": check_switches(), "summarizerEnv": None}
+        return {
+            "mode": "llm",
+            "switches": check_switches(lookahead=lookahead),
+            "summarizerEnv": None,
+            LOOKAHEAD_KEY: lookahead,
+        }
     return {
         "mode": "raw",
         "switches": None,

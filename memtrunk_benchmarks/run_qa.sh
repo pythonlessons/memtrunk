@@ -2,9 +2,9 @@
 # Run every stage of the QA benchmark in a new session. Run the same command again to resume.
 # Usage: run_qa.sh RUN_DIR OPTIONS...
 # OPTIONS go to "python -m memtrunk_benchmarks.qa_bench" for each stage. Give --benchmark, --dataset
-# and --yes. Options such as --consolidate, --sample-per-type, --max-total-tokens,
-# --require-preflight, --selection, --max-chars and --k pass through. --preflight and --estimate
-# make no stage. --from-run and --grid make their own run directories. The script refuses all four.
+# and --yes. Options such as --consolidate, --consolidation-lookahead, --sample-per-type,
+# --max-total-tokens, --require-preflight, --selection, --max-chars and --k pass through.
+# --preflight and --estimate make no stage. --from-run and --grid make their own run directories. The script refuses all four.
 # The script sets --out, --stages and --resume. It writes RUN_DIR/DONE only after every stage ends.
 # The report stage fails, and DONE stays absent, while a call that returned no answer text has an error record.
 # The endpoint settings come from the MEMTRUNK_QA_* environment variables.

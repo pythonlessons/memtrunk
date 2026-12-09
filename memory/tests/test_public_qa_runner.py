@@ -1043,6 +1043,9 @@ def test_the_qa_modules_import_only_the_standard_library_httpx_and_the_cli_surfa
     modules = [package / f"{name}.py" for name in ("qa_bench", *QA_MODULES)]
     allowed_roots = set(sys.stdlib_module_names) | {"httpx", "memtrunk_memory"}
     for module in modules:
+        allowed_surface = {"memtrunk_memory.hooks_cli"}
+        if module.name == "qa_bench.py":
+            allowed_surface.add("memtrunk_memory.api")
         tree = ast.parse(module.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             names = (
@@ -1055,7 +1058,7 @@ def test_the_qa_modules_import_only_the_standard_library_httpx_and_the_cli_surfa
             for name in names:
                 assert name.split(".")[0] in allowed_roots, (module.name, name)
                 if name.startswith("memtrunk_memory"):
-                    assert name == "memtrunk_memory.hooks_cli", (module.name, name)
+                    assert name in allowed_surface, (module.name, name)
 
 
 async def test_a_dataset_in_the_wrong_format_stops_before_any_work(

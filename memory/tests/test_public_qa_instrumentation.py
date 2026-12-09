@@ -285,6 +285,7 @@ async def test_a_consolidated_run_records_the_switches_and_the_calls(
         "mode": "llm",
         "switches": dict.fromkeys(SWITCHES, True),
         "summarizerEnv": None,
+        "consolidationLookahead": 1,
         "summarizerCalls": 0,
     }
     assert manifest["memory"]["consolidation_switches"]["memorySynthesisEnabled"] is True
