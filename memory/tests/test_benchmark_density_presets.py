@@ -95,3 +95,18 @@ def test_the_locomo_readme_lists_the_score_twins_in_its_modes_marker() -> None:
     text = (LOCOMO.folder / "README.md").read_text(encoding="utf-8")
     marker = re.search(r"<!-- results:begin modes benchmark=locomo presets=(\S+) -->", text)
     assert marker and {"d2v3-raw-score", "d2v3-llm-score"} <= set(marker[1].split(","))
+
+
+@pytest.mark.parametrize(
+    ("profile", "name"),
+    [
+        (LOCOMO, "d2v3-raw"),
+        (LOCOMO, "d2v3-raw-score"),
+        (LOCOMO, "d2v3-llm"),
+        (LOCOMO, "d2v3-llm-score"),
+        (LME, "llm-all-score"),
+        (LME, "llm-all-density"),
+    ],
+)
+def test_the_mode_of_a_table_row_equals_the_mode_of_the_profile(profile: Any, name: str) -> None:
+    assert support.load_script("tables").mode_of_preset(name) == profile.presets[name]
