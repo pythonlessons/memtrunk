@@ -3,10 +3,11 @@
 This folder lets you run the LongMemEval benchmark of MemTrunk with one command. The run writes
 evidence that anyone can check without a model and without a network. The aim is evidence. A reader
 should see how the MemTrunk package scores on LongMemEval and should be able to repeat the run.
-Twenty-two runs are committed: two of the retrieval arm and twenty of the question answering arm. Seventeen
-of the question answering runs are in the mode `raw`. Three runs are in the mode `llm`. Two of them
-use a subset of 70 questions. One is a partial run of 325 questions. This folder says nothing about a score with LLM calls in the write path on all 500
-questions.
+Thirty-four runs are committed: two of the retrieval arm and thirty-two of the question answering arm. Twenty-three
+of the question answering runs are in the mode `raw`. Nine runs are in the mode `llm`. Two of them
+use a subset of 70 questions. One is a partial run of 325 questions. Six use all 500 questions.
+Those six runs compare the score packer with the density packer. The section
+[Packer comparison](#packer-comparison-score-order-and-density-order) has the numbers.
 
 **The result in short.** The shipped default (the gate on) scores 73.3 percent on LongMemEval-S
 (369, 365 and 365 of 500). The gate is for the memories of coding sessions. On a chat-history
@@ -55,6 +56,7 @@ has the details.
   - [Product render, gate off, chat-history profile (opt-in)](#product-render-gate-off-chat-history-profile-opt-in)
   - [Diagnostic render, `raw`](#diagnostic-render-raw)
   - [The `llm` subset](#the-llm-subset)
+  - [Packer comparison: score order and density order](#packer-comparison-score-order-and-density-order)
 - [Large llm run (partial)](#large-llm-run-partial)
 - [Stronger models](#stronger-models)
 - [Statistics and noise](#statistics-and-noise)
@@ -363,7 +365,7 @@ questions. A row that says `no run yet` has no committed run. A preset with more
 the run that `history.toml` pins. The row `raw` shows the run `20261125-8b11a44-raw`. The section
 Diagnostic arms lists the older runs of `raw`. The row `raw-product-gate-on` shows the first run of
 that preset, which `history.toml` pins. The row `raw-product-gate-off` and the row `llm` show their
-first runs. The section Repeat runs lists every run of these presets. The row `raw-product-gate-on-stronger` shows a run with the default settings. The presets
+first runs. The four rows of the packer presets show their first runs too. The section Repeat runs lists every run of these presets. The row `raw-product-gate-on-stronger` shows a run with the default settings. The presets
 `raw-product-gate-on-chat` and `raw-product-gate-off-chat` have no run under their own name. The
 committed runs of the profile ran before these presets existed, and their manifests record the
 names `raw-product-gate-on` and `raw-product-gate-off`. So the rows of these two presets say `no run yet`. The tables of the section
@@ -399,7 +401,7 @@ The file [`results/RESULTS.md`](results/RESULTS.md) holds the same table. The fi
 
 ### QA results with the product render
 
-Thirteen runs of the question answering arm use the product render. Six of them use the default
+Nineteen runs of the mode `raw` use the product render. Six of them use the default
 settings, the shipped default. They are the gate on three times (369, 365 and 365 of 500) and the
 gate off three times (404, 399 and 405 of 500). Six use the opt-in chat-history profile. They are
 the gate on three times (415, 411 and 408 of 500) and the gate off three times (426, 428 and 433 of
@@ -407,7 +409,8 @@ the gate on three times (415, 411 and 408 of 500) and the gate off three times (
 
 One more run uses the stronger models of the section Stronger models, with the default
 settings. The section The shipped default comes first. The section The chat-history profile
-(opt-in) follows it.
+(opt-in) follows it. Six further runs of the mode `raw` use the product render, the chat-history settings and the packer
+modes `score` and `density`. The section [Packer comparison](#packer-comparison-score-order-and-density-order) lists them.
 
 | Arm | Preset | Runs | Mean | Range | All 500 questions, first run | Reader prompt tokens per question, mean of the runs | Total cost USD for the three runs |
 |---|---|---|---|---|---|---|---|
@@ -1583,9 +1586,11 @@ prints the commands and the spend limits and starts nothing.
 
 ## Repeat runs
 
-One run is one estimate. This section lists every committed run of four presets. The preset
+One run is one estimate. This section lists every committed run of eight presets. The preset
 `raw-product-gate-on` has three runs. The preset `raw-product-gate-off` has three runs. The preset
 `raw` has three runs. The preset `llm` has two runs.
+
+The four packer presets have three runs each. The subsection Packer comparison shows them.
 
 The last two rows of each table give the mean
 and the range of the runs. The range runs from the lowest to the highest count of correct answers.
@@ -1728,6 +1733,186 @@ The sharded run records its write-path cost. It made 3,415 write-path calls. The
 The run cost 5.57 USD in total, at 0.10 and 0.50 USD per million tokens. The serial run records no
 write-path cost, because its ingest did not complete in one run.
 
+### Packer comparison: score order and density order
+
+The memory package 0.28.0 has two packers for the block that the reader gets. The score packer takes the rows in gate order, best probability first. The density packer puts the rows with the most probability for each character first. Both fill the same character budget.
+
+This section compares them on all 500 questions in two corpora. Each packer has three runs on each corpus. The two packers of one corpus read the same store and answer the same questions. The settings in the two manifests differ in the packer mode only.
+
+#### Raw corpus
+
+The raw runs use the mode `raw` with the gate on, the product render and the opt-in chat-history settings. They ran on the tree `50f156b` with memtrunk-memory 0.28.0. The reader and the judge are `claude-haiku-5-5`.
+
+The manifests record a keep floor of 30 rows, a row limit of 500 characters, an excerpt and 3 exempt rows. The presets `raw-product-gate-on-score` and `raw-product-gate-on-density` do not set these four options. The runs passed them as options of `qa_bench`.
+
+The density runs match the preset `raw-product-gate-on-chat`. No preset has the chat-history settings with the score packer. The manifests name the store as the run `master`, and this folder does not hold that run. The host was not quiet in 11 of the 12 runs of this section. Only the first density run of the raw corpus ran on a quiet host.
+
+<!-- results:begin history benchmark=longmemeval table=packer-raw-repeats-score -->
+| Run | Tree | Corpus | Quiet host | Other runners | Correct | Accuracy % | Gained / lost against the first run | p |
+|---|---|---|---|---|---|---|---|---|
+| `20261208-50f156b-raw-product-gate-on-score` | `50f156b` | `master` | False | 0 | 406 of 500 | 81.20 |  |  |
+| `20261208-50f156b-raw-product-gate-on-score-2` | `50f156b` | `master` | False | 2 | 413 of 500 | 82.60 | 16 / 9 | 0.23 |
+| `20261208-50f156b-raw-product-gate-on-score-3` | `50f156b` | `master` | False | 0 | 406 of 500 | 81.20 | 16 / 16 | 1 |
+| Mean of 3 runs |  |  |  |  | 408.3 | 81.67 |  |  |
+| Range, minimum to maximum |  |  |  |  | 406 to 413 | 81.20 to 82.60 |  |  |
+<!-- results:end -->
+
+<!-- results:begin history benchmark=longmemeval table=packer-raw-repeats-density -->
+| Run | Tree | Corpus | Quiet host | Other runners | Correct | Accuracy % | Gained / lost against the first run | p |
+|---|---|---|---|---|---|---|---|---|
+| `20261208-50f156b-raw-product-gate-on-density` | `50f156b` | `master` | True | 0 | 406 of 500 | 81.20 |  |  |
+| `20261208-50f156b-raw-product-gate-on-density-2` | `50f156b` | `master` | False | 2 | 407 of 500 | 81.40 | 13 / 12 | 1 |
+| `20261208-50f156b-raw-product-gate-on-density-3` | `50f156b` | `master` | False | 0 | 406 of 500 | 81.20 | 13 / 13 | 1 |
+| Mean of 3 runs |  |  |  |  | 406.3 | 81.27 |  |  |
+| Range, minimum to maximum |  |  |  |  | 406 to 407 | 81.20 to 81.40 |  |  |
+<!-- results:end -->
+
+The score packer has 406, 413 and 406 of 500 correct. The mean is 408.3. The density packer has 406, 407 and 406 of 500 correct. The mean is 406.3.
+
+The paired tables below put the score packer first. A question that only the density packer answers is a gain. In run 1 the counts are 17 gained and 17 lost. They are 17 and 23 in run 2, and 20 and 20 in run 3. The p values are 1, 0.43 and 1.
+
+<!-- results:begin history benchmark=longmemeval table=packer-raw-paired-1 -->
+| Question type (questions) | Score packer, run 1 % | Density packer, run 1 % | Difference, 95% interval | Gained / lost | p |
+|---|---|---|---|---|---|
+| All questions (500) | 81.20 | 81.20 | +0.00 [-2.40, +2.40] | 17 / 17 | 1 |
+| single-session-user (64) | 84.38 | 85.94 | +1.56 [-3.12, +7.81] | 2 / 1 | 1 |
+| single-session-assistant (56) | 96.43 | 92.86 | -3.57 [-12.50, +3.57] | 2 / 4 | 0.69 |
+| single-session-preference (30) | 36.67 | 56.67 | +20.00 [+3.33, +36.67] | 7 / 1 | 0.07 |
+| multi-session (121) | 71.90 | 67.77 | -4.13 [-9.09, +0.83] | 2 / 7 | 0.18 |
+| knowledge-update (72) | 94.44 | 95.83 | +1.39 [+0.00, +4.17] | 1 / 0 | 1 |
+| temporal-reasoning (127) | 81.10 | 82.68 | +1.57 [-1.57, +4.72] | 3 / 1 | 0.62 |
+| abstention (30) | 96.67 | 86.67 | -10.00 [-23.33, +0.00] | 0 / 3 | 0.25 |
+<!-- results:end -->
+
+<!-- results:begin history benchmark=longmemeval table=packer-raw-paired-2 -->
+| Question type (questions) | Score packer, run 2 % | Density packer, run 2 % | Difference, 95% interval | Gained / lost | p |
+|---|---|---|---|---|---|
+| All questions (500) | 82.60 | 81.40 | -1.20 [-3.80, +1.40] | 17 / 23 | 0.43 |
+| single-session-user (64) | 85.94 | 89.06 | +3.12 [+0.00, +7.81] | 2 / 0 | 0.5 |
+| single-session-assistant (56) | 96.43 | 89.29 | -7.14 [-14.29, -1.79] | 0 / 4 | 0.12 |
+| single-session-preference (30) | 50.00 | 60.00 | +10.00 [-10.00, +30.00] | 6 / 3 | 0.51 |
+| multi-session (121) | 70.25 | 69.42 | -0.83 [-7.44, +5.79] | 7 / 8 | 1 |
+| knowledge-update (72) | 94.44 | 95.83 | +1.39 [-2.78, +6.94] | 2 / 1 | 1 |
+| temporal-reasoning (127) | 84.25 | 80.31 | -3.94 [-7.87, -0.79] | 0 / 5 | 0.062 |
+| abstention (30) | 96.67 | 90.00 | -6.67 [-16.67, +0.00] | 0 / 2 | 0.5 |
+<!-- results:end -->
+
+<!-- results:begin history benchmark=longmemeval table=packer-raw-paired-3 -->
+| Question type (questions) | Score packer, run 3 % | Density packer, run 3 % | Difference, 95% interval | Gained / lost | p |
+|---|---|---|---|---|---|
+| All questions (500) | 81.20 | 81.20 | +0.00 [-2.40, +2.40] | 20 / 20 | 1 |
+| single-session-user (64) | 85.94 | 89.06 | +3.12 [+0.00, +7.81] | 2 / 0 | 0.5 |
+| single-session-assistant (56) | 96.43 | 92.86 | -3.57 [-10.71, +3.57] | 1 / 3 | 0.62 |
+| single-session-preference (30) | 50.00 | 56.67 | +6.67 [-13.33, +26.67] | 6 / 4 | 0.75 |
+| multi-session (121) | 70.25 | 66.94 | -3.31 [-9.09, +1.65] | 4 / 8 | 0.39 |
+| knowledge-update (72) | 94.44 | 95.83 | +1.39 [-2.78, +5.56] | 2 / 1 | 1 |
+| temporal-reasoning (127) | 78.74 | 80.31 | +1.57 [-2.36, +6.30] | 5 / 3 | 0.73 |
+| abstention (30) | 96.67 | 93.33 | -3.33 [-10.00, +0.00] | 0 / 1 | 1 |
+<!-- results:end -->
+
+A question counts as correct in the majority when at least two of its three runs are correct. The majority has 407 correct for the score packer and 411 for the density packer. The density packer alone answers 18 questions and the score packer alone answers 14. The exact sign test gives p 0.60. The sign test on the number of correct runs of each question gives p 0.90. The density packer does not change the accuracy on this corpus.
+
+No question is correct in all three density runs and wrong in all three score runs. Six questions are correct in all three score runs and wrong in all three density runs.
+
+The two packers deliver the same set of rows in 494, 486 and 493 of the 500 questions. So the raw corpus measures the noise between runs more than it measures the packer. The mean is 29.05 rows for the score packer and 29.04 rows for the density packer. The mean block has 15,272 and 14,079 characters. In 21 questions neither packer delivers a row.
+
+The density packer has fewer correct answers in four categories. The largest loss is multi-session in the profile runs (82.3 of 121 against 85.7). The other three are abstention (27.0 of 30 against 29.0), single-session-assistant (51.3 of 56 against 54.0) and temporal-reasoning (103.0 of 127 against 103.3). It has more in single-session-preference (17.3 of 30 against 13.7), single-session-user (56.3 of 64 against 54.7) and knowledge-update (69.0 of 72 against 68.0). Each number is the mean of three runs. This comparison makes no test for a category.
+
+#### Consolidated corpus
+
+The consolidated runs use the mode `llm` on all 500 questions with the five write-path switches on, the gate on and the product render. They ran on the tree `f27d66f` with memtrunk 0.8.0 and memtrunk-memory 0.28.0. The first score run made the store. The other five runs read that store through the sharded runner with 10 shards. The row of the first score run has no write-path cost. The runs differ in the packer mode and in the calls of the reader and the judge.
+
+<!-- results:begin history benchmark=longmemeval table=packer-llm-repeats-score -->
+| Run | Tree | Corpus | Quiet host | Other runners | Correct | Accuracy % | Gained / lost against the first run | p |
+|---|---|---|---|---|---|---|---|---|
+| `20261209-f27d66f-llm-all-score` | `f27d66f` | own ingest | False | 9 | 401 of 500 | 80.20 |  |  |
+| `20261210-f27d66f-llm-all-score-2` | `f27d66f` | source shards | False | 9 | 389 of 500 | 77.80 | 13 / 25 | 0.073 |
+| `20261210-f27d66f-llm-all-score-3` | `f27d66f` | source shards | False | 9 | 388 of 500 | 77.60 | 10 / 23 | 0.035 |
+| Mean of 3 runs |  |  |  |  | 392.7 | 78.53 |  |  |
+| Range, minimum to maximum |  |  |  |  | 388 to 401 | 77.60 to 80.20 |  |  |
+<!-- results:end -->
+
+<!-- results:begin history benchmark=longmemeval table=packer-llm-repeats-density -->
+| Run | Tree | Corpus | Quiet host | Other runners | Correct | Accuracy % | Gained / lost against the first run | p |
+|---|---|---|---|---|---|---|---|---|
+| `20261210-f27d66f-llm-all-density` | `f27d66f` | source shards | False | 9 | 402 of 500 | 80.40 |  |  |
+| `20261210-f27d66f-llm-all-density-2` | `f27d66f` | source shards | False | 9 | 402 of 500 | 80.40 | 10 / 10 | 1 |
+| `20261210-f27d66f-llm-all-density-3` | `f27d66f` | source shards | False | 9 | 402 of 500 | 80.40 | 14 / 14 | 1 |
+| Mean of 3 runs |  |  |  |  | 402.0 | 80.40 |  |  |
+| Range, minimum to maximum |  |  |  |  | 402 to 402 | 80.40 to 80.40 |  |  |
+<!-- results:end -->
+
+The score packer has 401, 389 and 388 of 500 correct. The mean is 392.7. The density packer has 402 of 500 correct in all three runs. The mean is 402.0. The difference of the means is 9.3 questions, or 1.9 points.
+
+In run 1 the paired counts are 23 gained and 22 lost, with p 1. They are 26 and 13 in run 2, with p 0.053. They are 26 and 12 in run 3, with p 0.034.
+
+<!-- results:begin history benchmark=longmemeval table=packer-llm-paired-1 -->
+| Question type (questions) | Score packer, run 1 % | Density packer, run 1 % | Difference, 95% interval | Gained / lost | p |
+|---|---|---|---|---|---|
+| All questions (500) | 80.20 | 80.40 | +0.20 [-2.40, +2.80] | 23 / 22 | 1 |
+| single-session-user (64) | 92.19 | 92.19 | +0.00 [-6.25, +6.25] | 2 / 2 | 1 |
+| single-session-assistant (56) | 96.43 | 94.64 | -1.79 [-5.36, +0.00] | 0 / 1 | 1 |
+| single-session-preference (30) | 56.67 | 56.67 | +0.00 [-20.00, +20.00] | 5 / 5 | 1 |
+| multi-session (121) | 62.81 | 65.29 | +2.48 [-4.13, +9.09] | 9 / 6 | 0.61 |
+| knowledge-update (72) | 94.44 | 91.67 | -2.78 [-9.72, +4.17] | 2 / 4 | 0.69 |
+| temporal-reasoning (127) | 77.95 | 78.74 | +0.79 [-3.15, +4.72] | 4 / 3 | 1 |
+| abstention (30) | 93.33 | 93.33 | +0.00 [-10.00, +10.00] | 1 / 1 | 1 |
+<!-- results:end -->
+
+<!-- results:begin history benchmark=longmemeval table=packer-llm-paired-2 -->
+| Question type (questions) | Score packer, run 2 % | Density packer, run 2 % | Difference, 95% interval | Gained / lost | p |
+|---|---|---|---|---|---|
+| All questions (500) | 77.80 | 80.40 | +2.60 [+0.20, +5.00] | 26 / 13 | 0.053 |
+| single-session-user (64) | 90.62 | 92.19 | +1.56 [-3.12, +7.81] | 2 / 1 | 1 |
+| single-session-assistant (56) | 96.43 | 96.43 | +0.00 [-5.36, +5.36] | 1 / 1 | 1 |
+| single-session-preference (30) | 46.67 | 53.33 | +6.67 [-13.33, +26.67] | 6 / 4 | 0.75 |
+| multi-session (121) | 61.16 | 65.29 | +4.13 [-0.83, +9.09] | 7 / 2 | 0.18 |
+| knowledge-update (72) | 90.28 | 93.06 | +2.78 [-1.39, +8.33] | 3 / 1 | 0.62 |
+| temporal-reasoning (127) | 75.59 | 77.95 | +2.36 [-2.36, +7.87] | 7 / 4 | 0.55 |
+| abstention (30) | 93.33 | 93.33 | +0.00 [+0.00, +0.00] | 0 / 0 | 1 |
+<!-- results:end -->
+
+<!-- results:begin history benchmark=longmemeval table=packer-llm-paired-3 -->
+| Question type (questions) | Score packer, run 3 % | Density packer, run 3 % | Difference, 95% interval | Gained / lost | p |
+|---|---|---|---|---|---|
+| All questions (500) | 77.60 | 80.40 | +2.80 [+0.40, +5.20] | 26 / 12 | 0.034 |
+| single-session-user (64) | 90.62 | 92.19 | +1.56 [-3.12, +7.81] | 2 / 1 | 1 |
+| single-session-assistant (56) | 96.43 | 96.43 | +0.00 [-5.36, +5.36] | 1 / 1 | 1 |
+| single-session-preference (30) | 46.67 | 56.67 | +10.00 [-6.67, +26.67] | 5 / 2 | 0.45 |
+| multi-session (121) | 59.50 | 66.12 | +6.61 [+0.83, +13.22] | 11 / 3 | 0.057 |
+| knowledge-update (72) | 93.06 | 91.67 | -1.39 [-5.56, +2.78] | 1 / 2 | 1 |
+| temporal-reasoning (127) | 74.80 | 77.95 | +3.15 [-0.79, +7.87] | 6 / 2 | 0.29 |
+| abstention (30) | 93.33 | 90.00 | -3.33 [-10.00, +0.00] | 0 / 1 | 1 |
+<!-- results:end -->
+
+Only run 3 has p below 0.05. Run 2 is just above it. The three tests use the same questions, so one low p value is weak evidence.
+
+The majority has 395 correct for the score packer and 406 for the density packer. The density packer alone answers 21 questions and the score packer alone answers 10. The exact sign test gives p 0.071. The sign test on the number of correct runs of each question gives p 0.096.
+
+The density is higher on 43 questions, the score is higher on 28, and 429 are equal. Neither test is below 0.05. The data show a direction. They do not show at the 0.05 level that the density packer is more accurate.
+
+Seven questions are correct in all three density runs and wrong in all three score runs. One question is correct in all three score runs and wrong in all three density runs. This count is not a test.
+
+The score runs spread by 13 questions. Run 1 of the score packer is the high run. It delivers the same set of rows as run 2 in 499 of 500 questions and as run 3 in 495. Yet it has 401 correct against 389 and 388. So the calls of the reader and the judge alone move the count by about a dozen questions.
+
+The table of the score runs shows it. Run 2 against run 1 has p 0.073. Run 3 against run 1 has p 0.035. Two runs of the same packer differ about as much as the two packers do.
+
+That noise weakens every per-run test. The three density runs all have 402 correct. Yet 20 questions differ between runs 1 and 2, and 28 differ between runs 1 and 3.
+
+We added one split after we saw the counts. The packers deliver a different set of rows in 213, 213 and 212 questions of runs 1 to 3. In the other questions the block is the same, so a flip there is noise. In the same-block questions the density packer gains 7, 11 and 13 and loses 15, 3 and 7. In the different-block questions it gains 16, 15 and 13 and loses 7, 10 and 5. The smallest of the six p values is 0.057. No subset is below 0.05.
+
+The density packer delivers 25.0 rows for each question on average, and the score packer delivers 20.8. The medians are 24 and 21. The mean block has 18,723 and 18,725 characters. The character cap is 24,000. The formatted block can be a little longer than the cap. Both packers reach 25,440 characters at most, in 237 questions of every run. In 4 questions neither packer delivers a row.
+
+The density packer has more correct answers in four categories. They are multi-session (79.3 of 121 against 74.0) and temporal-reasoning (99.3 of 127 against 96.7). They are also single-session-preference (16.7 of 30 against 15.0) and single-session-user (59.0 of 64 against 58.3). It has 0.3 fewer in abstention, knowledge-update and single-session-assistant. Each number is the mean of three runs. This comparison makes no test for a category.
+
+#### What this comparison does not show
+
+The stores differ from the stores of the last published runs. The runs here use a new store and memtrunk-memory 0.28.0. The last published runs are `20261129-8f66d68-raw-product-gate-on` with its two repeats (415, 411 and 408 of 500) and `20261128-5ef45f9-llm` (59 of 70). The run `20261128-3b282b4-llm-large-partial` (258 of 325) is the third. All of them use older stores and older code. The older runs packed in score order. So the old and the new numbers are a rough guide.
+
+The fair comparison is the density packer against the score packer inside one corpus.
+
+An earlier run of the consolidated arm on 428 questions is not committed as a result directory. It used a selection of 428 questions and no preset. Its numbers are a rough guide too.
+
 ## Large llm run (partial)
 
 The run `20261128-3b282b4-llm-large-partial` is a partial run of the preset `llm-large`. The mode is
@@ -1802,7 +1987,7 @@ those of `50365e2`. The public commit `e165596` changes both files. The change c
 - With 500 questions, the 95 percent half-width at 75 percent accuracy is about 3.8 points. With 70
   questions it is about 10 points, and about 25 points for one bucket. Do not rank presets on the
   `llm` subset alone. Use the paired comparison with `raw` on the same ids.
-- A model call at temperature above zero adds noise. The presets `raw`, `raw-product-gate-on`, `raw-product-gate-off` and `llm` have more than one run. The section Diagnostic arms pairs two `raw` runs as a reference for noise. The section One repeat of the product gate-on run pairs the first repeat with the first run. The section Repeat runs lists the mean and the range of every preset with more than one run.
+- A model call at temperature above zero adds noise. The presets `raw`, `raw-product-gate-on`, `raw-product-gate-off` and `llm` have more than one run. The four packer presets have three runs each. The section Diagnostic arms pairs two `raw` runs as a reference for noise. The section One repeat of the product gate-on run pairs the first repeat with the first run. The section Repeat runs lists the mean and the range of every preset with more than one run.
 
 ## One turn above the memory cap
 
@@ -1824,7 +2009,7 @@ stay as they are.
 
 ## Limitations
 
-- Four presets have more than one run. The other presets have one run for each store. One seed, one reader and judge model for the headline rows.
+- Eight presets have more than one run. The other presets have one run for each store. One seed, one reader and judge model for the headline rows.
 - The runner writes all rows of a case in one ingest, so the gate sees almost no age difference between
   rows. The gate is for the memories of coding sessions, and this benchmark measures something else.
 - The stored rows carry the dataset prefix `[date] speaker:`. A row in an install has no such prefix.

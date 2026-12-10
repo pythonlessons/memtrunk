@@ -173,6 +173,10 @@ to the raw arm on 500 questions.
 
 The raw arm on 500 questions has twelve committed runs with the product render. Six use the default settings, the shipped default. They are the gate on three times (369, 365 and 365 of 500) and the gate off three times (404, 399 and 405 of 500). Six use the opt-in chat-history profile. They are the gate on three times (415, 411 and 408 of 500) and the gate off three times (426, 428 and 433 of 500). The tables show the first run of each arm.
 
+Twelve more runs on 500 questions compare the score packer with the density packer. Six are of the raw arm and six are of the consolidated arm, with three runs for each packer. On the raw arm the packers show no difference in accuracy (p from 0.43 to 1 for each run). On the consolidated arm the density packer has 402 correct in all three runs, and the score packer has 401, 389 and 388.
+
+On the consolidated arm the paired tests of the three runs have p 1, 0.053 and 0.034. The paired test of the majority of the three runs has p 0.071. So the data show a direction, and they do not show a difference at the 0.05 level. The [LongMemEval README](../benchmarks/longmemeval/README.md#packer-comparison-score-order-and-density-order) has the tables and the limits.
+
 The shipped default scores 73.3 percent on LongMemEval_S with the gate on. The gate is for the memories of coding sessions. On a chat-history benchmark it delivers few rows, about 11 for each question. A block with few rows can miss the row that holds the answer. The gate is MemTrunk's own layer. The gate alone decides the default size of the context.
 
 The [LongMemEval README](../benchmarks/longmemeval/README.md#repeat-runs) lists the mean and the range of the runs. Its section [Stronger models](../benchmarks/longmemeval/README.md#stronger-models) pairs one run with a stronger reader and judge. That pair uses the default settings. The reader gets the block of the recall tool. The reader and the judge are `claude-haiku-5-5`.

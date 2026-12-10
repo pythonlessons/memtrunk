@@ -395,6 +395,88 @@ id = "repeats-llm"
 kind = "repeats"
 runs = ["20261125-4c2758d-llm", "20261128-5ef45f9-llm"]
 
+# The tables of the packer comparison. Each pair has the same corpus and the same settings, and the packer mode is the only difference.
+
+[[table]]
+id = "packer-raw-repeats-score"
+kind = "repeats"
+runs = ["20261208-50f156b-raw-product-gate-on-score", "20261208-50f156b-raw-product-gate-on-score-2", "20261208-50f156b-raw-product-gate-on-score-3"]
+
+[[table]]
+id = "packer-raw-repeats-density"
+kind = "repeats"
+runs = ["20261208-50f156b-raw-product-gate-on-density", "20261208-50f156b-raw-product-gate-on-density-2", "20261208-50f156b-raw-product-gate-on-density-3"]
+
+[[table]]
+id = "packer-raw-paired-1"
+kind = "pairscopes"
+first = "Question type (questions)"
+a = "20261208-50f156b-raw-product-gate-on-score"
+b = "20261208-50f156b-raw-product-gate-on-density"
+a_name = "Score packer, run 1"
+b_name = "Density packer, run 1"
+scopes = [["all", "All questions"], ["single-session-user", "single-session-user"], ["single-session-assistant", "single-session-assistant"], ["single-session-preference", "single-session-preference"], ["multi-session", "multi-session"], ["knowledge-update", "knowledge-update"], ["temporal-reasoning", "temporal-reasoning"], ["abstention", "abstention"]]
+
+[[table]]
+id = "packer-raw-paired-2"
+kind = "pairscopes"
+first = "Question type (questions)"
+a = "20261208-50f156b-raw-product-gate-on-score-2"
+b = "20261208-50f156b-raw-product-gate-on-density-2"
+a_name = "Score packer, run 2"
+b_name = "Density packer, run 2"
+scopes = [["all", "All questions"], ["single-session-user", "single-session-user"], ["single-session-assistant", "single-session-assistant"], ["single-session-preference", "single-session-preference"], ["multi-session", "multi-session"], ["knowledge-update", "knowledge-update"], ["temporal-reasoning", "temporal-reasoning"], ["abstention", "abstention"]]
+
+[[table]]
+id = "packer-raw-paired-3"
+kind = "pairscopes"
+first = "Question type (questions)"
+a = "20261208-50f156b-raw-product-gate-on-score-3"
+b = "20261208-50f156b-raw-product-gate-on-density-3"
+a_name = "Score packer, run 3"
+b_name = "Density packer, run 3"
+scopes = [["all", "All questions"], ["single-session-user", "single-session-user"], ["single-session-assistant", "single-session-assistant"], ["single-session-preference", "single-session-preference"], ["multi-session", "multi-session"], ["knowledge-update", "knowledge-update"], ["temporal-reasoning", "temporal-reasoning"], ["abstention", "abstention"]]
+
+[[table]]
+id = "packer-llm-repeats-score"
+kind = "repeats"
+runs = ["20261209-f27d66f-llm-all-score", "20261210-f27d66f-llm-all-score-2", "20261210-f27d66f-llm-all-score-3"]
+
+[[table]]
+id = "packer-llm-repeats-density"
+kind = "repeats"
+runs = ["20261210-f27d66f-llm-all-density", "20261210-f27d66f-llm-all-density-2", "20261210-f27d66f-llm-all-density-3"]
+
+[[table]]
+id = "packer-llm-paired-1"
+kind = "pairscopes"
+first = "Question type (questions)"
+a = "20261209-f27d66f-llm-all-score"
+b = "20261210-f27d66f-llm-all-density"
+a_name = "Score packer, run 1"
+b_name = "Density packer, run 1"
+scopes = [["all", "All questions"], ["single-session-user", "single-session-user"], ["single-session-assistant", "single-session-assistant"], ["single-session-preference", "single-session-preference"], ["multi-session", "multi-session"], ["knowledge-update", "knowledge-update"], ["temporal-reasoning", "temporal-reasoning"], ["abstention", "abstention"]]
+
+[[table]]
+id = "packer-llm-paired-2"
+kind = "pairscopes"
+first = "Question type (questions)"
+a = "20261210-f27d66f-llm-all-score-2"
+b = "20261210-f27d66f-llm-all-density-2"
+a_name = "Score packer, run 2"
+b_name = "Density packer, run 2"
+scopes = [["all", "All questions"], ["single-session-user", "single-session-user"], ["single-session-assistant", "single-session-assistant"], ["single-session-preference", "single-session-preference"], ["multi-session", "multi-session"], ["knowledge-update", "knowledge-update"], ["temporal-reasoning", "temporal-reasoning"], ["abstention", "abstention"]]
+
+[[table]]
+id = "packer-llm-paired-3"
+kind = "pairscopes"
+first = "Question type (questions)"
+a = "20261210-f27d66f-llm-all-score-3"
+b = "20261210-f27d66f-llm-all-density-3"
+a_name = "Score packer, run 3"
+b_name = "Density packer, run 3"
+scopes = [["all", "All questions"], ["single-session-user", "single-session-user"], ["single-session-assistant", "single-session-assistant"], ["single-session-preference", "single-session-preference"], ["multi-session", "multi-session"], ["knowledge-update", "knowledge-update"], ["temporal-reasoning", "temporal-reasoning"], ["abstention", "abstention"]]
+
 [[table]]
 id = "chat-metrics"
 columns = ["Run", "All 500 questions", "Answerable, 470 questions", "Abstention, 30 questions, %", "Task-averaged accuracy %", "Reader prompt tokens per question, mean", "Total cost USD", "Write-path LLM calls", "Quiet host", "Recall deadline ms"]

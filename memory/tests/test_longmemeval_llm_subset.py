@@ -290,11 +290,11 @@ def test_the_readme_rows_name_the_subset_and_the_label() -> None:
     assert "The consolidated arm has two runs on a 70-question subset." in " ".join(BENCH.split())
     intro = " ".join(README.split())
     assert (
-        "Twenty-two runs are committed: two of the retrieval arm and twenty of the question answering arm."
+        "Thirty-four runs are committed: two of the retrieval arm and thirty-two of the question answering arm."
         in intro
     )
     assert (
-        "Three runs are in the mode `llm`. Two of them use a subset of 70 questions. One is a partial run of 325 questions."
+        "Nine runs are in the mode `llm`. Two of them use a subset of 70 questions. One is a partial run of 325 questions. Six use all 500 questions."
         in intro
     )
     assert (
@@ -352,8 +352,10 @@ def test_a_folder_without_history_toml_pins_nothing(tmp_path: Path) -> None:
 
 
 def test_the_stated_counts_of_the_product_runs_agree_in_every_readme() -> None:
+    packer_runs = [p for p in RESULTS.iterdir() if re.search(r"-(score|density)(-\d)?$", p.name)]
+    assert len(packer_runs) == 12
     assert [r for r in (FIRST, REPEAT, NEWEST_ON)] and len(
-        [p for p in RESULTS.iterdir() if "raw-product-gate-on" in p.name]
+        [p for p in RESULTS.iterdir() if "raw-product-gate-on" in p.name and p not in packer_runs]
     ) == 7
     assert len([p for p in RESULTS.iterdir() if p.name.endswith("raw-product-gate-on")]) == 4
     assert len([p for p in RESULTS.iterdir() if "raw-product-gate-off" in p.name]) == 6
@@ -387,7 +389,7 @@ def test_the_stated_counts_of_the_product_runs_agree_in_every_readme() -> None:
     assert (
         "Twelve product-render runs on LongMemEval_S compare the gate on and off." in flat["gate"]
     )
-    assert "Thirteen runs of the question answering arm use the product render." in flat["lme"]
+    assert "Nineteen runs of the mode `raw` use the product render." in flat["lme"]
     assert "Six of them use the default settings, the shipped default." in flat["lme"]
     assert "Six use the opt-in chat-history profile." in flat["lme"]
     assert "one run for each setting" not in flat["lme"]
@@ -402,7 +404,7 @@ def test_the_stated_counts_of_the_product_runs_agree_in_every_readme() -> None:
         "The presets `raw`, `raw-product-gate-on`, `raw-product-gate-off` and `llm` have more than one run."
         in flat["lme"]
     )
-    assert "Four presets have more than one run." in flat["lme"]
+    assert "Eight presets have more than one run." in flat["lme"]
     assert (
         "Each preset runs at one seed. The section Repeat runs lists the presets that have more than one run."
         in flat["lme"]

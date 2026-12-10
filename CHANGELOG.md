@@ -22,6 +22,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The LongMemEval presets `llm-all-score` and `llm-all-density` run the `llm` mode on all 500 questions with `--consolidate --selection on --render product` and one packer mode each. They are meant for `run_sharded.sh` with 10 shards. The density arm copies the shards of the score arm with `qa_bench --from-run SHARD --shard I/N`.
 - The LoCoMo presets `d2v3-raw-score` and `d2v3-llm-score` are the twins of `d2v3-raw` and `d2v3-llm` with `--packer-mode score`. The presets `d2v3-raw` and `d2v3-llm` keep the density packer.
 - `reproducibility.sourceRunId` and `reproducibility.sourceManifestSha256` of a joined twin run now say in their reason text that the run copies the corpus of N source shards. The text names the field `from_run_shards` in `manifest.json`. Before, the text said that the run copies no corpus. `verify_results.py` refuses a joined twin whose reason text does not name the field. The Corpus column of a repeats table shows `source shards` for such a run.
+- The folder `benchmarks/longmemeval/results/` holds twelve more runs on 500 questions. Six runs are of the mode `raw` (tree `50f156b`) and six are of the mode `llm` (tree `f27d66f`). Each mode has three runs of the score packer and three runs of the density packer. The section Packer comparison of the LongMemEval README gives the counts and the paired tests. The difference in accuracy is not significant at 0.05 for the majority of three runs in either mode.
 
 ### Changed
 
