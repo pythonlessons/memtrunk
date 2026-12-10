@@ -583,7 +583,11 @@ cache.close()
 """
 
 
-def test_two_processes_write_one_file_at_the_same_time(tmp_path: Path) -> None:
+def test_six_processes_that_start_together_on_a_new_file_count_no_error(tmp_path: Path) -> None:
+    """Every worker opens its first connection after the same release, so the one-time setup of
+    the new file runs in all of them at once. SQLite answers BUSY to a journal mode change at
+    once, so the setup must retry."""
+    numbers = range(1, 7)
     path = tmp_path / "shared" / "vectors.db"
     workers = [
         subprocess.Popen(
@@ -593,7 +597,7 @@ def test_two_processes_write_one_file_at_the_same_time(tmp_path: Path) -> None:
             stderr=subprocess.PIPE,
             text=True,
         )
-        for number in (1, 2)
+        for number in numbers
     ]
     try:
         for worker in workers:
@@ -614,13 +618,13 @@ def test_two_processes_write_one_file_at_the_same_time(tmp_path: Path) -> None:
         for line in out.splitlines()
         if line.startswith("stats ")
     ]
-    assert [w.returncode for w in workers] == [0, 0], outputs
-    assert [s["errors"] for s in stats] == [0, 0]
-    assert sum(s["stored"] for s in stats) == 600
+    assert [w.returncode for w in workers] == [0] * 6, outputs
+    assert [s["errors"] for s in stats] == [0] * 6
+    assert sum(s["stored"] for s in stats) == 200 + 6 * 200
 
     cache = EmbeddingCache(path, ["id=1"], 4)
     texts = [f"shared-{i}" for i in range(200)]
-    texts += [f"own-{number}-{i}" for number in (1, 2) for i in range(200)]
+    texts += [f"own-{number}-{i}" for number in numbers for i in range(200)]
     keys = [cache.key(text) for text in texts]
     found = cache.get_many(keys)
     assert sorted(found) == sorted(keys)

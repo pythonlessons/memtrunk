@@ -31,6 +31,9 @@ class StubLocalModel(LocalEmbedder):
     def cached(self) -> bool:
         return True
 
+    def warm(self) -> None:
+        self.embed_documents(["warm up"])
+
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
         self.calls += 1
         if self._gate is not None:

@@ -14,6 +14,7 @@ import hashlib
 import sqlite3
 import struct
 import threading
+import time
 from collections.abc import Sequence
 from itertools import batched
 from pathlib import Path
@@ -59,6 +60,25 @@ def _record(**counts: int) -> None:
     with _stats_lock:
         for name, amount in counts.items():
             _stats[name] += amount
+
+
+def _set_up(connection: sqlite3.Connection) -> None:
+    """The one-time setup of a new connection. SQLite returns BUSY at once, without the busy
+    timeout, when a journal mode change meets other open connections, so a locked database is
+    retried here. A file that is already in WAL mode needs no change."""
+    deadline = time.monotonic() + BUSY_TIMEOUT_SEC
+    while True:
+        try:
+            if connection.execute("PRAGMA journal_mode").fetchone()[0] != "wal":
+                connection.execute("PRAGMA journal_mode=WAL")
+            connection.execute("PRAGMA synchronous=NORMAL")
+            connection.execute(_SCHEMA)
+            return
+        except sqlite3.OperationalError as exc:
+            busy = exc.sqlite_errorcode in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+            if not busy or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.02)
 
 
 def _describe(exc: Exception) -> str:
@@ -151,9 +171,7 @@ class EmbeddingCache:
             self._path, timeout=BUSY_TIMEOUT_SEC, isolation_level=None, check_same_thread=False
         )
         try:
-            connection.execute("PRAGMA journal_mode=WAL")
-            connection.execute("PRAGMA synchronous=NORMAL")
-            connection.execute(_SCHEMA)
+            _set_up(connection)
         except sqlite3.Error:
             connection.close()
             raise
