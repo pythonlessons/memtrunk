@@ -1077,7 +1077,7 @@ async def _lexical_unless_ready(seconds: float) -> None:
     if not isinstance(embedder := get_embedder(), LocalEmbedder):
         return
     try:
-        await asyncio.wait_for(run_on_recall_executor(embedder.embed_query, "warm up"), seconds)
+        await asyncio.wait_for(run_on_recall_executor(embedder.warm), seconds)
     except Exception:  # noqa: BLE001 - TimeoutError, LocalEmbedderUnavailable and a runtime error
         _drop_model()
 
