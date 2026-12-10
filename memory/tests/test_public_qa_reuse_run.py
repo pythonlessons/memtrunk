@@ -9,6 +9,7 @@ endpoint or the network.
 from __future__ import annotations
 
 import contextlib
+import importlib.metadata
 import json
 import os
 import shutil
@@ -19,6 +20,7 @@ from typing import Any
 
 import pytest
 
+import memtrunk_memory
 from memtrunk_memory.shared import gateway_policy, knob_store
 from memtrunk_memory.shared.platform.engine import reset_memory_engine_for_testing
 from memtrunk_memory.ingestion import summarizer
@@ -804,3 +806,54 @@ async def test_a_launcher_run_with_reuse_never_prints_the_loud_banner_at_the_fir
     assert await launcher(out, source.parent, "recall", "--reuse", "never") == 0
     assert "FRESH BUILD" not in capsys.readouterr().err
     assert block_of(out)["mode"] == "never"
+
+
+def hide_memory_distribution(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Act as a root-only install: the code of memtrunk_memory runs, its distribution is absent."""
+    real = importlib.metadata.version
+
+    def version(name: str) -> str:
+        if name == "memtrunk-memory":
+            raise importlib.metadata.PackageNotFoundError(name)
+        return real(name)
+
+    monkeypatch.setattr(importlib.metadata, "version", version)
+
+
+async def test_a_root_only_install_reads_the_memory_version_from_the_code_and_reuses(
+    source: Path, tmp_path: Path, builds: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    edit_manifest(
+        source, lambda m: m["versions"].update({"memtrunk-memory": memtrunk_memory.__version__})
+    )
+    held = hold(source, 3)
+    hide_memory_distribution(monkeypatch)
+    builds.clear()
+    out = tmp_path / "out"
+
+    assert await request(out, source.parent) == 0
+
+    manifest = read(out / "manifest.json")
+    assert manifest["versions"]["memtrunk-memory"] == memtrunk_memory.__version__
+    facts = _qa_catalog.facts_of(manifest)
+    assert facts.memory_version == memtrunk_memory.__version__
+    assert facts.epoch is not None
+    assert sorted(loaded(out)) == sorted(held)
+    assert block_of(out)["rejected"] == []
+    assert len(builds) == QUESTIONS - len(held)
+
+
+def test_the_installed_distribution_version_comes_first(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(importlib.metadata, "version", lambda name: "1.2.3")
+
+    assert _common.distribution_version("memtrunk-memory") == "1.2.3"
+
+
+def test_only_the_memory_distribution_has_a_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    def absent(name: str) -> str:
+        raise importlib.metadata.PackageNotFoundError(name)
+
+    monkeypatch.setattr(importlib.metadata, "version", absent)
+
+    assert _common.distribution_version("memtrunk-memory") == memtrunk_memory.__version__
+    assert _common.distribution_version("memtrunk-embedder") is None
