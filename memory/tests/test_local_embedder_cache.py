@@ -31,7 +31,6 @@ from memtrunk_memory.clients.embedding_cache import (
 from memtrunk_memory.clients.local_embedder import (
     LOCAL_MODEL_FILES,
     LOCAL_MODEL_SPEC,
-    ONNX_BATCH_SIZE,
     LocalEmbedder,
     build_local_embedder,
 )
@@ -91,19 +90,19 @@ def test_a_hit_returns_the_stored_vector_without_running_the_model(make_embedder
     first = embedder.embed_documents(["alpha", "beta"])
     second = embedder.embed_documents(["alpha", "beta"])
 
-    assert len(model.calls) == 1
+    assert len(model.calls) == 2
     assert second == first == [_vector("alpha").tolist(), _vector("beta").tolist()]
     assert embedder.embed_query("alpha") == first[0]
-    assert len(model.calls) == 1
+    assert len(model.calls) == 2
 
 
-def test_a_miss_computes_with_the_batch_size_and_stores(make_embedder, tmp_path: Path) -> None:
+def test_a_miss_runs_alone_as_a_batch_of_one_and_stores(make_embedder, tmp_path: Path) -> None:
     model = _Model()
     embedder = make_embedder(model)
 
     embedder.embed_documents(["alpha"])
 
-    assert model.calls == [(["alpha"], ONNX_BATCH_SIZE)]
+    assert model.calls == [(["alpha"], 1)]
     other = make_embedder(_Model(), path=tmp_path / "vectors.db")
     assert other.embed_documents(["alpha"]) == [_vector("alpha").tolist()]
     assert other._model.calls == []
@@ -137,7 +136,7 @@ def test_mixed_hits_and_misses_keep_the_input_order(make_embedder) -> None:
     texts = ["a", "b", "c", "d", "e"]
     vectors = embedder.embed_documents(texts)
 
-    assert model.calls == [(["a", "c", "e"], ONNX_BATCH_SIZE)]
+    assert model.calls == [(["a"], 1), (["c"], 1), (["e"], 1)]
     assert vectors == [_vector(text).tolist() for text in texts]
 
 
@@ -147,9 +146,41 @@ def test_duplicate_texts_run_the_model_once_and_return_separate_lists(make_embed
 
     vectors = embedder.embed_documents(["x", "y", "x", "x"])
 
-    assert model.calls == [(["x", "y"], ONNX_BATCH_SIZE)]
+    assert model.calls == [(["x"], 1), (["y"], 1)]
     assert vectors == [_vector(text).tolist() for text in ("x", "y", "x", "x")]
     assert vectors[0] is not vectors[2]
+
+
+class _Sensitive(_Model):
+    """A model whose vectors depend on the batch neighbours, as the real model does."""
+
+    def embed(self, texts: list[str], batch_size: int = 256) -> Iterator[np.ndarray]:
+        self.calls.append((list(texts), batch_size))
+        shift = np.float32(sum(len(text) for text in texts)) * np.float32(1e-3)
+        yield from (_vector(text) + shift for text in texts)
+
+
+def test_a_cached_vector_is_the_single_text_vector_whatever_the_neighbours(
+    make_embedder, tmp_path: Path
+) -> None:
+    texts = ["a", "bb", "ccc", "dddd", "eeeee"]
+    fresh = make_embedder(_Sensitive(), cache=False)
+    alone = {text: _packed(fresh.embed_documents([text])[0]) for text in [*texts, "zz"]}
+    assert _packed(fresh.embed_documents(texts)[1]) != alone["bb"]
+
+    one = make_embedder(_Sensitive(), path=tmp_path / "one.db")
+    stored = one.embed_documents(texts)
+    read = make_embedder(_Sensitive(), path=tmp_path / "one.db").embed_documents(
+        ["eeeee", "zz", "a"]
+    )
+    two = make_embedder(_Sensitive(), path=tmp_path / "two.db")
+    reordered = two.embed_documents([*reversed(texts), "zz"])
+
+    assert [_packed(v) for v in stored] == [alone[t] for t in texts]
+    assert [_packed(v) for v in read] == [alone[t] for t in ("eeeee", "zz", "a")]
+    assert [_packed(v) for v in reordered] == [alone[t] for t in [*reversed(texts), "zz"]]
+    keys = [one._vector_cache.key(t) for t in texts]
+    assert one._vector_cache.get_many(keys) == two._vector_cache.get_many(keys)
 
 
 def test_an_empty_call_returns_an_empty_list_and_counts_nothing(make_embedder) -> None:
@@ -228,7 +259,7 @@ def test_another_model_hash_never_hits_the_file_of_the_first(
 
     make_embedder(model).embed_documents(["alpha"])
 
-    assert model.calls == [(["alpha"], ONNX_BATCH_SIZE)]
+    assert model.calls == [(["alpha"], 1)]
 
 
 def test_the_key_is_stable_and_length_prefixed(tmp_path: Path) -> None:
@@ -435,17 +466,19 @@ _REAL_TEXTS = [
     or not local_embedder.cache_verified(_REAL_CACHE_DIR),
     reason="needs fastembed and the pinned model in a verified model cache, never downloads",
 )
-def test_real_model_cached_vectors_equal_the_fresh_ones_bit_for_bit(
+def test_real_model_cached_vectors_equal_the_single_text_vectors_bit_for_bit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Every call below holds the same 8 texts, so the batch is the same. The vector of a text
-    depends on its batch neighbours (see ``embedding_cache.py``), so the test keeps the batch
-    shape and asserts nothing about other batch shapes."""
+    """A cached vector equals, bit for bit, the vector of the same text embedded alone with the
+    cache off. The order and the neighbours of the texts change no stored vector. The vector of a
+    text in a batch of 8 differs from it (see ``embedding_cache.py``), and this test does not
+    assert anything about batch vectors."""
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
     fresh = LocalEmbedder(_REAL_CACHE_DIR, 1)
-    expected = fresh.embed_documents(_REAL_TEXTS)
-    path = tmp_path / "vectors.db"
-    storing = LocalEmbedder(_REAL_CACHE_DIR, 1, path)
+    alone = {text: _packed(fresh.embed_documents([text])[0]) for text in [*_REAL_TEXTS, "extra"]}
+    expected = [alone[text] for text in _REAL_TEXTS]
+    one, two = tmp_path / "one.db", tmp_path / "two.db"
+    storing = LocalEmbedder(_REAL_CACHE_DIR, 1, one)
     storing._model = fresh._model
 
     stored = storing.embed_documents(_REAL_TEXTS)
@@ -455,18 +488,27 @@ def test_real_model_cached_vectors_equal_the_fresh_ones_bit_for_bit(
         raise AssertionError("the model loaded")
 
     monkeypatch.setattr(local_embedder, "_load_model", refuse)
-    reading = LocalEmbedder(_REAL_CACHE_DIR, 1, path)
-    hit = reading.embed_documents(_REAL_TEXTS)
+    reading = LocalEmbedder(_REAL_CACHE_DIR, 1, one)
+    hit = reading.embed_documents(list(reversed(_REAL_TEXTS)))
 
-    assert [_packed(v) for v in stored] == [_packed(v) for v in expected]
-    assert [_packed(v) for v in hit] == [_packed(v) for v in expected]
+    assert [_packed(v) for v in stored] == expected
+    assert [_packed(v) for v in hit] == expected[::-1]
     assert embedding_cache_stats()["hits"] == 8
 
+    other_order = LocalEmbedder(_REAL_CACHE_DIR, 1, two)
+    other_order._model = fresh._model
+    shuffled = [*_REAL_TEXTS[4:], "extra", *_REAL_TEXTS[:4]]
+    assert [_packed(v) for v in other_order.embed_documents(shuffled)] == [
+        alone[text] for text in shuffled
+    ]
+    keys = [storing._vector_cache.key(text) for text in _REAL_TEXTS]
+    assert storing._vector_cache.get_many(keys) == other_order._vector_cache.get_many(keys)
+
     monkeypatch.setitem(LOCAL_MODEL_FILES["tokenizer.json"], "sha256", "2" * 64)
-    other = LocalEmbedder(_REAL_CACHE_DIR, 1, path)
+    other = LocalEmbedder(_REAL_CACHE_DIR, 1, one)
     cache = other._vector_cache
     assert cache is not None
     assert cache.get_many([cache.key(text) for text in _REAL_TEXTS]) == {}
-    for embedder in (storing, reading, other):
+    for embedder in (storing, reading, other_order, other):
         assert embedder._vector_cache is not None
         embedder._vector_cache.close()

@@ -135,6 +135,7 @@ def _cache_identity() -> tuple[str, ...]:
         f"max_seq_len={MAX_SEQ_LEN}",
         f"pooling={spec['pooling']}",
         f"normalization={spec['normalization']}",
+        "batching=single",
     )
 
 
@@ -366,7 +367,8 @@ class LocalEmbedder:
     ``LocalEmbedderUnavailable`` at once, so a missing network never repeats the load on every
     recall. Queries and passages take the same path, as in the service ``/embed`` endpoint.
     ``threads`` caps the ONNX Runtime thread pool, and 0 leaves it uncapped. ``embedding_cache_path``
-    turns on the vector cache. ``embed_documents`` then embeds only the texts that the cache lacks.
+    turns on the vector cache. ``embed_documents`` then embeds each text that the cache lacks alone,
+    as a batch of one, because a vector depends on its batch neighbours (see ``embedding_cache.py``).
     """
 
     def __init__(
@@ -398,13 +400,13 @@ class LocalEmbedder:
         if missing := {
             key: text for key, text in zip(keys, texts, strict=True) if key not in vectors
         }:
-            fresh = dict(zip(missing, self._embed(list(missing.values())), strict=True))
+            fresh = {key: self._embed([text], 1)[0] for key, text in missing.items()}
             cache.put_many(fresh)
             vectors |= fresh
         return [list(vectors[key]) for key in keys]
 
-    def _embed(self, texts: list[str]) -> list[list[float]]:
-        return [vec.tolist() for vec in self._loaded().embed(texts, batch_size=ONNX_BATCH_SIZE)]
+    def _embed(self, texts: list[str], batch_size: int = ONNX_BATCH_SIZE) -> list[list[float]]:
+        return [vec.tolist() for vec in self._loaded().embed(texts, batch_size=batch_size)]
 
     def embed_query(self, text: str) -> list[float]:
         return self.embed_documents([text])[0]
