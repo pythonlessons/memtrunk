@@ -290,11 +290,11 @@ def test_the_readme_rows_name_the_subset_and_the_label() -> None:
     assert "The consolidated arm has two runs on a 70-question subset." in " ".join(BENCH.split())
     intro = " ".join(README.split())
     assert (
-        "Twenty-two runs are committed: two of the retrieval arm and twenty of the question answering arm."
+        "Thirty-four runs are committed: two of the retrieval arm and thirty-two of the question answering arm."
         in intro
     )
     assert (
-        "Three runs are in the mode `llm`. Two of them use a subset of 70 questions. One is a partial run of 325 questions."
+        "Nine runs are in the mode `llm`. Two of them use a subset of 70 questions. One is a partial run of 325 questions. Six use all 500 questions."
         in intro
     )
     assert (
@@ -352,8 +352,10 @@ def test_a_folder_without_history_toml_pins_nothing(tmp_path: Path) -> None:
 
 
 def test_the_stated_counts_of_the_product_runs_agree_in_every_readme() -> None:
+    packer_runs = [p for p in RESULTS.iterdir() if re.search(r"-(score|density)(-\d)?$", p.name)]
+    assert len(packer_runs) == 12
     assert [r for r in (FIRST, REPEAT, NEWEST_ON)] and len(
-        [p for p in RESULTS.iterdir() if "raw-product-gate-on" in p.name]
+        [p for p in RESULTS.iterdir() if "raw-product-gate-on" in p.name and p not in packer_runs]
     ) == 7
     assert len([p for p in RESULTS.iterdir() if p.name.endswith("raw-product-gate-on")]) == 4
     assert len([p for p in RESULTS.iterdir() if "raw-product-gate-off" in p.name]) == 6
@@ -387,7 +389,7 @@ def test_the_stated_counts_of_the_product_runs_agree_in_every_readme() -> None:
     assert (
         "Twelve product-render runs on LongMemEval_S compare the gate on and off." in flat["gate"]
     )
-    assert "Thirteen runs of the question answering arm use the product render." in flat["lme"]
+    assert "Nineteen runs of the mode `raw` use the product render." in flat["lme"]
     assert "Six of them use the default settings, the shipped default." in flat["lme"]
     assert "Six use the opt-in chat-history profile." in flat["lme"]
     assert "one run for each setting" not in flat["lme"]
@@ -402,7 +404,7 @@ def test_the_stated_counts_of_the_product_runs_agree_in_every_readme() -> None:
         "The presets `raw`, `raw-product-gate-on`, `raw-product-gate-off` and `llm` have more than one run."
         in flat["lme"]
     )
-    assert "Four presets have more than one run." in flat["lme"]
+    assert "Eight presets have more than one run." in flat["lme"]
     assert (
         "Each preset runs at one seed. The section Repeat runs lists the presets that have more than one run."
         in flat["lme"]
@@ -424,3 +426,141 @@ def test_the_results_note_names_the_llm_row_and_the_generated_page_shows_it() ->
     assert note in page
     render = support.load_script("render_results")
     assert "or the pinned run" in " ".join((render.__doc__ or "").split())
+
+
+def _exact_sign_p(left: int, right: int) -> float:
+    total = left + right
+    tail = sum(math.comb(total, i) for i in range(min(left, right) + 1))
+    return min(1.0, 2 * tail / 2**total) if total else 1.0
+
+
+def _rows_by_run(ids: list[str]) -> list[dict[str, dict]]:
+    return [
+        {
+            row["id"]: row
+            for row in map(json.loads, (RESULTS / run / "questions.jsonl").read_text().splitlines())
+        }
+        for run in ids
+    ]
+
+
+def _packer_section() -> str:
+    start = README.index("### Packer comparison: score order and density order\n")
+    return " ".join(README[start : README.index("\n## ", start)].split())
+
+
+RAW_SCORE = [f"20261208-50f156b-raw-product-gate-on-score{s}" for s in ("", "-2", "-3")]
+RAW_DENSITY = [f"20261208-50f156b-raw-product-gate-on-density{s}" for s in ("", "-2", "-3")]
+LLM_SCORE = [
+    "20261209-f27d66f-llm-all-score",
+    *(f"20261210-f27d66f-llm-all-score-{n}" for n in (2, 3)),
+]
+LLM_DENSITY = [f"20261210-f27d66f-llm-all-density{s}" for s in ("", "-2", "-3")]
+
+
+@pytest.mark.parametrize(
+    ("score", "density", "majority", "sign", "stable", "stable_text", "same_rows", "mean_block"),
+    [
+        (
+            RAW_SCORE,
+            RAW_DENSITY,
+            # (p text, only the score side, only the density side)
+            ("0.60", 14, 18),
+            ("0.90", 28, 30),
+            ("0.031", 6, 0),
+            "Six questions are correct in all three score runs and wrong in all three density runs. "
+            "No question goes the other way. An exact sign test on these two counts gives p 0.031.",
+            "494, 486 and 493 of 500 questions",
+            "15,272 characters for the score packer and 14,079 for the density packer",
+        ),
+        (
+            LLM_SCORE,
+            LLM_DENSITY,
+            ("0.071", 10, 21),
+            ("0.096", 28, 43),
+            ("0.070", 1, 7),
+            "Seven questions are correct in all three density runs and wrong in all three score runs. "
+            "One goes the other way. An exact sign test on these two counts gives p 0.070.",
+            "287, 287 and 288 questions",
+            "18,723 and 18,725 characters",
+        ),
+    ],
+)
+def test_the_numbers_of_the_packer_section_follow_from_the_committed_rows(
+    score: list[str],
+    density: list[str],
+    majority: tuple[str, int, int],
+    sign: tuple[str, int, int],
+    stable: tuple[str, int, int],
+    stable_text: str,
+    same_rows: str,
+    mean_block: str,
+) -> None:
+    section = _packer_section()
+    arms = {"score": _rows_by_run(score), "density": _rows_by_run(density)}
+    ids = sorted(arms["score"][0])
+    correct = {
+        arm: [[run[i]["correct"] for i in ids] for run in runs] for arm, runs in arms.items()
+    }
+    votes = {arm: [sum(col) for col in zip(*runs, strict=True)] for arm, runs in correct.items()}
+
+    voted = {arm: [v >= 2 for v in counts] for arm, counts in votes.items()}
+    only_score = sum(a and not b for a, b in zip(voted["score"], voted["density"], strict=True))
+    only_density = sum(b and not a for a, b in zip(voted["score"], voted["density"], strict=True))
+    assert (only_score, only_density) == majority[1:]
+
+    diffs = [d - s for s, d in zip(votes["score"], votes["density"], strict=True)]
+    score_higher, density_higher = sum(x < 0 for x in diffs), sum(x > 0 for x in diffs)
+    assert (score_higher, density_higher) == sign[1:]
+
+    score_stable = sum(
+        s == 3 and d == 0 for s, d in zip(votes["score"], votes["density"], strict=True)
+    )
+    density_stable = sum(
+        d == 3 and s == 0 for s, d in zip(votes["score"], votes["density"], strict=True)
+    )
+    assert (score_stable, density_stable) == stable[1:]
+
+    for p, left, right in (majority, sign, stable):
+        assert _exact_sign_p(left, right) == pytest.approx(
+            float(p), abs=0.5 * 10 ** -len(p.split(".")[1])
+        )
+    assert f"The exact sign test gives p {majority[0]}." in section
+    assert f"of each question gives p {sign[0]}." in section
+    assert stable_text in section
+    assert f"gives p {_exact_sign_p(*stable[1:]):.3f}." in section
+
+    same_counts = [
+        sum(set(a[i]["delivered_ids"] or []) == set(b[i]["delivered_ids"] or []) for i in ids)
+        for a, b in zip(arms["score"], arms["density"], strict=True)
+    ]
+    assert same_rows.replace(" of 500 questions", "").replace(" questions", "") == (
+        f"{same_counts[0]}, {same_counts[1]} and {same_counts[2]}"
+    )
+    assert same_rows in section
+    means = {
+        arm: round(sum(r["formatted_chars"] for run in runs for r in run.values()) / (3 * len(ids)))
+        for arm, runs in arms.items()
+    }
+    assert f"{means['score']:,}" in mean_block and f"{means['density']:,}" in mean_block
+    assert mean_block in section
+
+
+def test_the_order_and_length_counts_of_the_raw_packer_runs_follow_from_the_committed_rows() -> (
+    None
+):
+    score, density = _rows_by_run(RAW_SCORE)[0], _rows_by_run(RAW_DENSITY)[0]
+    same = [
+        i
+        for i, row in score.items()
+        if row["delivered_ids"] and set(row["delivered_ids"]) == set(density[i]["delivered_ids"])
+    ]
+    order = [i for i in same if score[i]["delivered_ids"] != density[i]["delivered_ids"]]
+    length = [i for i in same if score[i]["formatted_chars"] != density[i]["formatted_chars"]]
+    assert set(length) <= set(order)
+    section = _packer_section()
+    assert (
+        f"In {len(order)} of the {len(same)} questions of run 1 with the same non-empty rows"
+        in section
+    )
+    assert f"In {len(length)} of them the block also differs in length." in section

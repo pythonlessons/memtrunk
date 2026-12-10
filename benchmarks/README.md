@@ -7,7 +7,7 @@ This folder holds the scripts around the runners, the settings, and the committe
 | Benchmark | What it measures | State |
 |-----------|------------------|-------|
 | [LoCoMo](locomo/README.md) | Question answering over ten long conversations. A reader model answers from the memories that MemTrunk recalls. A judge model grades each answer. | Eight runs of the presets and 43 historical runs are committed. Two of the eight are canonical. One command repeats a run. |
-| [LongMemEval_S](longmemeval/README.md) | Retrieval and question answering over long chat histories. The retrieval arm needs no LLM. | Twenty-two runs are committed: two of the retrieval arm and twenty of the question answering arm. Seventeen of the question answering runs are in the mode `raw`. Three runs are in the mode `llm`. Two of them use a subset of 70 questions. One is a partial run of 325 questions. One command repeats a run. |
+| [LongMemEval_S](longmemeval/README.md) | Retrieval and question answering over long chat histories. The retrieval arm needs no LLM. | Thirty-four runs are committed: two of the retrieval arm and thirty-two of the question answering arm. Twenty-three of the question answering runs are in the mode `raw`. Nine runs are in the mode `llm`. Two of them use a subset of 70 questions. One is a partial run of 325 questions. Six use all 500 questions. One command repeats a run. |
 
 ## Contents
 
