@@ -238,14 +238,21 @@ def render_command(
     return " ".join([*env, *(shlex.quote(part) for part in runner)])
 
 
-PASSTHROUGH: Final = (("embedding_cache", "--embedding-cache"),)
+REUSE_CHOICES: Final = ("auto", "never")
+PASSTHROUGH: Final[tuple[tuple[str, str, frozenset[str]], ...]] = (
+    ("embedding_cache", "--embedding-cache", frozenset({"off"})),
+    ("reuse", "--reuse", frozenset(REUSE_CHOICES)),
+    ("stores_dir", "--stores-dir", frozenset()),
+)
+"""The options of run.sh that go to qa_bench as a flag and one value. The set holds the values
+that ``run_env.json`` shows as they are. Any other value shows as ``<set>``, because it is a path."""
 
 
 def forwarded_arguments(args: argparse.Namespace) -> tuple[str, ...]:
     """The options of run.sh that go to qa_bench as they are, each as a flag and its value."""
     return tuple(
         part
-        for dest, flag in PASSTHROUGH
+        for dest, flag, _ in PASSTHROUGH
         if (value := getattr(args, dest, None)) is not None
         for part in (flag, value)
     )
@@ -501,8 +508,9 @@ def environment_record(
     variables = {
         name: "<set>" if name.endswith(HIDDEN_SUFFIXES) else env[name] for name in sorted(names)
     }
+    plain = {flag: shown for _, flag, shown in PASSTHROUGH}
     forwarded = {
-        flag: value if value == "off" else "<set>"
+        flag: value if value in plain[flag] else "<set>"
         for flag, value in zip(preset.forwarded[::2], preset.forwarded[1::2], strict=True)
     }
     return {
@@ -978,6 +986,21 @@ def build_parser(default_benchmark: str = "locomo") -> argparse.ArgumentParser:
         help="the embedding cache file of qa_bench, or off. QA presets only. The default is the "
         "cache of qa_bench: MEMORY_EMBEDDING_CACHE_PATH, else the bench cache directory",
     )
+    parser.add_argument(
+        "--reuse",
+        choices=REUSE_CHOICES,
+        help="auto: load each case that a finished store of the same corpus holds, and build "
+        "the rest. never: build every case again, which costs money. QA presets only. The "
+        "default is the default of qa_bench: auto",
+    )
+    parser.add_argument(
+        "--stores-dir",
+        type=stores_dir_argument,
+        metavar="DIR",
+        help="the directory of the finished stores that --reuse reads: an absolute path or a "
+        "path that starts with ~. QA presets only. The default is MEMTRUNK_BENCH_STORES, "
+        "else ~/memtrunk-bench/stores",
+    )
     parts = parser.add_mutually_exclusive_group()
     parts.add_argument(
         "--shard",
@@ -1038,6 +1061,12 @@ def build_parser(default_benchmark: str = "locomo") -> argparse.ArgumentParser:
 def embedding_cache_argument(text: str) -> str:
     if text != "off" and not text.startswith(("/", "~")):
         raise argparse.ArgumentTypeError("use off, an absolute path or a path that starts with ~")
+    return text
+
+
+def stores_dir_argument(text: str) -> str:
+    if not text.startswith(("/", "~")):
+        raise argparse.ArgumentTypeError("use an absolute path or a path that starts with ~")
     return text
 
 
@@ -1217,8 +1246,10 @@ def run(args: argparse.Namespace) -> int:
     preset = replace(load_preset(args.preset, profile=profile), forwarded=forwarded_arguments(args))
     retrieval = preset.runner == "retrieval"
     if retrieval and preset.forwarded:
+        options = preset.forwarded[::2]
         raise RunFailed(
-            f"{preset.forwarded[0]} is an option of the QA presets, not of {preset.name}"
+            f"{', '.join(options)} {'is an option' if len(options) == 1 else 'are options'} "
+            f"of the QA presets, not of {preset.name}"
         )
     if not smoke and args.config is None and not retrieval:
         raise ConfigError(["--config is required (copy config/llms.example.toml), or use --smoke"])

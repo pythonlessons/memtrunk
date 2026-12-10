@@ -57,6 +57,7 @@ from a clone), which installs the `memtrunk_benchmarks` package next to `memtrun
   - [A stronger reader and judge](#a-stronger-reader-and-judge)
   - [Retrieval settings](#retrieval-settings)
   - [The embedding cache](#the-embedding-cache)
+  - [Reusing finished cases](#reusing-finished-cases)
   - [The run directory and resume](#the-run-directory-and-resume)
   - [Shards](#shards)
   - [What a run measures](#what-a-run-measures)
@@ -1260,6 +1261,168 @@ path.
   older version counts as zero.
 - `stages.json` holds the counters of each stage in `embeddingCache`. Only `ingest` and `recall`
   embed texts. The other stages read zeros.
+
+### Reusing finished cases
+
+A build of a consolidated corpus is the largest cost of a QA run. Each case costs summarizer calls
+and embedding time. `qa_bench` can load a case from a finished store instead of building it again.
+A finished store is a run directory of an earlier build. It holds a `DONE` file and a `manifest.json`.
+
+The catalog finds a finished case by its case id, not by the flags of the run that built it. So a
+build with `--sample-per-type 70` can supply cases to a build with `--sample-per-type 100`, to a
+full build, and to a build that uses other shard numbers.
+
+**Where the catalog looks.** The catalog reads the stores directory. It takes the directory from
+the first of these:
+
+1. `--stores-dir DIR`.
+2. The variable `MEMTRUNK_BENCH_STORES`.
+3. The default `~/memtrunk-bench/stores`.
+
+The catalog scans the finished run directories at depth 0, 1 and 2 below that directory. A finished
+directory that the catalog cannot read is listed as unreadable and is not used. The catalog never
+writes under the stores directory. The import opens the source database read-only.
+
+To see what the catalog holds, run:
+
+```sh
+python -m memtrunk_benchmarks.catalog list [--stores-dir DIR] [--json]
+```
+
+**When a store can supply a case.** The store must hold the same stored corpus as the new run would
+build. The catalog compares these facts of the two manifests:
+
+- the benchmark and the SHA-256 of the dataset file,
+- the write mode (`llm` or `raw`) and, for `llm`, the consolidation switches and the summarizer
+  provider, model and protocol,
+- the embedder provider, the embedder name and the SHA-256 of the ONNX file,
+- the reranker provider, the settings `ingest`, `speakers` and `captions`, and the corpus key,
+- the write-path epoch of the `memtrunk-memory` version of each manifest.
+
+The catalog does not compare the reader, the judge, `k`, the render, the packer, the launcher
+version, the Python version or the lookahead. They act after the ingest, or they do not change the
+stored rows. A manifest that lacks the write mode or the ONNX hash is refused. A `memtrunk-memory`
+version that is not in `WRITE_PATH_EPOCHS` has no epoch and is never reused.
+
+`WRITE_PATH_EPOCHS` is in `memtrunk_benchmarks/_qa_catalog.py`. It maps a version to an epoch
+number. Two versions with the same epoch store the same rows. A release that changes what a build
+stores (the digest prompt, the schema or the stored columns) must get a new epoch. To allow a new
+version that stores the same rows, add it to the table with the epoch of the last version.
+
+**The guard.** The default is `--reuse auto`. The run loads each case that a compatible store
+holds and builds the rest. The estimate and the run print how many cases load from which store.
+The default is `auto` because a build that repeats a finished build only costs money and gives
+the same rows.
+
+`--reuse never` builds every case again. It is a deliberate choice. Before any work the estimate
+and the run print a banner with `FRESH BUILD REQUESTED`. The banner names the cases that finished
+stores already hold and the cost of paying for them a second time (summarizer calls, USD and ingest
+hours). A run with `--from-run` or `--resume` skips reuse by design. A `--from-run` run records
+`mode: skipped` with the reason.
+
+**How cases are selected.** `--sample-per-type N --seed S` ranks the questions of each type by a
+hash of the seed and the question id. It keeps the first N of each type. So the set for a larger N
+contains the set for a smaller N, with the same seed. The index of a shard is a position in the
+selected list, so it changes when the plan changes. The catalog uses case ids, so the shard
+numbers of the earlier build do not matter.
+
+**The integrity check.** The import copies the rows of one case into the new store. It computes a
+digest of every copied table inside the transaction. It compares each digest with the digest of the
+source rows. It also compares the count of full-text entries. A difference rolls the transaction
+back and leaves the new store unchanged. The run then builds the case.
+
+A source that recorded a `corpusSha256` for the case must match it. An older store has no recorded
+digest. It gets only a check of the copy against the source. That check cannot find a source that
+was already wrong.
+
+**What a copy keeps.** The copy keeps the rows of the case and the summarizer call rows of the
+case. It remaps the gold references to the new row ids. It writes the ingest row of the case with
+two added keys: `reusedFrom` (the source run, the SHA-256 of its manifest and the store user) and
+`corpusSha256`.
+
+**The manifest block `reuse`.** The runner writes the block. `merge_shards` joins the blocks of the
+shards. The joined block has `mode: mixed` when the modes of the shards differ, and a `shards`
+count.
+
+```json
+"reuse": {
+  "mode": "auto",
+  "reason": null,
+  "requested": 500,
+  "reused": [
+    {
+      "case": "longmemeval-e47becba",
+      "storeUser": "longmemeval-e47becba~ba5fdedb",
+      "source": "longmemeval-llm428-memory-0.28.0-f27d66f/s1",
+      "sourceManifestSha256": "<hex>",
+      "digest": "<hex>",
+      "lookahead": 1,
+      "summarizerCalls": 54,
+      "sourceMemoryVersion": "0.28.0"
+    }
+  ],
+  "built": ["longmemeval-9f8e7d6c"],
+  "rejected": [{"source": "<run>", "reasons": ["<why>"], "cases": 3}],
+  "summarizerCallsCarried": 54,
+  "saving": {"summarizerCalls": 54, "usd": null, "ingestSeconds": 40.0}
+}
+```
+
+The list `reused` is sorted by case id, and so is `built`. The list `rejected` names each source
+that held requested cases but that the catalog refused, with the reasons.
+
+**How verify and metrics treat the block.** `metrics.json` says in the reason text of
+`reproducibility.sourceRunId` and `sourceManifestSha256` how many cases the run loaded:
+`this run loads 428 of 500 cases from finished stores: manifest.json lists them in reuse`. The
+Corpus column of a repeats table then shows `reused cases (428 of 500)`.
+
+`verify_results.py` checks a run that has the block. It refuses the run when:
+
+- a case is in `reused` and in `built`, or twice in one list,
+- `reused` and `built` do not hold the requested cases once each (mode `auto` or `never`),
+- the mode is unknown, or the mode is `never` or `skipped` with reused cases,
+- `summarizerCallsCarried` differs from the sum of `summarizerCalls` of the reused cases,
+- the reason text does not name the field `reuse`,
+- the folder holds `ingest.jsonl` and a reused case has no `reusedFrom` in its row, or its `digest`
+  differs from the `corpusSha256` of its row, or the rows and the block name other cases.
+
+A committed result folder has no `ingest.jsonl`, so only the checks of the block and the reason text
+run on it. A run without the block is not affected.
+
+**The honest limits.**
+
+- The BM25 statistics of the lexical leg depend on the cases that share a store. A reused case
+  lives in a store with other cases than a fresh build would give it. So the recall order can differ
+  between a reused store and a fresh store, even when the rows are identical.
+- The vectors of a reused case come from the build of the source. The vectors of a built case follow
+  the embedding cache mode of the new run.
+- The import copies the rows. It does not prove that the source build was correct.
+
+**Commands.**
+
+```sh
+# (a) List the finished stores and the cases that they hold.
+python -m memtrunk_benchmarks.catalog list
+
+# (b) Estimate a full consolidated LongMemEval build. The estimate shows how many cases it loads.
+python -m memtrunk_benchmarks.qa_bench --benchmark longmemeval --dataset longmemeval_s.json \
+  --consolidate --seed 0 --selection on --render product --estimate
+
+# (c) Build all 500 cases in 10 shards. Each shard loads the cases that a store holds.
+bash benchmarks/longmemeval/run_sharded.sh --config benchmarks/longmemeval/config/llms.toml \
+  --preset llm-all-score --runs-dir benchmarks/longmemeval/runs --shards 10 --yes \
+  --cost-ceiling-usd 150 --max-total-tokens 20000000 --auto-merge \
+  --reuse auto --stores-dir ~/memtrunk-bench/stores
+
+# (d) Build every case again on purpose.
+bash benchmarks/longmemeval/run_sharded.sh --config benchmarks/longmemeval/config/llms.toml \
+  --preset llm-all-score --runs-dir benchmarks/longmemeval/runs --shards 10 --yes \
+  --cost-ceiling-usd 150 --max-total-tokens 20000000 --auto-merge --reuse never
+```
+
+The two ceilings in (c) and (d) are examples. The launcher passes `--reuse` and `--stores-dir` to
+each shard, to the spend watcher and to the merge. `run.sh` of a benchmark takes the same two
+options and gives them to `qa_bench`. The retrieval presets refuse them.
 
 ### The run directory and resume
 

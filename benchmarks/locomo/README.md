@@ -133,6 +133,8 @@ dropped names.
 The runner also keeps an embedding cache file for the local embedder by default. Pass
 `--embedding-cache off` to `run.sh` to turn it off (see `memtrunk_benchmarks/README.md`).
 
+The QA presets also load a case from a finished store when one holds the same corpus. Pass `--reuse never` to `run.sh` to build every case again, or `--stores-dir DIR` to name the stores directory (see "Reusing finished cases" in `memtrunk_benchmarks/README.md`).
+
 ## What LoCoMo is
 
 LoCoMo is a dataset of ten very long conversations between two speakers. Each conversation spans
