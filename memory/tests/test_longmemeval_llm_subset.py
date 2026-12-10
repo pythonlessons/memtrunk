@@ -434,55 +434,103 @@ def _exact_sign_p(left: int, right: int) -> float:
     return min(1.0, 2 * tail / 2**total) if total else 1.0
 
 
-def _correct_by_run(ids: list[str]) -> list[dict[str, bool]]:
+def _rows_by_run(ids: list[str]) -> list[dict[str, dict]]:
     return [
         {
-            row["id"]: row["correct"]
+            row["id"]: row
             for row in map(json.loads, (RESULTS / run / "questions.jsonl").read_text().splitlines())
         }
         for run in ids
     ]
 
 
+def _packer_section() -> str:
+    start = README.index("### Packer comparison: score order and density order\n")
+    return " ".join(README[start : README.index("\n## ", start)].split())
+
+
+RAW_SCORE = [f"20261208-50f156b-raw-product-gate-on-score{s}" for s in ("", "-2", "-3")]
+RAW_DENSITY = [f"20261208-50f156b-raw-product-gate-on-density{s}" for s in ("", "-2", "-3")]
+LLM_SCORE = [
+    "20261209-f27d66f-llm-all-score",
+    *(f"20261210-f27d66f-llm-all-score-{n}" for n in (2, 3)),
+]
+LLM_DENSITY = [f"20261210-f27d66f-llm-all-density{s}" for s in ("", "-2", "-3")]
+
+
 @pytest.mark.parametrize(
-    ("score", "density", "majority_p", "sign_p"),
+    ("score", "density", "majority", "sign", "stable", "same_rows", "mean_block"),
     [
         (
-            [f"20261208-50f156b-raw-product-gate-on-score{s}" for s in ("", "-2", "-3")],
-            [f"20261208-50f156b-raw-product-gate-on-density{s}" for s in ("", "-2", "-3")],
+            RAW_SCORE,
+            RAW_DENSITY,
+            # (p, only_score, only_density) of the majority, of the sign test, of the stable flips
             (0.60, 14, 18),
             (0.90, 28, 30),
+            (0.031, 6, 0),
+            "494, 486 and 493 of 500 questions",
+            "15,272 characters for the score packer and 14,079 for the density packer",
         ),
         (
-            [
-                f"20261{d}-f27d66f-llm-all-score{s}"
-                for d, s in (("209", ""), ("210", "-2"), ("210", "-3"))
-            ],
-            [f"20261210-f27d66f-llm-all-density{s}" for s in ("", "-2", "-3")],
+            LLM_SCORE,
+            LLM_DENSITY,
             (0.071, 10, 21),
             (0.096, 28, 43),
+            (0.070, 1, 7),
+            "287, 287 and 288 questions",
+            "18,723 and 18,725 characters",
         ),
     ],
 )
-def test_the_stated_p_values_of_the_packer_section_follow_from_the_committed_rows(
-    score: list[str], density: list[str], majority_p: tuple, sign_p: tuple
+def test_the_numbers_of_the_packer_section_follow_from_the_committed_rows(
+    score: list[str],
+    density: list[str],
+    majority: tuple[float, int, int],
+    sign: tuple[float, int, int],
+    stable: tuple[float, int, int],
+    same_rows: str,
+    mean_block: str,
 ) -> None:
-    """The prose of the packer section quotes the p values of the majority and of the sign test."""
-    arms = {"score": _correct_by_run(score), "density": _correct_by_run(density)}
+    section = _packer_section()
+    arms = {"score": _rows_by_run(score), "density": _rows_by_run(density)}
     ids = sorted(arms["score"][0])
-    majority = {
-        arm: {i: sum(run[i] for run in runs) >= 2 for i in ids} for arm, runs in arms.items()
+    correct = {
+        arm: [[run[i]["correct"] for i in ids] for run in runs] for arm, runs in arms.items()
     }
-    only_score = sum(majority["score"][i] and not majority["density"][i] for i in ids)
-    only_density = sum(majority["density"][i] and not majority["score"][i] for i in ids)
-    assert (only_score, only_density) == majority_p[1:]
-    assert round(_exact_sign_p(only_score, only_density), 3) == pytest.approx(
-        majority_p[0], abs=0.005
+    votes = {arm: [sum(col) for col in zip(*runs, strict=True)] for arm, runs in correct.items()}
+
+    voted = {arm: [v >= 2 for v in counts] for arm, counts in votes.items()}
+    only_score = sum(a and not b for a, b in zip(voted["score"], voted["density"], strict=True))
+    only_density = sum(b and not a for a, b in zip(voted["score"], voted["density"], strict=True))
+    assert (only_score, only_density) == majority[1:]
+
+    diffs = [d - s for s, d in zip(votes["score"], votes["density"], strict=True)]
+    score_higher, density_higher = sum(x < 0 for x in diffs), sum(x > 0 for x in diffs)
+    assert (score_higher, density_higher) == sign[1:]
+
+    score_stable = sum(
+        s == 3 and d == 0 for s, d in zip(votes["score"], votes["density"], strict=True)
     )
-    gap = [sum(r[i] for r in arms["density"]) - sum(r[i] for r in arms["score"]) for i in ids]
-    lower, higher = sum(g < 0 for g in gap), sum(g > 0 for g in gap)
-    assert (lower, higher) == sign_p[1:]
-    assert round(_exact_sign_p(lower, higher), 3) == pytest.approx(sign_p[0], abs=0.005)
-    flat = " ".join(README.split())
-    for value in (majority_p[0], sign_p[0]):
-        assert f"p {value}" in flat or f"p {value:.3f}" in flat
+    density_stable = sum(
+        d == 3 and s == 0 for s, d in zip(votes["score"], votes["density"], strict=True)
+    )
+    assert (score_stable, density_stable) == stable[1:]
+
+    for p, left, right in (majority, sign, stable):
+        assert round(_exact_sign_p(left, right), 3) == pytest.approx(p, abs=0.005)
+        assert f"p {p:g}" in section
+
+    same_counts = [
+        sum(set(a[i]["delivered_ids"] or []) == set(b[i]["delivered_ids"] or []) for i in ids)
+        for a, b in zip(arms["score"], arms["density"], strict=True)
+    ]
+    assert same_rows.replace(" of 500 questions", "").replace(" questions", "") == (
+        f"{same_counts[0]}, {same_counts[1]} and {same_counts[2]}"
+    )
+    assert same_rows in section
+    means = {
+        arm: round(sum(r["formatted_chars"] for run in runs for r in run.values()) / (3 * len(ids)))
+        for arm, runs in arms.items()
+    }
+    assert f"{means['score']:,}" in mean_block and f"{means['density']:,}" in mean_block
+    assert mean_block in section
