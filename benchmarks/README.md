@@ -73,6 +73,15 @@ README. The preset `llm-large` is the stratified sample of 390 questions for suc
 Read a single score with care. Two runs with the same settings differ by a few questions. The LoCoMo
 README gives the size of that noise.
 
+Compare two runs only when their manifests match on the embedding cache and on reuse. With the cache
+on, the runner embeds each missing text alone. A build without the cache embeds in batches of 8.
+Tests with 16 and 32 short texts compared the two vectors of one text. The cosine between the text
+alone and the text in a batch of 8 was 0.980 to 0.997. So the vectors differ slightly, and the
+recall can differ. A reused case keeps the vectors of its source
+build. Check `embedding_cache.enabled` and `reuse` in the `manifest.json` of both runs. A paired
+measurement of the effect on recall is not decided yet. The section
+[The embedding cache](../memtrunk_benchmarks/README.md#the-embedding-cache) has the details.
+
 ## Packer comparison across the corpora
 
 The memory package 0.28.0 has two packers for the block that the reader gets. The score packer keeps the gate order. The density packer puts the rows with the most probability for each character first. Both fill the same character budget. Each corpus and mode below has three runs of each packer. The two packers of one set read the same store. Each reader and judge is `claude-haiku-5-5`.
@@ -85,6 +94,8 @@ The memory package 0.28.0 has two packers for the block that the reader gets. Th
 | LoCoMo, mode `llm` | 1,540 | 1,311, 1,303, 1,312 | 1,301, 1,301, 1,307 | p 0.59 | No difference at the 0.05 level. The direction is slightly lower for the density packer. |
 
 No majority-of-three test shows that the density packer improves accuracy. One of the six LongMemEval per-run tests has p 0.034 in favor of the density packer (500 questions). We read it as a direction, because six tests were run and the three runs of one mode share the questions. One result shows that the density packer lowers accuracy. It is LoCoMo in raw mode. A test that finds no difference cannot show that two packers are equal. The density packer delivers more rows in the same budget in three of the four sets. In the LongMemEval raw mode both packers deliver the same number of rows. Each result comes from one dataset, one reader, one judge and three runs of each packer. The README of each benchmark has the tables, the post hoc analyses and the limits.
+
+The density packer became the default in 0.28.0. This comparison found no proven gain for it. The LongMemEval raw set uses the chat-history profile (keep floor 30, row limit 500, excerpt, 3 exempt rows), so its runs do not use the default settings. No committed run measures the density packer on LongMemEval_S in raw mode with the default settings. Runs from before 0.28.0, including the figure 73.27 percent on LongMemEval_S, packed in score order.
 
 ## How to add a benchmark
 

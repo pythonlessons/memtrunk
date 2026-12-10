@@ -147,6 +147,8 @@ dropped names.
 
 The runner also keeps an embedding cache file for the local embedder by default. Pass
 `--embedding-cache off` to `run.sh` to turn it off (see `memtrunk_benchmarks/README.md`).
+Compare two runs only when `embedding_cache.enabled` and `reuse` in their manifests match. See
+[How to read a result](../README.md#how-to-read-a-result).
 
 The QA presets also load a case from a finished store when one holds the same corpus. Pass `--reuse never` to `run.sh` to build every case again, or `--stores-dir DIR` to name the stores directory (see "Reusing finished cases" in `memtrunk_benchmarks/README.md`).
 

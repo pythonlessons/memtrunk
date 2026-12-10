@@ -164,14 +164,14 @@ Every result in this section follows the same method:
 |-----|-----------|---------------------|
 | LoCoMo, raw turns | 1,540 | The `grid-raw` rows in [the gate grid](#what-the-gate-grid-measured) and the cell A4 <!-- QA-RESULTS: locomo-raw --> |
 | LoCoMo, consolidated | 1,540 | The `grid-cons` rows in [the gate grid](#what-the-gate-grid-measured) and the rows of [What moved the score on LoCoMo](#what-moved-the-score-on-locomo) <!-- QA-RESULTS: locomo-consolidated --> |
-| LongMemEval_S, raw turns | 500 | 73.27% (mean of three runs: 369, 365 and 365 of 500) with the gate on, the shipped default, and 80.53% (404, 399 and 405 of 500) with the gate off. The opt-in chat-history profile is not the product default. It scored 82.27% (415, 411 and 408 of 500) with the gate on and 85.80% (426, 428 and 433 of 500) with the gate off. Product render. The tables below have the numbers. <!-- QA-RESULTS: longmemeval-s-raw --> |
+| LongMemEval_S, raw turns | 500 | 73.27% (mean of three runs: 369, 365 and 365 of 500) with the gate on and the score packer, and 80.53% (404, 399 and 405 of 500) with the gate off. These runs are from before the density default of memtrunk-memory 0.28.0. The opt-in chat-history profile is not the product default. It scored 82.27% (415, 411 and 408 of 500) with the gate on and 85.80% (426, 428 and 433 of 500) with the gate off. Product render. The tables below have the numbers. <!-- QA-RESULTS: longmemeval-s-raw --> |
 | LongMemEval_S, consolidated, stratified subset of 210 questions (`--sample-per-type 30 --seed 0`) | 210 | not measured yet <!-- QA-RESULTS: longmemeval-s-consolidated-subset --> |
 | LongMemEval_S, consolidated, stratified subset of 70 questions (`--sample-per-type 10 --seed 0`) | 70 | 56 of 70 correct (80.00%, 95% interval 69.2 to 87.7). Mode `llm`, two runs. The second run scored 59 of 70. Not comparable with the 500-question rows. See the [LongMemEval README](../benchmarks/longmemeval/README.md#qa-results-of-the-llm-mode-on-a-70-question-subset). <!-- QA-RESULTS: longmemeval-s-consolidated-subset-70 --> |
 | LongMemEval_S, consolidated, all 500 questions | 500 | Density packer 402, 402 and 402 correct (80.40%). Score packer 401, 389 and 388 (mean 392.7, 78.53%). Mode `llm`, six runs. The paired tests do not show a difference at the 0.05 level for the majority of the three runs (p 0.071). See the [LongMemEval README](../benchmarks/longmemeval/README.md#packer-comparison-score-order-and-density-order). <!-- QA-RESULTS: longmemeval-s-consolidated-500 --> |
 
 The consolidated LongMemEval_S arm has six runs on all 500 questions and two runs on a subset of 70 questions. One partial run covers 325 questions. The subset rows are not comparable with the rows on 500 questions.
 
-The raw arm on 500 questions has twelve committed runs with the product render. Six use the default settings, the shipped default. They are the gate on three times (369, 365 and 365 of 500) and the gate off three times (404, 399 and 405 of 500). Six use the opt-in chat-history profile. They are the gate on three times (415, 411 and 408 of 500) and the gate off three times (426, 428 and 433 of 500). The tables show the first run of each arm.
+The raw arm on 500 questions has twelve committed runs with the product render. Six use the default settings and the score packer, the shipped default before memtrunk-memory 0.28.0. They are the gate on three times (369, 365 and 365 of 500) and the gate off three times (404, 399 and 405 of 500). Six use the opt-in chat-history profile. They are the gate on three times (415, 411 and 408 of 500) and the gate off three times (426, 428 and 433 of 500). The tables show the first run of each arm.
 
 Twelve more runs on 500 questions compare the score packer with the density packer. Six are of the raw arm and six are of the consolidated arm, with three runs for each packer. On the raw arm the packers show no difference in accuracy at the 0.05 level (p from 0.43 to 1 for each run). On the consolidated arm the density packer has 402 correct in all three runs, and the score packer has 401, 389 and 388.
 
@@ -181,7 +181,9 @@ Twelve LoCoMo runs on 1,540 questions compare the two packers in the same way. I
 
 In consolidated mode the density packer has 1,301, 1,301 and 1,307 correct, and the score packer has 1,311, 1,303 and 1,312. The paired p values are 0.38, 0.92 and 0.68, and the majority of three runs has p 0.59. The data show no difference at the 0.05 level. The [LoCoMo README](../benchmarks/locomo/README.md#packer-comparison-score-order-and-density-order) has the tables and the limits. The [benchmarks README](../benchmarks/README.md#packer-comparison-across-the-corpora) has the four results side by side.
 
-The shipped default scores 73.3 percent on LongMemEval_S with the gate on. The gate is for the memories of coding sessions. On a chat-history benchmark it delivers few rows, about 11 for each question. A block with few rows can miss the row that holds the answer. The gate is MemTrunk's own layer. The gate alone decides the default size of the context.
+The default settings with the score packer score 73.3 percent on LongMemEval_S with the gate on. The density packer became the default in memtrunk-memory 0.28.0. The packer comparison above found no proven gain for it. No committed raw run of LongMemEval_S measures the density packer with the default settings, because the raw density runs use the chat-history profile.
+
+The gate is for the memories of coding sessions. On a chat-history benchmark it delivers few rows, about 11 for each question. A block with few rows can miss the row that holds the answer. The gate is MemTrunk's own layer. The gate alone decides the default size of the context.
 
 The [LongMemEval README](../benchmarks/longmemeval/README.md#repeat-runs) lists the mean and the range of the runs. Its section [Stronger models](../benchmarks/longmemeval/README.md#stronger-models) pairs one run with a stronger reader and judge. That pair uses the default settings. The reader gets the block of the recall tool. The reader and the judge are `claude-haiku-5-5`.
 
@@ -195,6 +197,10 @@ The [LongMemEval README](../benchmarks/longmemeval/README.md#repeat-runs) lists 
 The table takes every number from `metrics.json` of the committed runs. The mean and the range are
 over the three runs of an arm. The reader prompt tokens are the mean of the three run means. The
 cost is the sum of the three runs. The profile rows are not the product default.
+
+The label shipped default in this table and in the tables below names the default settings of
+memtrunk-memory 0.18.0 and 0.18.1. These runs packed in score order. The density packer became the
+default in 0.28.0, so the label does not name the current default.
 
 The reader prompt of the product render holds 4,692.5 tokens for each question in the first run of the shipped default with the gate on. A run of 500 questions costs 0.37 USD for the reader and the judge. Your cost depends on your memories and on the size of your prompts.
 
@@ -220,7 +226,7 @@ NumPy and a verified weights file. The HTTP memory service and a lexical-only in
 gate off.
 
 On LongMemEval_S the run with the gate on scores 73.80 percent and the
-run with the gate off scores 80.80 percent. The runner set the gate explicitly in both runs, and both used a recall deadline of 60 seconds. The other runs of both arms did the same.
+run with the gate off scores 80.80 percent. The runner set the gate explicitly in both runs, and both used a recall deadline of 60 seconds. The other runs of both arms did the same. The gate-on runs packed in score order.
 
 The difference, gate off minus gate on, is +7.00 points
 with a 95 percent interval of +3.80 to +10.20. The gate-off run is right alone on 54 questions. The
@@ -265,7 +271,7 @@ for coding sessions. To turn them on, set the four variables in the environment 
 `memtrunk mcp` command. `qa_bench` takes `--keep-floor`, `--max-row-chars`, `--row-excerpt` and
 `--row-exempt-rows`. The HTTP memory service and the proxy keep the off values.
 
-With the gate on, the profile scores 82.27 percent (the mean of 415, 411 and 408 of 500). The shipped default scores 73.27 percent. With the gate off, the profile scores 85.80 percent (426, 428 and 433). The shipped default scores 80.53 percent with the gate off.
+With the gate on, the profile scores 82.27 percent (the mean of 415, 411 and 408 of 500). The default settings with the score packer score 73.27 percent. With the gate off, the profile scores 85.80 percent (426, 428 and 433). The default settings with the score packer score 80.53 percent with the gate off.
 
 The profile costs reader tokens. With the gate on, the reader prompt holds 5,529.6 tokens for each question in the first run. The shipped default held 4,692.5. That is 1.18 times as many, about 18 percent more. A run of 500 questions costs 0.42 USD for the reader and the judge. The shipped default cost 0.37 USD.
 

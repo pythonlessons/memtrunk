@@ -196,7 +196,10 @@ def test_the_profile_runs_and_the_default_runs_are_labelled_in_the_repeat_sectio
     assert positions == sorted(positions)
     text = flat(LME_README)
     assert "use the opt-in chat-history profile." in text
-    assert "The six other runs use the default settings, the shipped default." in text
+    assert (
+        "The six other runs use the default settings and the score packer, the shipped default before memtrunk-memory 0.28.0."
+        in text
+    )
     assert "no stronger-model pair" in text
     for run in (*CHAT_ON, *CHAT_OFF):
         manifest = json_of(LME_RESULTS, run, "manifest.json")["settings"]

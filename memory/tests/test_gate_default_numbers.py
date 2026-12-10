@@ -15,6 +15,7 @@ import re
 from typing import Any
 
 import pytest
+from memtrunk_benchmarks import _qa_embedding_cache, _qa_reuse_run
 from memtrunk_memory import hooks_cli
 from memtrunk_memory.shared.settings import MemorySettings
 
@@ -87,7 +88,7 @@ ROOT_PROFILE = " ".join(
     ].split()
 )
 DEFAULT_NUMBERS = (
-    "73.27% (mean of three runs: 369, 365 and 365 of 500) with the gate on, the shipped default, "
+    "73.27% (mean of three runs: 369, 365 and 365 of 500) with the gate on and the score packer, "
     "and 80.53% (404, 399 and 405 of 500) with the gate off."
 )
 PROFILE_NUMBERS = (
@@ -261,7 +262,7 @@ def test_the_readme_benchmark_summary_states_the_default_and_the_profile() -> No
     start = ROOT.index("## Benchmarks")
     top = " ".join(ROOT[start : ROOT.index("\n## ", start + 1)].split())
     assert (
-        "The shipped default (the gate on) scores 73.3 percent on LongMemEval-S (369, 365 and 365 of 500)."
+        "With the gate on and the default settings, the score packer scores 73.3 percent on LongMemEval-S (369, 365 and 365 of 500)."
         in top
     )
     assert "delivers few rows, about 11 for each question" in top
@@ -713,3 +714,193 @@ def test_a_shared_document_block_with_no_benchmark_attribute_is_an_error() -> No
     gold = "<!-- results:begin gold-notes -->\nx\n<!-- results:end -->\n"
     with pytest.raises(render.BlockError, match="no benchmark attribute"):
         render.generated_text(gold, LME_RESULTS, "README.md", "longmemeval")
+
+
+SCORE_ORDER_FIGURES = ("73.3", "73.27", "73.80", "369, 365 and 365")
+SCORE_ORDER_WORDS = ("score packer", "score order", "before memtrunk-memory 0.28.0")
+LABEL_ROWS = ("| Shipped default,", "| `raw-product-gate-on", "| raw | `raw-product-gate-on")
+BENCHMARKS_README = (support.REPOSITORY / "benchmarks" / "README.md").read_text(encoding="utf-8")
+
+
+def unqualified_default_claims(document: str) -> list[str]:
+    """Sentences that give a score-order figure and name a default without the packer order."""
+    claims = []
+    for block in document.split("\n\n"):
+        if block.startswith(("<!--", "```")):
+            continue
+        lines = (
+            [line for line in block.splitlines() if not line.startswith(LABEL_ROWS)]
+            if block.startswith("|")
+            else [block]
+        )
+        for sentence in re.split(r"(?<=[.!?])\s+", " ".join(" ".join(lines).split())):
+            lowered = sentence.lower()
+            if (
+                any(figure in sentence for figure in SCORE_ORDER_FIGURES)
+                and "default" in lowered
+                and not any(word in lowered for word in SCORE_ORDER_WORDS)
+            ):
+                claims.append(sentence)
+    return claims
+
+
+def flat(text: str) -> str:
+    return " ".join(text.split())
+
+
+def test_the_old_default_figure_wording_is_flagged_and_the_new_wording_is_not() -> None:
+    old = [
+        "The shipped default (the gate on) scores 73.3 percent on LongMemEval-S (369, 365 and 365 of 500).",
+        "The shipped default scores 73.3 percent on LongMemEval_S with the gate on.",
+        "| LongMemEval_S, raw turns | 500 | 73.27% (mean of three runs: 369, 365 and 365 of 500) with the gate on, the shipped default, and 80.53% (404, 399 and 405 of 500) with the gate off. |",
+        "On LongMemEval-S with the public gate, the shipped default scores 73.3 percent with the gate on.",
+    ]
+    for sentence in old:
+        assert unqualified_default_claims(sentence), sentence
+    new = [
+        "With the gate on and the default settings, the score packer scores 73.3 percent on LongMemEval-S (369, 365 and 365 of 500).",
+        "With the default settings and the score packer, the shipped default before memtrunk-memory 0.28.0, the gate on scored 73.80, 73.00 and 73.00 percent.",
+    ]
+    for sentence in new:
+        assert unqualified_default_claims(sentence) == [], sentence
+
+
+def test_the_runs_behind_the_73_figures_packed_in_score_order_with_a_60_second_deadline() -> None:
+    for run in (*DEFAULT_ON_RUNS, *DEFAULT_OFF_RUNS, *PROFILE_ON_RUNS, *PROFILE_OFF_RUNS):
+        manifest = json.loads((LME_RESULTS / run / "manifest.json").read_text(encoding="utf-8"))
+        assert "packerMode" not in manifest["settings"], run
+        assert manifest["versions"]["memtrunk-memory"].startswith("0.18."), run
+        assert manifest["recall_deadline"]["effective_ms"] == 60000, run
+        assert manifest["recall_deadline"]["shipped_ms"] == 6000, run
+    for run in DEFAULT_ON_RUNS:
+        manifest = json.loads((LME_RESULTS / run / "manifest.json").read_text(encoding="utf-8"))
+        assert manifest["settings"]["selection"]["mode"] == "on", run
+        assert not {"selectionKeepFloor", "injectionMaxRowChars"} & manifest["settings"].keys(), run
+
+
+def test_the_lme_raw_density_runs_use_the_chat_history_profile_so_none_has_the_default_settings() -> (
+    None
+):
+    density = []
+    for path in sorted(LME_RESULTS.iterdir()):
+        manifest_path = path / "manifest.json"
+        if not manifest_path.is_file() or "-raw-" not in path.name:
+            continue
+        settings = json.loads(manifest_path.read_text(encoding="utf-8"))["settings"]
+        if settings.get("packerMode") != "density":
+            continue
+        density.append(path.name)
+        assert settings["selectionKeepFloor"] == 30, path.name
+        assert settings["injectionMaxRowChars"] == 500, path.name
+        assert settings["injectionRowExcerpt"] is True, path.name
+        assert settings["injectionRowCapExemptRows"] == 3, path.name
+    assert len(density) == 3 and all("raw-product-gate-on-density" in name for name in density)
+
+
+def test_no_text_gives_a_score_order_figure_as_the_current_default() -> None:
+    documents = {
+        "README.md": ROOT,
+        **DOC_PAGES,
+        "longmemeval": LME_README,
+        "locomo": LOCOMO_README,
+        "benchmarks": BENCH_README,
+        "benchmarks folder": BENCHMARKS_README,
+        "memory": MEMORY_README,
+    }
+    for name, document in documents.items():
+        assert unqualified_default_claims(document) == [], name
+
+
+def test_the_texts_say_that_density_is_the_default_and_that_the_comparison_shows_no_gain() -> None:
+    start = ROOT.index("## Benchmarks")
+    root = flat(ROOT[start : ROOT.index("\n## ", start + 1)])
+    lme = flat(LME_TOP)
+    benchdoc = flat(BENCHDOC)
+    for text in (root, lme):
+        assert "packed in score order" in text
+        assert "became the default in 0.28.0" in text
+        assert "found no proven gain for the density packer" in text
+        assert "the majority-of-three test shows no difference at the 0.05 level" in text
+        assert "p 0.5966 in raw mode, p 0.0708 in consolidated mode" in text
+        assert "significantly lower" in text
+        assert "No committed" in text and "density packer" in text
+        assert "improves accuracy" not in text
+    assert (
+        "memtrunk-memory 0.18.0 and 0.18.1" in root and "memtrunk-memory 0.18.0 and 0.18.1" in lme
+    )
+    assert "The density packer became the default in memtrunk-memory 0.28.0." in benchdoc
+    assert "found no proven gain for it" in benchdoc
+    benchdoc_claim = "No committed raw run of LongMemEval_S measures the density packer with the default settings"
+    assert benchdoc_claim in benchdoc
+    assert "No committed raw run measures the density packer on LongMemEval_S with" in lme
+    assert (
+        "No committed run measures the density packer on LongMemEval_S in raw mode with the default settings."
+        in flat(BENCHMARKS_README)
+    )
+    assert (
+        "The label shipped default in this table and in the tables below names the default settings of memtrunk-memory 0.18.0 and 0.18.1."
+        in benchdoc
+    )
+    assert (
+        "The label shipped default in this table and in the sections below names the default settings of memtrunk-memory 0.18.0 and 0.18.1."
+        in flat(LME_README)
+    )
+    for name, text in (
+        ("comparison", flat(COMPARISONDOC)),
+        ("gate", flat(GATEDOC)),
+        ("memory", flat(MEMORY_README)),
+        ("bench", flat(BENCH_README)),
+    ):
+        assert "score packer" in text or "score order" in text, name
+    assert (
+        flat(COMPARISONDOC).count(
+            "packed in score order, before the density default of memtrunk-memory 0.28.0"
+        )
+        == 2
+    )
+    assert (
+        flat(BENCH_README).count(
+            "packed in score order, before the density default of memtrunk-memory 0.28.0"
+        )
+        == 2
+    )
+    assert "found no proven gain for it" in flat(GATEDOC)
+    assert "found no proven gain for the density packer" in flat(MEMORY_README)
+    assert "no proven gain" in flat(BENCHMARKS_README)
+    assert "73.27 percent on LongMemEval_S, packed in score order" in flat(BENCHMARKS_README)
+
+
+def test_the_changelog_corrects_the_old_entries_in_the_unreleased_section_only() -> None:
+    unreleased, released = CHANGELOG.split("\n## [0.8.0]", 1)
+    note = flat(unreleased)
+    assert (
+        "Correction to the entries of 0.8.0 that call the LongMemEval_S figure 73.27 percent"
+        in note
+    )
+    assert "packed in score order, with memtrunk-memory 0.18.0 and 0.18.1" in note
+    assert "no committed raw run of LongMemEval_S measures it with the default settings" in note
+    assert "Correction to the entries of 0.8.0" not in released
+    assert "The headline LongMemEval_S results are the shipped default." in released
+
+
+def test_the_embedding_cache_note_gives_the_cosine_and_the_manifest_keys() -> None:
+    assert (_qa_embedding_cache.KEY, _qa_reuse_run.KEY) == ("embedding_cache", "reuse")
+    source = support.REPOSITORY / "memory" / "memtrunk_memory" / "clients" / "embedding_cache.py"
+    assert "0.980 to 0.997" in source.read_text(encoding="utf-8")
+    note = flat(BENCHMARKS_README)
+    assert (
+        "Compare two runs only when their manifests match on the embedding cache and on reuse."
+        in note
+    )
+    assert "0.980 to 0.997" in note
+    assert (
+        "Check `embedding_cache.enabled` and `reuse` in the `manifest.json` of both runs." in note
+    )
+    assert "A reused case keeps the vectors of its source build." in note
+    pointer = (
+        "Compare two runs only when `embedding_cache.enabled` and `reuse` in their manifests match."
+    )
+    assert pointer in flat(LME_README) and pointer in flat(LOCOMO_README)
+    assert "0.980 to 0.997" in flat(BENCH_README)
+    paragraph = note[note.index("Compare two runs only when") : note.index("has the details.")]
+    assert max(len(s.split()) for s in re.split(r"(?<=[.!?])\s+", paragraph)) <= 25

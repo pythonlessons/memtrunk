@@ -100,7 +100,7 @@ own skips that file. The component README of the memory service is [memory/READM
 - The root [README.md](README.md) is the short entry page. The detail lives in `docs/`. Start from the index [docs/README.md](docs/README.md).
 - `docs/benchmarks.md` and the README files of the benchmark folders hold generated blocks between `results:begin` and `results:end` markers. `render_results.py` writes them from the committed runs. Never edit text between the markers by hand. Run `python benchmarks/locomo/scripts/render_results.py` or `python benchmarks/longmemeval/scripts/render_results.py` to write the blocks again. Add `--check` to see whether a block is out of date.
 - `verify_results.py` in the same folders recomputes each number of a block from the committed rows.
-- Tests pin some text. `memory/tests/test_gate_default_numbers.py` reads the root README and every page in `docs/`. It fails when a text says that the shipped default scores the numbers of the opt-in chat-history profile. It also pins the benchmark summary of the root README.
+- Tests pin some text. `memory/tests/test_gate_default_numbers.py` reads the root README and every page in `docs/`. It fails when a text says that the shipped default scores the numbers of the opt-in chat-history profile. It also pins the benchmark summary of the root README. It checks that every score-order figure names the packer order.
 - The repository has no link checker yet. This is not decided yet. When you add or move a page, open every relative link of the changed files in the rendered page and check it.
 - A new command, flag or environment variable needs a matching change in the page that describes it.
 

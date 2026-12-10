@@ -159,7 +159,7 @@ closest to the benchmark's official setup and names the rest. The docs page
 
 | System | LoCoMo QA accuracy | LongMemEval_S | Source, retrieved 2026-11-21 |
 |--------|--------------------|---------------|------------------------------|
-| **MemTrunk** | 83.90% (1,292/1,540, cell D2v3, `claude-haiku-5-5` reader and judge, reader prompt v3, categories 1 to 4). The repeat run, cell NZ, scores 84.48% (1,301/1,540). | 73.27% (mean of three runs: 369, 365 and 365 of 500) with the gate on, the shipped default, and 80.53% (404, 399 and 405 of 500) with the gate off. Product render, `claude-haiku-5-5` reader and judge, raw mode with no write-path LLM call. The opt-in chat-history profile is not the product default. It scored 82.27% (415, 411 and 408 of 500) with the gate on and 85.80% (426, 428 and 433 of 500) with the gate off. | The [LongMemEval README](../benchmarks/longmemeval/README.md#qa-results-with-the-product-render) for LongMemEval_S. The [defaults rows](../docs/benchmarks.md#rows-at-the-shipped-local-defaults) of the [benchmark page](../docs/benchmarks.md). The earlier results below come from outside this repository. |
+| **MemTrunk** | 83.90% (1,292/1,540, cell D2v3, `claude-haiku-5-5` reader and judge, reader prompt v3, categories 1 to 4). The repeat run, cell NZ, scores 84.48% (1,301/1,540). | 73.27% (mean of three runs: 369, 365 and 365 of 500) with the gate on and the score packer, and 80.53% (404, 399 and 405 of 500) with the gate off. Product render, `claude-haiku-5-5` reader and judge, raw mode with no write-path LLM call. These runs packed in score order, before the density default of memtrunk-memory 0.28.0. The opt-in chat-history profile is not the product default. It scored 82.27% (415, 411 and 408 of 500) with the gate on and 85.80% (426, 428 and 433 of 500) with the gate off. | The [LongMemEval README](../benchmarks/longmemeval/README.md#qa-results-with-the-product-render) for LongMemEval_S. The [defaults rows](../docs/benchmarks.md#rows-at-the-shipped-local-defaults) of the [benchmark page](../docs/benchmarks.md). The earlier results below come from outside this repository. |
 | **Mem0**, paper | 66.88% base, 68.44% graph variant, multi-hop 51.15% | not reported | [arXiv:2504.19413](https://arxiv.org/html/2504.19413) |
 | **Mem0**, vendor page | 92.5% (1,425/1,540, top 200 memories) | 94.4% | [memory-benchmarks README](https://raw.githubusercontent.com/mem0ai/memory-benchmarks/main/README.md) for LoCoMo and the [Mem0 evaluation page](https://docs.mem0.ai/core-concepts/memory-evaluation) for LongMemEval |
 | **Zep / Graphiti**, paper and rebuttal | 75.14% in the vendor rebuttal. Mem0's re-run measured 58.44%. | 71.2% (GPT-4o), 63.8% (GPT-4o-mini) | [arXiv:2501.13956](https://arxiv.org/html/2501.13956), the [Zep blog](https://blog.getzep.com/lies-damn-lies-statistics-is-mem0-really-sota-in-agent-memory/) and the [re-run issue](https://api.github.com/repos/getzep/zep-papers/issues/5) |
@@ -1226,9 +1226,11 @@ benchmark data, so treat the file as data of that host. Do not copy it to a plac
 not go to. Deleting a user in a store does not delete these vectors.
 
 A run with the cache embeds each text alone. A run with `--embedding-cache off` embeds the turns in
-batches, and the vector of a text then depends on the other texts of its batch. The two kinds of
-vector differ a little, so the recall of a run with the cache can differ from the recall of a run
-without it (see `memory/README.md`). Compare two runs only when `embedding_cache.enabled` and the
+batches, and the vector of a text then depends on the other texts of its batch. In tests with 16
+and 32 short texts, the cosine between the text alone and the text in a batch of 8 was 0.980 to
+0.997 (see the docstring of `memtrunk_memory/clients/embedding_cache.py`). The two kinds of vector
+differ a little, so the recall of a run with the cache can differ from the recall of a run without it
+(see `memory/README.md`). Compare two runs only when `embedding_cache.enabled` and the
 reuse set (`reuse.reused` in the manifest) match.
 
 The manifest records the setting and the counters in the key `embedding_cache`. It never records the
@@ -1673,6 +1675,6 @@ The LongMemEval_S raw arm has twelve committed `qa_bench` runs with the product 
 
 | Arm | Questions | `--k` | LLM judge accuracy |
 |-----|-----------|-------|--------------------|
-| LongMemEval_S, raw turns | 500 | default | 73.27% (mean of three runs: 369, 365 and 365 of 500) with the gate on, the shipped default, and 80.53% (404, 399 and 405 of 500) with the gate off. Product render. The opt-in chat-history profile is not the product default. It scored 82.27% (415, 411 and 408 of 500) with the gate on and 85.80% (426, 428 and 433 of 500) with the gate off. <!-- QA-RESULTS: longmemeval-s-raw --> |
+| LongMemEval_S, raw turns | 500 | default | 73.27% (mean of three runs: 369, 365 and 365 of 500) with the gate on and the score packer, and 80.53% (404, 399 and 405 of 500) with the gate off. Product render. These runs packed in score order, before the density default of memtrunk-memory 0.28.0. The opt-in chat-history profile is not the product default. It scored 82.27% (415, 411 and 408 of 500) with the gate on and 85.80% (426, 428 and 433 of 500) with the gate off. <!-- QA-RESULTS: longmemeval-s-raw --> |
 | LongMemEval_S, consolidated, stratified subset (`--sample-per-type 30 --seed 0`) | 210 | default | not measured yet <!-- QA-RESULTS: longmemeval-s-consolidated-subset --> |
 | LongMemEval_S, consolidated, stratified subset (`--sample-per-type 10 --seed 0`) | 70 | default | 56 of 70 correct (80.00%). Mode `llm`, two runs. The second run scored 59 of 70. Not comparable with the 500-question rows. <!-- QA-RESULTS: longmemeval-s-consolidated-subset-70 --> |

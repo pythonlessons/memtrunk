@@ -42,7 +42,7 @@ The hooks and the MCP server choose the default when they start.
 - **Effect on answer accuracy.** This repository holds two measurements. The QA grid measured the
   gate at an 8,000-character budget on LoCoMo. See
   [What the gate grid measured](benchmarks.md#what-the-gate-grid-measured). Twelve product-render runs on
-  LongMemEval_S compare the gate on and off. With the default settings, the shipped default, the gate on scored 73.80, 73.00 and 73.00 percent. The gate off scored 80.80, 79.80 and 81.00 percent. With the opt-in chat-history profile, which is not the product default, the gate on scored 83.00, 82.20 and 81.60 percent. The gate off scored 85.20, 85.60 and 86.60 percent. See
+  LongMemEval_S compare the gate on and off. With the default settings and the score packer, the shipped default before memtrunk-memory 0.28.0, the gate on scored 73.80, 73.00 and 73.00 percent. The gate off scored 80.80, 79.80 and 81.00 percent. The default packer is now the density packer, and the paired comparison of the two packers found no proven gain for it. With the opt-in chat-history profile, which is not the product default, the gate on scored 83.00, 82.20 and 81.60 percent. The gate off scored 85.20, 85.60 and 86.60 percent. See
   [End-to-end QA with `qa_bench`](benchmarks.md#end-to-end-qa-with-qa_bench). The gate stays on by default for
   the local engine.
 - **Effect on the share of relevant rows that the gate keeps.** This repository holds one

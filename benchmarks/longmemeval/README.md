@@ -9,15 +9,24 @@ use a subset of 70 questions. One is a partial run of 325 questions. Six use all
 Those six runs compare the score packer with the density packer. The section
 [Packer comparison](#packer-comparison-score-order-and-density-order) has the numbers.
 
-**The result in short.** The shipped default (the gate on) scores 73.3 percent on LongMemEval-S
+**The result in short.** The runs behind the first two paragraphs packed in score order. They ran
+with memtrunk-memory 0.18.0 and 0.18.1. The density packer became the default in 0.28.0. With
+the gate on and the default settings, the score packer scores 73.3 percent on LongMemEval-S
 (369, 365 and 365 of 500). The gate is for the memories of coding sessions. On a chat-history
-benchmark it delivers few rows, about 11 for each question. The gate off at the default scores 80.5
-percent (404, 399 and 405 of 500).
+benchmark it delivers few rows, about 11 for each question. The gate off with the same settings
+scores 80.5 percent (404, 399 and 405 of 500).
 
 The opt-in chat-history profile scores 82.3 percent with the gate on (415, 411 and 408 of 500). The
 profile scores 85.8 percent with the gate off (426, 428 and 433 of 500). The profile sets a keep floor of 30 rows,
 a row limit of 500 characters, an excerpt and 3 exempt rows. With the gate on, it costs about 18 percent more reader
 tokens. It is not the product default, and it is not tuned for coding sessions.
+
+The paired comparison of the two packers found no proven gain for the density packer. On
+LongMemEval-S the majority-of-three test shows no difference at the 0.05 level (p 0.5966 in raw
+mode, p 0.0708 in consolidated mode). On LoCoMo in raw mode the density packer scores significantly
+lower. The raw density runs use the chat-history profile. No committed raw run measures the density
+packer on LongMemEval_S with the default settings. So this README has no score for the current default on the raw corpus. The section
+[Packer comparison](#packer-comparison-score-order-and-density-order) has the numbers.
 
 The gate is MemTrunk's own layer. The gate alone decides the default size of the context. To turn
 the profile on, set the four variables or use the presets `raw-product-gate-on-chat` and
@@ -248,7 +257,7 @@ sessions in `corpus_result.undigested_sessions`, and `metrics.json` counts them 
 `store.undigestedSessions`. Any other session without a digest still stops the run.
 
 The runner stops when a `raw` preset sets a `MEMORY_SUMMARIZER_*` variable. It also drops every
-`MEMORY_*` and `MEMTRUNK_QA_*` variable of your shell that the preset and the config do not name, except `MEMORY_LOCAL_EMBEDDER_CACHE_DIR` and `MEMORY_EMBEDDING_CACHE_PATH`. The runner uses an embedding cache file by default. Pass `--embedding-cache off` to `run.sh` to turn it off (see the embedding cache section of `memtrunk_benchmarks/README.md`).
+`MEMORY_*` and `MEMTRUNK_QA_*` variable of your shell that the preset and the config do not name, except `MEMORY_LOCAL_EMBEDDER_CACHE_DIR` and `MEMORY_EMBEDDING_CACHE_PATH`. The runner uses an embedding cache file by default. Pass `--embedding-cache off` to `run.sh` to turn it off (see the embedding cache section of `memtrunk_benchmarks/README.md`). Compare two runs only when `embedding_cache.enabled` and `reuse` in their manifests match. See [How to read a result](../README.md#how-to-read-a-result).
 
 The QA presets also load a case from a finished store when one holds the same corpus. Pass `--reuse never` to `run.sh` or `run_sharded.sh` to build every case again, or `--stores-dir DIR` to name the stores directory (see "Reusing finished cases" in `memtrunk_benchmarks/README.md`).
 
@@ -366,7 +375,7 @@ column is Recall_any@5 on 470 questions. For the QA presets it is the judged acc
 questions. A row that says `no run yet` has no committed run. A preset with more than one run shows
 the run that `history.toml` pins. The row `raw` shows the run `20261125-8b11a44-raw`. The section
 Diagnostic arms lists the older runs of `raw`. The row `raw-product-gate-on` shows the first run of
-that preset, which `history.toml` pins. The row `raw-product-gate-off` and the row `llm` show their
+that preset, which `history.toml` pins. That run packed in score order and has no `packerMode`. The preset now names the density packer. The row `raw-product-gate-off` and the row `llm` show their
 first runs. The four rows of the packer presets show their first runs too. The two raw packer rows ran with the chat-history settings. Their presets do not set them. Do not compare these rows with the row `raw-product-gate-on`, which has the default settings. The section Repeat runs lists every run of these presets. The row `raw-product-gate-on-stronger` shows a run with the default settings. The presets
 `raw-product-gate-on-chat` and `raw-product-gate-off-chat` have no run under their own name. The
 committed runs of the profile ran before these presets existed, and their manifests record the
@@ -404,7 +413,7 @@ The file [`results/RESULTS.md`](results/RESULTS.md) holds the same table. The fi
 ### QA results with the product render
 
 Nineteen runs of the mode `raw` use the product render. Six of them use the default
-settings, the shipped default. They are the gate on three times (369, 365 and 365 of 500) and the
+settings and the score packer, the shipped default before memtrunk-memory 0.28.0. They are the gate on three times (369, 365 and 365 of 500) and the
 gate off three times (404, 399 and 405 of 500). Six use the opt-in chat-history profile. They are
 the gate on three times (415, 411 and 408 of 500) and the gate off three times (426, 428 and 433 of
 500).
@@ -426,10 +435,16 @@ over the three runs of an arm. The reader prompt tokens are the mean of the thre
 cost is the sum of the three runs. The section Repeat runs lists the runs. The profile rows are not
 the product default.
 
+The label shipped default in this table and in the sections below names the default settings of
+memtrunk-memory 0.18.0 and 0.18.1. These runs packed in score order and have no `packerMode` in
+their manifests. They also used a recall deadline of 60 seconds, and the shipped deadline is 6
+seconds. The density packer became the default in 0.28.0, so the label does not name the
+current default. No committed raw run of LongMemEval_S measures the density packer with these settings.
+
 #### The shipped default
 
 The sections up to the section One repeat of the product gate-on run hold the runs with the default
-settings, the shipped default. The gate is on. The keep floor, the row limit, the excerpt and the
+settings. They packed in score order, the shipped default before memtrunk-memory 0.28.0. The gate is on. The keep floor, the row limit, the excerpt and the
 exempt turns are off. The presets `raw-product-gate-on` and `raw-product-gate-off` stand for these
 runs. The section [The chat-history profile (opt-in)](#the-chat-history-profile-opt-in) holds the
 runs with the four settings on. Those runs are not the product default.
@@ -518,6 +533,8 @@ NumPy and a verified weights file. The HTTP memory service and a lexical-only in
 gate off.
 
 The runner set the gate explicitly in both runs. Both used a recall deadline of 60 seconds.
+
+Both runs ran with memtrunk-memory 0.18.0. The gate-on run packed in score order.
 
 The gate-on run scores 73.80 percent and the gate-off run scores 80.80
 percent. Both ran on the same 500 questions. The gate on has a repeat run, which scores 73.00 percent. The section One repeat of the product gate-on run shows it. The difference, gate off
@@ -680,8 +697,8 @@ sessions. To turn them on, set the four variables in the environment of the run.
 presets. The HTTP memory service and the proxy keep the off values.
 
 With the gate on, the profile scores 82.27 percent (the mean of 415, 411 and 408 of 500). The
-shipped default scores 73.27 percent. With the gate off, the profile scores 85.80 percent (426, 428
-and 433). The shipped default scores 80.53 percent with the gate off.
+default settings with the score packer score 73.27 percent. With the gate off, the profile scores 85.80 percent (426, 428
+and 433). The default settings with the score packer score 80.53 percent with the gate off.
 
 The profile costs reader
 tokens. With the gate on, the reader prompt of the product render holds 5,529.6 tokens for each
@@ -1618,7 +1635,7 @@ default.
 
 The six runs with an id that starts with `20261129` use the opt-in chat-history profile. They ran on the tree
 `8f66d68` and read the store of the run `20261128-e165596-raw`. The host was not quiet in any of them.
-One other runner was on the host. The six other runs use the default settings, the shipped default.
+One other runner was on the host. The six other runs use the default settings and the score packer, the shipped default before memtrunk-memory 0.28.0.
 
 The
 column Quiet host comes from `metrics.json`. Other jobs ran on the host during some runs. The column
