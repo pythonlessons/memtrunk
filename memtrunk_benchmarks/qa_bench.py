@@ -529,6 +529,22 @@ def _reuse_stores(
     return (stores, catalog) if (catalog := _qa_reuse_run.open_catalog(stores)) else None
 
 
+def _reuse_decided(out: Path | None) -> bool:
+    """True when the run directory already decided about reuse in an earlier launch.
+
+    The decision is a stored ``reuse`` block, or ingest rows that a run without reuse wrote. A
+    launcher passes --resume on every stage, so --resume does not tell a first launch from a later
+    one."""
+    if out is None:
+        return False
+    try:
+        if _qa_reuse_run.KEY in json.loads((out / "manifest.json").read_text(encoding="utf-8")):
+            return True
+        return (out / "ingest.jsonl").stat().st_size > 0
+    except (OSError, ValueError):
+        return False
+
+
 def _reuse_view(
     args: argparse.Namespace,
     spec: Spec,
@@ -2595,7 +2611,8 @@ async def amain(
                     raise
                 found, coverage = None, [f"Reuse coverage is not checked: {exc}."]
         view = _reuse_view(args, spec, plan, found, settings, setup, basis) if found else None
-        build = None if args.resume else _qa_reuse_run.to_build(view, args.reuse)
+        decided = _reuse_decided(args.out)
+        build = None if decided else _qa_reuse_run.to_build(view, args.reuse)
         counted = plan if build is None else _restricted(plan, build)
         estimate = _stage_estimate(
             args, spec, plan, stages, k=_qa_selection.estimate_k(args.k), basis=basis, build=build
@@ -2649,7 +2666,7 @@ async def amain(
                 "note: --max-total-tokens does not count the consolidation calls: "
                 "set a limit on the key too"
             )
-        if view and not args.resume:
+        if view and not decided:
             for line in _qa_reuse_run.guard_lines(view, args.reuse):
                 say(line)
         if not args.smoke and estimate:

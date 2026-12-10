@@ -1228,8 +1228,8 @@ not go to. Deleting a user in a store does not delete these vectors.
 A run with the cache embeds each text alone. A run with `--embedding-cache off` embeds the turns in
 batches, and the vector of a text then depends on the other texts of its batch. The two kinds of
 vector differ a little, so the recall of a run with the cache can differ from the recall of a run
-without it (see `memory/README.md`). Compare a run only with a run that has the same
-`embedding_cache.enabled`.
+without it (see `memory/README.md`). Compare two runs only when `embedding_cache.enabled` and the
+reuse set (`reuse.reused` in the manifest) match.
 
 The manifest records the setting and the counters in the key `embedding_cache`. It never records the
 path.
@@ -1320,10 +1320,15 @@ stores already hold and the cost of paying for them a second time (summarizer ca
 hours). A run with `--from-run` skips reuse by design and records `mode: skipped` with the reason.
 `--grid` is not covered by reuse: the grid estimate counts every case.
 
-A run directory decides once. A resume keeps the first decision and ignores `--reuse`. It loads the
-cases of that decision that have no ingest row yet. If no store holds a usable copy of such a case
-any more, the resume stops and names the case. A resume that finds no stored decision and no ingest
-row decides as a new run, and it prints no guard.
+A run directory decides once. The launchers pass `--resume` on every stage, so `--resume` does not
+tell a first launch from a later one. The run prints the guard whenever the decision is new in this
+launch: the run directory holds no `reuse` block and no ingest rows. That includes the first stage
+of a launcher run, with `--reuse never` and its banner too.
+
+A launch that finds a stored decision keeps it and ignores `--reuse`. It prints one line: `Reuse: the
+first decision of this run directory stays: N cases loaded from finished stores, M built.` It loads
+the cases of that decision that have no ingest row yet. If no store holds a usable copy of such a
+case any more, it stops and names the case. A stage after the ingest prints no reuse line.
 
 The estimate and the confirmation count the ingest stages for the cases that remain to build. They
 still count every question for the read and judge stages.
@@ -1337,7 +1342,8 @@ numbers of the earlier build do not matter.
 **The integrity check.** The import copies the rows of one case into the new store. It computes a
 digest of every copied table inside the transaction. It compares each digest with the digest of the
 source rows. It also compares the count of full-text entries. A difference rolls the transaction
-back and leaves the new store unchanged. The run then builds the case.
+back and leaves the new store unchanged. The run tries the next compatible store. When none is
+left, the run stops and builds nothing. `--reuse never` pays for a fresh build.
 
 A source that recorded a `corpusSha256` for the case must match it. An older store has no recorded
 digest. It gets only a check of the copy against the source. That check cannot find a source that

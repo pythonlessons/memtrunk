@@ -236,14 +236,18 @@ def decide(
 def _resume(
     run: _qa_store.RunDir, stored: Mapping[str, Any], view: View | None, say: Say
 ) -> Decision | None:
+    if stored["mode"] == SKIPPED:
+        return None
     done = run.rows("ingest")
     wanted = [item for item in stored["reused"] if item["case"] not in done]
+    loaded = sum("reusedFrom" in row for row in done.values())
+    say(
+        "Reuse: the first decision of this run directory stays: "
+        f"{_cases(loaded)} loaded from finished stores, {len(done) - loaded} built."
+        + (f" {_cases(len(wanted))} still load." if wanted else "")
+    )
     if not wanted:
         return None
-    say(
-        f"Reuse: this run directory keeps its first decision. {len(wanted)} of "
-        f"{_cases(len(stored['reused']))} still load from finished stores."
-    )
     pending: dict[str, list[_qa_catalog.Entry]] = {}
     for item in wanted:
         case = item["case"]

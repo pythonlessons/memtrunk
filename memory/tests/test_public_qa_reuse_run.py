@@ -750,3 +750,57 @@ async def test_joined_twins_of_reusing_shards_keep_the_twin_text_and_pass_the_ch
 
 def problems_of(record: Any, twin: Path) -> list[str]:
     return twin_problems(record, twin)[0]
+
+
+async def launcher(out: Path, stores: Path, stage: str, *extra: str) -> int:
+    """The call shape of run_qa.sh: one stage for each call, and --resume on every call."""
+    return await qa(
+        "--stages", stage, "--out", str(out), "--stores-dir", str(stores), "--resume", *extra
+    )
+
+
+async def test_a_launcher_run_prints_the_guard_once_at_the_stage_that_decides(
+    source: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    held = hold(source, 3)
+    capsys.readouterr()
+    out = tmp_path / "out"
+
+    assert await launcher(out, source.parent, "ingest") == 0
+    first = capsys.readouterr().err
+
+    assert f"Reuse: 3 of {QUESTIONS} cases load from finished stores (directory `stores`)." in first
+    assert "Build: 4 cases remain to build." in first
+    assert "FRESH BUILD" not in first and "first decision" not in first
+    assert sorted(loaded(out)) == sorted(held)
+
+    assert await launcher(out, source.parent, "recall") == 0
+    assert "Reuse" not in capsys.readouterr().err
+
+    assert await launcher(out, source.parent, "ingest") == 0
+    again = capsys.readouterr().err
+    assert (
+        "Reuse: the first decision of this run directory stays: "
+        "3 cases loaded from finished stores, 4 built."
+    ) in again
+    assert "Reuse is the default" not in again and "Build:" not in again
+
+
+async def test_a_launcher_run_with_reuse_never_prints_the_loud_banner_at_the_first_stage(
+    source: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    hold(source, 3)
+    capsys.readouterr()
+    out = tmp_path / "out"
+
+    assert await launcher(out, source.parent, "ingest", "--reuse", "never") == 0
+    first = capsys.readouterr().err
+
+    assert _qa_reuse_run.BANNER in first
+    assert f"FRESH BUILD REQUESTED: --reuse never builds all {QUESTIONS} cases again." in first
+    assert "Finished stores already hold 3 of these cases." in first
+    assert loaded(out) == {}
+
+    assert await launcher(out, source.parent, "recall", "--reuse", "never") == 0
+    assert "FRESH BUILD" not in capsys.readouterr().err
+    assert block_of(out)["mode"] == "never"
