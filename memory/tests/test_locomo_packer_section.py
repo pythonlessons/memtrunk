@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import tomllib
 
 import pytest
 
@@ -53,7 +54,7 @@ MODES = {
         "majority_p": "below 0.0001",
         "sign_p": "below 0.0001",
         "stable_p": "0.0006",
-        "rows": "The mean is {d:.1f} rows for each question, against {s:.1f} for the score packer.",
+        "rows": "The mean over the three runs is {d:.1f} rows for each question, against {s:.1f} for the score packer.",
         "block": "The mean block has {d:,} characters for the density packer and {s:,} for the score packer.",
         "mean": "The mean is {c:,.1f}, or {a:.2f} percent",
     },
@@ -158,4 +159,144 @@ def test_the_numbers_of_the_locomo_packer_section_follow_from_the_committed_rows
     ]
     assert (
         f"deliver the same rows in {same[0]}, {same[1]} and {same[2]} of 1,540 questions" in section
+    )
+
+
+BENCHMARKS_README = (support.REPOSITORY / "benchmarks" / "README.md").read_text(encoding="utf-8")
+LME_README = (support.REPOSITORY / "benchmarks" / "longmemeval" / "README.md").read_text(
+    encoding="utf-8"
+)
+
+
+def _flat(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _wilson(correct: float, total: int) -> tuple[float, float]:
+    z = 1.959964
+    p = correct / total
+    denominator = 1 + z * z / total
+    centre = (p + z * z / (2 * total)) / denominator
+    half = z * math.sqrt(p * (1 - p) / total + z * z / (4 * total * total)) / denominator
+    return 100 * (centre - half), 100 * (centre + half)
+
+
+@pytest.mark.parametrize(
+    ("mode", "score_phrase", "density_phrase"),
+    [
+        (
+            "raw",
+            "The Wilson 95 percent interval of the mean at 1,540 questions is {lo:.1f} to {hi:.1f} percent.",
+            "with the interval {lo:.1f} to {hi:.1f} percent.",
+        ),
+        (
+            "llm",
+            "with the Wilson 95 percent interval {lo:.1f} to {hi:.1f} percent.",
+            "with the interval {lo:.1f} to {hi:.1f} percent.",
+        ),
+    ],
+)
+def test_the_wilson_intervals_and_the_means_of_the_locomo_section_follow_from_the_rows(
+    mode, score_phrase, density_phrase
+) -> None:
+    section = _section()
+    spec = MODES[mode]
+    for arm, phrase in (("score", score_phrase), ("density", density_phrase)):
+        counts = [sum(r["correct"] for r in run.values()) for run in _runs(spec[arm])]
+        low, high = _wilson(sum(counts) / 3, 1540)
+        assert phrase.format(lo=low, hi=high) in section
+
+
+def test_the_categories_are_lower_for_density_in_the_raw_mode_as_the_section_says() -> None:
+    section = _section()
+    score, density = _runs("raw-score"), _runs("raw")
+    sizes: dict[str, int] = {}
+    means: dict[str, list[float]] = {}
+    for category in sorted({r["category"] for r in score[0].values()}):
+        sizes[category] = sum(r["category"] == category for r in score[0].values())
+        means[category] = [
+            sum(r["correct"] for run in runs for r in run.values() if r["category"] == category) / 3
+            for runs in (score, density)
+        ]
+    assert all(density_mean < score_mean for score_mean, density_mean in means.values())
+    assert "The density packer is lower in all four categories." in section
+    single = means["single-hop"] if "single-hop" in means else None
+    assert (
+        single is not None
+        and f"{single[1]:.1f} against {single[0]:.1f} in single-hop ({sizes['single-hop']})"
+        in section
+    )
+
+
+def test_the_lead_paragraph_and_the_intro_state_the_density_mean_and_the_scores_of_the_older_runs() -> (
+    None
+):
+    density = _runs("raw")
+    mean = sum(sum(r["correct"] for r in run.values()) for run in density) / 3
+    flat = _flat(README)
+    assert f"the density packer scores {100 * mean / 1540:.2f} percent (mean of three runs)" in flat
+    assert "The paired p values of the three runs are 0.0002, below 0.0001 and 0.0009" in flat
+    older = [
+        json.loads((RESULTS / name / "metrics.json").read_text())["scores"]["overall"]["correct"]
+        for name in (
+            "20261124-a986e17-d2v3-raw",
+            "20261128-50365e2-d2v3-raw",
+            "20261128-e165596-d2v3-raw",
+        )
+    ]
+    assert older == [1244, 1248, 1255]
+    assert (
+        "The score packer was the shipped default before memtrunk-memory 0.28.0. "
+        "It scores 81.1 percent in raw mode (1,244, 1,248 and 1,255 of 1,540 correct in the older runs)."
+    ) in flat
+
+
+def test_the_old_rows_of_the_mode_table_carry_the_score_order_note() -> None:
+    flat = _flat(README)
+    assert (
+        "The rows `d2v3-raw` and `d2v3-llm` show runs from before memtrunk-memory 0.28.0. Those runs packed in score order."
+        in flat
+    )
+    assert "The presets of these names now use the density packer." in flat
+    assert "77.66 percent in raw mode and 84.61 percent in consolidated mode." in flat
+    assert "say the same until a run of that preset is committed" not in flat
+
+
+def test_the_category_note_counts_the_scopes_of_the_tables() -> None:
+    for folder, readme, words in (
+        ("locomo", README, "seven"),
+        ("longmemeval", LME_README, "eight"),
+    ):
+        history = tomllib.loads(
+            (support.REPOSITORY / "benchmarks" / folder / "results" / "history.toml").read_text()
+        )
+        paired = [
+            t
+            for t in history["table"]
+            if t["id"].startswith("packer-") and t["kind"] == "pairscopes"
+        ]
+        assert paired
+        assert {len(t["scopes"]) for t in paired} == {{"seven": 7, "eight": 8}[words]}
+        note = f"The tables give an uncorrected p for each of the {words} scopes of each run. We did not correct for that."
+        assert _flat(readme).count(note) == 2
+        assert "We made no test for a category" not in readme
+
+
+def test_the_post_hoc_sentences_and_the_cross_corpus_text_are_in_place() -> None:
+    section = _section()
+    assert "We added two analyses after we saw the counts." in section
+    assert "They are not planned tests." in section
+    assert section.count("This is a post hoc analysis.") == 2
+    flat = _flat(BENCHMARKS_README)
+    assert (
+        "No majority-of-three test shows that the density packer improves accuracy. "
+        "One of the six LongMemEval per-run tests has p 0.034 for the density packer."
+    ) in flat
+    assert (
+        "One result shows that the density packer lowers accuracy. It is LoCoMo in raw mode."
+        in flat
+    )
+    assert (
+        "It is not significant at the 0.05 level in the majority test. One per-run test has p 0.034."
+        in flat
     )

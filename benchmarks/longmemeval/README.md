@@ -1824,7 +1824,9 @@ The packers deliver the same rows in 494, 486 and 493 of 500 questions. In 404 o
 
 The mean is 29.05 rows for the score packer and 29.04 rows for the density packer. The mean block is 15,272 characters for the score packer and 14,079 for the density packer. In 21 questions neither packer delivers a row.
 
-The density packer has fewer correct answers in four categories. With the chat-history profile, the largest loss of the density packer is multi-session (82.3 of 121 correct against 85.7, mean of three runs). The other three are abstention (27.0 of 30 against 29.0), single-session-assistant (51.3 of 56 against 54.0) and temporal-reasoning (103.0 of 127 against 103.3). It has more in single-session-preference (17.3 of 30 against 13.7), single-session-user (56.3 of 64 against 54.7) and knowledge-update (69.0 of 72 against 68.0). Each number is the mean of three runs. We made no test for a category. A direction in one category is not evidence.
+The density packer has fewer correct answers in four categories. With the chat-history profile, the largest loss of the density packer is multi-session (82.3 of 121 correct against 85.7, mean of three runs). The other three are abstention (27.0 of 30 against 29.0), single-session-assistant (51.3 of 56 against 54.0) and temporal-reasoning (103.0 of 127 against 103.3). It has more in single-session-preference (17.3 of 30 against 13.7), single-session-user (56.3 of 64 against 54.7) and knowledge-update (69.0 of 72 against 68.0). Each number is the mean of three runs.
+
+The tables give an uncorrected p for each of the eight scopes of each run. We did not correct for that. A direction in one category is not evidence.
 
 #### Consolidated corpus
 
@@ -1913,7 +1915,9 @@ In the same-rows questions the density packer gains 7, 11 and 13 and loses 15, 3
 
 The density packer delivers 25.0 rows for each question on average, and the score packer delivers 20.8. The medians are 24 and 21. The mean block has 18,723 and 18,725 characters. The character cap is 24,000. In 237 questions of every run the block is over 24,000 characters. The longest block has 25,440 characters. In 4 questions neither packer delivers a row.
 
-The density packer has more correct answers in four categories. They are multi-session (79.3 of 121 against 74.0) and temporal-reasoning (99.3 of 127 against 96.7). They are also single-session-preference (16.7 of 30 against 15.0) and single-session-user (59.0 of 64 against 58.3). It has 0.3 fewer in abstention, knowledge-update and single-session-assistant. Each number is the mean of three runs. We made no test for a category. A direction in one category is not evidence.
+The density packer has more correct answers in four categories. They are multi-session (79.3 of 121 against 74.0) and temporal-reasoning (99.3 of 127 against 96.7). They are also single-session-preference (16.7 of 30 against 15.0) and single-session-user (59.0 of 64 against 58.3). It has 0.3 fewer in abstention, knowledge-update and single-session-assistant. Each number is the mean of three runs.
+
+The tables give an uncorrected p for each of the eight scopes of each run. We did not correct for that. A direction in one category is not evidence.
 
 #### What this comparison does not show
 

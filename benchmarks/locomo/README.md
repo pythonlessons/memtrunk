@@ -10,14 +10,16 @@ opt-in chat-history profile and twelve runs of the packer comparison. The sectio
 [The chat-history profile (opt-in)](#the-chat-history-profile-opt-in) explain the kinds. The subsection
 [Packer comparison](#packer-comparison-score-order-and-density-order) explains the twelve packer runs.
 
-**The result in short.** The shipped default (the gate on, no keep floor) scores 81.1 percent in raw
-mode (1,244, 1,248 and 1,255 of 1,540). The opt-in chat-history profile adds a keep floor of 30
+**The result in short.** The score packer was the shipped default before memtrunk-memory 0.28.0.
+It scores 81.1 percent in raw mode (1,244, 1,248 and 1,255 of 1,540 correct in the older runs).
+These runs have the gate on and no keep floor. The opt-in chat-history profile adds a keep floor of 30
 rows. One run with the profile scores 81.95 percent (1,262 of 1,540). The profile is not the product default,
 and it is not tuned for coding sessions. The gate alone decides the default size of the context.
 
 The runs above packed the rows in score order. Memtrunk-memory 0.28.0 packs in density order by default.
 In raw mode on the same questions the density packer scores 77.66 percent (mean of three runs). The
-difference to the score packer is significant (p below 0.0001 for the majority of three runs). The
+difference to the score packer is significant. The paired p values of the three runs are 0.0002,
+below 0.0001 and 0.0009, and the majority of three runs has p below 0.0001. The
 subsection [Packer comparison](#packer-comparison-score-order-and-density-order) gives the counts and the tests.
 
 ## Contents
@@ -280,7 +282,7 @@ A test compares each block with the line that the script builds, so the text can
 | `d2v3-raw-score` | The packer twin of `d2v3-raw` | The preset `d2v3-raw` with the score packer (`--packer-mode score`). The two presets differ in the packer mode only. |
 | `d2v3-raw-chat` | The chat-history profile of `d2v3-raw` | The preset `d2v3-raw` with the keep floor of 30 rows. It is opt-in and not the product default. See [The chat-history profile (opt-in)](#the-chat-history-profile-opt-in). |
 | `raw-stronger` | A stronger-model arm of `d2v3-raw` | It copies the corpus of the newest finished `d2v3-raw` run and reads it with the reader and the judge of your config. See [A stronger reader and judge](#a-stronger-reader-and-judge). |
-| `d2` | D2 | The `d2v3-llm` settings with reader prompt v2. |
+| `d2` | D2 | The `d2v3-llm` settings with reader prompt v2. The historical D2 run packed in score order. The preset now uses the density packer. |
 | `a10` | A10 | The gate off, `k` 50, no character budget, session cap 0, fusion constant 60. Reader prompt v2. |
 | `grid` | The gate grid | The cells off and on, `k` 10, 25, 50 and none, a budget of 8,000, session cap 3, fusion constant 60. Reader prompt v2. |
 
@@ -431,7 +433,7 @@ two raw rows per turn plus the digests, the facts and the procedures. The `store
 ## Raw and llm side by side
 
 The script `scripts/render_results.py` writes the table from the committed runs. It shows the run that
-`history.toml` pins for each preset. The row `d2v3-raw` shows the first run with the default settings. The preset `d2v3-raw-chat` has no run under its own name, so its row says `no run yet`. The rows of `d2v3-raw-score` and `d2v3-llm-score` say the same until a run of that preset is committed. The run of the profile is in the section [The chat-history profile (opt-in)](#the-chat-history-profile-opt-in). A row that says `no run yet` has no committed run. The table holds no
+`history.toml` pins for each preset. The row `d2v3-raw` shows the first run with the default settings. The preset `d2v3-raw-chat` has no run under its own name, so its row says `no run yet`. The run of the profile is in the section [The chat-history profile (opt-in)](#the-chat-history-profile-opt-in). A row that says `no run yet` has no committed run. The table holds no
 number that a committed run does not hold. Run the script again after you commit a run. The same
 table is in [`results/RESULTS.md`](results/RESULTS.md).
 
@@ -445,6 +447,8 @@ table is in [`results/RESULTS.md`](results/RESULTS.md).
 | llm | `d2v3-llm-score` | 1540 | 85.13 | 83.3 to 86.8 | 427 | 0.45 | 1.64 | 2.09 | 96.6 / 190.0 (host not quiet) | `20261210-f27d66f-d2v3-llm-score` |
 | raw | `raw-stronger` (other models than its source) | 1540 | 88.44 | 86.7 to 89.9 | 0 | 0.00 | 29.94 | 29.94 | 25.8 / 33.5 (host not quiet) | `20261128-e165596-raw-stronger` |
 <!-- results:end -->
+
+The rows `d2v3-raw` and `d2v3-llm` show runs from before memtrunk-memory 0.28.0. Those runs packed in score order. The presets of these names now use the density packer. The section Packer comparison has their density runs: 77.66 percent in raw mode and 84.61 percent in consolidated mode. We kept the old pins, because a pin names the first run of a preset and a re-pin would change the canonical runs.
 
 A `raw` run makes no write-path LLM call, and its reader and judge still call a model. The `llm`
 store also holds about a second copy of each raw turn. Read the two scores with the note above.
@@ -494,6 +498,8 @@ are in `../_shared/bench_stats.py`, and `verify_results.py` uses the same code.
 The chat-history profile is not the product default. It is opt-in and off unless you set it. It is
 not tuned for coding sessions. For LoCoMo it is one setting: the keep floor of 30 rows with the gate
 on. The preset `d2v3-raw-chat` states it. The gate alone decides the default size of the context.
+
+The runs of the profile packed in score order. The preset now uses the density packer.
 
 The run `20261128-b772bf6-d2v3-raw` ran before this preset existed. Its manifest records the keep
 floor of 30 only, and it records the preset name `d2v3-raw`. The run of the profile scores 81.95 percent (1,262 of
@@ -814,7 +820,13 @@ The runs use reader prompt v3, the speaker names, the gate on and the default se
 
 The first score run of each mode made the store. The run of the raw mode is `20261210-f27d66f-d2v3-raw-score`. The run of the llm mode made 427 summarizer calls.
 
-The other five runs of the mode read that store with `qa_bench --from-run`. Their manifests name the source as `raw-s1` or `cons-s1`. This is the id that the run had on the host. The manifests record a recall deadline of 60 seconds and a reader limit of 4,096 tokens, as the runs of `20261128` do. The presets set neither value.
+The other five runs of the mode read that store with `qa_bench --from-run`. Their manifests name the source as `raw-s1` or `cons-s1`. This is the id that the run had on the host. `raw-s1` is `20261210-f27d66f-d2v3-raw-score`, and `cons-s1` is `20261210-f27d66f-d2v3-llm-score`.
+
+The manifest records the hash of the source manifest before the export redacted the header names. So the recorded hash (`27d23d9` and `7fac0c1`) does not match the committed manifest (`ae7dca3` and `08f2440`). The verifier checks a hash only when the source directory has the name in `from_run`, and here it has not.
+
+The manifests record a recall deadline of 60 seconds and a reader limit of 4,096 tokens, as the runs of `20261128` do. The presets set neither value. To repeat a run, set `MEMTRUNK_QA_READER_MAX_TOKENS=4096`, which the example config sets as `max_tokens`. Set the 60-second recall deadline as the section [Recall deadline](#recall-deadline) says.
+
+The two build runs started at 14:55 UTC. The other ten runs started in two batches of five, at about 17:51 and 18:50 UTC, on the same host. The raw runs of one run number ran in the same batch for runs 2 and 3. Run 2 of the llm mode was split across the two batches.
 
 We added two analyses after we saw the counts. The first is the sign test on the number of correct runs of each question. The second counts the questions that are correct in all three runs of one packer and wrong in all three runs of the other. They are not planned tests.
 
@@ -884,9 +896,11 @@ A question counts as correct in the majority when at least two of its three runs
 
 Forty-six questions are correct in all three score runs and wrong in all three density runs. Eighteen questions go the other way. An exact sign test on these two counts gives p 0.0006. We chose these counts after we saw the data, so we do not read p 0.0006 as proof. This is a post hoc analysis.
 
-The density packer delivers more rows. The mean is 122.4 rows for each question, against 109.2 for the score packer. The medians are 126 and 111. The mean block has 24,668 characters for the density packer and 24,675 for the score packer. The longest block has 25,440 characters for both. The packers deliver the same rows in 51, 127 and 132 of 1,540 questions in runs 1 to 3. We did not test why more rows go with a lower score.
+The density packer delivers more rows. The mean over the three runs is 122.4 rows for each question, against 109.2 for the score packer. The medians are 126 and 111. The mean block has 24,668 characters for the density packer and 24,675 for the score packer.
 
-The density packer is lower in all four categories. The means of three runs are 181.7 against 189.0 in multi-hop (282 questions) and 249.0 against 261.0 in temporal (321). They are 44.3 against 49.0 in open-domain (96) and 721.0 against 744.0 in single-hop (841). We made no test for a category. A direction in one category is not evidence.
+Run 1 alone has 122.43 and 109.27 rows, and 24,670 and 24,691 characters. The longest block has 25,440 characters for both. The packers deliver the same rows in 51, 127 and 132 of 1,540 questions in runs 1 to 3. We did not test why more rows go with a lower score.
+
+The density packer is lower in all four categories. The means of three runs are 181.7 against 189.0 in multi-hop (282 questions) and 249.0 against 261.0 in temporal (321). They are 44.3 against 49.0 in open-domain (96) and 721.0 against 744.0 in single-hop (841). The tables give an uncorrected p for each of the seven scopes of each run. We did not correct for that. A direction in one category is not evidence.
 
 #### Consolidated mode
 
@@ -956,7 +970,7 @@ Eighteen questions are correct in all three score runs and wrong in all three de
 
 The density packer delivers 94.8 rows for each question on average, and the score packer delivers 78.0. The medians are 104 and 85. The mean block has 22,257 characters for the density packer and 22,256 for the score packer. The longest block has 25,440 characters for both. The packers deliver the same rows in 463, 466 and 472 of 1,540 questions in runs 1 to 3.
 
-The means of three runs for the density packer and the score packer are 219.7 and 225.0 in multi-hop. They are 47.7 and 48.7 in open-domain, and 267.3 and 268.3 in temporal. In single-hop they are 768.3 and 766.7, so the density packer is higher by 1.7 questions there. We made no test for a category. A direction in one category is not evidence.
+The means of three runs for the density packer and the score packer are 219.7 and 225.0 in multi-hop. They are 47.7 and 48.7 in open-domain, and 267.3 and 268.3 in temporal. In single-hop they are 768.3 and 766.7, so the density packer is higher by 1.7 questions there. The tables give an uncorrected p for each of the seven scopes of each run. We did not correct for that. A direction in one category is not evidence.
 
 #### What this comparison does not show
 
@@ -967,7 +981,7 @@ The comparison covers one dataset, one reader and one judge. A result on LongMem
 ## Stronger models
 
 The score depends on the reader and the judge model. The headline rows use `claude-haiku-5-5` for
-both. A stronger-model row is never the headline. The mode table shows it only through its pin in
+both. The run `raw-stronger` and its source packed in score order. The preset now uses the density packer. A stronger-model row is never the headline. The mode table shows it only through its pin in
 `history.toml`, with the label "other models than its source".
 
 A stronger-model run is a corpus copy. It copies the store of an earlier run. So it has the same

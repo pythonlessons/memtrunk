@@ -80,11 +80,11 @@ The memory package 0.28.0 has two packers for the block that the reader gets. Th
 | Corpus and mode | Questions | Score packer, correct in runs 1 to 3 | Density packer, correct in runs 1 to 3 | Majority of three runs, exact paired test | Reading |
 |-----------------|-----------|---------------------------------------|-----------------------------------------|-------------------------------------------|---------|
 | LongMemEval_S, mode `raw` | 500 | 406, 413, 406 | 406, 407, 406 | p 0.60 | No difference at the 0.05 level. |
-| LongMemEval_S, mode `llm` | 500 | 401, 389, 388 | 402, 402, 402 | p 0.071 | The direction is higher for the density packer. It is not significant at the 0.05 level. |
+| LongMemEval_S, mode `llm` | 500 | 401, 389, 388 | 402, 402, 402 | p 0.071 | The direction is higher for the density packer. It is not significant at the 0.05 level in the majority test. One per-run test has p 0.034. |
 | LoCoMo, mode `raw` | 1,540 | 1,237, 1,252, 1,240 | 1,190, 1,201, 1,197 | p below 0.0001 | The density packer is significantly lower. |
 | LoCoMo, mode `llm` | 1,540 | 1,311, 1,303, 1,312 | 1,301, 1,301, 1,307 | p 0.59 | No difference at the 0.05 level. The direction is slightly lower for the density packer. |
 
-No result here shows that the density packer improves accuracy. One result shows that it lowers accuracy. A test that finds no difference cannot show that two packers are equal. The density packer delivers more rows in the same budget in three of the four sets. In the LongMemEval raw mode both packers deliver the same number of rows. Each result comes from one dataset, one reader, one judge and three runs of each packer. The README of each benchmark has the tables, the post hoc analyses and the limits.
+No majority-of-three test shows that the density packer improves accuracy. One of the six LongMemEval per-run tests has p 0.034 for the density packer. We read it as a direction, because six tests were run and the three runs of one mode share the questions. One result shows that the density packer lowers accuracy. It is LoCoMo in raw mode. A test that finds no difference cannot show that two packers are equal. The density packer delivers more rows in the same budget in three of the four sets. In the LongMemEval raw mode both packers deliver the same number of rows. Each result comes from one dataset, one reader, one judge and three runs of each packer. The README of each benchmark has the tables, the post hoc analyses and the limits.
 
 ## How to add a benchmark
 
