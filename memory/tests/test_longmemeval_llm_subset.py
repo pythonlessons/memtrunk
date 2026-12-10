@@ -459,24 +459,28 @@ LLM_DENSITY = [f"20261210-f27d66f-llm-all-density{s}" for s in ("", "-2", "-3")]
 
 
 @pytest.mark.parametrize(
-    ("score", "density", "majority", "sign", "stable", "same_rows", "mean_block"),
+    ("score", "density", "majority", "sign", "stable", "stable_text", "same_rows", "mean_block"),
     [
         (
             RAW_SCORE,
             RAW_DENSITY,
-            # (p, only_score, only_density) of the majority, of the sign test, of the stable flips
-            (0.60, 14, 18),
-            (0.90, 28, 30),
-            (0.031, 6, 0),
+            # (p text, only the score side, only the density side)
+            ("0.60", 14, 18),
+            ("0.90", 28, 30),
+            ("0.031", 6, 0),
+            "Six questions are correct in all three score runs and wrong in all three density runs. "
+            "No question goes the other way. An exact sign test on these two counts gives p 0.031.",
             "494, 486 and 493 of 500 questions",
             "15,272 characters for the score packer and 14,079 for the density packer",
         ),
         (
             LLM_SCORE,
             LLM_DENSITY,
-            (0.071, 10, 21),
-            (0.096, 28, 43),
-            (0.070, 1, 7),
+            ("0.071", 10, 21),
+            ("0.096", 28, 43),
+            ("0.070", 1, 7),
+            "Seven questions are correct in all three density runs and wrong in all three score runs. "
+            "One goes the other way. An exact sign test on these two counts gives p 0.070.",
             "287, 287 and 288 questions",
             "18,723 and 18,725 characters",
         ),
@@ -485,9 +489,10 @@ LLM_DENSITY = [f"20261210-f27d66f-llm-all-density{s}" for s in ("", "-2", "-3")]
 def test_the_numbers_of_the_packer_section_follow_from_the_committed_rows(
     score: list[str],
     density: list[str],
-    majority: tuple[float, int, int],
-    sign: tuple[float, int, int],
-    stable: tuple[float, int, int],
+    majority: tuple[str, int, int],
+    sign: tuple[str, int, int],
+    stable: tuple[str, int, int],
+    stable_text: str,
     same_rows: str,
     mean_block: str,
 ) -> None:
@@ -517,8 +522,13 @@ def test_the_numbers_of_the_packer_section_follow_from_the_committed_rows(
     assert (score_stable, density_stable) == stable[1:]
 
     for p, left, right in (majority, sign, stable):
-        assert round(_exact_sign_p(left, right), 3) == pytest.approx(p, abs=0.005)
-        assert f"p {p:g}" in section
+        assert _exact_sign_p(left, right) == pytest.approx(
+            float(p), abs=0.5 * 10 ** -len(p.split(".")[1])
+        )
+    assert f"The exact sign test gives p {majority[0]}." in section
+    assert f"of each question gives p {sign[0]}." in section
+    assert stable_text in section
+    assert f"gives p {_exact_sign_p(*stable[1:]):.3f}." in section
 
     same_counts = [
         sum(set(a[i]["delivered_ids"] or []) == set(b[i]["delivered_ids"] or []) for i in ids)
@@ -534,3 +544,23 @@ def test_the_numbers_of_the_packer_section_follow_from_the_committed_rows(
     }
     assert f"{means['score']:,}" in mean_block and f"{means['density']:,}" in mean_block
     assert mean_block in section
+
+
+def test_the_order_and_length_counts_of_the_raw_packer_runs_follow_from_the_committed_rows() -> (
+    None
+):
+    score, density = _rows_by_run(RAW_SCORE)[0], _rows_by_run(RAW_DENSITY)[0]
+    same = [
+        i
+        for i, row in score.items()
+        if row["delivered_ids"] and set(row["delivered_ids"]) == set(density[i]["delivered_ids"])
+    ]
+    order = [i for i in same if score[i]["delivered_ids"] != density[i]["delivered_ids"]]
+    length = [i for i in same if score[i]["formatted_chars"] != density[i]["formatted_chars"]]
+    assert set(length) <= set(order)
+    section = _packer_section()
+    assert (
+        f"In {len(order)} of the {len(same)} questions of run 1 with the same non-empty rows"
+        in section
+    )
+    assert f"In {len(length)} of them the block also differs in length." in section

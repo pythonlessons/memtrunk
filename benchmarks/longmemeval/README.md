@@ -1743,7 +1743,7 @@ This section compares them on all 500 questions in two corpora. Each packer has 
 
 The raw runs use the chat-history settings. The consolidated runs use the default settings, which have none of the four chat-history settings.
 
-We added three analyses after we saw the counts. The first is the sign test on the number of correct runs of each question. The second is the split by row set of the consolidated corpus. The third is the count of questions that are correct in all three runs of one packer only. They are not planned tests.
+We added three analyses after we saw the counts. The first is the sign test on the number of correct runs of each question. The second is the split by row set of the consolidated corpus. The third counts questions that are correct in all three runs of one packer and wrong in all three runs of the other. They are not planned tests.
 
 #### Raw corpus
 
@@ -1820,7 +1820,7 @@ A question counts as correct in the majority when at least two of its three runs
 
 No question is correct in all three density runs and wrong in all three score runs. Six questions are correct in all three score runs and wrong in all three density runs. No question goes the other way. An exact sign test on these two counts gives p 0.031. We chose these counts after we saw the data, so we do not read p 0.031 as proof.
 
-The packers deliver the same rows in 494, 486 and 493 of 500 questions. In 404 of the 473 questions of run 1 with the same non-empty rows, the block differs in row order. In 301 of them it also differs in length. The row cap exempts the first 3 turns that the packer takes. The two packers take the rows in a different order, so the exempt rows can differ, and the block length with them.
+The packers deliver the same rows in 494, 486 and 493 of 500 questions. In 404 of the 473 questions of run 1 with the same non-empty rows, the two packers take the rows in a different order. In 301 of them the block also differs in length. The row cap exempts the first 3 turns (the manifests call them exempt rows) that the packer takes. The two packers take the rows in a different order, so the exempt rows can differ, and the block length with them.
 
 The mean is 29.05 rows for the score packer and 29.04 rows for the density packer. The mean block is 15,272 characters for the score packer and 14,079 for the density packer. In 21 questions neither packer delivers a row.
 
@@ -1907,7 +1907,7 @@ The table of the score runs shows it. Run 2 against run 1 has p 0.073. Run 3 aga
 
 That noise weakens every per-run test. The three density runs all have 402 correct. Yet 20 questions differ between runs 1 and 2, and 28 differ between runs 1 and 3.
 
-The split below is the second of the three analyses that we added after we saw the counts. The packers deliver the same rows in 287, 287 and 288 questions of runs 1 to 3. The block then differs at most in the order of the rows. The score block lists the rows by time. The density block lists them in density order. A flip there can come from the order or from noise.
+The split below is the second of the three analyses that we added after we saw the counts. The packers deliver the same rows in 287, 287 and 288 questions of runs 1 to 3. The block then differs in the order of the rows. In one question it also differs by 1 character in length. The score block lists the rows by time. The density block lists them in density order. A flip there can come from the order or from noise.
 
 In the same-rows questions the density packer gains 7, 11 and 13 and loses 15, 3 and 7. In the different-rows questions it gains 16, 15 and 13 and loses 7, 10 and 5. The smallest of the six p values is 0.057. No subset is below 0.05.
 
