@@ -1317,8 +1317,16 @@ the same rows.
 `--reuse never` builds every case again. It is a deliberate choice. Before any work the estimate
 and the run print a banner with `FRESH BUILD REQUESTED`. The banner names the cases that finished
 stores already hold and the cost of paying for them a second time (summarizer calls, USD and ingest
-hours). A run with `--from-run` or `--resume` skips reuse by design. A `--from-run` run records
-`mode: skipped` with the reason.
+hours). A run with `--from-run` skips reuse by design and records `mode: skipped` with the reason.
+`--grid` is not covered by reuse: the grid estimate counts every case.
+
+A run directory decides once. A resume keeps the first decision and ignores `--reuse`. It loads the
+cases of that decision that have no ingest row yet. If no store holds a usable copy of such a case
+any more, the resume stops and names the case. A resume that finds no stored decision and no ingest
+row decides as a new run, and it prints no guard.
+
+The estimate and the confirmation count the ingest stages for the cases that remain to build. They
+still count every question for the read and judge stages.
 
 **How cases are selected.** `--sample-per-type N --seed S` ranks the questions of each type by a
 hash of the seed and the question id. It keeps the first N of each type. So the set for a larger N
@@ -1335,6 +1343,15 @@ A source that recorded a `corpusSha256` for the case must match it. An older sto
 digest. It gets only a check of the copy against the source. That check cannot find a source that
 was already wrong.
 
+The digest covers every column of every copied table, with ids replaced by their rank. It leaves out
+the state that recall writes after the ingest: the columns `accessCount` and `lastAccessedAt` of
+`session_memory` and the table `memory_recall_stat`. Without this rule, a recall in a store would
+make a later copy of its cases fail, and a chain of copies would break.
+
+The copy still carries those counters of the source unchanged, and the row counts of the import list
+`memory_recall_stat`. The counters change the ranking only when `memory_access_weight` is above 0.
+Its default is 0.0.
+
 **What a copy keeps.** The copy keeps the rows of the case and the summarizer call rows of the
 case. It remaps the gold references to the new row ids. It writes the ingest row of the case with
 two added keys: `reusedFrom` (the source run, the SHA-256 of its manifest and the store user) and
@@ -1342,12 +1359,13 @@ two added keys: `reusedFrom` (the source run, the SHA-256 of its manifest and th
 
 **The manifest block `reuse`.** The runner writes the block. `merge_shards` joins the blocks of the
 shards. The joined block has `mode: mixed` when the modes of the shards differ, and a `shards`
-count.
+count. The sums of its `requested`, `summarizerCallsCarried` and `saving` add up the shards.
 
 ```json
 "reuse": {
   "mode": "auto",
   "reason": null,
+  "storesDir": "stores",
   "requested": 500,
   "reused": [
     {
@@ -1364,9 +1382,19 @@ count.
   "built": ["longmemeval-9f8e7d6c"],
   "rejected": [{"source": "<run>", "reasons": ["<why>"], "cases": 3}],
   "summarizerCallsCarried": 54,
-  "saving": {"summarizerCalls": 54, "usd": null, "ingestSeconds": 40.0}
+  "saving": {"summarizerCalls": 54, "usd": [0.41, 0.93], "ingestSeconds": 40.0}
 }
 ```
+
+`storesDir` is the base name of the stores directory, never a full path. `source` is the name of
+the run directory, or `parent/name` for a shard. `saving` is an estimate that the runner makes when
+it decides. `usd` is a list `[low, high]`. It is `null` when the run has no price for the
+summarizer, so pass `--price-in` and `--price-out` to get it. `ingestSeconds` is the sum of the
+ingest times of the reused cases. It is not wall time, because shards run in parallel.
+
+With `--reuse never` the block has `"reused": []`, a zero `saving` and a key `available`. `available`
+holds the saving that loading would have given. A joined block also has `"shards": 10`. A
+`--from-run` run has `"mode": "skipped"` and a `reason`.
 
 The list `reused` is sorted by case id, and so is `built`. The list `rejected` names each source
 that held requested cases but that the catalog refused, with the reasons.

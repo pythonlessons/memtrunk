@@ -12,6 +12,8 @@ from typing import Any
 
 import pytest
 
+import memtrunk_memory
+
 pytest.importorskip(
     "memtrunk_benchmarks", reason="the benchmarks package ships beside memory/, not in it"
 )
@@ -322,6 +324,15 @@ def test_match_prefers_a_source_with_a_recorded_digest(stores: Path) -> None:
     chosen = _qa_catalog.scan(stores).match(manifest(), ["c1"]).reusable["c1"]
     assert chosen.run_dir == stores / "single"
     assert chosen.digest == "a" * 64
+
+
+def test_the_current_memory_version_has_a_write_path_epoch() -> None:
+    assert memtrunk_memory.__version__ in _qa_catalog.WRITE_PATH_EPOCHS, (
+        f"memtrunk-memory {memtrunk_memory.__version__} has no entry in WRITE_PATH_EPOCHS of "
+        "memtrunk_benchmarks/_qa_catalog.py. Decide the epoch of this version. Give it the epoch of "
+        "the last version when the write path stores the same rows, else a new epoch. Until then "
+        "no store of this version can be reused"
+    )
 
 
 def test_match_lists_every_compatible_source_of_a_case_in_the_order_of_the_choice(

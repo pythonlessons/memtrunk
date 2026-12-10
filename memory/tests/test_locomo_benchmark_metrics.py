@@ -180,6 +180,30 @@ def test_the_builder_counts_calls_and_cost(full_run: Path) -> None:
     )
 
 
+def test_the_cost_of_a_run_leaves_out_the_calls_of_the_cases_it_loaded(full_run: Path) -> None:
+    plain = metrics_of(full_run)
+    assert "carriedSummarizerCalls" not in plain["cost"]
+    assert "loaded from finished stores" not in plain["cost"]["basis"]
+    path = full_run / "summarizer_calls.jsonl"
+    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    for row, case in zip(rows, ("old", "old", "new"), strict=True):
+        row["case"] = case
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    manifest = json.loads((full_run / "manifest.json").read_text(encoding="utf-8"))
+    manifest["reuse"] = {"mode": "auto", "requested": 2, "reused": [{"case": "old"}]}
+    (full_run / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+    metrics = metrics_of(full_run)
+
+    stage = metrics["cost"]["stages"]["ingestSummarizer"]
+    assert stage["promptTokens"]["value"] == 1000 and stage["usd"]["value"] == pytest.approx(0.002)
+    assert metrics["cost"]["totalUsd"]["value"] == pytest.approx(0.002 + 1.5 + 1.5)
+    assert metrics["cost"]["carriedSummarizerCalls"] == 2
+    assert "2 summarizer calls came with cases that this run loaded" in metrics["cost"]["basis"]
+    assert metrics["calls"]["writePathLlmCalls"]["value"] == 3
+    assert schema.metrics_problems(metrics) == []
+
+
 def test_a_raw_run_shows_no_write_path_call_and_one_row_per_turn(
     tmp_path: Path, dataset: Path
 ) -> None:

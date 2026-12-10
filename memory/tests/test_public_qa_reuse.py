@@ -792,3 +792,61 @@ def test_every_column_that_looks_like_an_id_is_mapped_or_known_to_be_text(tmp_pa
         "A column looks like an id but _qa_reuse neither maps it nor knows it as text. "
         "Add it to refs or json_refs in TABLES, or to TEXT_COLUMNS with a reason."
     )
+
+
+def recall_wrote(db: Path, user: str) -> None:
+    """What one recall writes: the access counters of the rows and a row in the recall stat."""
+    with closing(sqlite3.connect(db)) as conn:
+        conn.execute(
+            "UPDATE session_memory SET accessCount = accessCount + 2, "
+            "lastAccessedAt = '2026-12-10T10:00:00Z' WHERE userId = ?",
+            (user,),
+        )
+        conn.execute("UPDATE memory_recall_stat SET count = count + 7 WHERE userId = ?", (user,))
+        insert(conn, "memory_recall_stat", bucket="2026-12-10", userId=user, project="/p",
+               metric="outcome", key="injected", count=1)  # fmt: skip
+        conn.commit()
+
+
+def test_the_digest_ignores_the_state_that_recall_writes(
+    sources: dict[str, _qa_catalog.Entry], tmp_path: Path
+) -> None:
+    entry = sources["c-a1"]
+    copy = tmp_path / "recalled.db"
+    shutil.copy(entry.db_path, copy)
+    recall_wrote(copy, entry.store_user)
+    one = _qa_reuse.case_digest(entry.db_path, entry.store_user)
+    two = _qa_reuse.case_digest(copy, entry.store_user)
+    assert one.sha256 == two.sha256
+    assert one.tables["session_memory"] == two.tables["session_memory"]
+    assert (one.tables["memory_recall_stat"].rows, two.tables["memory_recall_stat"].rows) == (2, 3)
+
+
+def test_the_digest_still_sees_any_other_column_next_to_the_recall_counters(
+    sources: dict[str, _qa_catalog.Entry], tmp_path: Path
+) -> None:
+    sql = "UPDATE session_memory SET accessCount = 9, importance = importance + 1 WHERE id = 1"
+    one, two = changed_digest(sources["c-a1"], tmp_path, sql)
+    assert one.sha256 != two.sha256
+
+
+def test_a_chain_of_copies_survives_a_recall_between_the_copies(
+    sources: dict[str, _qa_catalog.Entry], tmp_path: Path, template: Path
+) -> None:
+    entry = sources["c-a1"]
+    first, second = tmp_path / "b", tmp_path / "c"
+    for run in (first, second):
+        (run / "store").mkdir(parents=True)
+        shutil.copy(template, db_of(run))
+    recorded = _qa_reuse.import_case(entry, first).digest
+    (first / "manifest.json").write_text(json.dumps(manifest()), encoding="utf-8")
+    (first / "DONE").write_text("done\n", encoding="utf-8")
+    recall_wrote(db_of(first), entry.store_user)
+    middle = next(e for e in _qa_catalog.scan(tmp_path).entries if e.run_dir == first)
+    assert middle.digest == recorded
+
+    result = _qa_reuse.import_case(middle, second)
+
+    assert result.digest == recorded
+    assert result.rows["memory_recall_stat"] == 3
+    assert column(db_of(second), "SELECT max(accessCount) FROM session_memory") == [2]
