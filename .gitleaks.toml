@@ -52,3 +52,11 @@ condition = "AND"
 targetRules = ["generic-api-key"]
 paths = ['''(^|/)memory/tests/test_public_dolphinbench_rehearsal\.py$''']
 commits = ["f5cb7a90d9f3e8a2b43f846a3534c1c78bb0495e"]
+
+[[allowlists]]
+description = "A SHA-256 digest in a test. The golden value of one cache key shows that the key does not change by accident. It is not a credential."
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = ['''(^|/)memory/tests/test_local_embedder_cache\.py$''']
+regexTarget = "line"
+regexes = ['''_GOLDEN_KEY = "[0-9a-f]{64}"''']
