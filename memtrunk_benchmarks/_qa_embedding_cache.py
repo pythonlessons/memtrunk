@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import functools
+import logging
 import os
 from collections.abc import Iterator, Mapping
 from pathlib import Path
@@ -29,6 +31,8 @@ from memtrunk_memory.hooks_cli import (
 )
 
 from . import _qa_store
+
+logger = logging.getLogger(__name__)
 
 KEY: Final = "embedding_cache"
 VARIABLE: Final = "MEMORY_EMBEDDING_CACHE_PATH"
@@ -51,13 +55,28 @@ def cache_directory() -> Path:
     return Path(os.environ.get(DIRECTORY_VARIABLE) or DEFAULT_DIRECTORY).expanduser().absolute()
 
 
+@functools.cache
+def _warn_no_home() -> None:
+    logger.warning(
+        "the home directory is unknown, so the embedding cache is off for this run. "
+        "Set %s or pass --embedding-cache PATH",
+        DIRECTORY_VARIABLE,
+    )
+
+
 def configured_path(flag: str | None) -> str:
-    """The cache file for this run, or an empty string when the flag turns the cache off."""
+    """The cache file for this run, or an empty string when the cache is off.
+
+    The cache is off when the flag says off, and when the default directory has no home."""
     if flag == OFF:
         return ""
     if flag:
         return str(Path(flag).expanduser().absolute())
-    return os.environ.get(VARIABLE) or str(cache_directory() / FILE_NAME)
+    try:
+        return os.environ.get(VARIABLE) or str(cache_directory() / FILE_NAME)
+    except RuntimeError:
+        _warn_no_home()
+        return ""
 
 
 def record(flag: str | None, provider: str) -> dict[str, Any]:

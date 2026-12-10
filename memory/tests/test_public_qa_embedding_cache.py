@@ -8,8 +8,12 @@ run is an offline smoke run.
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
+import logging
 import os
+import pwd
+import subprocess
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -537,3 +541,103 @@ def test_the_cache_variable_passes_the_preset_runner_and_its_path_stays_hidden(
     record = run_script.environment_record(preset, None, smoke=False)
     assert record["variables"][VARIABLE] == "<set>"
     assert "cache-file-name" not in json.dumps(record)
+
+
+def test_a_home_directory_that_is_unknown_turns_the_default_off_with_one_warning(
+    bench_env: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def no_entry(uid: int) -> Any:
+        raise KeyError(uid)
+
+    monkeypatch.delenv("HOME")
+    monkeypatch.setattr(pwd, "getpwuid", no_entry)
+    _qa_embedding_cache._warn_no_home.cache_clear()
+    with caplog.at_level(logging.WARNING, logger=_qa_embedding_cache.logger.name):
+        assert _qa_embedding_cache.configured_path(None) == ""
+        block = _qa_embedding_cache.record(None, "local")
+    assert (block["enabled"], block["pathSet"]) == (False, False)
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1 and "MEMTRUNK_BENCH_CACHE" in warnings[0]
+    assert "/" not in warnings[0].replace("--embedding-cache PATH", "")
+    monkeypatch.setenv(VARIABLE, "/exported/c.sqlite3")
+    assert _qa_embedding_cache.configured_path(None) == "/exported/c.sqlite3"
+
+
+def _preset_runner_options(*argv: str) -> argparse.Namespace:
+    return run_script.build_parser().parse_args(["--preset", "d2v3-llm", *argv])
+
+
+def test_the_preset_runner_takes_off_an_absolute_path_or_a_home_path_for_the_cache() -> None:
+    assert _preset_runner_options().embedding_cache is None
+    for value in ("off", "/a/b.sqlite3", "~/b.sqlite3"):
+        assert _preset_runner_options("--embedding-cache", value).embedding_cache == value
+    for value in ("relative.sqlite3", ""):
+        with pytest.raises(SystemExit):
+            _preset_runner_options("--embedding-cache", value)
+
+
+def test_the_default_forwards_nothing_and_the_option_reaches_the_qa_command_line() -> None:
+    preset = run_script.load_preset("d2v3-llm")
+    default = dataclasses.replace(
+        preset, forwarded=run_script.forwarded_arguments(_preset_runner_options())
+    )
+    off = dataclasses.replace(
+        preset,
+        forwarded=run_script.forwarded_arguments(
+            _preset_runner_options("--embedding-cache", "off")
+        ),
+    )
+    assert default.forwarded == () and off.forwarded == ("--embedding-cache", "off")
+    assert "--embedding-cache" not in run_script.runner_arguments(default, None, None, smoke=True)
+    arguments = run_script.runner_arguments(off, None, None, smoke=True)
+    assert arguments[-2:] == ["--embedding-cache", "off"]
+    assert arguments.count("--embedding-cache") == 1
+
+
+def test_the_chain_of_the_preset_runner_starts_qa_bench_with_the_forwarded_option(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    seen: list[list[str]] = []
+
+    def fake_run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        seen.append(command)
+        return subprocess.CompletedProcess(command, 0, stdout="started", stderr="")
+
+    monkeypatch.setattr(run_script.subprocess, "run", fake_run)
+    for argv, expected in ((("--embedding-cache", "off"), True), ((), False)):
+        preset = dataclasses.replace(
+            run_script.load_preset("d2v3-llm"),
+            forwarded=run_script.forwarded_arguments(_preset_runner_options(*argv)),
+        )
+        run_script.start_chain(
+            tmp_path / "run", preset, None, None, run_script.Console(), smoke=True, max_tokens=None
+        )
+        assert ("--embedding-cache" in seen[-1]) is expected
+    assert seen[0][seen[0].index("--embedding-cache") + 1] == "off"
+
+
+def test_the_environment_record_lists_the_option_without_a_path(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    preset = run_script.load_preset("d2v3-llm")
+    path = str(tmp_path / "private-name.sqlite3")
+    for value, shown in (("off", "off"), (path, "<set>")):
+        forwarded = run_script.forwarded_arguments(
+            _preset_runner_options("--embedding-cache", value)
+        )
+        record = run_script.environment_record(
+            dataclasses.replace(preset, forwarded=forwarded), None, smoke=True
+        )
+        assert record["forwarded_options"] == {"--embedding-cache": shown}
+        assert "private-name" not in json.dumps(record)
+    assert "forwarded_options" not in run_script.environment_record(preset, None, smoke=True)
+
+
+def test_a_retrieval_preset_refuses_the_cache_option(capsys: pytest.CaptureFixture[str]) -> None:
+    code = run_script.main(
+        ["--benchmark", "longmemeval", "--smoke", "--preset", "retrieval-gate-on",
+         "--embedding-cache", "off"],
+        default_benchmark="longmemeval",
+    )  # fmt: skip
+    assert code == 1
+    assert "option of the QA presets" in capsys.readouterr().err

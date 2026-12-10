@@ -1209,9 +1209,13 @@ from the first of these:
    as it keeps `MEMORY_LOCAL_EMBEDDER_CACHE_DIR`, and the result lists it as `<set>`.
 3. The file `embeddings.sqlite3` in the bench cache directory. The directory is
    `$MEMTRUNK_BENCH_CACHE`, or `~/.memtrunk/bench-cache` when that variable is unset or empty.
+   When the home directory is unknown, the cache is off and the runner logs one warning.
 
-A preset needs no new variable, so a preset run uses the file of step 3. The embedder creates the
-directory with mode `0700` and the file with mode `0600` when it first writes. Keep the file on the
+A preset needs no new variable, so a preset run uses the file of step 2 or step 3. The preset
+script `run.sh` of a benchmark also takes `--embedding-cache PATH|off` and gives it to `qa_bench`.
+The retrieval presets refuse it. A path must be absolute or start with `~`. The record
+`run_env.json` lists the option under `forwarded_options` as `off` or `<set>`, never as a path.
+The embedder creates the directory with mode `0700` and the file with mode `0600` when it first writes. Keep the file on the
 host that runs the benchmark, because SQLite locking is not safe on a network file system.
 
 The file holds one row for each distinct text: a hash of the model identity and the text, and the
@@ -1243,11 +1247,15 @@ path.
 ```
 
 - `enabled` is true when the cache was on. `pathSet` is true when a file was chosen. A chosen file
-  with a provider other than `local` reads `pathSet` true and `enabled` false.
+  with a provider other than `local` reads `pathSet` true and `enabled` false. The two
+  values are true when any launch of the run had them.
+  A resume with `--embedding-cache off` on a corpus that the cache built still reads
+  `enabled: true`. Such a corpus can then mix single-text vectors and batched vectors.
+- `mode` names the cache mode, not the run. It reads `single-text` also when `enabled` is false.
 - `hits` and `misses` count texts. `stored` counts the rows that the run added. `errors` counts the
   cache failures. The run goes on without the cache after a failure.
-- The counters are the totals of the process. A resumed run adds its counters to the stored ones.
-  The key does not take part in the checks of `--resume` and `--from-run`, so you may change
+- The counters are the sums over all launches of the run. A killed launch loses its own counters,
+  so the sum can be too low. It is never counted twice. The key does not take part in the checks of `--resume` and `--from-run`, so you may change
   `--embedding-cache` on a resume. `merge_shards` adds the counters of the shards. A shard from an
   older version counts as zero.
 - `stages.json` holds the counters of each stage in `embeddingCache`. Only `ingest` and `recall`

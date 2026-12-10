@@ -131,7 +131,7 @@ exceptions are `MEMORY_LOCAL_EMBEDDER_CACHE_DIR` and `MEMORY_EMBEDDING_CACHE_PAT
 dropped names.
 
 The runner also keeps an embedding cache file for the local embedder by default. Pass
-`--embedding-cache off` to turn it off (see `memtrunk_benchmarks/README.md`).
+`--embedding-cache off` to `run.sh` to turn it off (see `memtrunk_benchmarks/README.md`).
 
 ## What LoCoMo is
 
