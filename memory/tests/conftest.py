@@ -53,6 +53,19 @@ def _isolate_config_dir(tmp_path_factory: pytest.TempPathFactory) -> Iterator[No
 
 
 @pytest.fixture(scope="session", autouse=True)
+def _empty_bench_stores(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
+    """Point MEMTRUNK_BENCH_STORES at an empty directory for the whole session.
+
+    The QA runner loads finished cases from the stores directory by default. Without this, the
+    stores in ~/memtrunk-bench/stores of a developer would change what a test builds. The fixture
+    has session scope so that a module fixture that records the environment sees the variable."""
+    empty = tmp_path_factory.mktemp("no-stores")
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("MEMTRUNK_BENCH_STORES", str(empty))
+        yield
+
+
+@pytest.fixture(scope="session", autouse=True)
 def _no_warm_service_by_default() -> Iterator[None]:
     """Turn the warm local service off for the whole session, so a hook that a test runs never
     starts a background process, even on a machine that has the model cached. The tests of the

@@ -324,6 +324,31 @@ def test_match_prefers_a_source_with_a_recorded_digest(stores: Path) -> None:
     assert chosen.digest == "a" * 64
 
 
+def test_match_lists_every_compatible_source_of_a_case_in_the_order_of_the_choice(
+    stores: Path,
+) -> None:
+    make_run(stores / "other-dataset", ["c1"])
+    other = json.loads((stores / "other-dataset" / "manifest.json").read_text(encoding="utf-8"))
+    other["dataset"]["sha256"] = "e" * 64
+    (stores / "other-dataset" / "manifest.json").write_text(json.dumps(other), encoding="utf-8")
+    match = _qa_catalog.scan(stores).match(manifest(), ["c1", "c3", "c9"])
+    assert [e.run_dir for e in match.candidates["c1"]] == [
+        stores / "parent" / "s1",
+        stores / "single",
+    ]
+    assert match.candidates["c1"][0] is match.reusable["c1"]
+    assert [e.run_dir for e in match.candidates["c3"]] == [stores / "parent" / "s2"]
+    assert "c9" not in match.candidates
+
+
+def test_a_source_label_is_the_name_and_for_a_shard_the_parent_and_the_name(stores: Path) -> None:
+    found = {
+        e.run_dir: _qa_catalog.label(e.run_dir, e.kind) for e in _qa_catalog.scan(stores).entries
+    }
+    assert found[stores / "parent" / "s1"] == "parent/s1"
+    assert found[stores / "single"] == "single"
+
+
 def test_the_summary_says_what_was_found(stores: Path) -> None:
     body = manifest()
     body["dataset"]["sha256"] = "e" * 64
