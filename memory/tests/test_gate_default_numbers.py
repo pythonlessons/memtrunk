@@ -414,11 +414,17 @@ def test_the_locomo_statement_matches_the_committed_grid_and_the_canonical_runs(
         for p in LOCOMO_RESULTS.iterdir()
         if p.is_dir() and not p.name.startswith("historical-")
     ]
-    assert sorted(canonical) == [
+    packer = [
+        f"20261210-f27d66f-d2v3-{preset}{suffix}"
+        for preset in ("raw-score", "raw", "llm-score", "llm")
+        for suffix in ("", "-2", "-3")
+    ]
+    assert sorted(canonical) == sorted([
         "20261124-78be133-d2v3-llm", "20261124-a986e17-d2v3-raw",
         "20261128-50365e2-d2v3-raw", "20261128-b772bf6-d2v3-raw", "20261128-e165596-d2v3-llm",
         "20261128-e165596-d2v3-llm-2", "20261128-e165596-d2v3-raw", "20261128-e165596-raw-stronger",
-    ]  # fmt: skip
+        *packer,
+    ])  # fmt: skip
     pinned = tables.select_runs(LOCOMO_RESULTS, ("d2v3-raw", "d2v3-llm", "raw-stronger"))
     assert {k: v[0] for k, v in pinned.items()} == {
         "d2v3-raw": "20261124-a986e17-d2v3-raw", "d2v3-llm": "20261124-78be133-d2v3-llm",
