@@ -158,6 +158,19 @@ value 0 uses all cores. A query takes about 5 ms with any value. A batch of 16 p
 210 ms with 2 threads and 140 ms with all cores, and the all-cores run uses about twice the CPU
 time.
 
+`MEMORY_EMBEDDING_CACHE_PATH` turns on an embedding cache. It is the path of one SQLite file,
+absolute or starting with `~`, and an empty value leaves the cache off. A text that the file holds
+gets its vector without the model, and a call whose texts are all in the file does not load the
+model. The cache is opt-in because the file keeps vectors that derive from text, and the user
+purge does not delete them. A benchmark that embeds the same texts again is the intended use. The
+key holds the model name, its revision, the SHA-256 of every pinned model file, the dimension and
+the token limit, so a vector never answers for another model. The file has no size cap, grows by
+about 1.6 KB for each distinct text, and you may delete it at any time. Many processes on one host
+may share one file. A cache error never fails an embed: the embed runs without the cache and the
+process logs one warning. The vector of a text depends on the other texts in its batch, so a run
+with a warm file can differ slightly from a run with an empty file. The header of
+`memtrunk_memory/clients/embedding_cache.py` has the measured numbers.
+
 The local engine of the hooks and of `memtrunk mcp` starts no background worker. After it stores
 turns, `memtrunk hook capture-turn` and the `memory_capture_turn` tool of `memtrunk mcp` enrich the
 inbox, so the next recall finds them. They also enrich older turns and live sessions of the same

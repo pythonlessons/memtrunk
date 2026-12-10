@@ -1,0 +1,472 @@
+"""The opt-in embedding cache of the ``local`` provider.
+
+Most tests use a fake model object, so they load no model. The real-model test skips unless the
+pinned model files are in the model cache, the stamp of the file check is current (so the load
+writes nothing into that cache) and ``fastembed`` imports. It never downloads.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import json
+import logging
+import os
+import struct
+import subprocess
+import sys
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+
+from memtrunk_memory.clients import embedder_client, local_embedder
+from memtrunk_memory.clients.embedding_cache import (
+    EmbeddingCache,
+    embedding_cache_stats,
+    reset_embedding_cache_stats,
+)
+from memtrunk_memory.clients.local_embedder import (
+    LOCAL_MODEL_FILES,
+    LOCAL_MODEL_SPEC,
+    ONNX_BATCH_SIZE,
+    LocalEmbedder,
+    build_local_embedder,
+)
+from tests.settings_support import reset_settings_caches
+
+_WIDTH = 384
+_MODEL_FILE = "onnx/model_quint8_avx2_not_recommended.onnx"
+_GOLDEN_KEY = "7e54e6cacc5ebf21e54fe2fa64335db9b43fb9213b3f709115e8d4fffc357260"
+
+
+def _vector(text: str, dim: int = _WIDTH) -> np.ndarray:
+    seed = int.from_bytes(hashlib.sha256(text.encode()).digest()[:8], "big")
+    return np.random.default_rng(seed).standard_normal(dim).astype(np.float32)
+
+
+def _packed(vector: list[float]) -> bytes:
+    return struct.pack(f"<{len(vector)}f", *vector)
+
+
+class _Model:
+    """Stands in for the fastembed model. It records every ``embed`` call."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[list[str], int]] = []
+
+    def embed(self, texts: list[str], batch_size: int = 256) -> Iterator[np.ndarray]:
+        self.calls.append((list(texts), batch_size))
+        yield from (_vector(text) for text in texts)
+
+
+@pytest.fixture(autouse=True)
+def _fresh_stats() -> None:
+    reset_embedding_cache_stats()
+
+
+@pytest.fixture
+def make_embedder(tmp_path: Path) -> Iterator[Callable[..., LocalEmbedder]]:
+    made: list[LocalEmbedder] = []
+
+    def make(model: Any, *, path: Path | None = None, cache: bool = True) -> LocalEmbedder:
+        target = (path or tmp_path / "vectors.db") if cache else None
+        embedder = LocalEmbedder(tmp_path / "models", 1, target)
+        embedder._model = model
+        made.append(embedder)
+        return embedder
+
+    yield make
+    for embedder in made:
+        if embedder._vector_cache is not None:
+            embedder._vector_cache.close()
+
+
+def test_a_hit_returns_the_stored_vector_without_running_the_model(make_embedder) -> None:
+    model = _Model()
+    embedder = make_embedder(model)
+
+    first = embedder.embed_documents(["alpha", "beta"])
+    second = embedder.embed_documents(["alpha", "beta"])
+
+    assert len(model.calls) == 1
+    assert second == first == [_vector("alpha").tolist(), _vector("beta").tolist()]
+    assert embedder.embed_query("alpha") == first[0]
+    assert len(model.calls) == 1
+
+
+def test_a_miss_computes_with_the_batch_size_and_stores(make_embedder, tmp_path: Path) -> None:
+    model = _Model()
+    embedder = make_embedder(model)
+
+    embedder.embed_documents(["alpha"])
+
+    assert model.calls == [(["alpha"], ONNX_BATCH_SIZE)]
+    other = make_embedder(_Model(), path=tmp_path / "vectors.db")
+    assert other.embed_documents(["alpha"]) == [_vector("alpha").tolist()]
+    assert other._model.calls == []
+
+
+def test_a_call_of_only_hits_never_loads_the_model(
+    make_embedder, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_embedder(_Model()).embed_documents(["alpha", "beta"])
+    cold = LocalEmbedder(tmp_path / "models", 1, tmp_path / "vectors.db")
+
+    def refuse(*args: Any) -> None:
+        raise AssertionError("the model loaded")
+
+    monkeypatch.setattr(local_embedder, "_load_model", refuse)
+
+    assert cold.embed_documents(["beta", "alpha"]) == [
+        _vector("beta").tolist(),
+        _vector("alpha").tolist(),
+    ]
+    assert cold._model is None
+    cold._vector_cache.close()
+
+
+def test_mixed_hits_and_misses_keep_the_input_order(make_embedder) -> None:
+    model = _Model()
+    embedder = make_embedder(model)
+    embedder.embed_documents(["b", "d"])
+    model.calls.clear()
+
+    texts = ["a", "b", "c", "d", "e"]
+    vectors = embedder.embed_documents(texts)
+
+    assert model.calls == [(["a", "c", "e"], ONNX_BATCH_SIZE)]
+    assert vectors == [_vector(text).tolist() for text in texts]
+
+
+def test_duplicate_texts_run_the_model_once_and_return_separate_lists(make_embedder) -> None:
+    model = _Model()
+    embedder = make_embedder(model)
+
+    vectors = embedder.embed_documents(["x", "y", "x", "x"])
+
+    assert model.calls == [(["x", "y"], ONNX_BATCH_SIZE)]
+    assert vectors == [_vector(text).tolist() for text in ("x", "y", "x", "x")]
+    assert vectors[0] is not vectors[2]
+
+
+def test_an_empty_call_returns_an_empty_list_and_counts_nothing(make_embedder) -> None:
+    model = _Model()
+
+    assert make_embedder(model).embed_documents([]) == []
+    assert model.calls == []
+    assert embedding_cache_stats() == {"hits": 0, "misses": 0, "errors": 0, "stored": 0}
+
+
+def test_with_the_cache_off_the_embedder_runs_the_model_every_time(make_embedder) -> None:
+    model = _Model()
+    embedder = make_embedder(model, cache=False)
+
+    embedder.embed_documents(["alpha"])
+    embedder.embed_documents(["alpha"])
+
+    assert embedder._vector_cache is None
+    assert len(model.calls) == 2
+    assert embedding_cache_stats() == {"hits": 0, "misses": 0, "errors": 0, "stored": 0}
+
+
+def test_the_stats_count_texts_stored_rows_and_reset(make_embedder) -> None:
+    embedder = make_embedder(_Model())
+
+    embedder.embed_documents(["a", "b", "a"])
+    embedder.embed_documents(["a", "c"])
+
+    assert embedding_cache_stats() == {"hits": 1, "misses": 4, "errors": 0, "stored": 3}
+    reset_embedding_cache_stats()
+    assert embedding_cache_stats() == {"hits": 0, "misses": 0, "errors": 0, "stored": 0}
+
+
+_IDENTITY_CHANGES: dict[str, Callable[[pytest.MonkeyPatch], None]] = {
+    "onnx hash": lambda mp: mp.setitem(LOCAL_MODEL_FILES[_MODEL_FILE], "sha256", "1" * 64),
+    "tokenizer hash": lambda mp: mp.setitem(
+        LOCAL_MODEL_FILES["tokenizer.json"], "sha256", "2" * 64
+    ),
+    "tokenizer config hash": lambda mp: mp.setitem(
+        LOCAL_MODEL_FILES["tokenizer_config.json"], "sha256", "3" * 64
+    ),
+    "config hash": lambda mp: mp.setitem(LOCAL_MODEL_FILES["config.json"], "sha256", "4" * 64),
+    "revision": lambda mp: mp.setitem(LOCAL_MODEL_SPEC, "revision", "0" * 40),
+    "dimension": lambda mp: mp.setitem(LOCAL_MODEL_SPEC, "dim", 8),
+    "pooling": lambda mp: mp.setitem(LOCAL_MODEL_SPEC, "pooling", "CLS"),
+    "normalization": lambda mp: mp.setitem(LOCAL_MODEL_SPEC, "normalization", False),
+    "token limit": lambda mp: mp.setattr(local_embedder, "MAX_SEQ_LEN", 128),
+    "model name": lambda mp: mp.setattr(local_embedder, "LOCAL_MODEL_NAME", "other/model"),
+}
+
+
+def _key(tmp_path: Path) -> bytes:
+    cache = EmbeddingCache(tmp_path / "k.db", local_embedder._cache_identity(), _WIDTH)
+    key = cache.key("hello")
+    cache.close()
+    return key
+
+
+@pytest.mark.parametrize("change", sorted(_IDENTITY_CHANGES))
+def test_a_change_of_the_model_identity_changes_the_key(
+    change: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before = _key(tmp_path)
+    with monkeypatch.context() as patch:
+        _IDENTITY_CHANGES[change](patch)
+        assert _key(tmp_path) != before
+    assert _key(tmp_path) == before
+
+
+def test_another_model_hash_never_hits_the_file_of_the_first(
+    make_embedder, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_embedder(_Model()).embed_documents(["alpha"])
+    monkeypatch.setitem(LOCAL_MODEL_FILES[_MODEL_FILE], "sha256", "1" * 64)
+    model = _Model()
+
+    make_embedder(model).embed_documents(["alpha"])
+
+    assert model.calls == [(["alpha"], ONNX_BATCH_SIZE)]
+
+
+def test_the_key_is_stable_and_length_prefixed(tmp_path: Path) -> None:
+    def key(identity: list[str], text: str) -> bytes:
+        cache = EmbeddingCache(tmp_path / "k.db", identity, 4)
+        try:
+            return cache.key(text)
+        finally:
+            cache.close()
+
+    assert key(["model=m", "dim=4"], "hello").hex() == _GOLDEN_KEY
+    assert key(["model=m", "dim=4"], "hello") == key(["model=m", "dim=4"], "hello")
+    assert key(["model=m", "dim=4"], "hello") != key(["model=m", "dim=4"], "hello ")
+    assert key(["ab", "c"], "t") != key(["a", "bc"], "t")
+    assert key(["a"], "bt") != key(["ab"], "t")
+    assert len(key(["a"], "\ud800")) == 32
+
+
+def test_the_float32_round_trip_is_exact(tmp_path: Path) -> None:
+    cache = EmbeddingCache(tmp_path / "v.db", ["id"], 8)
+    tiny = float(np.float32(1e-45))
+    original = {
+        cache.key("a"): [
+            float(x) for x in np.float32([0.1, -0.0, 1e-30, 3.4e38, tiny, 1.5, -2, 7])
+        ],
+        cache.key("b"): _vector("b", 8).tolist(),
+    }
+    cache.put_many(original)
+
+    found = cache.get_many(list(original))
+
+    assert {k: _packed(v) for k, v in found.items()} == {k: _packed(v) for k, v in original.items()}
+    assert found == original
+    cache.close()
+
+
+def test_a_corrupt_file_falls_back_to_the_model_counts_errors_and_warns_once(
+    make_embedder, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    path = tmp_path / "vectors.db"
+    path.write_bytes(b"this is not a database" * 200)
+    model = _Model()
+    embedder = make_embedder(model, path=path)
+
+    with caplog.at_level(logging.WARNING, logger="memtrunk_memory"):
+        first = embedder.embed_documents(["alpha"])
+        second = embedder.embed_documents(["alpha"])
+
+    assert first == second == [_vector("alpha").tolist()]
+    assert len(model.calls) == 2
+    assert embedding_cache_stats()["errors"] >= 2
+    assert embedding_cache_stats()["stored"] == 0
+    warnings = [r for r in caplog.records if "embedding cache failed" in r.getMessage()]
+    assert len(warnings) == 1
+
+
+def test_a_path_with_no_possible_directory_falls_back_to_the_model(
+    make_embedder, tmp_path: Path
+) -> None:
+    blocker = tmp_path / "blocker"
+    blocker.write_text("a file, not a directory")
+    model = _Model()
+    embedder = make_embedder(model, path=blocker / "sub" / "vectors.db")
+
+    assert embedder.embed_documents(["alpha"]) == [_vector("alpha").tolist()]
+    assert len(model.calls) == 1
+    assert embedding_cache_stats()["errors"] >= 1
+
+
+def test_a_stored_vector_of_the_wrong_size_counts_as_a_miss(tmp_path: Path) -> None:
+    cache = EmbeddingCache(tmp_path / "v.db", ["id"], 4)
+    key = cache.key("a")
+    cache.put_many({key: [1.0, 2.0, 3.0, 4.0]})
+    cache._connection().execute("UPDATE vectors SET vector = x'00'")
+
+    assert cache.get_many([key]) == {}
+    assert embedding_cache_stats()["errors"] == 1
+    cache.close()
+
+
+def test_a_vector_of_the_wrong_length_does_not_fail_the_embed(
+    make_embedder, tmp_path: Path
+) -> None:
+    class Short(_Model):
+        def embed(self, texts: list[str], batch_size: int = 256) -> Iterator[np.ndarray]:
+            yield from (np.zeros(3, dtype=np.float32) for _ in texts)
+
+    assert make_embedder(Short()).embed_documents(["a"]) == [[0.0, 0.0, 0.0]]
+    assert embedding_cache_stats()["errors"] == 1
+
+
+_WORKER = """
+import json, sys
+from pathlib import Path
+from memtrunk_memory.clients.embedding_cache import EmbeddingCache, embedding_cache_stats
+
+path, worker = Path(sys.argv[1]), int(sys.argv[2])
+cache = EmbeddingCache(path, ["id=1"], 4)
+keys = [cache.key(f"shared-{i}") for i in range(200)]
+keys += [cache.key(f"own-{worker}-{i}") for i in range(200)]
+sys.stdout.write("ready\\n")
+sys.stdout.flush()
+sys.stdin.readline()
+for start in range(0, len(keys), 20):
+    chunk = keys[start : start + 20]
+    cache.put_many({key: [float(key[0]), float(key[1]), 1.0, 2.0] for key in chunk})
+    cache.get_many(chunk)
+sys.stdout.write("stats " + json.dumps(embedding_cache_stats()) + "\\n")
+cache.close()
+"""
+
+
+def test_two_processes_write_one_file_at_the_same_time(tmp_path: Path) -> None:
+    path = tmp_path / "shared" / "vectors.db"
+    workers = [
+        subprocess.Popen(
+            [sys.executable, "-c", _WORKER, str(path), str(number)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        for number in (1, 2)
+    ]
+    try:
+        for worker in workers:
+            assert worker.stdout is not None
+            line = worker.stdout.readline()
+            assert line.strip() == "ready", worker.stderr.read() if worker.stderr else line
+        for worker in workers:
+            assert worker.stdin is not None
+            worker.stdin.write("go\n")
+            worker.stdin.flush()
+        outputs = [worker.communicate(timeout=120) for worker in workers]
+    finally:
+        for worker in workers:
+            worker.kill()
+    stats = [
+        json.loads(line.removeprefix("stats "))
+        for out, _ in outputs
+        for line in out.splitlines()
+        if line.startswith("stats ")
+    ]
+    assert [w.returncode for w in workers] == [0, 0], outputs
+    assert [s["errors"] for s in stats] == [0, 0]
+    assert sum(s["stored"] for s in stats) == 600
+
+    cache = EmbeddingCache(path, ["id=1"], 4)
+    texts = [f"shared-{i}" for i in range(200)]
+    texts += [f"own-{number}-{i}" for number in (1, 2) for i in range(200)]
+    keys = [cache.key(text) for text in texts]
+    found = cache.get_many(keys)
+    assert sorted(found) == sorted(keys)
+    assert all(found[key] == [float(key[0]), float(key[1]), 1.0, 2.0] for key in keys)
+    cache.close()
+
+
+def test_build_local_embedder_turns_the_cache_on_only_for_a_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: object())
+
+    off = build_local_embedder(str(tmp_path / "models"), 1, "")
+    on = build_local_embedder(str(tmp_path / "models"), 1, str(tmp_path / "v.db"))
+
+    assert off is not None and off._vector_cache is None
+    assert on is not None and on._vector_cache is not None
+    on._vector_cache.close()
+
+
+def test_the_setting_reaches_the_embedder_that_get_embedder_builds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("MEMORY_EMBEDDING_PROVIDER", "local")
+    monkeypatch.setenv("MEMORY_EMBEDDING_CACHE_PATH", str(tmp_path / "v.db"))
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: object())
+    reset_settings_caches()
+
+    embedder = embedder_client.get_embedder()
+
+    assert isinstance(embedder, LocalEmbedder) and embedder._vector_cache is not None
+    embedder._vector_cache.close()
+
+
+_REAL_CACHE_DIR = Path(
+    os.environ.get("MEMORY_LOCAL_EMBEDDER_CACHE_DIR") or "~/.memtrunk/models"
+).expanduser()
+_REAL_TEXTS = [
+    "ok",
+    "The cat sat on the mat.",
+    "Alice moved to Berlin in 2019.",
+    "Where is the nearest pharmacy?",
+    "Rust",
+    "He never replied.",
+    "Paris is the capital of France.",
+    "Dinner at seven, then a walk by the river.",
+]
+
+
+@pytest.mark.skipif(
+    importlib.util.find_spec("fastembed") is None
+    or not local_embedder.model_cached(_REAL_CACHE_DIR)
+    or not local_embedder.cache_verified(_REAL_CACHE_DIR),
+    reason="needs fastembed and the pinned model in a verified model cache, never downloads",
+)
+def test_real_model_cached_vectors_equal_the_fresh_ones_bit_for_bit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every call below holds the same 8 texts, so the batch is the same. The vector of a text
+    depends on its batch neighbours (see ``embedding_cache.py``), so the test keeps the batch
+    shape and asserts nothing about other batch shapes."""
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    fresh = LocalEmbedder(_REAL_CACHE_DIR, 1)
+    expected = fresh.embed_documents(_REAL_TEXTS)
+    path = tmp_path / "vectors.db"
+    storing = LocalEmbedder(_REAL_CACHE_DIR, 1, path)
+    storing._model = fresh._model
+
+    stored = storing.embed_documents(_REAL_TEXTS)
+    assert embedding_cache_stats() == {"hits": 0, "misses": 8, "errors": 0, "stored": 8}
+
+    def refuse(*args: Any) -> None:
+        raise AssertionError("the model loaded")
+
+    monkeypatch.setattr(local_embedder, "_load_model", refuse)
+    reading = LocalEmbedder(_REAL_CACHE_DIR, 1, path)
+    hit = reading.embed_documents(_REAL_TEXTS)
+
+    assert [_packed(v) for v in stored] == [_packed(v) for v in expected]
+    assert [_packed(v) for v in hit] == [_packed(v) for v in expected]
+    assert embedding_cache_stats()["hits"] == 8
+
+    monkeypatch.setitem(LOCAL_MODEL_FILES["tokenizer.json"], "sha256", "2" * 64)
+    other = LocalEmbedder(_REAL_CACHE_DIR, 1, path)
+    cache = other._vector_cache
+    assert cache is not None
+    assert cache.get_many([cache.key(text) for text in _REAL_TEXTS]) == {}
+    for embedder in (storing, reading, other):
+        assert embedder._vector_cache is not None
+        embedder._vector_cache.close()
