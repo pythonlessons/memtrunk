@@ -10,9 +10,12 @@
 # pin must name a run that recorded the same preset as the pin key. The table `chat-locomo` shows it
 # with its label.
 # A run with other models than its source shows only through its pin.
+# The presets `d2v3-raw-score` and `d2v3-llm-score` have three runs each. Each pin names the first run.
 [pinned_runs]
 d2v3-raw = "20261124-a986e17-d2v3-raw"
 d2v3-llm = "20261124-78be133-d2v3-llm"
+d2v3-raw-score = "20261210-f27d66f-d2v3-raw-score"
+d2v3-llm-score = "20261210-f27d66f-d2v3-llm-score"
 raw-stronger = "20261128-e165596-raw-stronger"
 
 [[table]]

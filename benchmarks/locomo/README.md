@@ -429,10 +429,10 @@ table is in [`results/RESULTS.md`](results/RESULTS.md).
 | Mode | Preset | Questions | Accuracy % | 95 percent interval | Write-path LLM calls | Write-path cost USD | Reader and judge cost USD | Total cost USD | Recall p50 / p95 ms | Run |
 |---|---|---|---|---|---|---|---|---|---|---|
 | raw | `d2v3-raw` | 1540 | 80.78 | 78.7 to 82.7 | 0 | 0.00 | 1.82 | 1.82 | 26.9 / 36.6 | `20261124-a986e17-d2v3-raw` |
-| raw | `d2v3-raw-score` | no run yet | - | - | - | - | - | - | - | - |
+| raw | `d2v3-raw-score` | 1540 | 80.32 | 78.3 to 82.2 | 0 | 0.00 | 1.82 | 1.82 | 57.9 / 92.2 (host not quiet) | `20261210-f27d66f-d2v3-raw-score` |
 | raw | `d2v3-raw-chat` | no run yet | - | - | - | - | - | - | - | - |
 | llm | `d2v3-llm` | 1540 | 84.48 | 82.6 to 86.2 | 411 | 0.45 | 1.64 | 2.09 | 42.8 / 64.0 (host not quiet) | `20261124-78be133-d2v3-llm` |
-| llm | `d2v3-llm-score` | no run yet | - | - | - | - | - | - | - | - |
+| llm | `d2v3-llm-score` | 1540 | 85.13 | 83.3 to 86.8 | 427 | 0.45 | 1.64 | 2.09 | 96.6 / 190.0 (host not quiet) | `20261210-f27d66f-d2v3-llm-score` |
 | raw | `raw-stronger` (other models than its source) | 1540 | 88.44 | 86.7 to 89.9 | 0 | 0.00 | 29.94 | 29.94 | 25.8 / 33.5 (host not quiet) | `20261128-e165596-raw-stronger` |
 <!-- results:end -->
 
