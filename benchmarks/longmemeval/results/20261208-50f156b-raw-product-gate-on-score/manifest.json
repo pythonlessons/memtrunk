@@ -49,8 +49,8 @@
     "protocol": "anthropic",
     "auth_style": "bearer",
     "extra_header_names": [
-      "x-codegate-no-persist",
-      "x-meter-role"
+      "<redacted>",
+      "<redacted>"
     ],
     "served_model_check": "enforced",
     "prompt_version": "product",
@@ -64,8 +64,8 @@
     "protocol": "anthropic",
     "auth_style": "bearer",
     "extra_header_names": [
-      "x-codegate-no-persist",
-      "x-meter-role"
+      "<redacted>",
+      "<redacted>"
     ],
     "served_model_check": "enforced",
     "template_sha256": "4f4a89de21cca13d247ed5d482e70da54d99f54b14178fd6a4de664ef3b25f01",
