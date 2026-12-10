@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import tomllib
@@ -290,7 +291,7 @@ def test_the_post_hoc_sentences_and_the_cross_corpus_text_are_in_place() -> None
     flat = _flat(BENCHMARKS_README)
     assert (
         "No majority-of-three test shows that the density packer improves accuracy. "
-        "One of the six LongMemEval per-run tests has p 0.034 for the density packer."
+        "One of the six LongMemEval per-run tests has p 0.034 in favor of the density packer (500 questions)."
     ) in flat
     assert (
         "One result shows that the density packer lowers accuracy. It is LoCoMo in raw mode."
@@ -300,3 +301,84 @@ def test_the_post_hoc_sentences_and_the_cross_corpus_text_are_in_place() -> None
         "It is not significant at the 0.05 level in the majority test. One per-run test has p 0.034."
         in flat
     )
+
+
+CHANGELOG = (support.REPOSITORY / "CHANGELOG.md").read_text(encoding="utf-8")
+HASHES = {"raw": ("27d23d9", "ae7dca3"), "llm": ("7fac0c1", "08f2440")}
+
+
+def _manifest(name: str) -> dict:
+    return json.loads((RESULTS / name / "manifest.json").read_text())
+
+
+def test_the_hash_pairs_and_the_batches_follow_from_the_committed_manifests() -> None:
+    section = _section()
+    batches: dict[str, dict[str, str]] = {}
+    for mode, source_name in (("raw", "raw-score"), ("llm", "llm-score")):
+        source = RESULTS / f"{PREFIX}{source_name}" / "manifest.json"
+        committed = hashlib.sha256(source.read_bytes()).hexdigest()
+        recorded, expected = HASHES[mode]
+        assert committed.startswith(expected)
+        for preset in (source_name, "raw" if mode == "raw" else "llm"):
+            for suffix in ("", "-2", "-3"):
+                manifest = _manifest(f"{PREFIX}{preset}{suffix}")
+                started = manifest["timing"]["started_at"]
+                batches.setdefault(mode, {})[f"{preset}{suffix}"] = started[11:13]
+                if (preset, suffix) == (source_name, ""):
+                    continue
+                assert manifest["from_run"]["runId"] == {"raw": "raw-s1", "llm": "cons-s1"}[mode]
+                assert manifest["from_run"]["manifestSha256"].startswith(recorded)
+        assert manifest["judge"]["max_tokens"] == 1024
+        assert manifest["reader"]["max_tokens"] == 4096
+    assert (
+        "`raw-s1` is `20261210-f27d66f-d2v3-raw-score`, and `cons-s1` is `20261210-f27d66f-d2v3-llm-score`."
+    ) in section
+    assert (
+        "(`27d23d9` and `7fac0c1`) does not match the committed manifest (`ae7dca3` and `08f2440`)"
+        in section
+    )
+    assert "The manifests record a judge limit of 1,024 tokens. Keep that value." in section
+    raw, llm = batches["raw"], batches["llm"]
+    assert raw["raw-score-2"] == raw["raw-2"] == "17" and raw["raw-score-3"] == raw["raw-3"] == "18"
+    assert llm["llm-score-2"] == "17" and llm["llm-2"] == "18"
+    assert {raw["raw-score"], llm["llm-score"]} == {"14"}
+    assert (
+        "In the raw mode, the two runs with number 2 ran in the first batch. "
+        "The two runs with number 3 ran in the second batch. "
+        "In the llm mode, the two runs with number 2 ran in different batches."
+    ) in section
+    assert "The two build runs started at 14:55 UTC." in section
+
+
+def test_the_changelog_the_preset_comments_and_the_score_order_notes_are_in_place() -> None:
+    assert (
+        "On LoCoMo in raw mode the density packer scores significantly lower "
+        "(majority of three runs, p below 0.0001, 1,540 questions). "
+        "The other three sets show no difference at the 0.05 level in the majority test. "
+        "See the LoCoMo README."
+    ) in _flat(CHANGELOG)
+    assert "does not show a gain" not in CHANGELOG
+    presets = support.LOCOMO / "config" / "presets"
+    for name, percent in (("d2v3-raw", "80.78"), ("d2v3-llm", "84.48")):
+        lines = (presets / f"{name}.toml").read_text().splitlines()
+        assert (
+            lines[0]
+            == f"# The published number of this row ({percent} percent) comes from a run in score order."
+        )
+        assert lines[1].startswith("# The headline row in ")
+    flat = _flat(README)
+    for note in (
+        "The historical D2 run packed in score order. The preset now uses the density packer.",
+        "The historical grid runs packed in score order. The preset now uses the density packer.",
+        "The runs of the profile packed in score order. The preset now uses the density packer.",
+        "The run `raw-stronger` and its source packed in score order. The preset now uses the density packer.",
+    ):
+        assert note in flat
+    assert "On the same store the score packer scores 80.71 percent (mean of three runs)." in flat
+    assert "In consolidated mode the difference is not significant (p 0.59)." in flat
+    score = _runs("raw-score")
+    assert (
+        f"{100 * sum(sum(r['correct'] for r in run.values()) for run in score) / 3 / 1540:.2f}"
+        == "80.71"
+    )
+    assert '"--packer-mode", "density"' in (presets / "grid.toml").read_text()

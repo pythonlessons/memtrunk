@@ -1,4 +1,5 @@
-# The published number of this row (84.48 percent) comes from a run in score order. The headline row in llm mode: every LLM call of the write path is on. The ingest consolidates
+# The published number of this row (84.48 percent) comes from a run in score order.
+# The headline row in llm mode: every LLM call of the write path is on. The ingest consolidates
 # with both speakers named and the image captions. The recall gate is on at the shipped local
 # defaults (k 150, 24,000 characters, session cap 0, fusion constant 10). Reader prompt v3.
 name = "d2v3-llm"

@@ -19,7 +19,10 @@ and it is not tuned for coding sessions. The gate alone decides the default size
 The runs above packed the rows in score order. Memtrunk-memory 0.28.0 packs in density order by default.
 In raw mode on the same questions the density packer scores 77.66 percent (mean of three runs). The
 difference to the score packer is significant. The paired p values of the three runs are 0.0002,
-below 0.0001 and 0.0009, and the majority of three runs has p below 0.0001. The
+below 0.0001 and 0.0009, and the majority of three runs has p below 0.0001.
+
+On the same store the score packer scores 80.71 percent (mean of three runs). In consolidated mode the
+difference is not significant (p 0.59). The
 subsection [Packer comparison](#packer-comparison-score-order-and-density-order) gives the counts and the tests.
 
 ## Contents
@@ -284,7 +287,7 @@ A test compares each block with the line that the script builds, so the text can
 | `raw-stronger` | A stronger-model arm of `d2v3-raw` | It copies the corpus of the newest finished `d2v3-raw` run and reads it with the reader and the judge of your config. See [A stronger reader and judge](#a-stronger-reader-and-judge). |
 | `d2` | D2 | The `d2v3-llm` settings with reader prompt v2. The historical D2 run packed in score order. The preset now uses the density packer. |
 | `a10` | A10 | The gate off, `k` 50, no character budget, session cap 0, fusion constant 60. Reader prompt v2. |
-| `grid` | The gate grid | The cells off and on, `k` 10, 25, 50 and none, a budget of 8,000, session cap 3, fusion constant 60. Reader prompt v2. |
+| `grid` | The gate grid | The cells off and on, `k` 10, 25, 50 and none, a budget of 8,000, session cap 3, fusion constant 60. Reader prompt v2. The historical grid runs packed in score order. The preset now uses the density packer. |
 
 The rows D2 and D2v3 in [docs/benchmarks.md](../../docs/benchmarks.md) read a corpus that an earlier run built. The preset
 runs a fresh ingest, so the corpus has new digests, and the score can differ from those rows. The
@@ -824,9 +827,9 @@ The other five runs of the mode read that store with `qa_bench --from-run`. Thei
 
 The manifest records the hash of the source manifest before the export redacted the header names. So the recorded hash (`27d23d9` and `7fac0c1`) does not match the committed manifest (`ae7dca3` and `08f2440`). The verifier checks a hash only when the source directory has the name in `from_run`, and here it has not.
 
-The manifests record a recall deadline of 60 seconds and a reader limit of 4,096 tokens, as the runs of `20261128` do. The presets set neither value. To repeat a run, set `MEMTRUNK_QA_READER_MAX_TOKENS=4096`, which the example config sets as `max_tokens`. Set the 60-second recall deadline as the section [Recall deadline](#recall-deadline) says.
+The manifests record a recall deadline of 60 seconds and a reader limit of 4,096 tokens, as the runs of `20261128` do. The presets set neither value. To repeat a run, set `MEMTRUNK_QA_READER_MAX_TOKENS=4096`, which the example config sets as `max_tokens`. Set the 60-second recall deadline as the section [Recall deadline](#recall-deadline) says. The manifests record a judge limit of 1,024 tokens. Keep that value.
 
-The two build runs started at 14:55 UTC. The other ten runs started in two batches of five, at about 17:51 and 18:50 UTC, on the same host. The raw runs of one run number ran in the same batch for runs 2 and 3. Run 2 of the llm mode was split across the two batches.
+The two build runs started at 14:55 UTC. The other ten runs started in two batches of five, at about 17:51 and 18:50 UTC, on the same host. In the raw mode, the two runs with number 2 ran in the first batch. The two runs with number 3 ran in the second batch. In the llm mode, the two runs with number 2 ran in different batches.
 
 We added two analyses after we saw the counts. The first is the sign test on the number of correct runs of each question. The second counts the questions that are correct in all three runs of one packer and wrong in all three runs of the other. They are not planned tests.
 
