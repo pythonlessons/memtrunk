@@ -6,7 +6,7 @@ This folder holds the scripts around the runners, the settings, and the committe
 
 | Benchmark | What it measures | State |
 |-----------|------------------|-------|
-| [LoCoMo](locomo/README.md) | Question answering over ten long conversations. A reader model answers from the memories that MemTrunk recalls. A judge model grades each answer. | Eight runs of the presets and 43 historical runs are committed. Two of the eight are canonical. One command repeats a run. |
+| [LoCoMo](locomo/README.md) | Question answering over ten long conversations. A reader model answers from the memories that MemTrunk recalls. A judge model grades each answer. | Twenty runs of the presets and 43 historical runs are committed. Two of the twenty are canonical. Twelve of the twenty compare the score packer with the density packer. One command repeats a run. |
 | [LongMemEval_S](longmemeval/README.md) | Retrieval and question answering over long chat histories. The retrieval arm needs no LLM. | Thirty-four runs are committed: two of the retrieval arm and thirty-two of the question answering arm. Twenty-three of the question answering runs are in the mode `raw`. Nine runs are in the mode `llm`. Two of them use a subset of 70 questions. One is a partial run of 325 questions. Six use all 500 questions. One command repeats a run. |
 
 ## Contents
@@ -15,6 +15,7 @@ This folder holds the scripts around the runners, the settings, and the committe
 - [What the repository keeps and what stays local](#what-the-repository-keeps-and-what-stays-local)
 - [Two modes and one metrics bundle](#two-modes-and-one-metrics-bundle)
 - [How to read a result](#how-to-read-a-result)
+- [Packer comparison across the corpora](#packer-comparison-across-the-corpora)
 - [How to add a benchmark](#how-to-add-a-benchmark)
 
 ## What the evidence is
@@ -71,6 +72,19 @@ README. The preset `llm-large` is the stratified sample of 390 questions for suc
 
 Read a single score with care. Two runs with the same settings differ by a few questions. The LoCoMo
 README gives the size of that noise.
+
+## Packer comparison across the corpora
+
+The memory package 0.28.0 has two packers for the block that the reader gets. The score packer keeps the gate order. The density packer puts the rows with the most probability for each character first. Both fill the same character budget. Each corpus and mode below has three runs of each packer. The two packers of one set read the same store. Each reader and judge is `claude-haiku-5-5`.
+
+| Corpus and mode | Questions | Score packer, correct in runs 1 to 3 | Density packer, correct in runs 1 to 3 | Majority of three runs, exact paired test | Reading |
+|-----------------|-----------|---------------------------------------|-----------------------------------------|-------------------------------------------|---------|
+| LongMemEval_S, mode `raw` | 500 | 406, 413, 406 | 406, 407, 406 | p 0.60 | No difference at the 0.05 level. |
+| LongMemEval_S, mode `llm` | 500 | 401, 389, 388 | 402, 402, 402 | p 0.071 | The direction is higher for the density packer. It is not significant at the 0.05 level. |
+| LoCoMo, mode `raw` | 1,540 | 1,237, 1,252, 1,240 | 1,190, 1,201, 1,197 | p below 0.0001 | The density packer is significantly lower. |
+| LoCoMo, mode `llm` | 1,540 | 1,311, 1,303, 1,312 | 1,301, 1,301, 1,307 | p 0.59 | No difference at the 0.05 level. The direction is slightly lower for the density packer. |
+
+No result here shows that the density packer improves accuracy. One result shows that it lowers accuracy. A test that finds no difference cannot show that two packers are equal. The density packer delivers more rows in the same budget in three of the four sets. In the LongMemEval raw mode both packers deliver the same number of rows. Each result comes from one dataset, one reader, one judge and three runs of each packer. The README of each benchmark has the tables, the post hoc analyses and the limits.
 
 ## How to add a benchmark
 

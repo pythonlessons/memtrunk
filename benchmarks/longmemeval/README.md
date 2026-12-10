@@ -1917,6 +1917,8 @@ The density packer has more correct answers in four categories. They are multi-s
 
 #### What this comparison does not show
 
+The LoCoMo corpus gives a different result. There the density packer is significantly lower in the raw mode, and the difference is not significant in the consolidated mode. The [LoCoMo README](../locomo/README.md#packer-comparison-score-order-and-density-order) has the numbers. A result on one corpus does not carry over to the other.
+
 The stores differ from the stores of the last published runs. The runs here use a new store and memtrunk-memory 0.28.0. The last published runs are `20261129-8f66d68-raw-product-gate-on` with its two repeats (415, 411 and 408 of 500) and `20261128-5ef45f9-llm` (59 of 70). The run `20261128-3b282b4-llm-large-partial` (258 of 325) is the third. All of them use older stores and older code. The older runs packed in score order. So the old and the new numbers are a rough guide.
 
 The fair comparison is the density packer against the score packer inside one corpus.

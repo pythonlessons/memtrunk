@@ -3,16 +3,22 @@
 This folder lets you run the LoCoMo benchmark of MemTrunk with one command. The run writes
 evidence that anyone can check without a model and without a network. The aim is evidence. A reader
 should be able to see that the MemTrunk package reached its LoCoMo results, and to repeat the run.
-The folder holds eight runs of the presets and 43 historical runs. Two of the eight are canonical.
-The other six are four repeat runs, one run with a stronger reader and judge and one run with the
-opt-in chat-history profile. The sections [Canonical results](#canonical-results),
+The folder holds twenty runs of the presets and 43 historical runs. Two of the twenty are canonical.
+The other eighteen are four repeat runs, one run with a stronger reader and judge, one run with the
+opt-in chat-history profile and twelve runs of the packer comparison. The sections [Canonical results](#canonical-results),
 [Results](#results), [Repeat runs](#repeat-runs), [Stronger models](#stronger-models) and
-[The chat-history profile (opt-in)](#the-chat-history-profile-opt-in) explain the kinds.
+[The chat-history profile (opt-in)](#the-chat-history-profile-opt-in) explain the kinds. The subsection
+[Packer comparison](#packer-comparison-score-order-and-density-order) explains the twelve packer runs.
 
 **The result in short.** The shipped default (the gate on, no keep floor) scores 81.1 percent in raw
 mode (1,244, 1,248 and 1,255 of 1,540). The opt-in chat-history profile adds a keep floor of 30
 rows. One run with the profile scores 81.95 percent (1,262 of 1,540). The profile is not the product default,
 and it is not tuned for coding sessions. The gate alone decides the default size of the context.
+
+The runs above packed the rows in score order. Memtrunk-memory 0.28.0 packs in density order by default.
+In raw mode on the same questions the density packer scores 77.66 percent (mean of three runs). The
+difference to the score packer is significant (p below 0.0001 for the majority of three runs). The
+subsection [Packer comparison](#packer-comparison-score-order-and-density-order) gives the counts and the tests.
 
 ## Contents
 
@@ -35,6 +41,10 @@ and it is not tuned for coding sessions. The gate alone decides the default size
 - [Repeat runs](#repeat-runs)
   - [D2v3 raw, shipped default](#d2v3-raw-shipped-default)
   - [D2v3 llm](#d2v3-llm)
+  - [Packer comparison: score order and density order](#packer-comparison-score-order-and-density-order)
+    - [Raw mode](#raw-mode)
+    - [Consolidated mode](#consolidated-mode)
+    - [What this comparison does not show](#what-this-comparison-does-not-show)
 - [Stronger models](#stronger-models)
 - [Statistics and noise](#statistics-and-noise)
 - [Known gold answer errors](#known-gold-answer-errors)
@@ -534,6 +544,8 @@ These are the first runs that the one command made, with the default settings. E
 the reader and the judge. The `llm` run used it for the summarizer too. Each run read all 1,540 questions of the categories 1 to 4
 with reader prompt v3. The two runs differ in the write path only.
 
+These runs ran before memtrunk-memory 0.28.0 and packed the rows in score order. The command below now uses the density packer. The subsection [Packer comparison](#packer-comparison-score-order-and-density-order) gives the runs of both packers.
+
 ```bash
 benchmarks/locomo/run.sh --config benchmarks/locomo/config/llms.toml --preset d2v3-llm
 benchmarks/locomo/run.sh --config benchmarks/locomo/config/llms.toml --preset d2v3-raw
@@ -793,6 +805,164 @@ The three runs score 1,244, 1,248 and 1,255 of 1,540. The mean is 1,249.0 and th
 The three runs score 1,301, 1,305 and 1,295 of 1,540. The mean is 1,300.3 and the range is 1,295 to
 1,305. Neither later run differs from the first run at the 0.05 level. The run
 `20261128-e165596-d2v3-llm-2` is the second run on the tree `e165596`.
+
+### Packer comparison: score order and density order
+
+This section compares the score packer with the density packer on all 1,540 questions of the categories 1 to 4. The score packer takes the rows in gate order, best probability first, and the block lists them by time. The density packer takes the rows with the most probability for each character first, and the block lists them in that density order. Both fill the same character budget. Each mode has three runs of each packer. The two packers of one mode read the same store. The settings in the two manifests differ in the packer mode only.
+
+The runs use reader prompt v3, the speaker names, the gate on and the default settings. They ran on the tree `f27d66f` with memtrunk-memory 0.28.0. The reader and the judge are `claude-haiku-5-5`. The presets are `d2v3-raw-score`, `d2v3-raw`, `d2v3-llm-score` and `d2v3-llm`. The density presets are also the presets of the older runs above. The older runs did not record a packer mode, and memtrunk-memory before 0.28.0 packed in score order. The host was not quiet in any of the 12 runs.
+
+The first score run of each mode made the store. The run of the raw mode is `20261210-f27d66f-d2v3-raw-score`. The run of the llm mode made 427 summarizer calls.
+
+The other five runs of the mode read that store with `qa_bench --from-run`. Their manifests name the source as `raw-s1` or `cons-s1`. This is the id that the run had on the host. The manifests record a recall deadline of 60 seconds and a reader limit of 4,096 tokens, as the runs of `20261128` do. The presets set neither value.
+
+We added two analyses after we saw the counts. The first is the sign test on the number of correct runs of each question. The second counts the questions that are correct in all three runs of one packer and wrong in all three runs of the other. They are not planned tests.
+
+#### Raw mode
+
+<!-- results:begin history benchmark=locomo table=packer-raw-repeats-score -->
+| Run | Tree | Corpus | Quiet host | Other runners | Correct | Accuracy % | Gained / lost against the first run | p |
+|---|---|---|---|---|---|---|---|---|
+| `20261210-f27d66f-d2v3-raw-score` | `f27d66f` | own ingest | False | 1 | 1,237 of 1,540 | 80.32 |  |  |
+| `20261210-f27d66f-d2v3-raw-score-2` | `f27d66f` | `raw-s1` | False | 4 | 1,252 of 1,540 | 81.30 | 47 / 32 | 0.11 |
+| `20261210-f27d66f-d2v3-raw-score-3` | `f27d66f` | `raw-s1` | False | 4 | 1,240 of 1,540 | 80.52 | 45 / 42 | 0.83 |
+| Mean of 3 runs |  |  |  |  | 1,243.0 | 80.71 |  |  |
+| Range, minimum to maximum |  |  |  |  | 1,237 to 1,252 | 80.32 to 81.30 |  |  |
+<!-- results:end -->
+
+<!-- results:begin history benchmark=locomo table=packer-raw-repeats-density -->
+| Run | Tree | Corpus | Quiet host | Other runners | Correct | Accuracy % | Gained / lost against the first run | p |
+|---|---|---|---|---|---|---|---|---|
+| `20261210-f27d66f-d2v3-raw` | `f27d66f` | `raw-s1` | False | 4 | 1,190 of 1,540 | 77.27 |  |  |
+| `20261210-f27d66f-d2v3-raw-2` | `f27d66f` | `raw-s1` | False | 4 | 1,201 of 1,540 | 77.99 | 45 / 34 | 0.26 |
+| `20261210-f27d66f-d2v3-raw-3` | `f27d66f` | `raw-s1` | False | 4 | 1,197 of 1,540 | 77.73 | 51 / 44 | 0.54 |
+| Mean of 3 runs |  |  |  |  | 1,196.0 | 77.66 |  |  |
+| Range, minimum to maximum |  |  |  |  | 1,190 to 1,201 | 77.27 to 77.99 |  |  |
+<!-- results:end -->
+
+The score packer has 1,237, 1,252 and 1,240 of 1,540 correct. The mean is 1,243.0, or 80.71 percent. The Wilson 95 percent interval of the mean at 1,540 questions is 78.7 to 82.6 percent. The density packer has 1,190, 1,201 and 1,197 correct. The mean is 1,196.0, or 77.66 percent, with the interval 75.5 to 79.7 percent. The paired tables below put the score packer first. A question that only the density packer answers is a gain.
+
+<!-- results:begin history benchmark=locomo table=packer-raw-paired-1 -->
+| Scope (questions) | Score packer, run 1 % | Density packer, run 1 % | Difference, 95% interval | Gained / lost | p |
+|---|---|---|---|---|---|
+| All (1,540) | 80.32 | 77.27 | -3.05 [-4.55, -1.56] | 54 / 101 | 0.0002 |
+| Dev (788) | 79.95 | 77.41 | -2.54 [-4.70, -0.25] | 30 / 50 | 0.033 |
+| Held-out (752) | 80.72 | 77.13 | -3.59 [-5.72, -1.33] | 24 / 51 | 0.0024 |
+| Multi-hop (282) | 67.73 | 64.18 | -3.55 [-7.45, +0.35] | 11 / 21 | 0.11 |
+| Temporal (321) | 80.06 | 76.64 | -3.43 [-6.54, -0.31] | 9 / 20 | 0.061 |
+| Open-domain (96) | 48.96 | 44.79 | -4.17 [-11.46, +3.12] | 5 / 9 | 0.42 |
+| Single-hop (841) | 88.23 | 85.61 | -2.62 [-4.76, -0.59] | 29 / 51 | 0.018 |
+<!-- results:end -->
+
+<!-- results:begin history benchmark=locomo table=packer-raw-paired-2 -->
+| Scope (questions) | Score packer, run 2 % | Density packer, run 2 % | Difference, 95% interval | Gained / lost | p |
+|---|---|---|---|---|---|
+| All (1,540) | 81.30 | 77.99 | -3.31 [-4.81, -1.75] | 51 / 102 | < 0.0001 |
+| Dev (788) | 81.73 | 78.30 | -3.43 [-5.58, -1.40] | 23 / 50 | 0.0021 |
+| Held-out (752) | 80.85 | 77.66 | -3.19 [-5.72, -0.93] | 28 / 52 | 0.0097 |
+| Multi-hop (282) | 67.02 | 63.83 | -3.19 [-6.74, +0.35] | 9 / 18 | 0.12 |
+| Temporal (321) | 82.55 | 78.50 | -4.05 [-7.48, -0.62] | 10 / 23 | 0.035 |
+| Open-domain (96) | 51.04 | 48.96 | -2.08 [-8.33, +4.17] | 4 / 6 | 0.75 |
+| Single-hop (841) | 89.06 | 85.85 | -3.21 [-5.23, -1.19] | 28 / 55 | 0.004 |
+<!-- results:end -->
+
+<!-- results:begin history benchmark=locomo table=packer-raw-paired-3 -->
+| Scope (questions) | Score packer, run 3 % | Density packer, run 3 % | Difference, 95% interval | Gained / lost | p |
+|---|---|---|---|---|---|
+| All (1,540) | 80.52 | 77.73 | -2.79 [-4.48, -1.23] | 60 / 103 | 0.00094 |
+| Dev (788) | 80.96 | 77.66 | -3.30 [-5.46, -1.02] | 31 / 57 | 0.0073 |
+| Held-out (752) | 80.05 | 77.79 | -2.26 [-4.52, +0.00] | 29 / 46 | 0.064 |
+| Multi-hop (282) | 66.31 | 65.25 | -1.06 [-5.32, +2.84] | 16 / 19 | 0.74 |
+| Temporal (321) | 81.31 | 77.57 | -3.74 [-7.48, -0.31] | 10 / 22 | 0.05 |
+| Open-domain (96) | 53.12 | 44.79 | -8.33 [-15.62, -1.04] | 3 / 11 | 0.057 |
+| Single-hop (841) | 88.11 | 85.73 | -2.38 [-4.40, -0.36] | 31 / 51 | 0.035 |
+<!-- results:end -->
+
+On the raw mode the density packer scores significantly lower than the score packer. In run 1 the counts are 54 gained and 101 lost, with p 0.0002. They are 51 and 102 in run 2, with p below 0.0001. They are 60 and 103 in run 3, with p 0.0009. Each test has 1,540 questions.
+
+A question counts as correct in the majority when at least two of its three runs are correct. The majority has 1,243 correct for the score packer and 1,188 for the density packer. The density packer alone answers 46 questions and the score packer alone answers 101. The exact sign test gives p below 0.0001. The sign test on the number of correct runs of each question gives p below 0.0001. The score packer is higher on 155 questions, the density packer on 89, and 1,296 are equal.
+
+Forty-six questions are correct in all three score runs and wrong in all three density runs. Eighteen questions go the other way. An exact sign test on these two counts gives p 0.0006. We chose these counts after we saw the data, so we do not read p 0.0006 as proof. This is a post hoc analysis.
+
+The density packer delivers more rows. The mean is 122.4 rows for each question, against 109.2 for the score packer. The medians are 126 and 111. The mean block has 24,668 characters for the density packer and 24,675 for the score packer. The longest block has 25,440 characters for both. The packers deliver the same rows in 51, 127 and 132 of 1,540 questions in runs 1 to 3. We did not test why more rows go with a lower score.
+
+The density packer is lower in all four categories. The means of three runs are 181.7 against 189.0 in multi-hop (282 questions) and 249.0 against 261.0 in temporal (321). They are 44.3 against 49.0 in open-domain (96) and 721.0 against 744.0 in single-hop (841). We made no test for a category. A direction in one category is not evidence.
+
+#### Consolidated mode
+
+<!-- results:begin history benchmark=locomo table=packer-llm-repeats-score -->
+| Run | Tree | Corpus | Quiet host | Other runners | Correct | Accuracy % | Gained / lost against the first run | p |
+|---|---|---|---|---|---|---|---|---|
+| `20261210-f27d66f-d2v3-llm-score` | `f27d66f` | own ingest | False | 1 | 1,311 of 1,540 | 85.13 |  |  |
+| `20261210-f27d66f-d2v3-llm-score-2` | `f27d66f` | `cons-s1` | False | 4 | 1,303 of 1,540 | 84.61 | 26 / 34 | 0.37 |
+| `20261210-f27d66f-d2v3-llm-score-3` | `f27d66f` | `cons-s1` | False | 4 | 1,312 of 1,540 | 85.19 | 26 / 25 | 1 |
+| Mean of 3 runs |  |  |  |  | 1,308.7 | 84.98 |  |  |
+| Range, minimum to maximum |  |  |  |  | 1,303 to 1,312 | 84.61 to 85.19 |  |  |
+<!-- results:end -->
+
+<!-- results:begin history benchmark=locomo table=packer-llm-repeats-density -->
+| Run | Tree | Corpus | Quiet host | Other runners | Correct | Accuracy % | Gained / lost against the first run | p |
+|---|---|---|---|---|---|---|---|---|
+| `20261210-f27d66f-d2v3-llm` | `f27d66f` | `cons-s1` | False | 4 | 1,301 of 1,540 | 84.48 |  |  |
+| `20261210-f27d66f-d2v3-llm-2` | `f27d66f` | `cons-s1` | False | 4 | 1,301 of 1,540 | 84.48 | 37 / 37 | 1 |
+| `20261210-f27d66f-d2v3-llm-3` | `f27d66f` | `cons-s1` | False | 4 | 1,307 of 1,540 | 84.87 | 39 / 33 | 0.56 |
+| Mean of 3 runs |  |  |  |  | 1,303.0 | 84.61 |  |  |
+| Range, minimum to maximum |  |  |  |  | 1,301 to 1,307 | 84.48 to 84.87 |  |  |
+<!-- results:end -->
+
+The score packer has 1,311, 1,303 and 1,312 of 1,540 correct. The mean is 1,308.7, or 84.98 percent, with the Wilson 95 percent interval 83.1 to 86.7 percent. The density packer has 1,301, 1,301 and 1,307 correct. The mean is 1,303.0, or 84.61 percent, with the interval 82.7 to 86.3 percent.
+
+<!-- results:begin history benchmark=locomo table=packer-llm-paired-1 -->
+| Scope (questions) | Score packer, run 1 % | Density packer, run 1 % | Difference, 95% interval | Gained / lost | p |
+|---|---|---|---|---|---|
+| All (1,540) | 85.13 | 84.48 | -0.65 [-1.95, +0.58] | 47 / 57 | 0.38 |
+| Dev (788) | 84.90 | 84.26 | -0.63 [-2.54, +1.27] | 27 / 32 | 0.6 |
+| Held-out (752) | 85.37 | 84.71 | -0.66 [-2.39, +1.06] | 20 / 25 | 0.55 |
+| Multi-hop (282) | 81.56 | 78.01 | -3.55 [-7.80, +0.71] | 13 / 23 | 0.13 |
+| Temporal (321) | 82.87 | 82.87 | +0.00 [-2.18, +2.49] | 7 / 7 | 1 |
+| Open-domain (96) | 50.00 | 47.92 | -2.08 [-9.38, +5.21] | 6 / 8 | 0.79 |
+| Single-hop (841) | 91.20 | 91.44 | +0.24 [-1.19, +1.78] | 21 / 19 | 0.87 |
+<!-- results:end -->
+
+<!-- results:begin history benchmark=locomo table=packer-llm-paired-2 -->
+| Scope (questions) | Score packer, run 2 % | Density packer, run 2 % | Difference, 95% interval | Gained / lost | p |
+|---|---|---|---|---|---|
+| All (1,540) | 84.61 | 84.48 | -0.13 [-1.36, +1.10] | 46 / 48 | 0.92 |
+| Dev (788) | 84.77 | 83.76 | -1.02 [-2.66, +0.63] | 21 / 29 | 0.32 |
+| Held-out (752) | 84.44 | 85.24 | +0.80 [-0.93, +2.53] | 25 / 19 | 0.45 |
+| Multi-hop (282) | 78.01 | 77.30 | -0.71 [-4.96, +3.55] | 16 / 18 | 0.86 |
+| Temporal (321) | 83.80 | 83.80 | +0.00 [-2.18, +2.18] | 6 / 6 | 1 |
+| Open-domain (96) | 52.08 | 51.04 | -1.04 [-7.29, +5.21] | 4 / 5 | 1 |
+| Single-hop (841) | 90.84 | 90.96 | +0.12 [-1.31, +1.55] | 20 / 19 | 1 |
+<!-- results:end -->
+
+<!-- results:begin history benchmark=locomo table=packer-llm-paired-3 -->
+| Scope (questions) | Score packer, run 3 % | Density packer, run 3 % | Difference, 95% interval | Gained / lost | p |
+|---|---|---|---|---|---|
+| All (1,540) | 85.19 | 84.87 | -0.32 [-1.56, +0.91] | 45 / 50 | 0.68 |
+| Dev (788) | 85.03 | 84.39 | -0.63 [-2.28, +1.02] | 21 / 26 | 0.56 |
+| Held-out (752) | 85.37 | 85.37 | +0.00 [-1.86, +1.73] | 24 / 24 | 1 |
+| Multi-hop (282) | 79.79 | 78.37 | -1.42 [-5.67, +2.48] | 15 / 19 | 0.61 |
+| Temporal (321) | 84.11 | 83.18 | -0.93 [-3.12, +0.93] | 4 / 7 | 0.55 |
+| Open-domain (96) | 50.00 | 50.00 | +0.00 [-7.29, +6.25] | 6 / 6 | 1 |
+| Single-hop (841) | 91.44 | 91.68 | +0.24 [-1.31, +1.55] | 20 / 18 | 0.87 |
+<!-- results:end -->
+
+On the consolidated mode the data show no difference at the 0.05 level. In run 1 the counts are 47 gained and 57 lost, with p 0.38. They are 46 and 48 in run 2, with p 0.92. They are 45 and 50 in run 3, with p 0.68. The direction is slightly lower for the density packer in each run. The tests cannot show that the two packers are equal.
+
+The majority has 1,311 correct for the score packer and 1,305 for the density packer. The density packer alone answers 40 questions and the score packer alone answers 46. The exact sign test gives p 0.59. The sign test on the number of correct runs of each question gives p 0.87. The score packer is higher on 82 questions, the density packer on 79, and 1,379 are equal.
+
+Eighteen questions are correct in all three score runs and wrong in all three density runs. Nine questions go the other way. An exact sign test on these two counts gives p 0.12. We chose these counts after we saw the data. This is a post hoc analysis.
+
+The density packer delivers 94.8 rows for each question on average, and the score packer delivers 78.0. The medians are 104 and 85. The mean block has 22,257 characters for the density packer and 22,256 for the score packer. The longest block has 25,440 characters for both. The packers deliver the same rows in 463, 466 and 472 of 1,540 questions in runs 1 to 3.
+
+The means of three runs for the density packer and the score packer are 219.7 and 225.0 in multi-hop. They are 47.7 and 48.7 in open-domain, and 267.3 and 268.3 in temporal. In single-hop they are 768.3 and 766.7, so the density packer is higher by 1.7 questions there. We made no test for a category. A direction in one category is not evidence.
+
+#### What this comparison does not show
+
+The last published runs of the raw mode are `20261124-a986e17-d2v3-raw`, `20261128-50365e2-d2v3-raw` and `20261128-e165596-d2v3-raw`. They have 1,244, 1,248 and 1,255 correct. The last published runs of the llm mode are `20261124-78be133-d2v3-llm`, `20261128-e165596-d2v3-llm` and `20261128-e165596-d2v3-llm-2`. They have 1,301, 1,305 and 1,295 correct. These runs used memtrunk-memory 0.16.1 and 0.18.1, older stores and the score order. So the old and the new numbers are a rough guide. The fair comparison is the density packer against the score packer inside one mode.
+
+The comparison covers one dataset, one reader and one judge. A result on LongMemEval does not carry over to LoCoMo, and the reverse is also true. The [LongMemEval README](../longmemeval/README.md#packer-comparison-score-order-and-density-order) has the other corpus.
 
 ## Stronger models
 

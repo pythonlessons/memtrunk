@@ -177,6 +177,10 @@ Twelve more runs on 500 questions compare the score packer with the density pack
 
 On the consolidated arm the paired tests of the three runs have p 1, 0.053 and 0.034. The three tests use the same questions, and the score runs alone span 388 to 401 correct. The paired test of the majority of the three runs has p 0.071. So the data show a direction, and they do not show a difference at the 0.05 level. The [LongMemEval README](../benchmarks/longmemeval/README.md#packer-comparison-score-order-and-density-order) has the tables and the limits.
 
+Twelve LoCoMo runs on 1,540 questions compare the two packers in the same way. In raw mode the density packer has 1,190, 1,201 and 1,197 correct, and the score packer has 1,237, 1,252 and 1,240. The paired p values are 0.0002, below 0.0001 and 0.0009. The majority of three runs has p below 0.0001. The density packer scores significantly lower on LoCoMo in raw mode.
+
+In consolidated mode the density packer has 1,301, 1,301 and 1,307 correct, and the score packer has 1,311, 1,303 and 1,312. The paired p values are 0.38, 0.92 and 0.68, and the majority of three runs has p 0.59. The data show no difference at the 0.05 level. The [LoCoMo README](../benchmarks/locomo/README.md#packer-comparison-score-order-and-density-order) has the tables and the limits. The [benchmarks README](../benchmarks/README.md#packer-comparison-across-the-corpora) has the four results side by side.
+
 The shipped default scores 73.3 percent on LongMemEval_S with the gate on. The gate is for the memories of coding sessions. On a chat-history benchmark it delivers few rows, about 11 for each question. A block with few rows can miss the row that holds the answer. The gate is MemTrunk's own layer. The gate alone decides the default size of the context.
 
 The [LongMemEval README](../benchmarks/longmemeval/README.md#repeat-runs) lists the mean and the range of the runs. Its section [Stronger models](../benchmarks/longmemeval/README.md#stronger-models) pairs one run with a stronger reader and judge. That pair uses the default settings. The reader gets the block of the recall tool. The reader and the judge are `claude-haiku-5-5`.
