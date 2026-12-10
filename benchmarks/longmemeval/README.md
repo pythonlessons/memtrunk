@@ -365,7 +365,7 @@ questions. A row that says `no run yet` has no committed run. A preset with more
 the run that `history.toml` pins. The row `raw` shows the run `20261125-8b11a44-raw`. The section
 Diagnostic arms lists the older runs of `raw`. The row `raw-product-gate-on` shows the first run of
 that preset, which `history.toml` pins. The row `raw-product-gate-off` and the row `llm` show their
-first runs. The four rows of the packer presets show their first runs too. The section Repeat runs lists every run of these presets. The row `raw-product-gate-on-stronger` shows a run with the default settings. The presets
+first runs. The four rows of the packer presets show their first runs too. The two raw packer rows ran with the chat-history settings. Their presets do not set them. Do not compare these rows with the row `raw-product-gate-on`, which has the default settings. The section Repeat runs lists every run of these presets. The row `raw-product-gate-on-stronger` shows a run with the default settings. The presets
 `raw-product-gate-on-chat` and `raw-product-gate-off-chat` have no run under their own name. The
 committed runs of the profile ran before these presets existed, and their manifests record the
 names `raw-product-gate-on` and `raw-product-gate-off`. So the rows of these two presets say `no run yet`. The tables of the section
@@ -1735,15 +1735,19 @@ write-path cost, because its ingest did not complete in one run.
 
 ### Packer comparison: score order and density order
 
-The memory package 0.28.0 has two packers for the block that the reader gets. The score packer takes the rows in gate order, best probability first. The density packer puts the rows with the most probability for each character first. Both fill the same character budget.
+The memory package 0.28.0 has two packers for the block that the reader gets. The score packer takes the rows in gate order, best probability first, and the block lists them by time. The density packer takes the rows with the most probability for each character first, and the block lists them in that density order. Both fill the same character budget.
 
 This section compares them on all 500 questions in two corpora. Each packer has three runs on each corpus. The two packers of one corpus read the same store and answer the same questions. The settings in the two manifests differ in the packer mode only.
+
+The raw runs use the chat-history settings. The consolidated runs use the default settings, which have none of the four.
+
+We added two analyses after we saw the counts. They are the sign test on the number of correct runs of each question and the split by row set of the consolidated corpus. They are not planned tests.
 
 #### Raw corpus
 
 The raw runs use the mode `raw` with the gate on, the product render and the opt-in chat-history settings. They ran on the tree `50f156b` with memtrunk-memory 0.28.0. The reader and the judge are `claude-haiku-5-5`.
 
-The manifests record a keep floor of 30 rows, a row limit of 500 characters, an excerpt and 3 exempt rows. The presets `raw-product-gate-on-score` and `raw-product-gate-on-density` do not set these four options. The runs passed them as options of `qa_bench`.
+The manifests record a keep floor of 30 rows, a row limit of 500 characters, an excerpt and 3 exempt rows. The presets `raw-product-gate-on-score` and `raw-product-gate-on-density` do not set these four options. The runs passed them as options of `qa_bench`. To repeat a raw run, start the preset with `--keep-floor 30 --max-row-chars 500 --row-excerpt --row-exempt-rows 3`.
 
 The density runs match the preset `raw-product-gate-on-chat`. No preset has the chat-history settings with the score packer. The manifests name the store as the run `master`, and this folder does not hold that run. The host was not quiet in 11 of the 12 runs of this section. Only the first density run of the raw corpus ran on a quiet host.
 
@@ -1810,13 +1814,15 @@ The paired tables below put the score packer first. A question that only the den
 | abstention (30) | 96.67 | 93.33 | -3.33 [-10.00, +0.00] | 0 / 1 | 1 |
 <!-- results:end -->
 
-A question counts as correct in the majority when at least two of its three runs are correct. The majority has 407 correct for the score packer and 411 for the density packer. The density packer alone answers 18 questions and the score packer alone answers 14. The exact sign test gives p 0.60. The sign test on the number of correct runs of each question gives p 0.90. The density packer does not change the accuracy on this corpus.
+A question counts as correct in the majority when at least two of its three runs are correct. The majority has 407 correct for the score packer and 411 for the density packer. The density packer alone answers 18 questions and the score packer alone answers 14. The exact sign test gives p 0.60. The sign test on the number of correct runs of each question gives p 0.90. The data show no difference at the 0.05 level on this corpus. The test cannot show that the two packers are equal.
 
-No question is correct in all three density runs and wrong in all three score runs. Six questions are correct in all three score runs and wrong in all three density runs.
+No question is correct in all three density runs and wrong in all three score runs. Six questions are correct in all three score runs and wrong in all three density runs. These counts are not tests.
 
-The two packers deliver the same set of rows in 494, 486 and 493 of the 500 questions. So the raw corpus measures the noise between runs more than it measures the packer. The mean is 29.05 rows for the score packer and 29.04 rows for the density packer. The mean block has 15,272 and 14,079 characters. In 21 questions neither packer delivers a row.
+The packers deliver the same rows in 494, 486 and 493 of 500 questions. The block differs in row order. In 301 of the 473 questions of run 1 with the same non-empty rows, it also differs in length. The three rows that the row cap exempts are the first rows of the block, so they depend on the order.
 
-The density packer has fewer correct answers in four categories. The largest loss is multi-session in the profile runs (82.3 of 121 against 85.7). The other three are abstention (27.0 of 30 against 29.0), single-session-assistant (51.3 of 56 against 54.0) and temporal-reasoning (103.0 of 127 against 103.3). It has more in single-session-preference (17.3 of 30 against 13.7), single-session-user (56.3 of 64 against 54.7) and knowledge-update (69.0 of 72 against 68.0). Each number is the mean of three runs. This comparison makes no test for a category.
+The mean is 29.05 rows for the score packer and 29.04 rows for the density packer. The mean block is 15,272 characters for the score packer and 14,079 for the density packer. In 21 questions neither packer delivers a row.
+
+The density packer has fewer correct answers in four categories. The largest loss of the profile arm is multi-session (82.3 of 121 against 85.7, mean of three runs). The other three are abstention (27.0 of 30 against 29.0), single-session-assistant (51.3 of 56 against 54.0) and temporal-reasoning (103.0 of 127 against 103.3). It has more in single-session-preference (17.3 of 30 against 13.7), single-session-user (56.3 of 64 against 54.7) and knowledge-update (69.0 of 72 against 68.0). Each number is the mean of three runs. This comparison makes no test for a category.
 
 #### Consolidated corpus
 
@@ -1899,9 +1905,11 @@ The table of the score runs shows it. Run 2 against run 1 has p 0.073. Run 3 aga
 
 That noise weakens every per-run test. The three density runs all have 402 correct. Yet 20 questions differ between runs 1 and 2, and 28 differ between runs 1 and 3.
 
-We added one split after we saw the counts. The packers deliver a different set of rows in 213, 213 and 212 questions of runs 1 to 3. In the other questions the block is the same, so a flip there is noise. In the same-block questions the density packer gains 7, 11 and 13 and loses 15, 3 and 7. In the different-block questions it gains 16, 15 and 13 and loses 7, 10 and 5. The smallest of the six p values is 0.057. No subset is below 0.05.
+The split below is one of the two analyses that we added after we saw the counts. The packers deliver the same rows in 287, 287 and 288 questions of runs 1 to 3. The block then differs only in the order of the rows. The score block lists the rows by time. The density block lists them in density order. A flip there can come from the order or from noise.
 
-The density packer delivers 25.0 rows for each question on average, and the score packer delivers 20.8. The medians are 24 and 21. The mean block has 18,723 and 18,725 characters. The character cap is 24,000. The formatted block can be a little longer than the cap. Both packers reach 25,440 characters at most, in 237 questions of every run. In 4 questions neither packer delivers a row.
+In the same-rows questions the density packer gains 7, 11 and 13 and loses 15, 3 and 7. In the different-rows questions it gains 16, 15 and 13 and loses 7, 10 and 5. The smallest of the six p values is 0.057. No subset is below 0.05.
+
+The density packer delivers 25.0 rows for each question on average, and the score packer delivers 20.8. The medians are 24 and 21. The mean block has 18,723 and 18,725 characters. The character cap is 24,000. In 237 questions of every run the block is over 24,000 characters. The longest block has 25,440 characters. In 4 questions neither packer delivers a row.
 
 The density packer has more correct answers in four categories. They are multi-session (79.3 of 121 against 74.0) and temporal-reasoning (99.3 of 127 against 96.7). They are also single-session-preference (16.7 of 30 against 15.0) and single-session-user (59.0 of 64 against 58.3). It has 0.3 fewer in abstention, knowledge-update and single-session-assistant. Each number is the mean of three runs. This comparison makes no test for a category.
 

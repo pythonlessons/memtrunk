@@ -426,3 +426,63 @@ def test_the_results_note_names_the_llm_row_and_the_generated_page_shows_it() ->
     assert note in page
     render = support.load_script("render_results")
     assert "or the pinned run" in " ".join((render.__doc__ or "").split())
+
+
+def _exact_sign_p(left: int, right: int) -> float:
+    total = left + right
+    tail = sum(math.comb(total, i) for i in range(min(left, right) + 1))
+    return min(1.0, 2 * tail / 2**total) if total else 1.0
+
+
+def _correct_by_run(ids: list[str]) -> list[dict[str, bool]]:
+    return [
+        {
+            row["id"]: row["correct"]
+            for row in map(json.loads, (RESULTS / run / "questions.jsonl").read_text().splitlines())
+        }
+        for run in ids
+    ]
+
+
+@pytest.mark.parametrize(
+    ("score", "density", "majority_p", "sign_p"),
+    [
+        (
+            [f"20261208-50f156b-raw-product-gate-on-score{s}" for s in ("", "-2", "-3")],
+            [f"20261208-50f156b-raw-product-gate-on-density{s}" for s in ("", "-2", "-3")],
+            (0.60, 14, 18),
+            (0.90, 28, 30),
+        ),
+        (
+            [
+                f"20261{d}-f27d66f-llm-all-score{s}"
+                for d, s in (("209", ""), ("210", "-2"), ("210", "-3"))
+            ],
+            [f"20261210-f27d66f-llm-all-density{s}" for s in ("", "-2", "-3")],
+            (0.071, 10, 21),
+            (0.096, 28, 43),
+        ),
+    ],
+)
+def test_the_stated_p_values_of_the_packer_section_follow_from_the_committed_rows(
+    score: list[str], density: list[str], majority_p: tuple, sign_p: tuple
+) -> None:
+    """The prose of the packer section quotes the p values of the majority and of the sign test."""
+    arms = {"score": _correct_by_run(score), "density": _correct_by_run(density)}
+    ids = sorted(arms["score"][0])
+    majority = {
+        arm: {i: sum(run[i] for run in runs) >= 2 for i in ids} for arm, runs in arms.items()
+    }
+    only_score = sum(majority["score"][i] and not majority["density"][i] for i in ids)
+    only_density = sum(majority["density"][i] and not majority["score"][i] for i in ids)
+    assert (only_score, only_density) == majority_p[1:]
+    assert round(_exact_sign_p(only_score, only_density), 3) == pytest.approx(
+        majority_p[0], abs=0.005
+    )
+    gap = [sum(r[i] for r in arms["density"]) - sum(r[i] for r in arms["score"]) for i in ids]
+    lower, higher = sum(g < 0 for g in gap), sum(g > 0 for g in gap)
+    assert (lower, higher) == sign_p[1:]
+    assert round(_exact_sign_p(lower, higher), 3) == pytest.approx(sign_p[0], abs=0.005)
+    flat = " ".join(README.split())
+    for value in (majority_p[0], sign_p[0]):
+        assert f"p {value}" in flat or f"p {value:.3f}" in flat
