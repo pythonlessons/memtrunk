@@ -568,6 +568,7 @@ def test_an_index_row_that_disagrees_with_metrics_fails(exported: Path, tmp_path
     assert any("Mode is 'raw'" in p for p in problems)
 
 
+@pytest.mark.timeout(300)
 def test_the_committed_folder_still_passes(capsys: pytest.CaptureFixture[str]) -> None:
     assert verify.main([]) == 0
     assert "ok" in capsys.readouterr().out

@@ -10,9 +10,12 @@
 # pin must name a run that recorded the same preset as the pin key. The table `chat-locomo` shows it
 # with its label.
 # A run with other models than its source shows only through its pin.
+# The presets `d2v3-raw-score` and `d2v3-llm-score` have three runs each. Each pin names the first run.
 [pinned_runs]
 d2v3-raw = "20261124-a986e17-d2v3-raw"
 d2v3-llm = "20261124-78be133-d2v3-llm"
+d2v3-raw-score = "20261210-f27d66f-d2v3-raw-score"
+d2v3-llm-score = "20261210-f27d66f-d2v3-llm-score"
 raw-stronger = "20261128-e165596-raw-stronger"
 
 [[table]]
@@ -309,6 +312,88 @@ runs = ["20261124-a986e17-d2v3-raw", "20261128-50365e2-d2v3-raw", "20261128-e165
 id = "repeats-d2v3-llm"
 kind = "repeats"
 runs = ["20261124-78be133-d2v3-llm", "20261128-e165596-d2v3-llm", "20261128-e165596-d2v3-llm-2"]
+
+# The tables of the packer comparison. Each pair has the same store and the same settings, and the packer mode is the only difference.
+
+[[table]]
+id = "packer-raw-repeats-score"
+kind = "repeats"
+runs = ["20261210-f27d66f-d2v3-raw-score", "20261210-f27d66f-d2v3-raw-score-2", "20261210-f27d66f-d2v3-raw-score-3"]
+
+[[table]]
+id = "packer-raw-repeats-density"
+kind = "repeats"
+runs = ["20261210-f27d66f-d2v3-raw", "20261210-f27d66f-d2v3-raw-2", "20261210-f27d66f-d2v3-raw-3"]
+
+[[table]]
+id = "packer-raw-paired-1"
+kind = "pairscopes"
+first = "Scope (questions)"
+a = "20261210-f27d66f-d2v3-raw-score"
+b = "20261210-f27d66f-d2v3-raw"
+a_name = "Score packer, run 1"
+b_name = "Density packer, run 1"
+scopes = [["all", "All"], ["dev", "Dev"], ["held-out", "Held-out"], ["multi-hop", "Multi-hop"], ["temporal", "Temporal"], ["open-domain", "Open-domain"], ["single-hop", "Single-hop"]]
+
+[[table]]
+id = "packer-raw-paired-2"
+kind = "pairscopes"
+first = "Scope (questions)"
+a = "20261210-f27d66f-d2v3-raw-score-2"
+b = "20261210-f27d66f-d2v3-raw-2"
+a_name = "Score packer, run 2"
+b_name = "Density packer, run 2"
+scopes = [["all", "All"], ["dev", "Dev"], ["held-out", "Held-out"], ["multi-hop", "Multi-hop"], ["temporal", "Temporal"], ["open-domain", "Open-domain"], ["single-hop", "Single-hop"]]
+
+[[table]]
+id = "packer-raw-paired-3"
+kind = "pairscopes"
+first = "Scope (questions)"
+a = "20261210-f27d66f-d2v3-raw-score-3"
+b = "20261210-f27d66f-d2v3-raw-3"
+a_name = "Score packer, run 3"
+b_name = "Density packer, run 3"
+scopes = [["all", "All"], ["dev", "Dev"], ["held-out", "Held-out"], ["multi-hop", "Multi-hop"], ["temporal", "Temporal"], ["open-domain", "Open-domain"], ["single-hop", "Single-hop"]]
+
+[[table]]
+id = "packer-llm-repeats-score"
+kind = "repeats"
+runs = ["20261210-f27d66f-d2v3-llm-score", "20261210-f27d66f-d2v3-llm-score-2", "20261210-f27d66f-d2v3-llm-score-3"]
+
+[[table]]
+id = "packer-llm-repeats-density"
+kind = "repeats"
+runs = ["20261210-f27d66f-d2v3-llm", "20261210-f27d66f-d2v3-llm-2", "20261210-f27d66f-d2v3-llm-3"]
+
+[[table]]
+id = "packer-llm-paired-1"
+kind = "pairscopes"
+first = "Scope (questions)"
+a = "20261210-f27d66f-d2v3-llm-score"
+b = "20261210-f27d66f-d2v3-llm"
+a_name = "Score packer, run 1"
+b_name = "Density packer, run 1"
+scopes = [["all", "All"], ["dev", "Dev"], ["held-out", "Held-out"], ["multi-hop", "Multi-hop"], ["temporal", "Temporal"], ["open-domain", "Open-domain"], ["single-hop", "Single-hop"]]
+
+[[table]]
+id = "packer-llm-paired-2"
+kind = "pairscopes"
+first = "Scope (questions)"
+a = "20261210-f27d66f-d2v3-llm-score-2"
+b = "20261210-f27d66f-d2v3-llm-2"
+a_name = "Score packer, run 2"
+b_name = "Density packer, run 2"
+scopes = [["all", "All"], ["dev", "Dev"], ["held-out", "Held-out"], ["multi-hop", "Multi-hop"], ["temporal", "Temporal"], ["open-domain", "Open-domain"], ["single-hop", "Single-hop"]]
+
+[[table]]
+id = "packer-llm-paired-3"
+kind = "pairscopes"
+first = "Scope (questions)"
+a = "20261210-f27d66f-d2v3-llm-score-3"
+b = "20261210-f27d66f-d2v3-llm-3"
+a_name = "Score packer, run 3"
+b_name = "Density packer, run 3"
+scopes = [["all", "All"], ["dev", "Dev"], ["held-out", "Held-out"], ["multi-hop", "Multi-hop"], ["temporal", "Temporal"], ["open-domain", "Open-domain"], ["single-hop", "Single-hop"]]
 
 [[table]]
 id = "chat-locomo"

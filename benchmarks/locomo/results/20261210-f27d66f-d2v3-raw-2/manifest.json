@@ -1,0 +1,157 @@
+{
+  "schema": 5,
+  "benchmark": "locomo",
+  "dataset": {
+    "name": "locomo10.json",
+    "sha256": "79fa87e90f04081343b8c8debecb80a9a6842b76a7aa537dc9fdf651ea698ff4"
+  },
+  "questions": 1540,
+  "selection": {
+    "rule": "all",
+    "per_bucket": null,
+    "seed": null,
+    "available": 1540,
+    "selected": 1540,
+    "by_bucket": {
+      "multi-hop": [
+        282,
+        282
+      ],
+      "open-domain": [
+        96,
+        96
+      ],
+      "single-hop": [
+        841,
+        841
+      ],
+      "temporal": [
+        321,
+        321
+      ]
+    },
+    "question_ids_sha256": "982cc9a68ca9c1c0691cc59fc6470075f9ddd6aaaf637c70c2301c859f79288a"
+  },
+  "reader": {
+    "model": "claude-haiku-5-5",
+    "protocol": "anthropic",
+    "auth_style": "bearer",
+    "extra_header_names": [
+      "<redacted>",
+      "<redacted>"
+    ],
+    "served_model_check": "enforced",
+    "prompt_version": 3,
+    "prompt_sha256": "045beace194f2c2646717e27f2f04b35a526659241b4d503c4298b1261c11c79",
+    "temperature": "not sent",
+    "request_extra": {},
+    "max_tokens": 4096
+  },
+  "judge": {
+    "model": "claude-haiku-5-5",
+    "protocol": "anthropic",
+    "auth_style": "bearer",
+    "extra_header_names": [
+      "<redacted>",
+      "<redacted>"
+    ],
+    "served_model_check": "enforced",
+    "template_sha256": "62395dd312a631dfd9355026a0b69cc936018274c3198b6365b5c2a5c9bca9e0",
+    "labels": {
+      "llm_judge_accuracy": "LLM judge accuracy (Mem0 harness prompt, commit aae5989e78a6188b3b047c104d960c9ad0927e75)",
+      "token_f1": "token F1 (MemTrunk implementation of the standard definition)"
+    },
+    "temperature": "not sent",
+    "request_extra": {},
+    "max_tokens": 1024,
+    "notes": [
+      "no JSON-mode request is sent",
+      "an unparsed reply counts as wrong"
+    ],
+    "separate_endpoint": false
+  },
+  "settings": {
+    "smoke": false,
+    "k": 150,
+    "seed": 0,
+    "limit": null,
+    "include_adversarial": false,
+    "model_mismatch": "stop",
+    "captions": true,
+    "speakers": "name",
+    "selection": {
+      "mode": "on",
+      "artifactSha256": "490ea04ba831bc980c4eed646ef6e026fae7c5ffc183e4976efc30efcc8c229e"
+    },
+    "injectionMaxChars": 24000,
+    "maxPerSession": 0,
+    "fusionRrfK": 10,
+    "packerMode": "density"
+  },
+  "memory": {
+    "embedding_provider": "local",
+    "embedder_url_set": false,
+    "embedder_url_fingerprint": null,
+    "reranker_provider": "none",
+    "retrieval": "dense and lexical while the embedder answers, lexical only when it does not",
+    "consolidation": "off",
+    "corpus": "raw turns only",
+    "embedding_model": {
+      "name": "hotchpotch/bekko-embedding-v1-a25m-quint8",
+      "onnx_sha256": "0048a14dfdc9adc105920810e4faa467ce66b5311f863ebb5e22cf4842e09c3b"
+    }
+  },
+  "recall_deadline": {
+    "effective_ms": 60000,
+    "shipped_ms": 6000
+  },
+  "versions": {
+    "python": "3.14.3",
+    "memtrunk": "0.8.0",
+    "memtrunk-memory": "0.28.0",
+    "memtrunk-embedder": "1.5.0",
+    "httpx": "0.28.1"
+  },
+  "preflight": {
+    "passed": false
+  },
+  "throughput": {
+    "concurrency": 4,
+    "rpm": 60,
+    "max_total_tokens": null,
+    "ceiling_history": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "timing": {
+    "started_at": "2026-12-10T17:52:18+00:00",
+    "finished_at": "2026-12-10T18:50:03+00:00"
+  },
+  "from_run": {
+    "files": {
+      "store/benchmark.db": "98a99400a427f15aa0cb8034708f2e66fc856308f8b4058a1e3ffcc672f66085",
+      "ingest.jsonl": "c1cdaa7320f2597cfa50368c141f05256e7937db464bc7483446be56dccbd6c3",
+      "gold.jsonl": "231b0998cdb3fb86a27a3f4059001cb18b0f2762ccd588c165819b377e4de813"
+    },
+    "runId": "raw-s1",
+    "manifestSha256": "27d23d9a55d035f20e98e53899d66982ded7be97d073abebf17de1a2ea15bba8"
+  },
+  "corpus_result": {
+    "measured": [
+      "raw"
+    ],
+    "cases": 10,
+    "digest_rows": 0
+  },
+  "write_path": {
+    "mode": "raw",
+    "switches": null,
+    "summarizerEnv": "absent",
+    "summarizerCalls": 0
+  }
+}

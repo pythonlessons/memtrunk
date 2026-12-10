@@ -433,11 +433,11 @@ def test_the_counts_of_the_committed_runs_agree_in_the_folder_readmes() -> None:
     locomo_dirs = [
         p for p in LOCOMO_RESULTS.iterdir() if p.is_dir() and not p.name.startswith("historical-")
     ]
-    assert len(locomo_dirs) == 8
-    assert "The folder holds eight runs of the presets and 43 historical runs." in flat(
+    assert len(locomo_dirs) == 20
+    assert "The folder holds twenty runs of the presets and 43 historical runs." in flat(
         LOCOMO_README
     )
     assert len([p for p in LOCOMO_RESULTS.iterdir() if p.name.startswith("historical-")]) == 43
     bench = flat((support.REPOSITORY / "benchmarks" / "README.md").read_text(encoding="utf-8"))
-    assert "Eight runs of the presets and 43 historical runs are committed." in bench
+    assert "Twenty runs of the presets and 43 historical runs are committed." in bench
     assert "Thirty-four runs are committed: two of the retrieval arm and thirty-two" in bench
