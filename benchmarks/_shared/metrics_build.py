@@ -40,6 +40,7 @@ LATENCY_BASIS = (
     "resolution of 5 percent. Their mean and max are exact."
 )
 SOURCE_HASH_LENGTH = 16
+SOURCE_SHARDS_FIELD = "from_run_shards"
 QUIET_RULE = (
     "quietHost is true when the load average over 1 minute at the start of ingest and of recall is "
     "below half of the CPU count and no other runner was running."
@@ -713,7 +714,12 @@ def reproducibility_section(
     weights, weights_reason = gate_weights(manifest, hashes, preset_args)
     dataset = str((manifest.get("dataset") or {}).get("sha256") or "")[:16]
     origin = manifest.get("from_run") or {}
-    no_source = "this run does not copy the corpus of another run"
+    no_source = (
+        f"this run copies the corpus of {len(shards)} source shards: "
+        f"manifest.json lists them in {SOURCE_SHARDS_FIELD}"
+        if (shards := manifest.get(SOURCE_SHARDS_FIELD))
+        else "this run does not copy the corpus of another run"
+    )
     render = (manifest.get("settings") or {}).get("render")
     row_cap = (manifest.get("settings") or {}).get("injectionMaxRowChars")
     row_excerpt = (manifest.get("settings") or {}).get("injectionRowExcerpt")

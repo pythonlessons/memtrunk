@@ -495,6 +495,13 @@ def check_twin(directory: Path, metrics: dict[str, Any], problems: list[str]) ->
             problems.append(
                 f"{name}: metrics.json reproducibility.{key} differs from manifest.json from_run"
             )
+    if manifest.get(metrics_build.SOURCE_SHARDS_FIELD) and (
+        metrics_build.SOURCE_SHARDS_FIELD not in (recorded["sourceRunId"]["nullReason"] or "")
+    ):
+        problems.append(
+            f"{name}: manifest.json lists {metrics_build.SOURCE_SHARDS_FIELD}, "
+            "but metrics.json reproducibility.sourceRunId does not name that field"
+        )
     if (manifest.get("modelDifference") is True) != ("modelDifference" in recorded):
         problems.append(
             f"{name}: metrics.json reproducibility.modelDifference differs from manifest.json"

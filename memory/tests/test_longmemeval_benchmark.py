@@ -42,6 +42,7 @@ ARMS = (
     "raw-product-gate-off-chat",
 )
 STRONGER = ("raw-product-gate-on-stronger", "raw-product-gate-off-stronger")
+LLM_ALL = ("llm-all-score", "llm-all-density")
 PRESETS = (
     "retrieval-gate-on",
     "retrieval-gate-off",
@@ -51,6 +52,7 @@ PRESETS = (
     *STRONGER,
     "llm",
     "llm-large",
+    *LLM_ALL,
 )
 SIX_TYPES = LME.categories[:6]
 
@@ -102,7 +104,7 @@ def read_rows(path: Path) -> list[dict[str, Any]]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
 
 
-def test_the_folder_has_the_fourteen_presets_and_no_more() -> None:
+def test_the_folder_has_the_sixteen_presets_and_no_more() -> None:
     names = sorted(p.stem for p in (FOLDER / "config" / "presets").glob("*.toml"))
     assert names == sorted(PRESETS)
     assert tuple(LME.presets) == PRESETS
@@ -124,7 +126,7 @@ def test_the_gate_and_the_reader_prompt_are_set_in_every_preset() -> None:
         args = run.load_preset(name, profile=LME).args
         gate = args[args.index("--selection") + 1]
         assert gate == ("off" if "gate-off" in name else "on")
-        if name.startswith("retrieval") or name in (*ARMS, *STRONGER):
+        if name.startswith("retrieval") or name in (*ARMS, *STRONGER, *LLM_ALL):
             assert "--reader-prompt" not in args
         else:
             assert args[args.index("--reader-prompt") + 1] == "v3"
@@ -213,11 +215,11 @@ def test_an_arm_has_no_smoke_path(tmp_path: Path, name: str) -> None:
     assert "has no smoke path" in done.stdout + done.stderr
 
 
-def test_the_modes_table_lists_the_fourteen_presets_with_their_modes() -> None:
-    assert [tables.mode_of_preset(name) for name in PRESETS] == ["raw"] * 12 + ["llm"] * 2
+def test_the_modes_table_lists_the_sixteen_presets_with_their_modes() -> None:
+    assert [tables.mode_of_preset(name) for name in PRESETS] == ["raw"] * 12 + ["llm"] * 4
     block = tables.modes_block("longmemeval", PRESETS, FOLDER / "results")
     assert [line.split("|")[1].strip() for line in block.splitlines()[3:-1]] == [
-        *["raw"] * 12, "llm", "llm",
+        *["raw"] * 12, *["llm"] * 4,
     ]  # fmt: skip
 
 

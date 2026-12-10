@@ -212,8 +212,10 @@ The two modes have the same meaning as on LoCoMo.
 | `raw-product-gate-off-stronger` | raw | off | reader, judge | The arm `raw-product-gate-off` with the reader and the judge of your config. |
 | `llm` | llm | on | summarizer, reader, judge | The question answering arm on a subset, with consolidation. |
 | `llm-large` | llm | on | summarizer, reader, judge | The same arm on a larger stratified sample of 390 of the 500 questions. It is meant for the sharded runner. |
+| `llm-all-score` | llm | on | summarizer, reader, judge | The `llm` mode on all 500 questions, with the product render and the score packer (`--packer-mode score`). It is the twin of `llm-all-density`, and the two differ in the packer mode only. It is meant for the sharded runner with 10 shards. |
+| `llm-all-density` | llm | on | summarizer, reader, judge | The `llm` mode on all 500 questions, with the product render and the density packer (`--packer-mode density`). It is the twin of `llm-all-score`. It is meant for the sharded runner with 10 shards. |
 
-Every preset with the gate on names its packer mode, so a run never reads the shipped default. The presets `raw`, `retrieval-gate-on`, `llm`, `llm-large` and the product arms with the gate on pass `--packer-mode density`. A run with the gate on names its packer mode with `--packer-mode score` or `--packer-mode density`. The manifest records it as `packerMode`. The runs before memtrunk-memory 0.28.0 packed in score order. Their manifests have no `packerMode`, and the tools read a missing key as "not recorded". To repeat such a score-order run, use the preset `raw-product-gate-on-score` or pass `--packer-mode score`.
+Every preset with the gate on names its packer mode, so a run never reads the shipped default. The presets `raw`, `retrieval-gate-on`, `llm`, `llm-large` and the product arms with the gate on pass `--packer-mode density`. The presets `llm-all-score` and `llm-all-density` name one packer mode each. A run with the gate on names its packer mode with `--packer-mode score` or `--packer-mode density`. The manifest records it as `packerMode`. The runs before memtrunk-memory 0.28.0 packed in score order. Their manifests have no `packerMode`, and the tools read a missing key as "not recorded". To repeat such a score-order run, use the preset `raw-product-gate-on-score` or pass `--packer-mode score`.
 
 The presets are the files in `config/presets`. A preset names a runner, the options of the runner
 and the environment variables. The `llm` preset takes 10 questions of each of the seven buckets with
@@ -222,6 +224,12 @@ The `llm-large` preset takes up to 70 questions of each bucket with seed 0. Four
 questions, so the sample has 390 of the 500 questions. It holds the 70 ids of `llm`, and it is a part of the
 500 questions of `raw`, so it pairs with `raw` on the same ids. It is a stratified sample. It is not comparable with
 the 500-question rows.
+The presets `llm-all-score` and `llm-all-density` cover all 500 questions. Their ids equal the ids of `raw`.
+Run `llm-all-score` with `run_sharded.sh` and 10 shards. Make the density arm from the shards of the
+score arm. Run `qa_bench --from-run SHARD --shard I/N` for every shard, then join the copies with
+`merge_shards`. The joined run has no `from_run`. Its manifest lists the sources in `from_run_shards`.
+In `metrics.json`, the reason text of `reproducibility.sourceRunId` names that field, and the Corpus
+column of a repeats table says `source shards`.
 The size of 10 questions for each bucket is a placeholder. The owner confirms it after the pilot run.
 The pilot with one question for each bucket sets the size by the 12 USD ceiling rule.
 
@@ -363,7 +371,7 @@ questions of a stratified sample. See the section Large llm run (partial). Neith
 comparable with the 500-question rows. A row on a sample shows its size in
 the Questions column, as `(subset: per_type N, seed S)`.
 
-<!-- results:begin modes benchmark=longmemeval presets=retrieval-gate-on,retrieval-gate-off,raw,raw-gate-off,raw-product-gate-on,raw-product-gate-on-score,raw-product-gate-on-density,raw-product-gate-off,raw-product-gate-on-chat,raw-product-gate-off-chat,raw-product-gate-on-stronger,raw-product-gate-off-stronger,llm,llm-large -->
+<!-- results:begin modes benchmark=longmemeval presets=retrieval-gate-on,retrieval-gate-off,raw,raw-gate-off,raw-product-gate-on,raw-product-gate-on-score,raw-product-gate-on-density,raw-product-gate-off,raw-product-gate-on-chat,raw-product-gate-off-chat,raw-product-gate-on-stronger,raw-product-gate-off-stronger,llm,llm-large,llm-all-score,llm-all-density -->
 | Mode | Preset | Questions | Accuracy % | 95 percent interval | Write-path LLM calls | Write-path cost USD | Reader and judge cost USD | Total cost USD | Recall p50 / p95 ms | Run |
 |---|---|---|---|---|---|---|---|---|---|---|
 | raw | `retrieval-gate-on` | 470 | 94.04 | 91.5 to 95.8 | 0 | 0.00 | n/a | n/a | 1053.8 / 3386.3 (host not quiet) | `20261124-a986e17-retrieval-gate-on` |
@@ -380,6 +388,8 @@ the Questions column, as `(subset: per_type N, seed S)`.
 | raw | `raw-product-gate-off-stronger` | no run yet | - | - | - | - | - | - | - | - |
 | llm | `llm` | 70 (subset: per_type 10, seed 0) | 80.00 | 69.2 to 87.7 | n/a | n/a | 0.07 | n/a | 87.2 / 204.0 (host not quiet) | `20261125-4c2758d-llm` |
 | llm | `llm-large` | 325 (subset: per_type 70, seed 0, partial: 5 of 6 shards, 325 of 390 questions) | 79.38 | 74.7 to 83.4 | n/a | n/a | 0.30 | n/a | 90.6 / 154.5 (host not quiet) | `20261128-3b282b4-llm-large-partial` |
+| llm | `llm-all-score` | no run yet | - | - | - | - | - | - | - | - |
+| llm | `llm-all-density` | no run yet | - | - | - | - | - | - | - | - |
 <!-- results:end -->
 
 The file [`results/RESULTS.md`](results/RESULTS.md) holds the same table. The file
@@ -1585,7 +1595,10 @@ effect of a change. The mode table keeps the pinned run of each preset. The mean
 that run.
 
 The column Corpus names the store that a run read. The text `own ingest` means that the run made its
-own store. The product runs on the tree `e165596` read the store of the run
+own store. The text `source shards` means that the run copied the stores of the shards of another
+run. The field `from_run_shards` in its manifest lists them.
+
+The product runs on the tree `e165596` read the store of the run
 `20261128-e165596-raw`. The other product runs read the store of `20261125-8b11a44-raw`. So a run
 on the tree `e165596` is a repeat with a new ingest. The run on the tree `4c2758d` is a repeat on
 the old store.

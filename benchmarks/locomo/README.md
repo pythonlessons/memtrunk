@@ -261,6 +261,8 @@ A test compares each block with the line that the script builds, so the text can
 |--------|-----|--------------|
 | `d2v3-llm` | D2v3, the headline, `llm` mode | A consolidated ingest with named speakers and captions. The gate is on at the shipped local defaults. Reader prompt v3. |
 | `d2v3-raw` | The headline, `raw` mode | The same recall, gate and reader prompt over a corpus with no LLM call in the write path. It runs the shipped default and sets no keep floor. See [Two modes](#two-modes-raw-and-llm). |
+| `d2v3-llm-score` | The packer twin of `d2v3-llm` | The preset `d2v3-llm` with the score packer (`--packer-mode score`). The two presets differ in the packer mode only. |
+| `d2v3-raw-score` | The packer twin of `d2v3-raw` | The preset `d2v3-raw` with the score packer (`--packer-mode score`). The two presets differ in the packer mode only. |
 | `d2v3-raw-chat` | The chat-history profile of `d2v3-raw` | The preset `d2v3-raw` with the keep floor of 30 rows. It is opt-in and not the product default. See [The chat-history profile (opt-in)](#the-chat-history-profile-opt-in). |
 | `raw-stronger` | A stronger-model arm of `d2v3-raw` | It copies the corpus of the newest finished `d2v3-raw` run and reads it with the reader and the judge of your config. See [A stronger reader and judge](#a-stronger-reader-and-judge). |
 | `d2` | D2 | The `d2v3-llm` settings with reader prompt v2. |
@@ -288,6 +290,24 @@ Preset `d2v3-raw`:
 MEMORY_EMBEDDING_PROVIDER=local MEMORY_RERANKER_PROVIDER=none \
   python -m memtrunk_benchmarks.qa_bench --benchmark locomo --dataset locomo10.json \
   --speakers name --selection on --packer-mode density --reader-prompt v3
+```
+
+Preset `d2v3-llm-score`:
+
+<!-- preset:d2v3-llm-score -->
+```bash
+MEMORY_EMBEDDING_PROVIDER=local MEMORY_RERANKER_PROVIDER=none \
+  python -m memtrunk_benchmarks.qa_bench --benchmark locomo --dataset locomo10.json \
+  --consolidate --speakers name --selection on --packer-mode score --reader-prompt v3
+```
+
+Preset `d2v3-raw-score`:
+
+<!-- preset:d2v3-raw-score -->
+```bash
+MEMORY_EMBEDDING_PROVIDER=local MEMORY_RERANKER_PROVIDER=none \
+  python -m memtrunk_benchmarks.qa_bench --benchmark locomo --dataset locomo10.json \
+  --speakers name --selection on --packer-mode score --reader-prompt v3
 ```
 
 Preset `d2v3-raw-chat`:
@@ -396,16 +416,18 @@ two raw rows per turn plus the digests, the facts and the procedures. The `store
 ## Raw and llm side by side
 
 The script `scripts/render_results.py` writes the table from the committed runs. It shows the run that
-`history.toml` pins for each preset. The row `d2v3-raw` shows the first run with the default settings. The preset `d2v3-raw-chat` has no run under its own name, so its row says `no run yet`. The run of the profile is in the section [The chat-history profile (opt-in)](#the-chat-history-profile-opt-in). A row that says `no run yet` has no committed run. The table holds no
+`history.toml` pins for each preset. The row `d2v3-raw` shows the first run with the default settings. The preset `d2v3-raw-chat` has no run under its own name, so its row says `no run yet`. The rows of `d2v3-raw-score` and `d2v3-llm-score` say the same until a run of that preset is committed. The run of the profile is in the section [The chat-history profile (opt-in)](#the-chat-history-profile-opt-in). A row that says `no run yet` has no committed run. The table holds no
 number that a committed run does not hold. Run the script again after you commit a run. The same
 table is in [`results/RESULTS.md`](results/RESULTS.md).
 
-<!-- results:begin modes benchmark=locomo presets=d2v3-raw,d2v3-raw-chat,d2v3-llm,raw-stronger -->
+<!-- results:begin modes benchmark=locomo presets=d2v3-raw,d2v3-raw-score,d2v3-raw-chat,d2v3-llm,d2v3-llm-score,raw-stronger -->
 | Mode | Preset | Questions | Accuracy % | 95 percent interval | Write-path LLM calls | Write-path cost USD | Reader and judge cost USD | Total cost USD | Recall p50 / p95 ms | Run |
 |---|---|---|---|---|---|---|---|---|---|---|
 | raw | `d2v3-raw` | 1540 | 80.78 | 78.7 to 82.7 | 0 | 0.00 | 1.82 | 1.82 | 26.9 / 36.6 | `20261124-a986e17-d2v3-raw` |
+| raw | `d2v3-raw-score` | no run yet | - | - | - | - | - | - | - | - |
 | raw | `d2v3-raw-chat` | no run yet | - | - | - | - | - | - | - | - |
 | llm | `d2v3-llm` | 1540 | 84.48 | 82.6 to 86.2 | 411 | 0.45 | 1.64 | 2.09 | 42.8 / 64.0 (host not quiet) | `20261124-78be133-d2v3-llm` |
+| llm | `d2v3-llm-score` | no run yet | - | - | - | - | - | - | - | - |
 | raw | `raw-stronger` (other models than its source) | 1540 | 88.44 | 86.7 to 89.9 | 0 | 0.00 | 29.94 | 29.94 | 25.8 / 33.5 (host not quiet) | `20261128-e165596-raw-stronger` |
 <!-- results:end -->
 

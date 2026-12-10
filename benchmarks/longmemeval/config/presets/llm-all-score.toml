@@ -1,0 +1,18 @@
+# The llm mode on all 500 questions, with the gate on and the score packer. Every LLM call of the write
+# path is on, and the ingest consolidates each session. The packer keeps the gate order of the rows.
+# The reader gets the block that the product injects (--render product). There is no reader prompt, so
+# the option --reader-prompt does not apply. The preset llm-all-density is the twin with the density
+# packer. The two presets differ in the packer mode only.
+# The run is meant for the sharded runner, run_sharded.sh, with 10 shards. Make the density arm from
+# the shards of this arm: run qa_bench with --from-run SHARD --shard I/N for every shard, then join
+# the copies with merge_shards. The result is a paired comparison and has no claim to adopt either
+# packer.
+name = "llm-all-score"
+runner = "run_qa"
+args = [
+  "--consolidate", "--selection", "on", "--packer-mode", "score", "--render", "product",
+]
+
+[env]
+MEMORY_EMBEDDING_PROVIDER = "local"
+MEMORY_RERANKER_PROVIDER = "none"

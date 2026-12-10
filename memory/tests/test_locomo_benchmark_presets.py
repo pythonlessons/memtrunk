@@ -14,7 +14,17 @@ support.require_folder()
 run = support.load_script("bench_run")
 
 README = support.LOCOMO / "README.md"
-PRESET_NAMES = ("d2v3-llm", "d2v3-raw", "d2v3-raw-chat", "raw-stronger", "d2", "a10", "grid")
+PRESET_NAMES = (
+    "d2v3-llm",
+    "d2v3-llm-score",
+    "d2v3-raw",
+    "d2v3-raw-score",
+    "d2v3-raw-chat",
+    "raw-stronger",
+    "d2",
+    "a10",
+    "grid",
+)
 EXAMPLE = support.LOCOMO / "config" / "llms.example.toml"
 BLOCK = re.compile(r"<!-- preset:(?P<name>[\w-]+) -->\s*```bash\n(?P<body>.*?)```", re.DOTALL)
 
