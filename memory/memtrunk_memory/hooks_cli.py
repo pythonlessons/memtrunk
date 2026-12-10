@@ -70,6 +70,10 @@ from .ingestion.consolidation import (
     run_memory_consolidation_tick,
 )
 from .clients.embedder_client import drop_embedder, get_embedder
+from .clients.embedding_cache import (  # noqa: F401
+    embedding_cache_stats,
+    reset_embedding_cache_stats,
+)
 from .clients.local_embedder import (
     LOCAL_MODEL_FILES,
     LOCAL_MODEL_SPEC,
@@ -1073,7 +1077,7 @@ async def _lexical_unless_ready(seconds: float) -> None:
     if not isinstance(embedder := get_embedder(), LocalEmbedder):
         return
     try:
-        await asyncio.wait_for(run_on_recall_executor(embedder.embed_query, "warm up"), seconds)
+        await asyncio.wait_for(run_on_recall_executor(embedder.warm), seconds)
     except Exception:  # noqa: BLE001 - TimeoutError, LocalEmbedderUnavailable and a runtime error
         _drop_model()
 

@@ -126,9 +126,14 @@ tree dirty. A smoke run adds `-smoke`. The local files of a run stay in
 
 The run drops every inherited variable that starts with `MEMORY_` or `MEMTRUNK_QA_` and that the
 preset or the config does not set. Such a variable would change what the preset measures. The
-exception is `MEMORY_LOCAL_EMBEDDER_CACHE_DIR`. The script prints the dropped names. The file
+exceptions are `MEMORY_LOCAL_EMBEDDER_CACHE_DIR` and `MEMORY_EMBEDDING_CACHE_PATH`. The script prints the dropped names. The file
 `run.json` of the result lists the final variables (paths and hosts show as `<set>`) and the
 dropped names.
+
+The runner also keeps an embedding cache file for the local embedder by default. Pass
+`--embedding-cache off` to `run.sh` to turn it off (see `memtrunk_benchmarks/README.md`).
+
+The QA presets also load a case from a finished store when one holds the same corpus. Pass `--reuse never` to `run.sh` to build every case again, or `--stores-dir DIR` to name the stores directory (see "Reusing finished cases" in `memtrunk_benchmarks/README.md`).
 
 ## What LoCoMo is
 

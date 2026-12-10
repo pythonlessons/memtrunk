@@ -4,6 +4,11 @@
 launch that ran it. A resume adds entries and never replaces them. Every probe is read-only and
 never raises. A value that a host cannot give is ``None`` and carries a reason in ``nullReason``.
 The probes read no command line, no path and no secret into the file.
+
+A stage entry that ends, or stops, holds ``embeddingCache``: the hits, misses, errors and stored
+rows that the embedding cache counted in this process during the stage. Every stage has the key,
+and a stage that embeds no text reads zeros. An entry that is still open has no key. A nested
+stage has no key, because its counts belong to the stage that holds it.
 """
 
 from __future__ import annotations
@@ -23,7 +28,9 @@ from typing import Any, Final
 if sys.platform != "win32":
     import resource
 
-from . import _qa_store
+from memtrunk_memory.hooks_cli import embedding_cache_stats
+
+from . import _qa_embedding_cache, _qa_store
 
 NAME: Final = "stages.json"
 SCHEMA: Final = 1
@@ -140,6 +147,7 @@ class Recorder:
             yield
             return
         started, begun = _utc(), time.perf_counter()
+        cache_before = embedding_cache_stats()
         entry = {
             "startUtc": started,
             "loadAverageStart": load_average(),
@@ -162,6 +170,7 @@ class Recorder:
                     "loadAverageEnd": load_average(),
                     "peakRssBytes": peak_rss_bytes(),
                     "completed": completed,
+                    "embeddingCache": _qa_embedding_cache.since(cache_before),
                 },
             )
 

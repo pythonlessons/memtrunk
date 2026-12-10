@@ -323,11 +323,15 @@ REPEATS_HEADER = (
 
 
 def corpus_label(origin: Mapping[str, Any]) -> str:
-    """The Corpus cell: the source run, the source shards of a joined twin, or an own ingest."""
+    """The Corpus cell: the source run, the source shards of a joined twin, the cases loaded from
+    finished stores, or an own ingest."""
     if origin["value"]:
         return f"`{origin['value']}`"
-    if metrics_build.SOURCE_SHARDS_FIELD in (origin["nullReason"] or ""):
+    reason = origin["nullReason"] or ""
+    if metrics_build.SOURCE_SHARDS_FIELD in reason:
         return "source shards"
+    if counts := metrics_build.reuse_counts(reason):
+        return f"reused cases ({counts[0]} of {counts[1]})"
     return "own ingest"
 
 

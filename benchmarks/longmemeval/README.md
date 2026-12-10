@@ -244,7 +244,9 @@ sessions in `corpus_result.undigested_sessions`, and `metrics.json` counts them 
 `store.undigestedSessions`. Any other session without a digest still stops the run.
 
 The runner stops when a `raw` preset sets a `MEMORY_SUMMARIZER_*` variable. It also drops every
-`MEMORY_*` and `MEMTRUNK_QA_*` variable of your shell that the preset and the config do not name.
+`MEMORY_*` and `MEMTRUNK_QA_*` variable of your shell that the preset and the config do not name, except `MEMORY_LOCAL_EMBEDDER_CACHE_DIR` and `MEMORY_EMBEDDING_CACHE_PATH`. The runner uses an embedding cache file by default. Pass `--embedding-cache off` to `run.sh` to turn it off (see the embedding cache section of `memtrunk_benchmarks/README.md`).
+
+The QA presets also load a case from a finished store when one holds the same corpus. Pass `--reuse never` to `run.sh` or `run_sharded.sh` to build every case again, or `--stores-dir DIR` to name the stores directory (see "Reusing finished cases" in `memtrunk_benchmarks/README.md`).
 
 ## The gate-off twin
 

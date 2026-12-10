@@ -736,7 +736,9 @@ def get_embedder() -> Embedder | None:
         settings = get_settings()
         try:
             _embedder = build_local_embedder(
-                settings.memory_local_embedder_cache_dir, settings.memory_local_embedder_threads
+                settings.memory_local_embedder_cache_dir,
+                settings.memory_local_embedder_threads,
+                settings.memory_embedding_cache_path,
             )
         except Exception as exc:  # noqa: BLE001 - a broken provider must never break lexical recall
             logger.error(f"[memory] local embedder build failed, recall stays lexical: {exc!r}")

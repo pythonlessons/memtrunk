@@ -55,6 +55,7 @@ from memtrunk_memory.hooks_cli import (
     bound_turn_text,
     collect_recall_stages,
     effective_recall_deadline_ms,
+    embedding_cache_stats,
     embedding_model,
     forget_summarizer_settings,
     get_memory_engine,
@@ -65,6 +66,7 @@ from memtrunk_memory.hooks_cli import (
     use_local_engine_recall_defaults,
 )
 
+from . import _qa_embedding_cache
 from ._qa_store import StoreError
 
 PROJECT: Final = "/benchmarks/memtrunk"
@@ -220,6 +222,7 @@ class IngestTimer:
     def __init__(self) -> None:
         self.samples: dict[str, list[float]] = {kind: [] for kind in self.KINDS}
         self.buckets: dict[str, dict[int, int]] = {kind: {} for kind in self.KINDS}
+        self.cache_start = embedding_cache_stats()
 
     def record(self, kind: str, started: float, turns: int = 1) -> None:
         sample = (time.perf_counter() - started) * 1000 / turns
@@ -715,6 +718,7 @@ def ingest_timings(timer: IngestTimer, wall_s: float, embedding: str) -> dict[st
         "timings": timer.report(),
         "timingHistograms": timer.histograms(),
         "embedRowsPerSec": None if rate is None else round(rate, 3),
+        "embeddingCache": _qa_embedding_cache.since(timer.cache_start),
         "ingestWallS": round(wall_s, 3),
         "consolidateWallS": round(sum(timer.samples["consolidate"]) / 1000, 3),
     }

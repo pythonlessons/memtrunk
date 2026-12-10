@@ -1269,6 +1269,23 @@ def test_the_spend_of_a_run_prices_the_reader_the_judge_the_summarizer_and_the_e
     assert spend.spend_usd(tmp_path / "s", priced) == pytest.approx(2.0 + 1.0 + 12.0 + 2.0)
 
 
+def test_the_spend_leaves_out_the_calls_of_the_cases_a_run_loaded(tmp_path: Path) -> None:
+    shard = spending_shard(tmp_path / "s")
+    million = 10**6
+    (shard / "summarizer_calls.jsonl").write_text(
+        lines_of(
+            *(
+                {"id": f"{case}:0", "case": case, "prompt_tokens": million, "completion_tokens": million}
+                for case in ("old", "new")
+            )
+        )
+    )
+    assert spend.spend_usd(shard, PRICES) == pytest.approx(11.0)
+    (shard / "manifest.json").write_text(json.dumps({"reuse": {"reused": [{"case": "old"}]}}))
+    # the summarizer rows fall from 2 x 3.0 to 3.0
+    assert spend.spend_usd(shard, PRICES) == pytest.approx(8.0)
+
+
 def test_the_spend_agrees_with_the_cost_section_of_the_metrics(tmp_path: Path) -> None:
     metrics_build = support.load_script("metrics_build")
     calls = [{"prompt_tokens": 10**6, "completion_tokens": 10**6}] * 2

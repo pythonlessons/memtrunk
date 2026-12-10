@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -41,6 +42,8 @@ LATENCY_BASIS = (
 )
 SOURCE_HASH_LENGTH = 16
 SOURCE_SHARDS_FIELD = "from_run_shards"
+REUSE_FIELD = "reuse"
+REUSED_TEXT = re.compile(r"this run loads (\d+) of (\d+) cases from finished stores")
 QUIET_RULE = (
     "quietHost is true when the load average over 1 minute at the start of ingest and of recall is "
     "below half of the CPU count and no other runner was running."
@@ -56,6 +59,19 @@ def read_jsonl(path: Path) -> list[dict[str, Any]]:
 
 def read_json(path: Path) -> dict[str, Any] | None:
     return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+
+
+def split_carried(
+    calls: Sequence[Mapping[str, Any]], manifest: Mapping[str, Any]
+) -> tuple[list[Mapping[str, Any]], int]:
+    """Split the summarizer calls into the calls of this run and the count of carried calls.
+
+    A run that loaded cases from finished stores holds their calls in its call file. An earlier
+    run paid for them, so the cost of this run leaves them out. A call belongs to a loaded case
+    when its ``case`` is in ``reuse.reused``."""
+    loaded = {item["case"] for item in (manifest.get(REUSE_FIELD) or {}).get("reused") or ()}
+    own = [call for call in calls if call.get("case") not in loaded]
+    return own, len(calls) - len(own)
 
 
 def write_path_reason(
@@ -351,6 +367,7 @@ def cost_section(
     *,
     write_path_problem: str | None,
     kind: str = "qa",
+    carried: int = 0,
 ) -> dict[str, Any]:
     usage = summary.get("usage") or {}
     prices = dict(prices)
@@ -401,6 +418,12 @@ def cost_section(
             "Tokens times the price per million tokens of the config. The completion tokens include "
             "thinking tokens. The summarizer calls use the reader endpoint and the reader model, so "
             "the summarizer price defaults to the reader price."
+            + (
+                f" {carried} summarizer calls came with cases that this run loaded from finished "
+                "stores. An earlier run paid for them, so this cost leaves them out."
+                if carried
+                else ""
+            )
         ),
         "pricePerMillion": {
             role: list(prices[role]) if prices.get(role) else None
@@ -409,6 +432,7 @@ def cost_section(
         "stages": stages,
         "totalUsd": total,
         "meterUsd": su.scalar(None, "the bundle does not read the loopback meter"),
+        **({"carriedSummarizerCalls": carried} if carried else {}),
     }
 
 
@@ -700,6 +724,27 @@ def gate_weights(
     return None, "the gate weights hash is not recorded"
 
 
+def no_source_reason(manifest: Mapping[str, Any]) -> str:
+    """Why a run names no source run: it joins source shards, loads reused cases or ingests alone."""
+    if shards := manifest.get(SOURCE_SHARDS_FIELD):
+        return (
+            f"this run copies the corpus of {len(shards)} source shards: "
+            f"manifest.json lists them in {SOURCE_SHARDS_FIELD}"
+        )
+    reuse = manifest.get(REUSE_FIELD) or {}
+    if reused := reuse.get("reused"):
+        return (
+            f"this run loads {len(reused)} of {reuse['requested']} cases from finished stores: "
+            f"manifest.json lists them in {REUSE_FIELD}"
+        )
+    return "this run does not copy the corpus of another run"
+
+
+def reuse_counts(reason: str) -> tuple[int, int] | None:
+    """The loaded and the requested cases that a reuse reason names, or None for another reason."""
+    return (int(found[1]), int(found[2])) if (found := REUSED_TEXT.match(reason)) else None
+
+
 def reproducibility_section(
     run_id: str,
     preset: str,
@@ -714,12 +759,7 @@ def reproducibility_section(
     weights, weights_reason = gate_weights(manifest, hashes, preset_args)
     dataset = str((manifest.get("dataset") or {}).get("sha256") or "")[:16]
     origin = manifest.get("from_run") or {}
-    no_source = (
-        f"this run copies the corpus of {len(shards)} source shards: "
-        f"manifest.json lists them in {SOURCE_SHARDS_FIELD}"
-        if (shards := manifest.get(SOURCE_SHARDS_FIELD))
-        else "this run does not copy the corpus of another run"
-    )
+    no_source = no_source_reason(manifest)
     render = (manifest.get("settings") or {}).get("render")
     row_cap = (manifest.get("settings") or {}).get("injectionMaxRowChars")
     row_excerpt = (manifest.get("settings") or {}).get("injectionRowExcerpt")
@@ -785,6 +825,7 @@ def build_metrics(
         read_jsonl(run_dir / f"{name}.jsonl") for name in ("recall", "read", "judge", "ingest")
     )
     calls = read_jsonl(run_dir / "summarizer_calls.jsonl")
+    own_calls, carried = split_carried(calls, manifest)
     kind = "retrieval" if manifest.get("kind") == "retrieval" else "qa"
     held = [r for r in read_jsonl(run_dir / "retrieval.jsonl") if r.get("abstain")]
     write_path_problem = write_path_reason(manifest, calls, stages)
@@ -822,7 +863,8 @@ def build_metrics(
         ),
         "size": size_section(recall, read, judge),
         "cost": cost_section(
-            summary, calls, prices, write_path_problem=write_path_problem, kind=kind
+            summary, own_calls, prices, write_path_problem=write_path_problem, kind=kind,
+            carried=carried,
         ),
         "calls": calls_section(
             summary, calls, read, judge, write_path_problem=write_path_problem, kind=kind

@@ -715,6 +715,10 @@
         },
         "meterUsd": {
           "$ref": "#/$defs/scalarNumber"
+        },
+        "carriedSummarizerCalls": {
+          "type": "integer",
+          "minimum": 0
         }
       }
     },

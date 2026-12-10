@@ -297,9 +297,7 @@ class _Service:
         settings = get_memory_settings()
         if isinstance(embedder := get_embedder(), LocalEmbedder):
             try:
-                await asyncio.wait_for(
-                    run_on_recall_executor(embedder.embed_query, "warm up"), _WARM_UP_SEC
-                )
+                await asyncio.wait_for(run_on_recall_executor(embedder.warm), _WARM_UP_SEC)
             except Exception as exc:  # noqa: BLE001 - any load failure means no service
                 raise _StartFailed(f"the model did not load ({type(exc).__name__})") from exc
             self.model_loaded = True

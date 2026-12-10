@@ -506,7 +506,8 @@ def check_twin(directory: Path, metrics: dict[str, Any], problems: list[str]) ->
         problems.append(
             f"{name}: metrics.json reproducibility.modelDifference differs from manifest.json"
         )
-    if "modelDifference" in manifest and not run_id:
+    shards = manifest.get(metrics_build.SOURCE_SHARDS_FIELD)
+    if "modelDifference" in manifest and not (run_id or shards):
         problems.append(f"{name}: manifest.json holds modelDifference but no from_run")
     if manifest.get("modelDifference") is True:
         preset = metrics["run"]["preset"]
@@ -519,15 +520,143 @@ def check_twin(directory: Path, metrics: dict[str, Any], problems: list[str]) ->
                 f"{name}: manifest.json holds modelDifference, "
                 f"but the preset {preset} does not set allow_model_difference"
             )
-    if not (run_id and full):
-        return
+    if run_id and full:
+        check_source(directory, run_id, full, "from_run", problems)
+    if shards is not None:
+        check_source_shards(directory, manifest, problems)
+
+
+def check_source(
+    directory: Path, run_id: object, full: object, field: str, problems: list[str]
+) -> None:
+    """When the source result sits in the same folder, its committed manifest must hash to *full*."""
     source = directory.parent / str(run_id)
-    if source.is_dir() and (source / "manifest.json").is_file() and not is_historical(source):
-        if sha256_of(source / "manifest.json") != full:
+    if (
+        (source / "manifest.json").is_file()
+        and not is_historical(source)
+        and sha256_of(source / "manifest.json") != full
+    ):
+        problems.append(
+            f"{directory.name}: the manifest of the source result {run_id} does not match "
+            f"{field}.manifestSha256"
+        )
+
+
+def check_source_shards(directory: Path, manifest: dict[str, Any], problems: list[str]) -> None:
+    """A joined twin lists one source for each shard. Every record needs a run id and a hash."""
+    name, field = directory.name, metrics_build.SOURCE_SHARDS_FIELD
+    shards = manifest[field]
+    if manifest.get("from_run"):
+        problems.append(f"{name}: manifest.json holds both from_run and {field}")
+    if not (
+        isinstance(shards, list)
+        and shards
+        and all(isinstance(s, dict) and s.get("runId") and s.get("manifestSha256") for s in shards)
+    ):
+        problems.append(
+            f"{name}: manifest.json {field} must list records with runId and manifestSha256"
+        )
+        return
+    if len({s["runId"] for s in shards}) != len(shards):
+        problems.append(f"{name}: manifest.json {field} names a source run twice")
+    for index, shard in enumerate(shards, 1):
+        check_source(
+            directory, shard["runId"], shard["manifestSha256"], f"{field}[{index}]", problems
+        )
+
+
+REUSE_MODES = ("auto", "never", "skipped", "mixed")
+
+
+def ingest_rows(directory: Path, problems: list[str]) -> dict[str, dict[str, Any]] | None:
+    """The ingest rows of a run folder by case id, or None when the folder holds no ingest.jsonl.
+
+    A committed result folder has no ingest.jsonl: the check of the rows then does not run."""
+    path = directory / "ingest.jsonl"
+    if not path.is_file():
+        return None
+    try:
+        rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
+        return {row["id"]: row for row in rows}
+    except (OSError, ValueError, KeyError, TypeError):
+        problems.append(f"{directory.name}: ingest.jsonl cannot be read as rows with an id")
+        return None
+
+
+def check_reuse(directory: Path, metrics: dict[str, Any], problems: list[str]) -> None:
+    """Tie the ``reuse`` block of the manifest to the ingest rows and to the reason text.
+
+    The cases that the run loaded and the cases that it built must cover the cases of the run
+    once each. A loaded case needs a ``reusedFrom`` and the digest that its ingest row records."""
+    name, field = directory.name, metrics_build.REUSE_FIELD
+    try:
+        block = json.loads((directory / "manifest.json").read_text(encoding="utf-8")).get(field)
+    except (OSError, ValueError):
+        return
+    if block is None:
+        return
+    reused, built = (
+        block.get(key) if isinstance(block, dict) else None for key in ("reused", "built")
+    )
+    if not (
+        isinstance(reused, list)
+        and isinstance(built, list)
+        and all(isinstance(item, dict) for item in reused)
+    ):
+        problems.append(f"{name}: manifest.json {field} must hold the lists reused and built")
+        return
+    mode = block.get("mode")
+    if mode not in REUSE_MODES:
+        problems.append(f"{name}: manifest.json {field}.mode {mode!r} is not one of {REUSE_MODES}")
+    cases = [item.get("case") for item in reused]
+    if len(set(cases)) != len(cases) or len(set(built)) != len(built):
+        problems.append(f"{name}: manifest.json {field} names a case twice")
+    if overlap := sorted(set(cases) & set(built)):
+        problems.append(f"{name}: manifest.json {field} lists reused cases as built: {overlap[:3]}")
+    if reused and mode in ("never", "skipped"):
+        problems.append(f"{name}: manifest.json {field} has reused cases in the mode {mode}")
+    if mode in ("auto", "never") and len(cases) + len(built) != block.get("requested"):
+        problems.append(
+            f"{name}: manifest.json {field} accounts for {len(cases) + len(built)} cases, "
+            f"it requested {block.get('requested')}"
+        )
+    carried = sum(int(item.get("summarizerCalls") or 0) for item in reused)
+    if carried != block.get("summarizerCallsCarried"):
+        problems.append(
+            f"{name}: manifest.json {field}.summarizerCallsCarried differs from the sum of the "
+            f"summarizerCalls of the reused cases ({carried})"
+        )
+    reason = metrics["reproducibility"]["sourceRunId"].get("nullReason") or ""
+    if reused and field not in reason:
+        problems.append(
+            f"{name}: manifest.json lists reused cases, but metrics.json "
+            "reproducibility.sourceRunId does not name the field reuse"
+        )
+    if (rows := ingest_rows(directory, problems)) is None:
+        return
+    for item in reused:
+        row = rows.get(item.get("case"), {})
+        if not row.get("reusedFrom"):
             problems.append(
-                f"{name}: the manifest of the source result {run_id} does not match "
-                "from_run.manifestSha256"
+                f"{name}: the ingest row of the reused case {item.get('case')} has no reusedFrom"
             )
+        elif row.get("corpusSha256") != item.get("digest"):
+            problems.append(
+                f"{name}: the digest of the reused case {item.get('case')} differs from the "
+                "corpusSha256 of its ingest row"
+            )
+    # A twin copies ingest.jsonl from its source, rows with reusedFrom included. Its own block says
+    # "skipped" and lists no case. The source of the twin, not the twin, loaded those cases.
+    if mode != "skipped" and (
+        stray := sorted(
+            case for case, row in rows.items() if row.get("reusedFrom") and case not in cases
+        )
+    ):
+        problems.append(
+            f"{name}: ingest.jsonl has reusedFrom rows that {field} does not list: {stray[:3]}"
+        )
+    if mode in ("auto", "never") and set(cases) | set(built) != set(rows):
+        problems.append(f"{name}: the cases of {field} differ from the cases of ingest.jsonl")
 
 
 def check_partial(directory: Path, metrics: dict[str, Any], problems: list[str]) -> None:
@@ -732,6 +861,7 @@ def recompute_scores(
         problems.append(f"{name}: metrics.json names another run id")
     check_run_record(directory, metrics, problems)
     check_twin(directory, metrics, problems)
+    check_reuse(directory, metrics, problems)
     check_partial(directory, metrics, problems)
     check_deadline(directory, metrics, problems)
     check_resources(name, metrics, problems)

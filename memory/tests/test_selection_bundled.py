@@ -422,10 +422,10 @@ async def test_a_hook_whose_model_fails_to_load_turns_a_default_selection_off(
 ) -> None:
     embedder = LocalEmbedder(tmp_path)
 
-    def fail(text: str) -> list[float]:
+    def fail() -> None:
         raise RuntimeError("the model does not load")
 
-    monkeypatch.setattr(embedder, "embed_query", fail)
+    monkeypatch.setattr(embedder, "warm", fail)
     settings = _default_on(monkeypatch, embedder)
     await hooks_cli._lexical_unless_ready(5.0)
     assert settings.memory_local_selection == "off"

@@ -286,6 +286,9 @@ from memtrunk_memory.clients.local_embedder import LocalEmbedder
 class Hang(LocalEmbedder):
     cached = True
 
+    def warm(self):
+        threading.Event().wait()
+
     def embed_documents(self, texts):
         threading.Event().wait()
 

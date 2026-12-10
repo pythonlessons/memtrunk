@@ -23,9 +23,9 @@ import tempfile
 import time
 import tomllib
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 import bench_stats as stats
 import collect_env
@@ -75,8 +75,10 @@ JUDGE_ENV = {
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 URL = re.compile(r"https?://[^\s\x00-\x1f\x7f]+")
 STRAY_PREFIXES = ("MEMORY_", "MEMTRUNK_QA_")
-KEPT_VARIABLES = frozenset({"MEMORY_LOCAL_EMBEDDER_CACHE_DIR", "MEMTRUNK_QA_PYTHON"})
-HIDDEN_SUFFIXES = ("_BASE_URL", "_API_KEY_FILE", "_PYTHON", "_CACHE_DIR")
+KEPT_VARIABLES = frozenset(
+    {"MEMORY_LOCAL_EMBEDDER_CACHE_DIR", "MEMORY_EMBEDDING_CACHE_PATH", "MEMTRUNK_QA_PYTHON"}
+)
+HIDDEN_SUFFIXES = ("_BASE_URL", "_API_KEY_FILE", "_PYTHON", "_CACHE_DIR", "_CACHE_PATH")
 FINALIZED = "FINALIZED"
 
 
@@ -119,6 +121,7 @@ class Preset:
     from_preset: str | None = None
     only_gate_differs: bool = True
     allow_model_difference: bool = False
+    forwarded: tuple[str, ...] = ()
 
     @property
     def consolidates(self) -> bool:
@@ -233,6 +236,26 @@ def render_command(
             *preset.args,
         ]
     return " ".join([*env, *(shlex.quote(part) for part in runner)])
+
+
+REUSE_CHOICES: Final = ("auto", "never")
+PASSTHROUGH: Final[tuple[tuple[str, str, frozenset[str]], ...]] = (
+    ("embedding_cache", "--embedding-cache", frozenset({"off"})),
+    ("reuse", "--reuse", frozenset(REUSE_CHOICES)),
+    ("stores_dir", "--stores-dir", frozenset()),
+)
+"""The options of run.sh that go to qa_bench as a flag and one value. The set holds the values
+that ``run_env.json`` shows as they are. Any other value shows as ``<set>``, because it is a path."""
+
+
+def forwarded_arguments(args: argparse.Namespace) -> tuple[str, ...]:
+    """The options of run.sh that go to qa_bench as they are, each as a flag and its value."""
+    return tuple(
+        part
+        for dest, flag, _ in PASSTHROUGH
+        if (value := getattr(args, dest, None)) is not None
+        for part in (flag, value)
+    )
 
 
 def smoke_args(args: Sequence[str]) -> list[str]:
@@ -485,8 +508,14 @@ def environment_record(
     variables = {
         name: "<set>" if name.endswith(HIDDEN_SUFFIXES) else env[name] for name in sorted(names)
     }
+    plain = {flag: shown for _, flag, shown in PASSTHROUGH}
+    forwarded = {
+        flag: value if value in plain[flag] else "<set>"
+        for flag, value in zip(preset.forwarded[::2], preset.forwarded[1::2], strict=True)
+    }
     return {
         "variables": variables,
+        **({"forwarded_options": forwarded} if forwarded else {}),
         "ignored_inherited": ignored_variables(preset, config, smoke=smoke),
         **({"tree": dict(tree)} if tree else {}),
     }
@@ -508,7 +537,7 @@ def runner_arguments(
         return [*source, *args]
     effort = config.effort_args() if config is not None and efforts and not smoke else []
     part = ["--shard", f"{shard[0]}/{shard[1]}"] if shard else []
-    return ["--benchmark", profile.qa_benchmark, *source, *args, *effort, *part]
+    return ["--benchmark", profile.qa_benchmark, *source, *args, *effort, *part, *preset.forwarded]
 
 
 def python_module(module: str, *arguments: str) -> list[str]:
@@ -950,6 +979,28 @@ def build_parser(default_benchmark: str = "locomo") -> argparse.ArgumentParser:
     parser.add_argument(
         "--stop", nargs="?", const="", metavar="RUN_ID", help="stop the running chain"
     )
+    parser.add_argument(
+        "--embedding-cache",
+        type=embedding_cache_argument,
+        metavar="PATH|off",
+        help="the embedding cache file of qa_bench, or off. QA presets only. The default is the "
+        "cache of qa_bench: MEMORY_EMBEDDING_CACHE_PATH, else the bench cache directory",
+    )
+    parser.add_argument(
+        "--reuse",
+        choices=REUSE_CHOICES,
+        help="auto: load each case that a finished store of the same corpus holds, and build "
+        "the rest. never: build every case again, which costs money. QA presets only. The "
+        "default is the default of qa_bench: auto",
+    )
+    parser.add_argument(
+        "--stores-dir",
+        type=stores_dir_argument,
+        metavar="DIR",
+        help="the directory of the finished stores that --reuse reads: an absolute path or a "
+        "path that starts with ~. QA presets only. The default is MEMTRUNK_BENCH_STORES, "
+        "else ~/memtrunk-bench/stores",
+    )
     parts = parser.add_mutually_exclusive_group()
     parts.add_argument(
         "--shard",
@@ -1005,6 +1056,18 @@ def build_parser(default_benchmark: str = "locomo") -> argparse.ArgumentParser:
         "--watch-once", action="store_true", help="look once, print the spend and exit"
     )
     return parser
+
+
+def embedding_cache_argument(text: str) -> str:
+    if text != "off" and not text.startswith(("/", "~")):
+        raise argparse.ArgumentTypeError("use off, an absolute path or a path that starts with ~")
+    return text
+
+
+def stores_dir_argument(text: str) -> str:
+    if not text.startswith(("/", "~")):
+        raise argparse.ArgumentTypeError("use an absolute path or a path that starts with ~")
+    return text
 
 
 def shard_argument(text: str) -> tuple[int, int]:
@@ -1180,8 +1243,14 @@ def run(args: argparse.Namespace) -> int:
         scratch / "results" if scratch else profile.folder / "results"
     )
 
-    preset = load_preset(args.preset, profile=profile)
+    preset = replace(load_preset(args.preset, profile=profile), forwarded=forwarded_arguments(args))
     retrieval = preset.runner == "retrieval"
+    if retrieval and preset.forwarded:
+        options = preset.forwarded[::2]
+        raise RunFailed(
+            f"{', '.join(options)} {'is an option' if len(options) == 1 else 'are options'} "
+            f"of the QA presets, not of {preset.name}"
+        )
     if not smoke and args.config is None and not retrieval:
         raise ConfigError(["--config is required (copy config/llms.example.toml), or use --smoke"])
     config: Config | None = None
