@@ -66,6 +66,7 @@ from . import (
     _qa_arms,
     _qa_consolidate,
     _qa_cost,
+    _qa_embedding_cache,
     _qa_guard,
     _qa_hook,
     _qa_judge,
@@ -82,7 +83,9 @@ from . import (
 ASSUME_YES_ENV: Final = "MEMTRUNK_QA_ASSUME_YES"
 SHELL_ENV: Final = "MEMTRUNK_QA_VIA_SHELL"
 DEFAULT_STAGES: Final = ",".join(_qa_store.STAGES)
-_VOLATILE: Final = frozenset({"timing", "throughput", "preflight", "write_path"})
+_VOLATILE: Final = frozenset(
+    {"timing", "throughput", "preflight", "write_path", _qa_embedding_cache.KEY}
+)
 MAX_LOOKAHEAD: Final = 8
 PREFLIGHT_NAME: Final = "preflight.json"
 _EMBEDDER_URL_VARIABLES: Final = (
@@ -594,6 +597,7 @@ def build_manifest(
         else _qa_llm.READER_PROMPTS[args.reader_prompt]
     )
     shard = {"shard": {"index": args.shard[0], "count": args.shard[1]}} if args.shard else {}
+    memory = _memory_settings(args.smoke, key, setup)
     return {
         **shard,
         "schema": MANIFEST_SCHEMA,
@@ -646,7 +650,10 @@ def build_manifest(
             **({"timings": False} if args.no_timings else {}),
             **_qa_selection.manifest_settings(args),
         },
-        "memory": _memory_settings(args.smoke, key, setup),
+        "memory": memory,
+        _qa_embedding_cache.KEY: _qa_embedding_cache.record(
+            args.embedding_cache, memory["embedding_provider"]
+        ),
         "recall_deadline": _common.recall_deadline_record(),
         "versions": {
             "python": ".".join(map(str, sys.version_info[:3])),
@@ -1500,7 +1507,10 @@ async def _run(
             store.mkdir(exist_ok=True)
             _common.isolated_environment(store, offline=args.smoke)
             with (
-                _qa_consolidate.summarizer_environment(setup) if setup else contextlib.nullcontext()
+                _qa_embedding_cache.session(run, manifest, args.embedding_cache),
+                _qa_consolidate.summarizer_environment(setup)
+                if setup
+                else contextlib.nullcontext(),
             ):
                 use_local_engine_recall_defaults()
                 async with local_memory():
@@ -1828,6 +1838,16 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Leave out the timing keys of the rows, the ingest timers and stages.json. The "
         "default measures them. The results do not change",
+    )
+    parser.add_argument(
+        "--embedding-cache",
+        type=_qa_embedding_cache.flag_value,
+        metavar="PATH|off",
+        help="The file of the embedding cache of the local embedder, or off. Without the option "
+        "the run uses MEMORY_EMBEDDING_CACHE_PATH when it is set, and else the file "
+        "embeddings.sqlite3 in $MEMTRUNK_BENCH_CACHE (default ~/.memtrunk/bench-cache). Only "
+        "MEMORY_EMBEDDING_PROVIDER=local uses the cache. The cache embeds each text alone, so "
+        "the recall can differ a little from a run with off",
     )
     parser.add_argument(
         "--allow-summarizer-env",

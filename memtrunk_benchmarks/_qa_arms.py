@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
 
-from . import _qa_selection, _qa_store
+from . import _qa_embedding_cache, _qa_selection, _qa_store
 
 PACKER_MODE_KEY: Final = _qa_selection.RECALL_SETTING_KEYS["memory_packer_mode"]
 ALLOWED_SETTINGS: Final = frozenset(
@@ -54,6 +54,7 @@ TWIN_IGNORED: Final = frozenset(
         "write_path",
         "corpus_result",
         "from_run",
+        _qa_embedding_cache.KEY,
         MODEL_DIFFERENCE_KEY,
     }
 )

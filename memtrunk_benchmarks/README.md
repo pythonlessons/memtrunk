@@ -56,6 +56,7 @@ from a clone), which installs the `memtrunk_benchmarks` package next to `memtrun
   - [The product render](#the-product-render)
   - [A stronger reader and judge](#a-stronger-reader-and-judge)
   - [Retrieval settings](#retrieval-settings)
+  - [The embedding cache](#the-embedding-cache)
   - [The run directory and resume](#the-run-directory-and-resume)
   - [Shards](#shards)
   - [What a run measures](#what-a-run-measures)
@@ -1192,6 +1193,66 @@ With no embedder URL, or with the provider `none`, recall is lexical only. With 
 answer, recall fails open to lexical only and the run goes on. The runner does not check that the
 embedder answers. Start the embedder first, as for the retrieval runners.
 
+### The embedding cache
+
+`qa_bench` keeps the vectors of the local embedder in one SQLite file. A later run takes the vector
+of a known text from the file and embeds only the new texts. A repeat run needs less time for the
+ingest and the recall.
+
+The cache is on by default. Only `MEMORY_EMBEDDING_PROVIDER=local` uses it. For the providers
+`fake`, `none` and `remote`, and for `--smoke`, the runner sets nothing. The runner takes the file
+from the first of these:
+
+1. `--embedding-cache PATH`. The value `off` turns the cache off for the run. It also removes an
+   exported `MEMORY_EMBEDDING_CACHE_PATH` for that run.
+2. The variable `MEMORY_EMBEDDING_CACHE_PATH`, when you export it. A preset run keeps this variable,
+   as it keeps `MEMORY_LOCAL_EMBEDDER_CACHE_DIR`, and the result lists it as `<set>`.
+3. The file `embeddings.sqlite3` in the bench cache directory. The directory is
+   `$MEMTRUNK_BENCH_CACHE`, or `~/.memtrunk/bench-cache` when that variable is unset or empty.
+
+A preset needs no new variable, so a preset run uses the file of step 3. The embedder creates the
+directory with mode `0700` and the file with mode `0600` when it first writes. Keep the file on the
+host that runs the benchmark, because SQLite locking is not safe on a network file system.
+
+The file holds one row for each distinct text: a hash of the model identity and the text, and the
+vector as float32 bytes. It grows by about 1.6 KB for each text. Delete the file at any time. The
+next run builds it again from the model. The vectors derive from the text of your
+benchmark data, so treat the file as data of that host. Do not copy it to a place that the data may
+not go to. Deleting a user in a store does not delete these vectors.
+
+A run with the cache embeds each text alone. A run with `--embedding-cache off` embeds the turns in
+batches, and the vector of a text then depends on the other texts of its batch. The two kinds of
+vector differ a little, so the recall of a run with the cache can differ from the recall of a run
+without it (see `memory/README.md`). Compare a run only with a run that has the same
+`embedding_cache.enabled`.
+
+The manifest records the setting and the counters in the key `embedding_cache`. It never records the
+path.
+
+```json
+"embedding_cache": {
+  "enabled": true,
+  "provider": "local",
+  "pathSet": true,
+  "mode": "single-text",
+  "hits": 1534,
+  "misses": 220,
+  "errors": 0,
+  "stored": 220
+}
+```
+
+- `enabled` is true when the cache was on. `pathSet` is true when a file was chosen. A chosen file
+  with a provider other than `local` reads `pathSet` true and `enabled` false.
+- `hits` and `misses` count texts. `stored` counts the rows that the run added. `errors` counts the
+  cache failures. The run goes on without the cache after a failure.
+- The counters are the totals of the process. A resumed run adds its counters to the stored ones.
+  The key does not take part in the checks of `--resume` and `--from-run`, so you may change
+  `--embedding-cache` on a resume. `merge_shards` adds the counters of the shards. A shard from an
+  older version counts as zero.
+- `stages.json` holds the counters of each stage in `embeddingCache`. Only `ingest` and `recall`
+  embed texts. The other stages read zeros.
+
 ### The run directory and resume
 
 A run directory holds `manifest.json`, one `<stage>.jsonl` file for each stage, `summary.json`,
@@ -1290,7 +1351,8 @@ Old runs lack these keys. No command needs them, and `--resume` accepts a run th
 | `read.jsonl`, `judge.jsonl` | `wait_ms` | ms | The time that the rate limit and the pauses between attempts took. |
 | `ingest.jsonl` | `timings` | ms | For `capture`, `remember` and `consolidate`: `count`, `mean`, `p50`, `p90`, `p95`, `p99` and `max`. `capture` and `remember` take one sample for each turn. `consolidate` takes one for each session and includes the wait on consolidation. The row holds the figures and not the samples. |
 | `ingest.jsonl` | `timingHistograms` | ms | For each step of `timings`: a sparse log-bucket histogram of the same samples. The row holds `ratio` (1.05), `floorMs` (0.01) and, for each step, the count in each bucket index. The index of a time is `floor(log(ms / 0.01) / log(1.05))`, at most 330, so a step holds at most 331 entries. Histograms of several cases add up. A reader pools them for the percentiles of a whole run to a resolution of 5 percent. |
-| `ingest.jsonl` | `embedRowsPerSec` | rows per second | The turns that `memory_remember` stored in each second of its calls. It is `null` when no embedding provider is set. |
+| `ingest.jsonl` | `embedRowsPerSec` | rows per second | The turns that `memory_remember` stored in each second of its calls. It is `null` when no embedding provider is set. A rate of a case with `embeddingCache.hits` above zero is not a model speed, because a text that the cache holds needs no model run. `manifest.embedding_cache.hits` tells whether the run had hits. |
+| `ingest.jsonl` | `embeddingCache` | texts, rows | `hits`, `misses`, `errors` and `stored` of the embedding cache for the ingest of the case. All are 0 when the cache is off. See the section on the embedding cache. |
 | `ingest.jsonl` | `ingestWallS`, `consolidateWallS` | s | The wall time of the ingest of the case, and the part of it in `memory_consolidate`. |
 | `ingest.jsonl` | `dbBytes` | bytes | The size of the shared store file and its write-ahead log after the case. |
 | `ingest.jsonl` | `rowsByTier`, `rowsByRole` | rows | The memory rows of the case, by tier and by role. |
@@ -1302,7 +1364,8 @@ Old runs lack these keys. No command needs them, and `--resume` accepts a run th
 | `summarizer_calls.jsonl` | `id`, `case`, `role` | none | One row for each call. The role is `consolidation`, `synthesis` or `adjudicator`. |
 | `summarizer_calls.jsonl` | `ms`, `prompt_tokens`, `completion_tokens`, `attempts`, `truncated`, `ok` | ms, tokens, count | The time of the call, the tokens that the reply reports, the position of the call in a retry (2 for the call after a cut reply), a cut reply, and a call that gave a reply. The file holds no prompt, no reply and no query. A case that a stop interrupts has no rows. |
 | `stages.json` | `environment` | none | The CPU count, the CPU model, the system, the Python version and the package versions of the last launch. |
-| `stages.json` | `stages.<name>.runs[]` | s, bytes | For `ingest`, `consolidate`, `recall`, `read`, `judge` and `report`: `startUtc`, `endUtc`, `wallSeconds`, `loadAverageStart`, `loadAverageEnd`, `peakRssBytes` and `concurrentRunners`. Each launch adds one entry. `consolidate` runs inside `ingest`, so it has no start and no end. `peakRssBytes` is the peak of the whole process up to the end of the stage. The runner writes the entry when the stage starts, with `completed` set to `false` and no `endUtc`, and replaces it when the stage ends. A run that a SIGTERM or a SIGKILL stopped keeps its open entry. |
+| `stages.json` | `stages.<name>.runs[]` | s, bytes | For `ingest`, `consolidate`, `recall`, `read`, `judge` and `report`: `startUtc`, `endUtc`, `wallSeconds`, `loadAverageStart`, `loadAverageEnd`, `peakRssBytes`, `concurrentRunners` and `embeddingCache` (the `hits`, `misses`, `errors` and `stored` of the embedding cache during the stage). Each launch adds one entry. `consolidate` runs inside `ingest`, so it has no start and no end. `peakRssBytes` is the peak of the whole process up to the end of the stage. The runner writes the entry when the stage starts, with `completed` set to `false` and no `endUtc`, and replaces it when the stage ends. A run that a SIGTERM or a SIGKILL stopped keeps its open entry. |
+| `manifest.json` | `embedding_cache` | none | `enabled`, `provider`, `pathSet`, `mode` and the counters `hits`, `misses`, `errors` and `stored`. It holds no path. See the section on the embedding cache. |
 | `manifest.json` | `write_path` | none | `mode` (`raw` or `llm`), the five `switches` of an `llm` run, `consolidationLookahead` of an `llm` run, `summarizerEnv` of a `raw` run and `summarizerCalls`, the count of rows in `summarizer_calls.jsonl`. |
 
 A value that a host cannot give is `{"value": null, "nullReason": "..."}`. A probe never stops a run.

@@ -70,6 +70,10 @@ from .ingestion.consolidation import (
     run_memory_consolidation_tick,
 )
 from .clients.embedder_client import drop_embedder, get_embedder
+from .clients.embedding_cache import (  # noqa: F401
+    embedding_cache_stats,
+    reset_embedding_cache_stats,
+)
 from .clients.local_embedder import (
     LOCAL_MODEL_FILES,
     LOCAL_MODEL_SPEC,

@@ -28,7 +28,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Final
 
-from . import _qa_consolidate, _qa_store, qa_bench
+from . import _qa_consolidate, _qa_embedding_cache, _qa_store, qa_bench
 from .qa_bench import RunRefused
 
 ROW_FILES: Final = (
@@ -52,6 +52,7 @@ _PER_SHARD: Final = frozenset(
         "write_path",
         "corpus_result",
         "from_run",
+        _qa_embedding_cache.KEY,
     }
 )
 _SELECTION_RULE: Final = ("rule", "per_bucket", "seed", "available")
@@ -447,6 +448,8 @@ def _joined_manifest(
             "finished_at": max(shard.manifest["timing"]["finished_at"] for shard in shards),
         },
     }
+    if blocks := [b for shard in shards if (b := shard.manifest.get(_qa_embedding_cache.KEY))]:
+        manifest[_qa_embedding_cache.KEY] = _qa_embedding_cache.merged(blocks)
     if "write_path" in first:
         manifest["write_path"] = {
             **first["write_path"],

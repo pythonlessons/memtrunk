@@ -190,6 +190,7 @@ def test_a_stage_adds_one_run_entry_and_a_resume_adds_another(tmp_path: Path) ->
         "peakRssBytes",
         "concurrentRunners",
         "completed",
+        "embeddingCache",
     }
     assert first["startUtc"].endswith("Z") and first["completed"] is True
     nested = data["stages"]["consolidate"]
