@@ -42,6 +42,7 @@ from memtrunk_benchmarks import (  # noqa: E402
 pytestmark = pytest.mark.timeout(300)
 
 QUESTIONS = 7
+GOLD = ("--max-chars", "8000")
 ENCODER = {"name": "test-encoder", "onnx_sha256": "ab" * 32}
 
 
@@ -166,8 +167,9 @@ async def test_auto_loads_the_finished_cases_and_builds_only_the_others(
         assert item["digest"] == _qa_reuse.case_digest(entry.db_path, entry.store_user).sha256
         assert loaded(out)[item["case"]]["corpusSha256"] == item["digest"]
     err = capsys.readouterr().err
-    assert f"Reuse: 3 of {QUESTIONS} cases load from finished stores in stores." in err
+    assert f"Reuse: 3 of {QUESTIONS} cases load from finished stores (directory `stores`)." in err
     assert "  full: 3 cases" in err
+    assert "Reuse is the default. Pass --reuse never to build these cases again." in err
     assert "Build: 4 cases remain to build." in err
     assert "Saving: about 0 summarizer calls, USD 0.00," in err
     assert "FRESH BUILD" not in err
@@ -244,7 +246,7 @@ async def test_an_incompatible_source_is_named_and_the_run_builds_fresh(
     assert rejected["cases"] == QUESTIONS
     assert any(reason in text for text in rejected["reasons"])
     err = capsys.readouterr().err
-    assert f"Found store full: {QUESTIONS} requested cases, not reused: " in err
+    assert f"Found store full: {QUESTIONS} cases requested, not reused: " in err
     assert reason in err
     assert "Reuse:" not in err
 
@@ -398,7 +400,7 @@ async def test_estimate_reports_the_coverage_and_loads_nothing(
     assert await qa("--estimate", "--stores-dir", str(source.parent)) == 0
 
     out = capsys.readouterr().out
-    assert f"Reuse: 3 of {QUESTIONS} cases load from finished stores in stores." in out
+    assert f"Reuse: 3 of {QUESTIONS} cases load from finished stores (directory `stores`)." in out
     assert "Build: 4 cases remain to build." in out
     assert sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*")) == before
 
@@ -627,7 +629,7 @@ async def test_the_paid_confirmation_counts_the_ingest_of_the_cases_to_build_onl
     assert await real(tmp_path / "out", source.parent) == 1
 
     err = capsys.readouterr().err
-    assert f"Reuse: 3 of {QUESTIONS} cases load from finished stores in stores." in err
+    assert f"Reuse: 3 of {QUESTIONS} cases load from finished stores (directory `stores`)." in err
     assert await real(tmp_path / "out", source.parent, "--reuse", "never") == 1
     never = capsys.readouterr().err
 
@@ -663,3 +665,88 @@ async def test_a_run_that_records_gold_maps_loads_them_and_refuses_a_source_with
     users = {row["id"]: row["store_user"] for row in lines(out / "ingest.jsonl")}
     assert sorted(row["id"] for row in new) == sorted(users.values())
     assert sorted(len(row["refs"]) for row in new) == sorted(len(row["refs"]) for row in old)
+
+
+async def finish(twin: Path, *extra: str) -> int:
+    """Run the stages after the ingest on a twin that --from-run made."""
+    argv = ("--out", str(twin), *extra, "--resume", "--stages", "recall,read,judge,report")
+    return await qa(*argv)
+
+
+def twin_problems(record: Any, twin: Path) -> tuple[list[str], dict[str, Any]]:
+    """What the verifier says about a twin run directory, and the metrics that it would read."""
+    manifest = read(twin / "manifest.json")
+    metrics = record.metrics_of(manifest)
+    problems: list[str] = []
+    record.verify.check_reuse(twin, metrics, problems)
+    record.verify.check_twin(twin, metrics, problems)
+    return problems, metrics
+
+
+async def test_a_twin_of_a_reusing_build_is_not_refused_for_the_rows_it_copied(
+    tmp_path: Path,
+) -> None:
+    record = pytest.importorskip("tests.test_benchmark_reuse_record")
+    stores = tmp_path / "stores"
+    await finished(stores / "full", *GOLD)
+    build = tmp_path / "build"
+    assert await qa("--out", str(build), "--stores-dir", str(stores), *GOLD) == 0
+    assert len(loaded(build)) == QUESTIONS
+
+    twin = tmp_path / "twin"
+    assert (
+        await qa("--from-run", str(build), "--out", str(twin), "--stores-dir", str(stores), *GOLD)
+        == 0
+    )
+    assert await finish(twin, "--stores-dir", str(stores), *GOLD) == 0
+
+    assert len(loaded(twin)) == QUESTIONS
+    assert block_of(twin)["mode"] == "skipped" and block_of(twin)["reused"] == []
+    problems, metrics = twin_problems(record, twin)
+    assert problems == []
+    origin = metrics["reproducibility"]["sourceRunId"]
+    assert origin["value"] == "build"
+    assert record.history.corpus_label(origin) == "`build`"
+    assert "reuse" not in (origin["nullReason"] or "")
+    assert not (twin / "summarizer_calls.jsonl").exists()
+    assert record.build.split_carried([], read(twin / "manifest.json")) == ([], 0)
+    assert "carriedSummarizerCalls" not in record.build.cost_section(
+        {}, [], {}, write_path_problem=None
+    )
+
+
+async def test_joined_twins_of_reusing_shards_keep_the_twin_text_and_pass_the_checks(
+    tmp_path: Path,
+) -> None:
+    record = pytest.importorskip("tests.test_benchmark_reuse_record")
+    stores = tmp_path / "stores" / "set"
+    for index in (1, 2):
+        await finished(stores / f"s{index}", "--shard", f"{index}/2", *GOLD)
+    builds_, twins = [], []
+    for index in (1, 2):
+        build = tmp_path / "builds" / f"shard{index}"
+        args = ["--shard", f"{index}/2", "--stores-dir", str(stores.parent), *GOLD]
+        assert await qa("--out", str(build), *args) == 0
+        twin = tmp_path / "twins" / f"twin{index}"
+        assert await qa("--from-run", str(build), "--out", str(twin), *args) == 0
+        assert await finish(twin, *args) == 0
+        builds_.append(build)
+        twins.append(twin)
+    joined = tmp_path / "joined"
+    merge_shards.merge(twins, joined, dataset=None, smoke=True)
+
+    assert len(loaded(joined)) == QUESTIONS
+    block = block_of(joined)
+    assert block["mode"] == "skipped" and block["reused"] == []
+    problems, metrics = twin_problems(record, joined)
+    assert problems == []
+    origin = metrics["reproducibility"]["sourceRunId"]
+    assert origin["value"] is None and "from_run_shards" in origin["nullReason"]
+    assert record.history.corpus_label(origin) == "source shards"
+    assert "reuse" not in origin["nullReason"]
+    assert [problems_of(record, twin) for twin in twins] == [[], []]
+    assert builds_
+
+
+def problems_of(record: Any, twin: Path) -> list[str]:
+    return twin_problems(record, twin)[0]

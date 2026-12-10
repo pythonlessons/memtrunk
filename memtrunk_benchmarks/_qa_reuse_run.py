@@ -162,6 +162,10 @@ def _cost_text(figures: Mapping[str, Any]) -> str:
     )
 
 
+def _cases(count: int) -> str:
+    return f"{count} case" if count == 1 else f"{count} cases"
+
+
 def _rejected_lines(rejected: Sequence[Mapping[str, Any]]) -> list[str]:
     """One line for each store. The shards of one store with the same reasons share a line."""
     groups: dict[tuple[str, tuple[str, ...]], list[Mapping[str, Any]]] = {}
@@ -170,7 +174,7 @@ def _rejected_lines(rejected: Sequence[Mapping[str, Any]]) -> list[str]:
     return [
         f"Found store "
         f"{group[0]['source'] if len(group) == 1 else f'{store} ({len(group)} shards)'}: "
-        f"{sum(item['cases'] for item in group)} requested cases, not reused: "
+        f"{_cases(sum(item['cases'] for item in group))} requested, not reused: "
         f"{'. '.join(reasons)}."
         for (store, reasons), group in groups.items()
     ]
@@ -183,22 +187,27 @@ def guard_lines(view: View, mode: str) -> list[str]:
     if match.reusable and mode == NEVER:
         lines += [
             BANNER,
-            f"FRESH BUILD REQUESTED: --reuse never builds all {match.requested} cases again.",
+            f"FRESH BUILD REQUESTED: --reuse never builds all {_cases(match.requested)} again.",
             f"Finished stores already hold {len(match.reusable)} of these cases.",
             f"This build pays for them a second time: {_cost_text(view.available)}.",
             "Remove --reuse never to load them instead.",
             BANNER,
         ]
     elif match.reusable:
+        verb = "loads" if match.requested == 1 else "load"
+        remain = "remains" if len(match.missing) == 1 else "remain"
         lines += [
-            f"Reuse: {len(match.reusable)} of {match.requested} cases load from finished "
-            f"stores in {view.stores.name}.",
+            (
+                f"Reuse: {len(match.reusable)} of {_cases(match.requested)} {verb} from finished "
+                f"stores (directory `{view.stores.name}`)."
+            ),
+            "Reuse is the default. Pass --reuse never to build these cases again.",
             *(
-                f"  {_qa_catalog.label(use.run_dir, use.kind)}: {use.reused} cases"
+                f"  {_qa_catalog.label(use.run_dir, use.kind)}: {_cases(use.reused)}"
                 for use in match.sources
                 if use.reused
             ),
-            f"Build: {len(match.missing)} cases remain to build.",
+            f"Build: {_cases(len(match.missing))} {remain} to build.",
             f"Saving: about {_cost_text(view.available)}.",
         ]
     lines += _rejected_lines(_rejected(view))
@@ -233,7 +242,7 @@ def _resume(
         return None
     say(
         f"Reuse: this run directory keeps its first decision. {len(wanted)} of "
-        f"{len(stored['reused'])} cases still load from finished stores."
+        f"{_cases(len(stored['reused']))} still load from finished stores."
     )
     pending: dict[str, list[_qa_catalog.Entry]] = {}
     for item in wanted:
@@ -311,7 +320,7 @@ def load(
                 )
     finally:
         run.write_json("manifest.json", manifest)
-    say(f"Reuse: loaded {len(decision.pending)} cases from finished stores.")
+    say(f"Reuse: loaded {_cases(len(decision.pending))} from finished stores.")
 
 
 def finish(run: _qa_store.RunDir, manifest: dict[str, Any]) -> None:

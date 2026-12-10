@@ -109,9 +109,10 @@ TABLES: Final = (
 COPIED: Final = tuple(table.name for table in TABLES)
 
 # What recall writes after the ingest. ``record_access`` bumps the two columns, and
-# ``recall_stat.record_summary`` adds to the table. No other recall path writes a copied table:
-# the retrieval code only reads, and the other writers belong to enrichment, consolidation and the
-# dedup sweep, which end with the ingest.
+# ``recall_stat.record_summary`` adds to the table. A recall with a session id also writes
+# ``memory_injection_event``, but ``_EMPTY_SCOPES`` refuses a source that holds such rows. The
+# other writers of a copied table belong to enrichment, consolidation and the dedup sweep, which
+# end with the ingest.
 _RECALL_COLUMNS: Final = {"session_memory": frozenset({"accessCount", "lastAccessedAt"})}
 _RECALL_TABLES: Final = frozenset({"memory_recall_stat"})
 

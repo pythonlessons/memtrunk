@@ -1296,12 +1296,12 @@ build. The catalog compares these facts of the two manifests:
 - the write mode (`llm` or `raw`) and, for `llm`, the consolidation switches and the summarizer
   provider, model and protocol,
 - the embedder provider, the embedder name and the SHA-256 of the ONNX file,
-- the reranker provider, the settings `ingest`, `speakers` and `captions`, and the corpus key,
+- the settings `ingest`, `speakers` and `captions`, and the corpus key,
 - the write-path epoch of the `memtrunk-memory` version of each manifest.
 
-The catalog does not compare the reader, the judge, `k`, the render, the packer, the launcher
-version, the Python version or the lookahead. They act after the ingest, or they do not change the
-stored rows. A manifest that lacks the write mode or the ONNX hash is refused. A `memtrunk-memory`
+The catalog does not compare the reader, the judge, the reranker, `k`, the render, the packer, the
+launcher version, the Python version or the lookahead. They act after the ingest, or they do not
+change the stored rows. A manifest that lacks the write mode or the ONNX hash is refused. A `memtrunk-memory`
 version that is not in `WRITE_PATH_EPOCHS` has no epoch and is never reused.
 
 `WRITE_PATH_EPOCHS` is in `memtrunk_benchmarks/_qa_catalog.py`. It maps a version to an epoch

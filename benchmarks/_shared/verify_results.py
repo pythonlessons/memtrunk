@@ -645,8 +645,12 @@ def check_reuse(directory: Path, metrics: dict[str, Any], problems: list[str]) -
                 f"{name}: the digest of the reused case {item.get('case')} differs from the "
                 "corpusSha256 of its ingest row"
             )
-    if stray := sorted(
-        case for case, row in rows.items() if row.get("reusedFrom") and case not in cases
+    # A twin copies ingest.jsonl from its source, rows with reusedFrom included. Its own block says
+    # "skipped" and lists no case. The source of the twin, not the twin, loaded those cases.
+    if mode != "skipped" and (
+        stray := sorted(
+            case for case, row in rows.items() if row.get("reusedFrom") and case not in cases
+        )
     ):
         problems.append(
             f"{name}: ingest.jsonl has reusedFrom rows that {field} does not list: {stray[:3]}"

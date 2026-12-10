@@ -58,7 +58,6 @@ def profile(manifest: Mapping[str, Any]) -> dict[str, Any]:
         "embedder.provider": memory.get("embedding_provider"),
         "embedder.name": embedder.get("name"),
         "embedder.onnx_sha256": embedder.get("onnx_sha256"),
-        "reranker.provider": memory.get("reranker_provider"),
         "settings.ingest": settings.get("ingest", "bench"),
         "settings.speakers": settings.get("speakers", "role"),
         "settings.captions": bool(settings.get("captions")),

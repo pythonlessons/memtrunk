@@ -224,7 +224,6 @@ def change(path: str, value: Any) -> dict[str, Any]:
         (change("memory.summarizer.model", "other"), "summarizer.model differs"),
         (change("memory.summarizer.protocol", "openai"), "summarizer.protocol differs"),
         (change("memory.embedding_provider", "remote"), "embedder.provider differs"),
-        (change("memory.reranker_provider", "local"), "reranker.provider differs"),
         (change("settings.speakers", "name"), "settings.speakers differs"),
         (change("settings.ingest", "hook"), "settings.ingest differs"),
         (change("settings.captions", True), "settings.captions differs"),
@@ -237,6 +236,11 @@ def test_each_difference_of_the_write_path_names_its_reason(
 ) -> None:
     reasons = _qa_catalog.compatible(request_manifest, manifest())
     assert any(expected in reason for reason in reasons), reasons
+
+
+def test_the_reranker_does_not_decide_reuse() -> None:
+    """A reranker acts at recall only, so a store built with another one still supplies cases."""
+    assert _qa_catalog.compatible(change("memory.reranker_provider", "local"), manifest()) == []
 
 
 def test_a_raw_request_against_a_consolidated_source_gives_one_reason() -> None:
