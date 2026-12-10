@@ -381,8 +381,8 @@ the Questions column, as `(subset: per_type N, seed S)`.
 | raw | `raw` | 500 | 71.40 | 67.3 to 75.2 | 0 | 0.00 | 0.36 | 0.36 | 378.0 / 1232.7 (host not quiet) | `20261125-8b11a44-raw` |
 | raw | `raw-gate-off` | 500 | 86.60 | 83.3 to 89.3 | 0 | 0.00 | 2.66 | 2.66 | 1106.3 / 4535.2 (host not quiet) | `20261125-a986e17-raw-gate-off` |
 | raw | `raw-product-gate-on` | 500 | 73.80 | 69.8 to 77.5 | 0 | 0.00 | 0.37 | 0.37 | 426.9 / 1382.2 | `20261125-49e7431-raw-product-gate-on` |
-| raw | `raw-product-gate-on-score` | no run yet | - | - | - | - | - | - | - | - |
-| raw | `raw-product-gate-on-density` | no run yet | - | - | - | - | - | - | - | - |
+| raw | `raw-product-gate-on-score` | 500 | 81.20 | 77.5 to 84.4 | 0 | 0.00 | 0.42 | 0.42 | 2920.6 / 6348.4 (host not quiet) | `20261208-50f156b-raw-product-gate-on-score` |
+| raw | `raw-product-gate-on-density` | 500 | 81.20 | 77.5 to 84.4 | 0 | 0.00 | 0.40 | 0.40 | 597.6 / 5927.0 | `20261208-50f156b-raw-product-gate-on-density` |
 | raw | `raw-product-gate-off` | 500 | 80.80 | 77.1 to 84.0 | 0 | 0.00 | 0.60 | 0.60 | 398.0 / 1384.4 | `20261125-49e7431-raw-product-gate-off` |
 | raw | `raw-product-gate-on-chat` | no run yet | - | - | - | - | - | - | - | - |
 | raw | `raw-product-gate-off-chat` | no run yet | - | - | - | - | - | - | - | - |
@@ -390,8 +390,8 @@ the Questions column, as `(subset: per_type N, seed S)`.
 | raw | `raw-product-gate-off-stronger` | no run yet | - | - | - | - | - | - | - | - |
 | llm | `llm` | 70 (subset: per_type 10, seed 0) | 80.00 | 69.2 to 87.7 | n/a | n/a | 0.07 | n/a | 87.2 / 204.0 (host not quiet) | `20261125-4c2758d-llm` |
 | llm | `llm-large` | 325 (subset: per_type 70, seed 0, partial: 5 of 6 shards, 325 of 390 questions) | 79.38 | 74.7 to 83.4 | n/a | n/a | 0.30 | n/a | 90.6 / 154.5 (host not quiet) | `20261128-3b282b4-llm-large-partial` |
-| llm | `llm-all-score` | no run yet | - | - | - | - | - | - | - | - |
-| llm | `llm-all-density` | no run yet | - | - | - | - | - | - | - | - |
+| llm | `llm-all-score` | 500 | 80.20 | 76.5 to 83.5 | n/a | n/a | 0.48 | n/a | 120.2 / 466.6 (host not quiet) | `20261209-f27d66f-llm-all-score` |
+| llm | `llm-all-density` | 500 | 80.40 | 76.7 to 83.6 | 0 | 0.00 | 0.48 | 0.48 | 177.8 / 516.1 (host not quiet) | `20261210-f27d66f-llm-all-density` |
 <!-- results:end -->
 
 The file [`results/RESULTS.md`](results/RESULTS.md) holds the same table. The file

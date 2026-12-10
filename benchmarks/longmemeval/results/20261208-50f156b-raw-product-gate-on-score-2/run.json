@@ -1,0 +1,15 @@
+{
+  "run_id": "20261208-50f156b-raw-product-gate-on-score-2",
+  "kind": "qa",
+  "preset": "raw-product-gate-on-score",
+  "mode": "raw",
+  "date": "2026-12-08",
+  "smoke": false,
+  "historical": false,
+  "tree": "50f156b374a6d91b",
+  "models": {
+    "reader": "claude-haiku-5-5",
+    "judge": "claude-haiku-5-5"
+  },
+  "dataset_sha256_prefix": "d6f21ea9d60a0d56"
+}
