@@ -14,7 +14,7 @@ import hashlib
 import json
 import os
 from collections.abc import Collection, Mapping
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any, Final, Literal, NamedTuple
 
@@ -96,6 +96,11 @@ def facts_of(manifest: Mapping[str, Any]) -> Facts:
     )
 
 
+def label(run_dir: Path, kind: str) -> str:
+    """The name of a source in a record: parent and name for a shard, the name for a single run."""
+    return f"{run_dir.parent.name}/{run_dir.name}" if kind == "shard" else run_dir.name
+
+
 @dataclass(frozen=True, slots=True)
 class Source(Facts):
     """A finished run directory that holds cases."""
@@ -149,6 +154,7 @@ class Match:
     rejected: list[Rejected]
     sources: list[SourceUse]
     unreadable: list[Unreadable]
+    candidates: dict[str, list[Entry]] = field(default_factory=dict)
 
     def summary_lines(self) -> list[str]:
         lines = [
@@ -218,20 +224,22 @@ class Catalog:
     def match(self, request_manifest: Mapping[str, Any], case_ids: Collection[str]) -> Match:
         """Pick a source for each requested case. The first compatible source wins.
 
-        A source with a recorded digest comes first, then the sorted source path."""
+        A source with a recorded digest comes first, then the sorted source path. ``candidates``
+        holds every compatible source of a case in that order, for a caller that must fall back."""
         ask = facts_of(request_manifest)
         reasons = {source.run_dir: compatible(ask, source) for source in self.sources}
         by_case: dict[str, list[Entry]] = {}
         for entry in sorted(self.entries, key=lambda e: (e.digest is None, str(e.run_dir))):
             by_case.setdefault(entry.case_id, []).append(entry)
         reusable: dict[str, Entry] = {}
+        candidates: dict[str, list[Entry]] = {}
         overlap: dict[Path, int] = {}
         for case_id in case_ids:
             holders = by_case.get(case_id, [])
             for entry in holders:
                 overlap[entry.run_dir] = overlap.get(entry.run_dir, 0) + 1
-            if chosen := next((e for e in holders if not reasons[e.run_dir]), None):
-                reusable[case_id] = chosen
+            if fit := [e for e in holders if not reasons[e.run_dir]]:
+                reusable[case_id], candidates[case_id] = fit[0], fit
         reused = {
             path: sum(entry.run_dir == path for entry in reusable.values()) for path in overlap
         }
@@ -250,6 +258,7 @@ class Catalog:
                 for path in sorted(overlap)
             ],
             unreadable=list(self.unreadable),
+            candidates=candidates,
         )
 
 

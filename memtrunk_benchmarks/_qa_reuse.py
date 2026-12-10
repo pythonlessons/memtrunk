@@ -462,12 +462,10 @@ def _write_rows(
         raise ReuseRefused(
             f"{case}: the summarizer rows in the run directory differ from the source"
         )
-    source = entry.run_dir
-    name = f"{source.parent.name}/{source.name}" if entry.kind == "shard" else source.name
     ingest = {
         **entry.ingest_row,
         "reusedFrom": {
-            "runDir": name,
+            "runDir": _qa_catalog.label(entry.run_dir, entry.kind),
             "manifestSha256": entry.manifest_sha256,
             "storeUser": entry.store_user,
         },
