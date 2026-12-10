@@ -974,6 +974,8 @@ _PUBLIC_SURFACE = {"memtrunk_memory.hooks_cli"}
 _NAMED_ALLOWANCES = {
     # A read-only diagnostics collector: it proves each recall ran the arm that was asked for.
     "scale_bench.py": {"memtrunk_memory.shared.recall_timing"},
+    # A root-only install has no memtrunk-memory metadata: the manifest takes the version of the code.
+    "_common.py": {"memtrunk_memory"},
 }
 
 
@@ -995,3 +997,4 @@ def test_the_benchmarks_import_nothing_proprietary_and_only_the_public_cli_surfa
         allowed = _PUBLIC_SURFACE | _NAMED_ALLOWANCES.get(module.name, set())
         assert {name for name in imported if name.startswith("memtrunk_memory")} <= allowed, module
     assert _NAMED_ALLOWANCES["scale_bench.py"] <= _imports(modules[0].parent / "scale_bench.py")
+    assert _NAMED_ALLOWANCES["_common.py"] <= _imports(modules[0].parent / "_common.py")
