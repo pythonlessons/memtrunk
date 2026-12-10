@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -41,6 +42,8 @@ LATENCY_BASIS = (
 )
 SOURCE_HASH_LENGTH = 16
 SOURCE_SHARDS_FIELD = "from_run_shards"
+REUSE_FIELD = "reuse"
+REUSED_TEXT = re.compile(r"this run loads (\d+) of (\d+) cases from finished stores")
 QUIET_RULE = (
     "quietHost is true when the load average over 1 minute at the start of ingest and of recall is "
     "below half of the CPU count and no other runner was running."
@@ -700,6 +703,27 @@ def gate_weights(
     return None, "the gate weights hash is not recorded"
 
 
+def no_source_reason(manifest: Mapping[str, Any]) -> str:
+    """Why a run names no source run: it joins source shards, loads reused cases or ingests alone."""
+    if shards := manifest.get(SOURCE_SHARDS_FIELD):
+        return (
+            f"this run copies the corpus of {len(shards)} source shards: "
+            f"manifest.json lists them in {SOURCE_SHARDS_FIELD}"
+        )
+    reuse = manifest.get(REUSE_FIELD) or {}
+    if reused := reuse.get("reused"):
+        return (
+            f"this run loads {len(reused)} of {reuse['requested']} cases from finished stores: "
+            f"manifest.json lists them in {REUSE_FIELD}"
+        )
+    return "this run does not copy the corpus of another run"
+
+
+def reuse_counts(reason: str) -> tuple[int, int] | None:
+    """The loaded and the requested cases that a reuse reason names, or None for another reason."""
+    return (int(found[1]), int(found[2])) if (found := REUSED_TEXT.match(reason)) else None
+
+
 def reproducibility_section(
     run_id: str,
     preset: str,
@@ -714,12 +738,7 @@ def reproducibility_section(
     weights, weights_reason = gate_weights(manifest, hashes, preset_args)
     dataset = str((manifest.get("dataset") or {}).get("sha256") or "")[:16]
     origin = manifest.get("from_run") or {}
-    no_source = (
-        f"this run copies the corpus of {len(shards)} source shards: "
-        f"manifest.json lists them in {SOURCE_SHARDS_FIELD}"
-        if (shards := manifest.get(SOURCE_SHARDS_FIELD))
-        else "this run does not copy the corpus of another run"
-    )
+    no_source = no_source_reason(manifest)
     render = (manifest.get("settings") or {}).get("render")
     row_cap = (manifest.get("settings") or {}).get("injectionMaxRowChars")
     row_excerpt = (manifest.get("settings") or {}).get("injectionRowExcerpt")
