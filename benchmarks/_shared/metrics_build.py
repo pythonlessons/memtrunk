@@ -61,6 +61,19 @@ def read_json(path: Path) -> dict[str, Any] | None:
     return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
 
 
+def split_carried(
+    calls: Sequence[Mapping[str, Any]], manifest: Mapping[str, Any]
+) -> tuple[list[Mapping[str, Any]], int]:
+    """Split the summarizer calls into the calls of this run and the count of carried calls.
+
+    A run that loaded cases from finished stores holds their calls in its call file. An earlier
+    run paid for them, so the cost of this run leaves them out. A call belongs to a loaded case
+    when its ``case`` is in ``reuse.reused``."""
+    loaded = {item["case"] for item in (manifest.get(REUSE_FIELD) or {}).get("reused") or ()}
+    own = [call for call in calls if call.get("case") not in loaded]
+    return own, len(calls) - len(own)
+
+
 def write_path_reason(
     manifest: Mapping[str, Any],
     calls: Sequence[Mapping[str, Any]],
@@ -354,6 +367,7 @@ def cost_section(
     *,
     write_path_problem: str | None,
     kind: str = "qa",
+    carried: int = 0,
 ) -> dict[str, Any]:
     usage = summary.get("usage") or {}
     prices = dict(prices)
@@ -404,6 +418,12 @@ def cost_section(
             "Tokens times the price per million tokens of the config. The completion tokens include "
             "thinking tokens. The summarizer calls use the reader endpoint and the reader model, so "
             "the summarizer price defaults to the reader price."
+            + (
+                f" {carried} summarizer calls came with cases that this run loaded from finished "
+                "stores. An earlier run paid for them, so this cost leaves them out."
+                if carried
+                else ""
+            )
         ),
         "pricePerMillion": {
             role: list(prices[role]) if prices.get(role) else None
@@ -412,6 +432,7 @@ def cost_section(
         "stages": stages,
         "totalUsd": total,
         "meterUsd": su.scalar(None, "the bundle does not read the loopback meter"),
+        **({"carriedSummarizerCalls": carried} if carried else {}),
     }
 
 
@@ -804,6 +825,7 @@ def build_metrics(
         read_jsonl(run_dir / f"{name}.jsonl") for name in ("recall", "read", "judge", "ingest")
     )
     calls = read_jsonl(run_dir / "summarizer_calls.jsonl")
+    own_calls, carried = split_carried(calls, manifest)
     kind = "retrieval" if manifest.get("kind") == "retrieval" else "qa"
     held = [r for r in read_jsonl(run_dir / "retrieval.jsonl") if r.get("abstain")]
     write_path_problem = write_path_reason(manifest, calls, stages)
@@ -841,7 +863,8 @@ def build_metrics(
         ),
         "size": size_section(recall, read, judge),
         "cost": cost_section(
-            summary, calls, prices, write_path_problem=write_path_problem, kind=kind
+            summary, own_calls, prices, write_path_problem=write_path_problem, kind=kind,
+            carried=carried,
         ),
         "calls": calls_section(
             summary, calls, read, judge, write_path_problem=write_path_problem, kind=kind

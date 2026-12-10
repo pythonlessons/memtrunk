@@ -13,6 +13,11 @@ digest of the source rows. The digest uses the rank of an id, never the id itsel
 depend on the ids that the destination had before. A difference rolls the transaction back and
 leaves the destination unchanged.
 
+The digest leaves out the state that recall writes: the ``accessCount`` and ``lastAccessedAt``
+columns of ``session_memory`` and the table ``memory_recall_stat``. A recall after the ingest
+changes them, so a digest that included them would refuse a later copy of the same case. The copy
+still carries them unchanged, and the row counts of the result still list ``memory_recall_stat``.
+
 A source that has a recorded ``corpusSha256`` must match it. A source without one gets only a check
 of the copy: the source digest must equal the destination digest. A corrupt source passes this
 check.
@@ -102,6 +107,13 @@ TABLES: Final = (
     _Table("memory_recall_stat", _OWNER, 'bucket, "userId", project, metric, "key"'),
 )
 COPIED: Final = tuple(table.name for table in TABLES)
+
+# What recall writes after the ingest. ``record_access`` bumps the two columns, and
+# ``recall_stat.record_summary`` adds to the table. No other recall path writes a copied table:
+# the retrieval code only reads, and the other writers belong to enrichment, consolidation and the
+# dedup sweep, which end with the ingest.
+_RECALL_COLUMNS: Final = {"session_memory": frozenset({"accessCount", "lastAccessedAt"})}
+_RECALL_TABLES: Final = frozenset({"memory_recall_stat"})
 
 # The user scoped tables of the memory purge that the import does not copy. A case must hold no row
 # in them, because the import does not know how to map such a row.
@@ -278,13 +290,20 @@ def _digest(
     conn: sqlite3.Connection, schema: str, store_user: str, *, fts: bool = False
 ) -> CaseDigest:
     tables: dict[str, TableDigest] = {}
-    for table, _, rows in _translated(conn, schema, store_user, lambda _: 0, {}):
+    for table, columns, rows in _translated(conn, schema, store_user, lambda _: 0, {}):
         sha = hashlib.sha256(f"{table.name}\n{len(rows)}\n".encode())
-        for row in rows:
-            line = json.dumps([_encode(value) for value in row], separators=(",", ":"))
-            sha.update(line.encode() + b"\n")
+        if table.name not in _RECALL_TABLES:
+            skipped = _RECALL_COLUMNS.get(table.name, frozenset())
+            kept = [i for i, name in enumerate(columns) if name not in skipped]
+            for row in rows:
+                line = json.dumps([_encode(row[i]) for i in kept], separators=(",", ":"))
+                sha.update(line.encode() + b"\n")
         tables[table.name] = TableDigest(len(rows), sha.hexdigest())
-    entries = "".join(f"{name}:{t.rows}:{t.sha256}\n" for name, t in sorted(tables.items()))
+    entries = "".join(
+        f"{name}:{t.rows}:{t.sha256}\n"
+        for name, t in sorted(tables.items())
+        if name not in _RECALL_TABLES
+    )
     return CaseDigest(
         tables,
         hashlib.sha256(entries.encode()).hexdigest(),

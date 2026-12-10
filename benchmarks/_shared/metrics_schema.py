@@ -181,7 +181,9 @@ def build_schema() -> dict[str, Any]:
                         ),
                         "totalUsd": ref("scalarNumber"),
                         "meterUsd": ref("scalarNumber"),
-                    }
+                        "carriedSummarizerCalls": {"type": "integer", "minimum": 0},
+                    },
+                    optional=("carriedSummarizerCalls",),
                 ),
                 "calls": obj(
                     {
