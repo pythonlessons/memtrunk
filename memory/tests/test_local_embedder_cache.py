@@ -8,10 +8,12 @@ writes nothing into that cache) and ``fastembed`` imports. It never downloads.
 from __future__ import annotations
 
 import hashlib
+import importlib.metadata
 import importlib.util
 import json
 import logging
 import os
+import stat
 import struct
 import subprocess
 import sys
@@ -22,6 +24,8 @@ from typing import Any
 import numpy as np
 import pytest
 
+from memtrunk_memory import hooks_cli
+from memtrunk_memory import local_service as service_module
 from memtrunk_memory.clients import embedder_client, local_embedder
 from memtrunk_memory.clients.embedding_cache import (
     EmbeddingCache,
@@ -32,6 +36,7 @@ from memtrunk_memory.clients.local_embedder import (
     LOCAL_MODEL_FILES,
     LOCAL_MODEL_SPEC,
     LocalEmbedder,
+    LocalEmbedderUnavailable,
     build_local_embedder,
 )
 from tests.settings_support import reset_settings_caches
@@ -73,7 +78,8 @@ def make_embedder(tmp_path: Path) -> Iterator[Callable[..., LocalEmbedder]]:
     def make(model: Any, *, path: Path | None = None, cache: bool = True) -> LocalEmbedder:
         target = (path or tmp_path / "vectors.db") if cache else None
         embedder = LocalEmbedder(tmp_path / "models", 1, target)
-        embedder._model = model
+        if model is not None:
+            embedder._model = model
         made.append(embedder)
         return embedder
 
@@ -314,6 +320,7 @@ def test_a_corrupt_file_falls_back_to_the_model_counts_errors_and_warns_once(
     assert embedding_cache_stats()["stored"] == 0
     warnings = [r for r in caplog.records if "embedding cache failed" in r.getMessage()]
     assert len(warnings) == 1
+    assert str(tmp_path) not in caplog.text
 
 
 def test_a_path_with_no_possible_directory_falls_back_to_the_model(
@@ -329,13 +336,20 @@ def test_a_path_with_no_possible_directory_falls_back_to_the_model(
     assert embedding_cache_stats()["errors"] >= 1
 
 
-def test_a_stored_vector_of_the_wrong_size_counts_as_a_miss(tmp_path: Path) -> None:
+def test_a_stored_vector_of_the_wrong_size_is_a_miss_and_heals_on_the_next_store(
+    tmp_path: Path,
+) -> None:
     cache = EmbeddingCache(tmp_path / "v.db", ["id"], 4)
-    key = cache.key("a")
-    cache.put_many({key: [1.0, 2.0, 3.0, 4.0]})
+    key, good = cache.key("a"), [1.0, 2.0, 3.0, 4.0]
+    cache.put_many({key: good})
     cache._connection().execute("UPDATE vectors SET vector = x'00'")
 
     assert cache.get_many([key]) == {}
+    assert embedding_cache_stats()["errors"] == 1
+    cache.put_many({key: good})
+
+    assert cache.get_many([key]) == {key: good}
+    assert cache.get_many([key]) == {key: good}
     assert embedding_cache_stats()["errors"] == 1
     cache.close()
 
@@ -349,6 +363,203 @@ def test_a_vector_of_the_wrong_length_does_not_fail_the_embed(
 
     assert make_embedder(Short()).embed_documents(["a"]) == [[0.0, 0.0, 0.0]]
     assert embedding_cache_stats()["errors"] == 1
+
+
+@pytest.mark.parametrize("blocker", ["file in the way", "read-only directory"])
+def test_the_warning_holds_the_reason_but_no_path(
+    blocker: str, make_embedder, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    locked = tmp_path / "locked-parent"
+    if blocker == "file in the way":
+        locked.write_text("a file, not a directory")
+        reason = "Not a directory"
+    elif os.geteuid() == 0:
+        pytest.skip("root ignores directory modes")
+    else:
+        locked.mkdir(mode=0o500)
+        reason = "Permission denied"
+    embedder = make_embedder(_Model(), path=locked / "sub" / "vectors.db")
+
+    try:
+        with caplog.at_level(logging.WARNING, logger="memtrunk_memory"):
+            embedder.embed_documents(["alpha"])
+    finally:
+        locked.chmod(0o700)
+
+    [message] = [
+        r.getMessage() for r in caplog.records if "embedding cache failed" in r.getMessage()
+    ]
+    assert reason in message
+    assert str(tmp_path) not in caplog.text and "locked-parent" not in caplog.text
+
+
+def test_the_cache_file_and_its_directory_are_private_under_umask_022(tmp_path: Path) -> None:
+    directory = tmp_path / "fresh"
+    previous = os.umask(0o022)
+    try:
+        cache = EmbeddingCache(directory / "v.db", ["id"], 4)
+        cache.put_many({cache.key("a"): [1.0, 2.0, 3.0, 4.0]})
+    finally:
+        os.umask(previous)
+
+    assert stat.S_IMODE(directory.stat().st_mode) == 0o700
+    present = [name for name in ("v.db", "v.db-wal", "v.db-shm") if (directory / name).exists()]
+    assert "v.db" in present
+    assert {name: stat.S_IMODE((directory / name).stat().st_mode) for name in present} == {
+        name: 0o600 for name in present
+    }
+    cache.close()
+
+
+@pytest.mark.parametrize("library", ["fastembed", "onnxruntime"])
+def test_a_change_of_a_library_version_changes_the_key(
+    library: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before = _key(tmp_path)
+    real = importlib.metadata.version
+
+    def version(name: str) -> str:
+        return "9.9.9" if name == library else real(name)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(importlib.metadata, "version", version)
+        assert _key(tmp_path) != before
+    assert _key(tmp_path) == before
+
+
+def test_a_missing_library_gives_a_stable_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def version(name: str) -> str:
+        raise importlib.metadata.PackageNotFoundError(name)
+
+    monkeypatch.setattr(importlib.metadata, "version", version)
+
+    assert _key(tmp_path) == _key(tmp_path)
+
+
+def _count_loads(monkeypatch: pytest.MonkeyPatch, *, fail: bool = False) -> list[int]:
+    loads: list[int] = []
+
+    def load(cache_dir: Path, threads: int) -> _Model:
+        loads.append(1)
+        if fail:
+            raise RuntimeError("the model does not load")
+        return _Model()
+
+    monkeypatch.setattr(local_embedder, "_load_model", load)
+    return loads
+
+
+def test_warm_loads_the_model_although_the_warm_up_text_is_cached(
+    make_embedder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_embedder(_Model()).embed_query("warm up")
+    cold = make_embedder(None)
+    loads = _count_loads(monkeypatch)
+
+    cold.warm()
+
+    assert loads == [1] and cold._model is not None
+
+
+def test_warm_raises_when_the_model_cannot_load_although_the_warm_up_text_is_cached(
+    make_embedder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_embedder(_Model()).embed_query("warm up")
+    cold = make_embedder(None)
+    loads = _count_loads(monkeypatch, fail=True)
+
+    with pytest.raises(LocalEmbedderUnavailable):
+        cold.warm()
+
+    assert loads == [1]
+    assert cold.embed_query("warm up") == _vector("warm up").tolist()
+
+
+def _service() -> Any:
+    return service_module._Service(
+        real_dir="unused", version="0", fingerprint="f", idle_seconds=60.0, send=lambda *a: None
+    )
+
+
+async def test_the_service_warm_up_loads_the_model_although_the_warm_up_text_is_cached(
+    make_embedder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_embedder(_Model()).embed_query("warm up")
+    cold = make_embedder(None)
+    loads = _count_loads(monkeypatch)
+    monkeypatch.setattr(hooks_cli, "_drop_uncached_model", lambda *, announce: None)
+    monkeypatch.setattr(service_module, "get_embedder", lambda: cold)
+    service = _service()
+
+    await service.warm()
+
+    assert loads == [1] and service.model_loaded
+
+
+async def test_the_service_warm_up_fails_when_the_model_cannot_load_although_the_text_is_cached(
+    make_embedder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_embedder(_Model()).embed_query("warm up")
+    cold = make_embedder(None)
+    loads = _count_loads(monkeypatch, fail=True)
+    monkeypatch.setattr(hooks_cli, "_drop_uncached_model", lambda *, announce: None)
+    monkeypatch.setattr(service_module, "get_embedder", lambda: cold)
+    service = _service()
+
+    with pytest.raises(service_module._StartFailed):
+        await service.warm()
+
+    assert loads == [1] and not service.model_loaded
+
+
+async def test_the_hook_warm_up_loads_the_model_although_the_warm_up_text_is_cached(
+    make_embedder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_embedder(_Model()).embed_query("warm up")
+    cold = make_embedder(None)
+    loads = _count_loads(monkeypatch)
+    dropped: list[int] = []
+    monkeypatch.setattr(hooks_cli, "get_embedder", lambda: cold)
+    monkeypatch.setattr(hooks_cli, "_drop_model", lambda: dropped.append(1))
+
+    await hooks_cli._lexical_unless_ready(5.0)
+
+    assert loads == [1] and dropped == []
+
+
+async def test_the_hook_warm_up_drops_the_model_when_it_cannot_load_although_the_text_is_cached(
+    make_embedder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_embedder(_Model()).embed_query("warm up")
+    cold = make_embedder(None)
+    loads = _count_loads(monkeypatch, fail=True)
+    dropped: list[int] = []
+    monkeypatch.setattr(hooks_cli, "get_embedder", lambda: cold)
+    monkeypatch.setattr(hooks_cli, "_drop_model", lambda: dropped.append(1))
+
+    await hooks_cli._lexical_unless_ready(5.0)
+
+    assert loads == [1] and dropped == [1]
+
+
+def test_build_local_embedder_turns_the_cache_off_for_a_path_that_is_not_absolute(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: object())
+    monkeypatch.setenv("HOME", "relative-home")
+
+    with caplog.at_level(logging.WARNING, logger="memtrunk_memory"):
+        built = [
+            build_local_embedder(str(tmp_path / "models"), 1, configured)
+            for configured in ("vectors.db", "~/vectors.db")
+        ]
+
+    assert all(embedder is not None and embedder._vector_cache is None for embedder in built)
+    warnings = [r for r in caplog.records if "embedding cache is off" in r.getMessage()]
+    assert len(warnings) == 2
+    assert "vectors.db" not in caplog.text
 
 
 _WORKER = """

@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import importlib.metadata
 import importlib.util
 import json
 import os
@@ -123,6 +124,13 @@ class LocalModelError(RuntimeError):
     """A problem with the model files that the user can fix. The message is one printable line."""
 
 
+def _library_version(name: str) -> str:
+    try:
+        return importlib.metadata.version(name)
+    except importlib.metadata.PackageNotFoundError:
+        return "missing"
+
+
 def _cache_identity() -> tuple[str, ...]:
     """Every fact of the model that changes a vector. The cache key hashes these fields."""
     spec = LOCAL_MODEL_SPEC
@@ -136,6 +144,8 @@ def _cache_identity() -> tuple[str, ...]:
         f"pooling={spec['pooling']}",
         f"normalization={spec['normalization']}",
         "batching=single",
+        f"fastembed={_library_version('fastembed')}",
+        f"onnxruntime={_library_version('onnxruntime')}",
     )
 
 
@@ -408,6 +418,11 @@ class LocalEmbedder:
     def _embed(self, texts: list[str], batch_size: int = ONNX_BATCH_SIZE) -> list[list[float]]:
         return [vec.tolist() for vec in self._loaded().embed(texts, batch_size=batch_size)]
 
+    def warm(self) -> None:
+        """Load and verify the model now. A vector cache never answers for this call, so a model
+        that cannot load raises ``LocalEmbedderUnavailable`` even when every text is cached."""
+        self._loaded()
+
     def embed_query(self, text: str) -> list[float]:
         return self.embed_documents([text])[0]
 
@@ -470,7 +485,14 @@ def build_local_embedder(
     embedding_cache_path = None
     if configured_embedding_cache_path:
         try:
-            embedding_cache_path = Path(configured_embedding_cache_path).expanduser()
+            resolved = Path(configured_embedding_cache_path).expanduser()
         except RuntimeError:
-            logger.warn("[memory] MEMORY_EMBEDDING_CACHE_PATH has no home directory, cache is off")
+            resolved = None
+        if resolved is not None and resolved.is_absolute():
+            embedding_cache_path = resolved
+        else:
+            logger.warn(
+                "[memory] MEMORY_EMBEDDING_CACHE_PATH is not an absolute path and has no home "
+                "directory to expand, so the embedding cache is off"
+            )
     return LocalEmbedder(cache_dir, threads, embedding_cache_path)

@@ -158,27 +158,14 @@ value 0 uses all cores. A query takes about 5 ms with any value. A batch of 16 p
 210 ms with 2 threads and 140 ms with all cores, and the all-cores run uses about twice the CPU
 time.
 
-`MEMORY_EMBEDDING_CACHE_PATH` turns on an embedding cache. It is the path of one SQLite file,
-absolute or starting with `~`, and an empty value leaves the cache off. A text that the file holds
-gets its vector without the model, and a call whose texts are all in the file does not load the
-model. The cache is opt-in because the file keeps vectors that derive from text, and the user
-purge does not delete them. A benchmark that embeds the same texts again is the intended use. The
-key holds the model name, its revision, the SHA-256 of every pinned model file, the dimension, the
-token limit and the batching rule, so a vector never answers for another model. The file has no
-size cap, grows by about 1.6 KB for each distinct text, and you may delete it at any time. Many
-processes on one host may share one file. A cache error never fails an embed: the embed runs
-without the cache and the process logs one warning.
-
-The vector of a text in a batch depends on the other texts in that batch. Measured with the
-pinned model, no text gave the same bytes alone and in a batch of 8, and the cosine similarity of
-the two vectors was 0.980 to 0.997. With the cache on, the embedder embeds each missing text
-alone, so every stored vector is the vector of the text alone. It does not depend on the other
-texts of the call, on their order, or on the cache history. It equals the vector of the query
-path. With the cache off, the document path still embeds in batches of 8. So with the cache on, a
-document vector can differ from the vector with the cache off, by the cosine range above. A miss
-is also slower than a batch of 8. In two runs with 32 short texts, 2 threads and a machine load
-of 100 to 120, a miss took 1.1 to 1.4 times the time per text. A hit takes no model run. The
-header of `memtrunk_memory/clients/embedding_cache.py` has the measured numbers.
+`MEMORY_EMBEDDING_CACHE_PATH` names one SQLite file that caches vectors of the `local` provider,
+so a cached text never runs the model. An empty value leaves the cache off, because the file keeps
+vectors that derive from text and the user purge does not delete them. In a batch of 8, no text
+gave the bytes of the text alone (cosine 0.980 to 0.997). With the cache on, each missing text
+runs alone, so a cached vector ignores the other texts, their order and the cache history. A
+cache-on vector can differ from a cache-off vector, because the cache-off path embeds in batches
+of 8. A miss took 1.1 to 1.4 times the time per text of a batch of 8, under a machine load of 100
+to 120.
 
 The local engine of the hooks and of `memtrunk mcp` starts no background worker. After it stores
 turns, `memtrunk hook capture-turn` and the `memory_capture_turn` tool of `memtrunk mcp` enrich the
