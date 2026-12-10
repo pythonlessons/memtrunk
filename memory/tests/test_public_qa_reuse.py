@@ -648,3 +648,147 @@ def test_the_tables_that_the_import_names_exist_in_the_schema(tmp_path: Path) ->
                 [r[1] for r in conn.execute(f'PRAGMA table_info("{table.name}")')],
                 [],
             )
+
+
+def test_a_source_with_data_in_its_write_ahead_log_is_refused(tmp_path: Path, dest: Path) -> None:
+    run = make_source(tmp_path / "stores", "w", {"c-w": (1, "wal")})
+    holder = sqlite3.connect(db_of(run))
+    try:
+        holder.execute("PRAGMA journal_mode = WAL")
+        holder.execute("PRAGMA wal_autocheckpoint = 0")
+        holder.execute("UPDATE session_memory SET content = 'newer' WHERE id = 1")
+        holder.commit()
+        assert db_of(run).with_name("benchmark.db-wal").stat().st_size > 0
+        entry = _qa_catalog.scan(tmp_path / "stores").entries[0]
+        before = counts(db_of(dest))
+        with pytest.raises(_qa_reuse.ReuseRefused, match="write-ahead log holds data"):
+            _qa_reuse.import_case(entry, dest)
+        with pytest.raises(_qa_reuse.ReuseRefused, match="write-ahead log holds data"):
+            _qa_reuse.case_digest(entry.db_path, entry.store_user)
+        assert counts(db_of(dest)) == before
+    finally:
+        holder.close()
+
+
+def test_a_source_with_an_empty_write_ahead_log_is_accepted(tmp_path: Path, dest: Path) -> None:
+    run = make_source(tmp_path / "stores", "e", {"c-e": (1, "empty")})
+    db_of(run).with_name("benchmark.db-wal").write_bytes(b"")
+    entry = _qa_catalog.scan(tmp_path / "stores").entries[0]
+    assert _qa_reuse.import_case(entry, dest).rows["session_memory"] == 5
+
+
+def test_a_locked_destination_is_refused_and_nothing_changes(
+    sources: dict[str, _qa_catalog.Entry], dest: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_qa_reuse, "BUSY_TIMEOUT_S", 0.05)
+    before = counts(db_of(dest))
+    holder = sqlite3.connect(db_of(dest), isolation_level=None)
+    try:
+        holder.execute("BEGIN IMMEDIATE")
+        with pytest.raises(_qa_reuse.ReuseRefused, match="destination database is locked"):
+            _qa_reuse.import_case(sources["c-a1"], dest)
+    finally:
+        holder.close()
+    assert counts(db_of(dest)) == before
+    assert not (dest / "ingest.jsonl").exists()
+    assert _qa_reuse.import_case(sources["c-a1"], dest).rows["session_memory"] == 5
+
+
+def changed_digest(
+    entry: _qa_catalog.Entry, tmp_path: Path, sql: str
+) -> tuple[_qa_reuse.CaseDigest, _qa_reuse.CaseDigest]:
+    copy = tmp_path / "copy.db"
+    shutil.copy(entry.db_path, copy)
+    with closing(sqlite3.connect(copy)) as conn:
+        assert conn.execute(sql).rowcount > 0
+        conn.commit()
+    return (
+        _qa_reuse.case_digest(entry.db_path, entry.store_user),
+        _qa_reuse.case_digest(copy, entry.store_user),
+    )
+
+
+@pytest.mark.parametrize(
+    ("sql", "table"),
+    [
+        (
+            "UPDATE digest_spend_daily SET costUsd = 0.2650000000000002",
+            "digest_spend_daily",
+        ),
+        ("UPDATE session_memory SET concepts = '' WHERE id = 2", "session_memory"),
+        (
+            "UPDATE session_memory SET embedding = X'0001fffe0001fffe0001fffe0001fffd' WHERE id = 1",
+            "session_memory",
+        ),
+        (
+            "UPDATE session_memory SET importance = 0.5000000000000001 WHERE id = 1",
+            "session_memory",
+        ),
+    ],
+    ids=["real-last-digit", "null-to-empty-text", "blob-byte", "real-in-another-table"],
+)
+def test_the_digest_sees_the_smallest_change_of_a_value(
+    sources: dict[str, _qa_catalog.Entry], tmp_path: Path, sql: str, table: str
+) -> None:
+    one, two = changed_digest(sources["c-a1"], tmp_path, sql)
+    assert one.sha256 != two.sha256
+    assert {name for name in one.tables if one.tables[name] != two.tables[name]} == {table}
+
+
+@pytest.mark.parametrize(
+    "ids",
+    ["[[1]]", '[{"a": 1}]', "[true]", "[1.0]", '"x"', "{}", "[1, 99]"],
+)
+def test_a_json_id_list_with_anything_but_ids_of_the_case_is_refused(
+    tmp_path: Path, dest: Path, ids: str
+) -> None:
+    def hostile(conn: sqlite3.Connection) -> None:
+        conn.execute("UPDATE session_memory SET sourceIds = ? WHERE id = 4", (ids,))
+
+    make_source(tmp_path / "stores", "h", {"c-h": (1, "hostile")}, tweak=hostile)
+    entry = _qa_catalog.scan(tmp_path / "stores").entries[0]
+    with pytest.raises(_qa_reuse.ReuseRefused, match=r"session_memory\.sourceIds"):
+        _qa_reuse.import_case(entry, dest)
+    assert counts(db_of(dest))["session_memory"] == 5
+
+
+@pytest.mark.parametrize("refs", [[], None, "text", {"abc": "ref"}, [["1", "ref"]], {"1.5": "r"}])
+def test_a_gold_map_that_is_not_a_map_of_memory_ids_is_refused(
+    tmp_path: Path, dest: Path, refs: Any
+) -> None:
+    run = make_source(tmp_path / "stores", "gm", {"c-gm": (1, "gold")})
+    write_jsonl(run / "gold.jsonl", [{"id": "c-gm~x1", "refs": refs}])
+    entry = _qa_catalog.scan(tmp_path / "stores").entries[0]
+    before = counts(db_of(dest))
+    with pytest.raises(_qa_reuse.ReuseRefused, match="gold map"):
+        _qa_reuse.import_case(entry, dest)
+    assert counts(db_of(dest)) == before
+    assert not (dest / "gold.jsonl").exists()
+
+
+# Columns that end in Id, Ids or By and hold no id of a copied row. Each one is text that the
+# import copies as it is.
+TEXT_COLUMNS = {
+    "userId": "the owner key, which the import keeps as the same store_user",
+    "sessionId": "the id of the client session, a text",
+    "agentId": "the name of the agent, a text",
+    "correlationId": "a text that the client chose",
+    "claimedBy": "the name of the worker that claimed a job, a text",
+}
+
+
+def test_every_column_that_looks_like_an_id_is_mapped_or_known_to_be_text(tmp_path: Path) -> None:
+    db = tmp_path / "schema.db"
+    schema(db)
+    unknown = []
+    with closing(sqlite3.connect(db)) as conn:
+        for table in _qa_reuse.TABLES:
+            mapped = {name for name, _ in (*table.refs, *table.json_refs)}
+            for _, name, *_ in conn.execute(f'PRAGMA table_info("{table.name}")'):
+                looks_like_id = name.endswith(("Id", "Ids", "By")) or "MemoryIds" in name
+                if looks_like_id and name not in mapped and name not in TEXT_COLUMNS:
+                    unknown.append(f"{table.name}.{name}")
+    assert unknown == [], (
+        "A column looks like an id but _qa_reuse neither maps it nor knows it as text. "
+        "Add it to refs or json_refs in TABLES, or to TEXT_COLUMNS with a reason."
+    )

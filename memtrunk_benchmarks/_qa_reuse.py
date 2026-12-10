@@ -4,12 +4,18 @@ The import copies the rows of one ``store_user`` from the SQLite file of a sourc
 file of the destination run. It uses SQL text only. It reads the source file read-only and never
 writes to it. The destination already has its schema, and the import never creates it.
 
-Every id of the source gets a new id in the destination: the highest id that the destination table
-holds, plus the rank of the old id among the rows of the user. A reference to an id gets the new id
-of the row it names. One transaction covers all tables. Inside it the import computes a digest of
-the new rows and compares it with the digest of the source rows. The digest uses the rank of an id,
-never the id itself, so it does not depend on the ids that the destination had before. A difference
-rolls the transaction back and leaves the destination unchanged.
+Every id of the source gets a new id in the destination. The new id is the highest id that the
+destination table holds, plus the rank of the old id among the rows of the user. A reference to an
+id gets the new id of the row it names. One transaction covers all tables.
+
+Inside the transaction the import computes a digest of the new rows. It compares the digest with the
+digest of the source rows. The digest uses the rank of an id, never the id itself. So it does not
+depend on the ids that the destination had before. A difference rolls the transaction back and
+leaves the destination unchanged.
+
+A source that has a recorded ``corpusSha256`` must match it. A source without one gets only a check
+of the copy: the source digest must equal the destination digest. A corrupt source passes this
+check.
 
 The JSONL rows of the run directory follow the commit: the summarizer calls, the gold map and, last,
 the ingest row. A crash before the ingest row leaves a state that a new import repairs.
@@ -164,6 +170,17 @@ def _uri(path: Path, mode: str) -> str:
     return f"file:{quote(str(path))}?mode={mode}"
 
 
+def _frozen_uri(path: Path) -> str:
+    """The URI that opens a finished store read-only and immutable.
+
+    An immutable open ignores the write-ahead log. A log with content holds commits that the file
+    lacks, so the import refuses such a source."""
+    wal = path.with_name(f"{path.name}-wal")
+    if wal.is_file() and wal.stat().st_size:
+        raise ReuseRefused(f"{path}: the write-ahead log holds data, so the source is not final")
+    return _uri(path, "ro&immutable=1")
+
+
 def _fetch(
     conn: sqlite3.Connection, schema: str, table: _Table, store_user: str
 ) -> tuple[list[str], list[tuple[Any, ...]]]:
@@ -173,13 +190,13 @@ def _fetch(
             f"SELECT * FROM {schema}.{table.name} WHERE {scope} ORDER BY {table.order}",
             {"su": store_user},
         )
+        return [column[0] for column in cursor.description], cursor.fetchall()
     except sqlite3.OperationalError as exc:
         raise ReuseRefused(f"{table.name}: the rows cannot be read ({exc})") from exc
-    return [column[0] for column in cursor.description], cursor.fetchall()
 
 
 def _resolve(ids: dict[int, int], value: Any, table: str, column: str) -> int:
-    if (new := ids.get(value)) is None:
+    if type(value) is not int or (new := ids.get(value)) is None:
         raise ReuseRefused(f"{table}.{column}: the id {value!r} names no row of the case")
     return new
 
@@ -280,8 +297,8 @@ def case_digest(db_path: Path, store_user: str, *, read_only: bool = True) -> Ca
 
     With *read_only* the file opens read-only and immutable, which suits a finished store. Without
     it the file opens in its normal mode, which suits a database that other code can write."""
-    mode = "ro&immutable=1" if read_only else "rw"
-    with contextlib.closing(sqlite3.connect(_uri(db_path, mode), uri=True)) as conn:
+    uri = _frozen_uri(db_path) if read_only else _uri(db_path, "rw")
+    with contextlib.closing(sqlite3.connect(uri, uri=True)) as conn:
         return _digest(conn, "main", store_user)
 
 
@@ -353,10 +370,15 @@ def _copy(
         _uri(dest_db, "rw"), uri=True, timeout=BUSY_TIMEOUT_S, isolation_level=None
     )
     with contextlib.closing(conn):
-        conn.execute("ATTACH DATABASE ? AS src", (_uri(entry.db_path, "ro&immutable=1"),))
+        conn.execute("ATTACH DATABASE ? AS src", (_frozen_uri(entry.db_path),))
         _check_schema(conn)
         _check_no_other_rows(conn, "src", user)
-        conn.execute("BEGIN IMMEDIATE")
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+        except sqlite3.OperationalError as exc:
+            raise ReuseRefused(
+                f"{dest_db}: the destination database is locked, nothing changed ({exc})"
+            ) from exc
         try:
             _delete_user(conn, user)
             maps: dict[str, dict[int, int]] = {}
@@ -409,7 +431,7 @@ def _remap_gold(
 ) -> dict[str, Any]:
     try:
         refs = {str(ids[int(key)]): ref for key, ref in gold["refs"].items()}
-    except (KeyError, ValueError) as exc:
+    except (KeyError, ValueError, TypeError, AttributeError) as exc:
         raise ReuseRefused(
             f"{entry.case_id}: the gold map names a memory id that the case does not hold ({exc})"
         ) from exc

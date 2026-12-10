@@ -182,7 +182,7 @@ def test_the_profile_of_a_raw_build_has_no_summarizer_and_no_switches() -> None:
     assert raw["mode"] == "raw"
     assert raw["summarizer.model"] is None
     assert not [key for key in raw if key.startswith("switches.")]
-    assert raw["lookahead"] is None
+    assert "lookahead" not in raw
     assert _qa_catalog.profile(manifest(raw=True)) == raw
 
 
@@ -227,7 +227,6 @@ def change(path: str, value: Any) -> dict[str, Any]:
         (change("settings.ingest", "hook"), "settings.ingest differs"),
         (change("settings.captions", True), "settings.captions differs"),
         (change("memory.corpus", "other"), "memory.corpus differs"),
-        (change("write_path.consolidationLookahead", 4), "lookahead differs: request 4, source 1"),
         (change("versions.memtrunk-memory", "9.9.9"), "memtrunk-memory 9.9.9 in the request"),
     ],
 )
@@ -269,10 +268,18 @@ def test_the_steps_after_ingest_and_the_launcher_do_not_matter() -> None:
     assert _qa_catalog.compatible(other, manifest()) == []
 
 
-def test_a_missing_lookahead_equals_one() -> None:
-    explicit = change("write_path.consolidationLookahead", 1)
-    assert _qa_catalog.compatible(explicit, manifest()) == []
-    assert _qa_catalog.profile(manifest())["lookahead"] == 1
+def test_the_lookahead_does_not_decide_reuse_and_the_source_exposes_it(stores: Path) -> None:
+    assert _qa_catalog.compatible(change("write_path.consolidationLookahead", 4), manifest()) == []
+    assert "lookahead" not in _qa_catalog.profile(manifest())
+    assert {e.lookahead for e in _qa_catalog.scan(stores).entries} == {1}
+    run = stores / "four"
+    make_run(run, ["c1"])
+    body = json.loads((run / "manifest.json").read_text(encoding="utf-8"))
+    body["write_path"]["consolidationLookahead"] = 4
+    (run / "manifest.json").write_text(json.dumps(body), encoding="utf-8")
+    found = _qa_catalog.scan(stores)
+    assert {s.run_dir.name: s.lookahead for s in found.sources}["four"] == 4
+    assert next(e for e in found.entries if e.run_dir == run).lookahead == 4
 
 
 def test_a_missing_embedder_hash_or_mode_is_a_reason() -> None:
@@ -345,8 +352,11 @@ def test_the_command_lists_text_and_json(stores: Path, capsys: pytest.CaptureFix
     assert lines[2].endswith(
         "single: single, longmemeval, dataset dddddddddddd, mode llm, memtrunk-memory 0.28.0 (epoch 1), 3 cases"
     )
+    assert lines[3] == "Total: 2 sources, 5 cases, 1 unreadable."
     assert catalog.main(["list", "--stores-dir", str(stores), "--json"]) == 0
-    records = json.loads(capsys.readouterr().out)
+    printed = json.loads(capsys.readouterr().out)
+    assert printed["totals"] == {"sources": 2, "cases": 5, "unreadable": 1}
+    records = printed["sources"]
     assert [(r["path"].rsplit("/", 1)[1], r["unreadable"]) for r in records] == [
         ("s1", None),
         ("s2", "ingest.jsonl is missing"),

@@ -59,14 +59,27 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _totals(records: list[dict[str, Any]]) -> dict[str, int]:
+    return {
+        "sources": sum(not record["unreadable"] for record in records),
+        "cases": sum(record.get("cases", 0) for record in records),
+        "unreadable": sum(bool(record["unreadable"]) for record in records),
+    }
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     stores = _qa_catalog.resolve_stores_dir(args.stores_dir)
     records = _records(_qa_catalog.scan(stores))
+    totals = _totals(records)
     if args.json:
-        print(json.dumps(records, indent=2))
+        print(json.dumps({"sources": records, "totals": totals}, indent=2))
     elif records:
         print("\n".join(map(_line, records)))
+        print(
+            f"Total: {totals['sources']} sources, {totals['cases']} cases, "
+            f"{totals['unreadable']} unreadable."
+        )
     else:
         print(f"No finished store found in {stores}.")
     return 0

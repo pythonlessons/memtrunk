@@ -35,11 +35,13 @@ def resolve_stores_dir(arg: str | Path | None = None) -> Path:
 
 
 def profile(manifest: Mapping[str, Any]) -> dict[str, Any]:
-    """The write path of a build as a flat dict. Two builds store the same corpus when it matches.
+    """The write path of a build as a flat dict. Two builds with equal profiles store the same corpus.
 
-    A key that the manifest lacks is None. A raw build has no summarizer and no switches, so two
-    raw profiles are equal. A missing lookahead is 1, and a missing ``ingest`` or ``speakers``
-    setting is its default, because the runner writes those settings only when they are not default.
+    A key that the manifest lacks is None. A raw build has no summarizer and no switches. So two
+    raw profiles are equal. The runner writes the settings ``ingest`` and ``speakers`` only when
+    they are not default. So a missing value means the default.
+
+    The profile has no lookahead. The stored result is the same for every lookahead value.
     """
     memory, settings = manifest.get("memory") or {}, manifest.get("settings") or {}
     mode = _MODES.get(memory.get("consolidation") or "")
@@ -47,10 +49,8 @@ def profile(manifest: Mapping[str, Any]) -> dict[str, Any]:
     embedder = memory.get("embedding_model") or {}
     summarizer = (memory.get("summarizer") or {}) if llm else {}
     switches = (memory.get("consolidation_switches") or {}) if llm else {}
-    lookahead = (manifest.get("write_path") or {}).get(_LOOKAHEAD) or 1
     return {
         "mode": mode,
-        "lookahead": lookahead if llm else None,
         **{f"switches.{name}": value for name, value in sorted(switches.items())},
         "summarizer.provider": summarizer.get("provider"),
         "summarizer.model": summarizer.get("model"),
@@ -105,6 +105,7 @@ class Source(Facts):
     manifest_sha256: str
     db_path: Path
     cases: int
+    lookahead: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -171,6 +172,7 @@ def compatible(request: Mapping[str, Any] | Facts, source: Mapping[str, Any] | F
 
     The check covers what the stored corpus depends on. The launcher, python and httpx versions,
     the reader, the judge, k, the render and the packer act after ingest, so it skips them.
+    When the modes differ, only the mode is reported.
     """
     ask = request if isinstance(request, Facts) else facts_of(request)
     have = source if isinstance(source, Facts) else facts_of(source)
@@ -306,6 +308,7 @@ def _read(run_dir: Path) -> tuple[Source, list[Entry]] | Unreadable:
         manifest_sha256=hashlib.sha256(raw).hexdigest(),
         db_path=db_path,
         cases=len(rows),
+        lookahead=(manifest.get("write_path") or {}).get(_LOOKAHEAD) or 1,
     )
     return source, [
         Entry(
