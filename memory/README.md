@@ -167,6 +167,10 @@ cache-on vector can differ from a cache-off vector, because the cache-off path e
 of 8. A miss took 1.1 to 1.4 times the time per text of a batch of 8, under a machine load of 100
 to 120.
 
+A cache error never fails an embed. The embedder logs one warning per process and runs the model.
+Processes share the file only on one host. The file has no size cap and grows by about 1.6 KB per
+distinct text. You can delete it at any time.
+
 The local engine of the hooks and of `memtrunk mcp` starts no background worker. After it stores
 turns, `memtrunk hook capture-turn` and the `memory_capture_turn` tool of `memtrunk mcp` enrich the
 inbox, so the next recall finds them. They also enrich older turns and live sessions of the same
