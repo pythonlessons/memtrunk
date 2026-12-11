@@ -355,7 +355,8 @@ def lag_first_enrichment(plugin_dir: Path, seconds: float) -> dict[str, str]:
     """The environment of a service whose first background enrichment starts *seconds* late.
 
     A ``sitecustomize`` module in *plugin_dir* wraps the enrichment step in the service process.
-    The service code stays as it is.
+    The service code stays as it is. The time limits of the enrichment are 30 seconds, so a slow
+    runner cannot cancel the lagged run. The test then checks the recall and not the speed.
     """
     plugin_dir.mkdir()
     (plugin_dir / "sitecustomize.py").write_text(
@@ -365,6 +366,7 @@ def lag_first_enrichment(plugin_dir: Path, seconds: float) -> dict[str, str]:
 
             from memtrunk_memory import hooks_cli
 
+            hooks_cli._HOOK_BUDGET_SEC = hooks_cli._CAPTURE_ENRICH_SEC = 30.0
             _real = hooks_cli._enrich_captured
             _late = [True]
 
