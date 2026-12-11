@@ -50,6 +50,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `memtrunk-embedder --help` prints the usage and exits. Before, the command ignored its arguments, started the server and downloaded the embedding model. The command now rejects an unknown argument with exit status 2. Compose and the container image pass no argument, so they are not affected.
 - The benchmark runner now reads the `memtrunk-memory` version from the code when the distribution `memtrunk-memory` is not installed, as on a root-only install. Before, the version was "unknown" and the catalog refused every finished store, so reuse found no case. The installed version still comes first, so existing manifests record the same value.
 - The test that verifies the committed benchmark folder now has a 600 second timeout. It took 70 seconds on a fast laptop and ran past the 120 second default on a loaded CI runner.
+- The tests of the local service no longer fail on a slow CI runner. A cancelled enrichment has no retry, and the 5 second hook limit and the 2.5 second enrichment limit were too short for a loaded runner. Every test service now has limits of 30 seconds, also the service that a hook starts. No product code changed.
 
 ## [0.8.0] - 2026-12-08
 
