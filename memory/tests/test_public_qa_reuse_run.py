@@ -1,9 +1,10 @@
 """The QA runner loads finished cases from the stores directory: ``--reuse`` and ``--stores-dir``.
 
-Every run here is an offline smoke run. A smoke run names its dataset by the hash of its question
-list, so a source and a request match only when they ask the same questions. A test makes a source
-with a full run and cuts its ingest rows to the cases that the source "holds". No test reaches an
-endpoint or the network.
+Every run here is an offline smoke run, except the runs that test the refusal of ``--reuse auto``.
+A smoke run names its dataset by the hash of its question list, so a source and a request match
+only when they ask the same questions. A test makes a source with a full run and cuts its ingest
+rows to the cases that the source "holds". The refusal tests start from a dataset file and a stub
+endpoint, because a smoke run never refuses. No test reaches an endpoint or the network.
 """
 
 from __future__ import annotations
@@ -14,7 +15,7 @@ import json
 import os
 import shutil
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -857,3 +858,595 @@ def test_only_the_memory_distribution_has_a_fallback(monkeypatch: pytest.MonkeyP
 
     assert _common.distribution_version("memtrunk-memory") == memtrunk_memory.__version__
     assert _common.distribution_version("memtrunk-embedder") is None
+
+
+Real = Callable[..., Awaitable[int]]
+REFUSED_EXIT = _qa_reuse_run.REFUSED_EXIT
+
+
+@pytest.fixture
+def real(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Real:
+    """Start the runner on a dataset file with a stub endpoint: a run that is not a smoke run."""
+    for name, value in {
+        "MEMTRUNK_QA_BASE_URL": "http://127.0.0.1:9/v1",
+        "MEMTRUNK_QA_API_KEY": "sk-test-FAKE-0123456789abcdef",
+        "MEMTRUNK_QA_READER_MODEL": "reader",
+        "MEMTRUNK_QA_JUDGE_MODEL": "judge",
+    }.items():
+        monkeypatch.setenv(name, value)
+    data = tmp_path / "longmemeval.json"
+    data.write_text(json.dumps(longmemeval_bench.smoke_entries()), encoding="utf-8")
+
+    async def run(out: Path, stores: Path, *extra: str) -> int:
+        reset_settings_caches()
+        reset_memory_engine_for_testing()
+        argv = ["--benchmark", "longmemeval", "--dataset", str(data), "--stages", "ingest"]
+        return await qa_bench.amain([*argv, "--out", str(out), "--stores-dir", str(stores), *extra])
+
+    return run
+
+
+def set_times(source: Path, seconds: float | None) -> None:
+    """Record the ingest time and the summarizer calls in each row. None removes the time."""
+    rows = []
+    for row in lines(source / "ingest.jsonl"):
+        row = {**row, "summarizer_calls": 12}
+        if seconds is None:
+            row.pop("ingestWallS", None)
+        else:
+            row["ingestWallS"] = seconds
+        rows.append(row)
+    rewrite(source / "ingest.jsonl", rows)
+
+
+def tree(root: Path) -> dict[str, tuple[int, int]]:
+    return {
+        p.relative_to(root).as_posix(): (p.stat().st_mtime_ns, p.stat().st_size)
+        for p in sorted(root.rglob("*"))
+    }
+
+
+@pytest.fixture
+async def real_source(real: Real, tmp_path: Path) -> Path:
+    """A finished raw store of the dataset file. Each row records 1200 seconds and 12 calls."""
+    source = tmp_path / "stores" / "full"
+    assert await real(source, tmp_path / "void", "--yes") == 0
+    (source / "DONE").write_text("done\n", encoding="utf-8")
+    set_times(source, 1200.0)
+    return source
+
+
+@pytest.fixture
+def near_store(real_source: Path) -> Path:
+    """The same store, changed so that it cannot supply a raw request: it says consolidated."""
+    edit_manifest(real_source, lambda m: m["memory"].update(consolidation="on"))
+    return real_source
+
+
+@pytest.fixture
+def mixed(near_store: Path) -> list[str]:
+    """A second store of the dataset that matches a raw request and holds three cases."""
+    twin = near_store.parent / "twin"
+    shutil.copytree(near_store, twin)
+    edit_manifest(twin, lambda m: m["memory"].update(consolidation="off"))
+    return hold(twin, 3)
+
+
+async def test_a_near_match_refuses_before_any_build_and_writes_nothing(
+    real: Real,
+    near_store: Path,
+    tmp_path: Path,
+    builds: list[str],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    out = tmp_path / "out"
+    before = tree(tmp_path)
+    builds.clear()
+    capsys.readouterr()
+
+    assert await real(out, near_store.parent, "--yes") == REFUSED_EXIT == 20
+
+    err = capsys.readouterr().err
+    assert err.splitlines()[0] == err.splitlines()[-1] == _qa_reuse_run.BANNER
+    assert "Store full holds 7 cases of these. Write mode: consolidated in the store" in err
+    assert ", raw in the request." in err
+    assert "A fresh build would repeat 7 cases that these stores already hold: " in err
+    assert "The stores would repay about 84 summarizer calls, USD 0.00, 2.3 ingest hours." in err
+    assert (
+        "  --reuse never: build every case fresh on purpose. This pays for these cases again."
+        in err
+    )
+    assert "--reuse partial" not in err and "error:" not in err
+    assert builds == [] and not out.exists() and tree(tmp_path) == before
+
+    assert await real(out, near_store.parent) == REFUSED_EXIT
+    assert not out.exists()
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        (
+            lambda m: m["memory"].update(consolidation="on"),
+            "Write mode: consolidated in the store, raw in the request.",
+        ),
+        (
+            lambda m: m["memory"]["embedding_model"].update(onnx_sha256="cd" * 32),
+            "Embedder model file: cdcdcdcdcdcd... in the store, abababababab... in the request.",
+        ),
+        (
+            lambda m: m["settings"].update(captions=True),
+            "Image captions: on in the store, off in the request.",
+        ),
+        (
+            lambda m: m["versions"].update({"memtrunk-memory": "9.9.9"}),
+            "memtrunk-memory 9.9.9 in the source manifest has no write-path epoch.",
+        ),
+    ],
+    ids=["mode", "embedder", "switch", "version"],
+)
+async def test_a_non_smoke_twin_of_an_incompatible_source_refuses_and_names_the_reason(
+    real: Real,
+    real_source: Path,
+    tmp_path: Path,
+    builds: list[str],
+    capsys: pytest.CaptureFixture[str],
+    change: Any,
+    reason: str,
+) -> None:
+    edit_manifest(real_source, change)
+    builds.clear()
+    capsys.readouterr()
+    out = tmp_path / "out"
+
+    assert await real(out, real_source.parent, "--yes") == REFUSED_EXIT
+
+    assert reason in capsys.readouterr().err
+    assert builds == [] and not out.exists()
+
+
+async def test_no_finished_store_of_the_dataset_builds_with_one_extra_line(
+    real: Real,
+    tmp_path: Path,
+    builds: list[str],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    out = tmp_path / "out"
+    capsys.readouterr()
+
+    assert await real(out, tmp_path / "missing", "--yes") == 0
+
+    err = capsys.readouterr().err
+    assert err.count(_qa_reuse_run.FRESH_NOTE) == 1
+    assert _qa_reuse_run.FRESH_NOTE == (
+        "No finished store of this dataset exists: building every case fresh."
+    )
+    assert len(builds) == QUESTIONS
+    assert _qa_reuse_run.KEY not in read(out / "manifest.json")
+
+
+async def test_a_store_of_another_dataset_is_named_and_the_run_builds_with_the_extra_line(
+    real: Real,
+    source: Path,
+    tmp_path: Path,
+    builds: list[str],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    builds.clear()
+    capsys.readouterr()
+
+    assert await real(tmp_path / "out", source.parent, "--yes") == 0
+
+    err = capsys.readouterr().err
+    assert f"Found store full: {QUESTIONS} cases requested, not reused: " in err
+    assert err.count(_qa_reuse_run.FRESH_NOTE) == 1
+    assert len(builds) == QUESTIONS
+
+
+async def test_the_extra_line_is_for_auto_and_a_store_of_the_dataset_removes_it(
+    real: Real,
+    real_source: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    capsys.readouterr()
+
+    assert await real(tmp_path / "auto", real_source.parent, "--yes") == 0
+    auto = capsys.readouterr().err
+    assert f"Reuse: {QUESTIONS} of {QUESTIONS} cases load from finished stores" in auto
+    assert _qa_reuse_run.FRESH_NOTE not in auto
+
+    for index, mode in enumerate(("never", "partial")):
+        out = tmp_path / mode
+        assert await real(out, tmp_path / "missing", "--yes", "--reuse", mode) == 0
+        assert _qa_reuse_run.FRESH_NOTE not in capsys.readouterr().err, index
+
+
+async def test_never_builds_every_case_although_a_near_store_exists(
+    real: Real,
+    near_store: Path,
+    tmp_path: Path,
+    builds: list[str],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    builds.clear()
+    capsys.readouterr()
+    out = tmp_path / "out"
+
+    assert await real(out, near_store.parent, "--yes", "--reuse", "never") == 0
+
+    assert len(builds) == QUESTIONS and loaded(out) == {}
+    err = capsys.readouterr().err
+    assert "REFUSED" not in err
+    assert err.splitlines().count(_qa_reuse_run.BANNER) == 2
+    assert f"FRESH BUILD REQUESTED: --reuse never builds all {QUESTIONS} cases again." in err
+    assert (
+        f"Finished stores of this dataset hold {QUESTIONS} cases of these that they cannot supply."
+        in err
+    )
+    assert (
+        "This build pays for them a second time: 84 summarizer calls, USD 0.00, 2.3 ingest hours."
+        in err
+    )
+    assert "Change the request to match a store to load them instead." in err
+    assert "Finished stores already hold" not in err
+    block = block_of(out)
+    assert block["mode"] == "never" and [r["source"] for r in block["rejected"]] == ["full"]
+    assert block["available"]["summarizerCalls"] == 0 and block["saving"]["summarizerCalls"] == 0
+
+
+async def test_a_partial_match_refuses_and_names_the_cases_that_would_be_built(
+    real: Real,
+    near_store: Path,
+    mixed: list[str],
+    tmp_path: Path,
+    builds: list[str],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    rest = {row["id"] for row in lines(near_store / "ingest.jsonl")} - set(mixed)
+    builds.clear()
+    capsys.readouterr()
+    out = tmp_path / "out"
+
+    assert await real(out, near_store.parent, "--yes") == REFUSED_EXIT
+
+    err = capsys.readouterr().err
+    assert f"3 of {QUESTIONS} cases load from finished stores." in err
+    [line] = [text for text in err.splitlines() if text.startswith("4 cases would be built: ")]
+    assert set(line.removeprefix("4 cases would be built: ").rstrip(".").split(", ")) == rest
+    assert "  --reuse partial: load the 3 cases that match and build the other 4." in err
+    assert builds == [] and loaded(out) == {} and not out.exists()
+
+
+async def test_partial_loads_the_matching_cases_and_builds_the_rest(
+    real: Real,
+    near_store: Path,
+    mixed: list[str],
+    tmp_path: Path,
+    builds: list[str],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    everything = {row["id"] for row in lines(near_store / "ingest.jsonl")}
+    builds.clear()
+    capsys.readouterr()
+    out = tmp_path / "out"
+
+    assert await real(out, near_store.parent, "--yes", "--reuse", "partial") == 0
+
+    assert sorted(loaded(out)) == sorted(mixed)
+    assert sorted(builds) == sorted(everything - set(mixed))
+    block = block_of(out)
+    assert block["mode"] == "partial"
+    assert len(block["reused"]) == 3 and len(block["built"]) == 4
+    err = capsys.readouterr().err
+    assert f"Reuse: 3 of {QUESTIONS} cases load from finished stores" in err
+    assert "Pass --reuse never to build these cases again." in err
+    assert "Reuse is the default" not in err and "REFUSED" not in err
+
+
+async def test_never_names_the_stores_that_a_partial_match_would_have_loaded(
+    real: Real,
+    near_store: Path,
+    mixed: list[str],
+    tmp_path: Path,
+    builds: list[str],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    builds.clear()
+    capsys.readouterr()
+
+    assert await real(tmp_path / "out", near_store.parent, "--yes", "--reuse", "never") == 0
+
+    err = capsys.readouterr().err
+    assert f"FRESH BUILD REQUESTED: --reuse never builds all {QUESTIONS} cases again." in err
+    assert "Finished stores already hold 3 of these cases." in err
+    assert "Finished stores of this dataset hold 4 cases of these that they cannot supply." in err
+    assert "This build pays for them a second time: 36 summarizer calls, USD 0.00, 1.0" in err
+    assert "This build pays for them a second time: 48 summarizer calls, USD 0.00, 1.3" in err
+    assert len(builds) == QUESTIONS
+    assert block_of(tmp_path / "out")["available"]["summarizerCalls"] == 36
+
+
+async def test_estimate_prints_the_refusal_as_a_notice_and_exits_zero(
+    real: Real, near_store: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = tmp_path / "out"
+    before = tree(tmp_path)
+    capsys.readouterr()
+    assert await real(out, near_store.parent) == REFUSED_EXIT
+    refused = capsys.readouterr().err.splitlines()
+
+    assert await real(out, near_store.parent, "--estimate") == 0
+    printed = capsys.readouterr().out.splitlines()
+    assert all(line in printed for line in refused)
+
+    assert await real(out, near_store.parent, "--estimate", "--json") == 0
+    reuse = json.loads(capsys.readouterr().out)[_qa_reuse_run.KEY]
+    assert reuse["refusal"] == refused
+    assert {"mode", "requested", "reused", "built", "rejected", "saving"} <= set(reuse)
+    assert reuse["mode"] == "auto"
+    assert tree(tmp_path) == before
+
+
+async def test_estimate_of_a_run_that_does_not_refuse_has_no_refusal_key(
+    real: Real, near_store: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    capsys.readouterr()
+
+    assert (
+        await real(
+            near_store.parent / "x", near_store.parent, "--estimate", "--json", "--reuse", "partial"
+        )
+        == 0
+    )
+
+    assert "refusal" not in json.loads(capsys.readouterr().out)[_qa_reuse_run.KEY]
+
+
+async def test_a_run_that_decided_already_resumes_without_a_refusal(
+    real: Real,
+    near_store: Path,
+    mixed: list[str],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    out = tmp_path / "out"
+    assert await real(out, near_store.parent, "--yes", "--reuse", "partial") == 0
+    capsys.readouterr()
+
+    assert await real(out, near_store.parent, "--yes", "--resume") == 0
+
+    err = capsys.readouterr().err
+    assert "REFUSED" not in err
+    assert "Reuse: the first decision of this run directory stays" in err
+
+
+async def test_a_run_with_ingest_rows_and_no_block_resumes_without_a_refusal(
+    real: Real, near_store: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = tmp_path / "out"
+    assert await real(out, tmp_path / "missing", "--yes") == 0
+    assert _qa_reuse_run.KEY not in read(out / "manifest.json")
+    capsys.readouterr()
+
+    assert await real(out, near_store.parent, "--yes", "--resume") == 0
+
+    assert "REFUSED" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("seconds", "limit", "code"),
+    [
+        (1.0, None, 0),
+        (1.0, ("TINY_CASES", 7), REFUSED_EXIT),
+        (1.0, ("TINY_USD", 0.0), REFUSED_EXIT),
+        (1.0, ("TINY_HOURS", 0.0), REFUSED_EXIT),
+        (None, None, REFUSED_EXIT),
+    ],
+    ids=["tiny", "cases-limit", "usd-limit", "hours-limit", "unknown-time"],
+)
+async def test_a_tiny_build_does_not_refuse_and_each_limit_makes_it_refuse(
+    real: Real,
+    near_store: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    builds: list[str],
+    seconds: float | None,
+    limit: tuple[str, float] | None,
+    code: int,
+) -> None:
+    set_times(near_store, seconds)
+    if limit:
+        monkeypatch.setattr(_qa_reuse_run, *limit)
+    builds.clear()
+    out = tmp_path / "out"
+
+    assert await real(out, near_store.parent, "--yes") == code
+
+    assert (len(builds) == QUESTIONS) is (code == 0)
+    assert out.exists() is (code == 0)
+
+
+async def test_from_run_is_not_refused_for_a_near_store(
+    real: Real, near_store: Path, tmp_path: Path, builds: list[str]
+) -> None:
+    arm = tmp_path / "arm"
+    assert await real(arm, tmp_path / "void", "--yes") == 0
+    (arm / "DONE").write_text("done\n", encoding="utf-8")
+    builds.clear()
+    out = tmp_path / "out"
+
+    assert await real(out, near_store.parent, "--from-run", str(arm)) == 0
+
+    assert builds == [] and block_of(out)["mode"] == "skipped"
+
+
+async def test_a_run_without_an_ingest_stage_is_not_refused(
+    real: Real, near_store: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    capsys.readouterr()
+    assert await real(tmp_path / "out", near_store.parent, "--reuse-preflight") == REFUSED_EXIT
+    capsys.readouterr()
+
+    for stages in ("recall", "report"):
+        out = tmp_path / stages
+        assert await real(out, near_store.parent, "--stages", stages, "--reuse-preflight") == 0
+        captured = capsys.readouterr()
+        assert (captured.out, captured.err) == ("", "")
+        assert not out.exists()
+
+
+async def refused_cases(
+    real: Real, near_store: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], *extra: str
+) -> list[str]:
+    """The cases that a refusal lists as repeated. The run starts with the options in *extra*."""
+    capsys.readouterr()
+    assert await real(tmp_path / "out", near_store.parent, "--yes", *extra) == REFUSED_EXIT
+    [line] = [
+        text
+        for text in capsys.readouterr().err.splitlines()
+        if text.startswith("A fresh build would repeat ")
+    ]
+    return line.split(": ", 1)[1].rstrip(".").split(", ")
+
+
+@pytest.mark.parametrize("option", [("--shard", "1/2"), ("--limit", "3")], ids=["shard", "limit"])
+async def test_a_request_for_some_cases_refuses_only_on_those_cases(
+    real: Real,
+    near_store: Path,
+    tmp_path: Path,
+    builds: list[str],
+    capsys: pytest.CaptureFixture[str],
+    option: tuple[str, str],
+) -> None:
+    builds.clear()
+    assert (
+        await real(tmp_path / "never", near_store.parent, "--yes", "--reuse", "never", *option) == 0
+    )
+    asked = sorted(builds)
+    assert 0 < len(asked) < QUESTIONS
+    builds.clear()
+
+    listed = await refused_cases(real, near_store, tmp_path, capsys, *option)
+
+    assert sorted(listed) == asked
+    assert builds == [] and not (tmp_path / "out").exists()
+
+
+async def test_unreadable_stores_alone_are_named_in_the_fresh_note(
+    real: Real,
+    real_source: Path,
+    tmp_path: Path,
+    builds: list[str],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    (real_source / "ingest.jsonl").unlink()
+    builds.clear()
+    capsys.readouterr()
+
+    assert await real(tmp_path / "out", real_source.parent, "--yes") == 0
+
+    err = capsys.readouterr().err
+    assert err.count(_qa_reuse_run.UNREADABLE_FRESH_NOTE) == 1
+    assert _qa_reuse_run.FRESH_NOTE not in err
+    assert err.count("Unreadable store full: ingest.jsonl is missing.") == 1
+    assert len(builds) == QUESTIONS
+
+
+async def test_reuse_preflight_refuses_like_a_start_and_writes_nothing(
+    real: Real,
+    near_store: Path,
+    tmp_path: Path,
+    builds: list[str],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    out = tmp_path / "out"
+    before = tree(tmp_path)
+    builds.clear()
+    capsys.readouterr()
+    assert await real(out, near_store.parent) == REFUSED_EXIT
+    started = capsys.readouterr()
+
+    assert await real(out, near_store.parent, "--reuse-preflight") == REFUSED_EXIT
+
+    checked = capsys.readouterr()
+    assert checked.err == started.err != "" and checked.out == ""
+    assert builds == [] and tree(tmp_path) == before
+
+
+async def test_reuse_preflight_prints_nothing_and_exits_zero_when_the_run_may_build(
+    real: Real,
+    near_store: Path,
+    tmp_path: Path,
+    builds: list[str],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    out = tmp_path / "out"
+    before = tree(tmp_path)
+    capsys.readouterr()
+
+    for stores, extra in (
+        (near_store.parent, ("--reuse", "never")),
+        (near_store.parent, ("--reuse", "partial")),
+        (tmp_path / "missing", ()),
+    ):
+        assert await real(out, stores, "--reuse-preflight", *extra) == 0
+        captured = capsys.readouterr()
+        assert (captured.out, captured.err) == ("", "")
+
+    assert builds == [] and tree(tmp_path) == before
+
+
+async def test_reuse_preflight_of_a_run_that_decided_passes(
+    real: Real, near_store: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = tmp_path / "out"
+    assert await real(out, near_store.parent, "--yes", "--reuse", "never") == 0
+    capsys.readouterr()
+
+    assert await real(out, near_store.parent, "--reuse-preflight") == 0
+
+    captured = capsys.readouterr()
+    assert (captured.out, captured.err) == ("", "")
+
+
+async def test_reuse_preflight_does_not_refuse_a_smoke_run(
+    source: Path, tmp_path: Path, builds: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    edit_manifest(source, lambda m: m["memory"].update(consolidation="on"))
+    out = tmp_path / "out"
+    builds.clear()
+    capsys.readouterr()
+
+    assert await request(out, source.parent, "--reuse-preflight") == 0
+
+    captured = capsys.readouterr()
+    assert (captured.out, captured.err) == ("", "")
+    assert builds == [] and not out.exists()
+
+
+@pytest.mark.parametrize("flag", ["--estimate", "--grid", "--preflight"])
+async def test_reuse_preflight_does_not_combine_with_a_flag_that_stops_earlier(flag: str) -> None:
+    with pytest.raises(SystemExit) as raised:
+        await qa("--reuse-preflight", flag)
+
+    assert raised.value.code == 2
+
+
+def test_the_help_documents_partial_the_refusal_and_the_preflight(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("COLUMNS", "10000")
+    text = " ".join(qa_bench._parser().format_help().split())
+
+    assert "partial: load the cases that match and build the rest, with no refusal" in text
+    assert f"exit code {REFUSED_EXIT}" in text
+    assert "--reuse-preflight" in text and "writes nothing and calls no model" in text
+    assert "partial" in _qa_reuse_run.MODES
+
+
+def test_merged_blocks_of_the_partial_mode_stay_partial() -> None:
+    joined = _qa_reuse_run.merged([block(mode="partial"), block(mode="partial")])
+
+    assert joined["mode"] == "partial"
+    assert _qa_reuse_run.merged([block(mode="partial"), block()])["mode"] == "mixed"

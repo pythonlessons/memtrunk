@@ -145,6 +145,32 @@ class SourceUse:
     reused: int
 
 
+class Difference(NamedTuple):
+    """One key of the write-path profile that differs between a request and a source."""
+
+    key: str
+    request: Any
+    source: Any
+
+    def text(self) -> str:
+        return f"{self.key} differs: request {self.request!r}, source {self.source!r}"
+
+
+class Near(NamedTuple):
+    """A source of the same benchmark and dataset that cannot supply a case of the request.
+
+    ``reasons`` is the full output of ``compatible``. For a source of the same dataset it starts
+    with the ``differences`` and goes on with the reasons that name no profile key."""
+
+    entry: Entry
+    reasons: list[str]
+    differences: list[Difference]
+
+    @property
+    def others(self) -> list[str]:
+        return self.reasons[len(self.differences) :]
+
+
 @dataclass(frozen=True, slots=True)
 class Match:
     requested: int
@@ -154,6 +180,7 @@ class Match:
     sources: list[SourceUse]
     unreadable: list[Unreadable]
     candidates: dict[str, list[Entry]] = field(default_factory=dict)
+    near: dict[str, list[Near]] = field(default_factory=dict)
 
     def summary_lines(self) -> list[str]:
         lines = [
@@ -170,6 +197,24 @@ class Match:
         ]
         lines += [f"Unreadable {path}: {reason}." for path, reason in self.unreadable]
         return lines
+
+
+def profile_differences(ask: Facts, have: Facts) -> list[Difference]:
+    """The profile keys that differ. When the modes differ, only the mode is reported."""
+    keys = (
+        ["mode"]
+        if ask.profile["mode"] != have.profile["mode"]
+        else sorted(ask.profile.keys() | have.profile.keys())
+    )
+    return [
+        Difference(key, ask.profile.get(key), have.profile.get(key))
+        for key in keys
+        if ask.profile.get(key) != have.profile.get(key)
+    ]
+
+
+def same_dataset(ask: Facts, have: Facts) -> bool:
+    return (ask.benchmark, ask.dataset_sha256) == (have.benchmark, have.dataset_sha256)
 
 
 def compatible(request: Mapping[str, Any] | Facts, source: Mapping[str, Any] | Facts) -> list[str]:
@@ -189,16 +234,7 @@ def compatible(request: Mapping[str, Any] | Facts, source: Mapping[str, Any] | F
         )
         if a != b
     ]
-    keys = (
-        ["mode"]
-        if ask.profile["mode"] != have.profile["mode"]
-        else sorted(ask.profile.keys() | have.profile.keys())
-    )
-    reasons += [
-        f"{key} differs: request {ask.profile.get(key)!r}, source {have.profile.get(key)!r}"
-        for key in keys
-        if ask.profile.get(key) != have.profile.get(key)
-    ]
+    reasons += [difference.text() for difference in profile_differences(ask, have)]
     for side, side_facts in (("request", ask), ("source", have)):
         if side_facts.profile["mode"] is None:
             reasons.append(f"write mode is not recorded in the {side} manifest")
@@ -220,11 +256,18 @@ class Catalog:
     entries: tuple[Entry, ...]
     unreadable: tuple[Unreadable, ...]
 
+    def holds_dataset(self, request_manifest: Mapping[str, Any]) -> bool:
+        """True when a source has the benchmark and the dataset of the request, whatever it holds."""
+        ask = facts_of(request_manifest)
+        return any(same_dataset(ask, source) for source in self.sources)
+
     def match(self, request_manifest: Mapping[str, Any], case_ids: Collection[str]) -> Match:
         """Pick a source for each requested case. The first compatible source wins.
 
         A source with a recorded digest comes first, then the sorted source path. ``candidates``
-        holds every compatible source of a case in that order, for a caller that must fall back."""
+        holds every compatible source of a case in that order, for a caller that must fall back.
+        ``near`` lists, for each case that no compatible source holds, the sources of the same
+        benchmark and dataset that hold it and cannot supply it."""
         ask = facts_of(request_manifest)
         reasons = {source.run_dir: compatible(ask, source) for source in self.sources}
         by_case: dict[str, list[Entry]] = {}
@@ -232,6 +275,7 @@ class Catalog:
             by_case.setdefault(entry.case_id, []).append(entry)
         reusable: dict[str, Entry] = {}
         candidates: dict[str, list[Entry]] = {}
+        near: dict[str, list[Near]] = {}
         overlap: dict[Path, int] = {}
         for case_id in case_ids:
             holders = by_case.get(case_id, [])
@@ -239,6 +283,12 @@ class Catalog:
                 overlap[entry.run_dir] = overlap.get(entry.run_dir, 0) + 1
             if fit := [e for e in holders if not reasons[e.run_dir]]:
                 reusable[case_id], candidates[case_id] = fit[0], fit
+            elif lookalikes := [
+                Near(e, reasons[e.run_dir], profile_differences(ask, e))
+                for e in holders
+                if same_dataset(ask, e)
+            ]:
+                near[case_id] = lookalikes
         reused = {
             path: sum(entry.run_dir == path for entry in reusable.values()) for path in overlap
         }
@@ -258,6 +308,7 @@ class Catalog:
             ],
             unreadable=list(self.unreadable),
             candidates=candidates,
+            near=near,
         )
 
 

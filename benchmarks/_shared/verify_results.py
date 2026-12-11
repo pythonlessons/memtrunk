@@ -565,7 +565,8 @@ def check_source_shards(directory: Path, manifest: dict[str, Any], problems: lis
         )
 
 
-REUSE_MODES = ("auto", "never", "skipped", "mixed")
+REUSE_MODES = ("auto", "partial", "never", "skipped", "mixed")
+ACCOUNTED_MODES = ("auto", "partial", "never")
 
 
 def ingest_rows(directory: Path, problems: list[str]) -> dict[str, dict[str, Any]] | None:
@@ -615,7 +616,7 @@ def check_reuse(directory: Path, metrics: dict[str, Any], problems: list[str]) -
         problems.append(f"{name}: manifest.json {field} lists reused cases as built: {overlap[:3]}")
     if reused and mode in ("never", "skipped"):
         problems.append(f"{name}: manifest.json {field} has reused cases in the mode {mode}")
-    if mode in ("auto", "never") and len(cases) + len(built) != block.get("requested"):
+    if mode in ACCOUNTED_MODES and len(cases) + len(built) != block.get("requested"):
         problems.append(
             f"{name}: manifest.json {field} accounts for {len(cases) + len(built)} cases, "
             f"it requested {block.get('requested')}"
@@ -655,7 +656,7 @@ def check_reuse(directory: Path, metrics: dict[str, Any], problems: list[str]) -
         problems.append(
             f"{name}: ingest.jsonl has reusedFrom rows that {field} does not list: {stray[:3]}"
         )
-    if mode in ("auto", "never") and set(cases) | set(built) != set(rows):
+    if mode in ACCOUNTED_MODES and set(cases) | set(built) != set(rows):
         problems.append(f"{name}: the cases of {field} differ from the cases of ingest.jsonl")
 
 

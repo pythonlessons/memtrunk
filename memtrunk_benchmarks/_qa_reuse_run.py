@@ -1,8 +1,10 @@
 """The reuse step of the QA runner: find finished cases, load them, and record what happened.
 
 The runner asks the catalog of finished stores (``_qa_catalog``) for the cases of the run. With
-``--reuse auto`` it copies each case that a compatible store holds into the new run directory
-(``_qa_reuse``) before the ingest stage, so the ingest stage builds only the other cases. With
+``--reuse auto`` or ``--reuse partial`` it copies each case that a compatible store holds into the
+new run directory (``_qa_reuse``) before the ingest stage, so the ingest stage builds only the
+other cases. Mode ``auto`` refuses to start when it would build a case that a store of the same
+dataset holds but cannot supply. Mode ``partial`` builds those cases. With
 ``--reuse never`` it builds every case and says what that costs. The decision happens once for a
 run directory and the manifest keeps it under ``reuse``. A resume loads the cases that the first
 launch did not finish and does not decide again.
@@ -10,6 +12,7 @@ launch did not finish and does not decide again.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,11 +23,22 @@ from . import _qa_catalog, _qa_reuse, _qa_store
 KEY: Final = "reuse"
 AUTO: Final = "auto"
 NEVER: Final = "never"
+PARTIAL: Final = "partial"
 SKIPPED: Final = "skipped"
 MIXED: Final = "mixed"
-MODES: Final = (AUTO, NEVER)
+MODES: Final = (AUTO, NEVER, PARTIAL)
 BANNER: Final = "!" * 78
+REFUSED_EXIT: Final = 20
+TINY_CASES: Final = 10
+TINY_USD: Final = 1.0
+TINY_HOURS: Final = 0.25
+FRESH_NOTE: Final = "No finished store of this dataset exists: building every case fresh."
+UNREADABLE_FRESH_NOTE: Final = (
+    "No readable finished store of this dataset exists: building every case fresh. "
+    "An unreadable store may hold this dataset."
+)
 _SECONDS_PER_HOUR: Final = 3600
+_LISTED_CASES: Final = 10
 
 Usd = Callable[[Collection[str]], "list[float] | None"]
 Say = Callable[[str], None]
@@ -34,13 +48,26 @@ class ReuseStopped(Exception):
     """A case cannot load from a finished store. The message is safe to print."""
 
 
+class NearMatchRefused(Exception):
+    """A store of the same dataset holds cases that the run would build again. ``lines`` is the text."""
+
+    def __init__(self, lines: Sequence[str]) -> None:
+        super().__init__("\n".join(lines))
+        self.lines = list(lines)
+
+
 @dataclass(frozen=True, slots=True)
 class View:
-    """What the stores hold for the cases of a run, and what loading all of it saves."""
+    """What the stores hold for the cases of a run, and what loading all of it saves.
+
+    ``repaid`` is the cost of one build of the cases that only near stores hold. It is not part of
+    ``available``, which the manifest records as the saving of loading."""
 
     match: _qa_catalog.Match
     stores: Path
     available: dict[str, Any]
+    repaid: dict[str, Any]
+    repaid_timed: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,12 +109,14 @@ def consult(
     """Match the cases of a run with the catalog. None when no store holds any of them."""
     if not (match := catalog.match(request, case_ids)).sources:
         return None
-    return View(match, stores, saving(list(match.reusable.values()), usd))
+    near = [holders[0].entry for holders in match.near.values()]
+    timed = all(entry.ingest_row.get("ingestWallS") is not None for entry in near)
+    return View(match, stores, saving(list(match.reusable.values()), usd), saving(near, usd), timed)
 
 
 def to_build(view: View | None, mode: str) -> set[str] | None:
     """The cases that the ingest stage builds, or None when reuse changes nothing."""
-    return set(view.match.missing) if view and mode == AUTO and view.match.reusable else None
+    return set(view.match.missing) if view and mode != NEVER and view.match.reusable else None
 
 
 def _record(entry: _qa_catalog.Entry) -> dict[str, Any]:
@@ -118,7 +147,7 @@ def _rejected(view: View) -> list[dict[str, Any]]:
 def block(view: View, mode: str) -> dict[str, Any]:
     """The manifest block of a decision, before any case loads. The saving is an estimate."""
     chosen = sorted(view.match.reusable.values(), key=lambda entry: entry.case_id)
-    loading = mode == AUTO
+    loading = mode != NEVER
     return {
         "mode": mode,
         "reason": None,
@@ -154,11 +183,11 @@ def _usd_text(usd: list[float] | None) -> str:
     return f"USD {low:.2f}" if low == high else f"USD {low:.2f} to {high:.2f}"
 
 
-def _cost_text(figures: Mapping[str, Any]) -> str:
-    hours = figures["ingestSeconds"] / _SECONDS_PER_HOUR
+def _cost_text(figures: Mapping[str, Any], *, timed: bool = True) -> str:
+    hours = f"{figures['ingestSeconds'] / _SECONDS_PER_HOUR:.1f} ingest hours"
     return (
         f"{figures['summarizerCalls']:,} summarizer calls, {_usd_text(figures['usd'])}, "
-        f"{hours:.1f} ingest hours"
+        f"{hours if timed else 'an ingest time that no row records'}"
     )
 
 
@@ -184,13 +213,30 @@ def guard_lines(view: View, mode: str) -> list[str]:
     """The text that the runner prints before any work: the coverage, the saving and the warnings."""
     match = view.match
     lines: list[str] = []
-    if match.reusable and mode == NEVER:
+    if mode == NEVER and (match.reusable or match.near):
         lines += [
             BANNER,
             f"FRESH BUILD REQUESTED: --reuse never builds all {_cases(match.requested)} again.",
-            f"Finished stores already hold {len(match.reusable)} of these cases.",
-            f"This build pays for them a second time: {_cost_text(view.available)}.",
-            "Remove --reuse never to load them instead.",
+            *(
+                [
+                    f"Finished stores already hold {len(match.reusable)} of these cases.",
+                    f"This build pays for them a second time: {_cost_text(view.available)}.",
+                    "Remove --reuse never to load them instead.",
+                ]
+                if match.reusable
+                else []
+            ),
+            *(
+                [
+                    f"Finished stores of this dataset hold {_cases(len(match.near))} of these "
+                    "that they cannot supply.",
+                    "This build pays for them a second time: "
+                    f"{_cost_text(view.repaid, timed=view.repaid_timed)}.",
+                    "Change the request to match a store to load them instead.",
+                ]
+                if match.near
+                else []
+            ),
             BANNER,
         ]
     elif match.reusable:
@@ -201,7 +247,8 @@ def guard_lines(view: View, mode: str) -> list[str]:
                 f"Reuse: {len(match.reusable)} of {_cases(match.requested)} {verb} from finished "
                 f"stores (directory `{view.stores.name}`)."
             ),
-            "Reuse is the default. Pass --reuse never to build these cases again.",
+            f"{'Reuse is the default. ' if mode == AUTO else ''}"
+            "Pass --reuse never to build these cases again.",
             *(
                 f"  {_qa_catalog.label(use.run_dir, use.kind)}: {_cases(use.reused)}"
                 for use in match.sources
@@ -211,8 +258,172 @@ def guard_lines(view: View, mode: str) -> list[str]:
             f"Saving: about {_cost_text(view.available)}.",
         ]
     lines += _rejected_lines(_rejected(view))
-    lines += [f"Unreadable store {path.name}: {reason}." for path, reason in match.unreadable]
+    return lines + _unreadable_lines(match.unreadable)
+
+
+def _unreadable_lines(unreadable: Iterable[_qa_catalog.Unreadable]) -> list[str]:
+    return [f"Unreadable store {path.name}: {reason}." for path, reason in unreadable]
+
+
+def fresh_lines(catalog: _qa_catalog.Catalog | None, view: View | None) -> list[str]:
+    """The note of a run that finds no store of its dataset. It lists the unreadable stores that
+    *view* does not already list, because one of them may hold the dataset."""
+    if not (unreadable := catalog.unreadable if catalog else ()):
+        return [FRESH_NOTE]
+    return [UNREADABLE_FRESH_NOTE, *([] if view else _unreadable_lines(unreadable))]
+
+
+_PROFILE_WORDS: Final = {
+    "mode": "write mode",
+    "switches.memorySynthesisEnabled": "synthesis",
+    "switches.memoryDigestPitfallEnabled": "digest pitfall check",
+    "switches.memoryDedupAdjudicatorEnabled": "dedup adjudicator",
+    "switches.memoryDedupAdjudicatorConfidenceBar": "dedup adjudicator confidence bar",
+    "switches.memoryDedupCandidateFloor": "dedup candidate floor",
+    "switches.memoryKnownFactsEnabled": "known facts",
+    "switches.memoryKnownFactsK": "known facts count",
+    "switches.memoryKnownFactsMaxChars": "known facts size limit",
+    "switches.memoryFactQualityGateEnabled": "fact quality gate",
+    "switches.digestChunkChars": "digest chunk size",
+    "switches.memoryConsolidationWindowChars": "consolidation window size",
+    "summarizer.provider": "summarizer provider",
+    "summarizer.model": "summarizer model",
+    "summarizer.protocol": "summarizer protocol",
+    "embedder.provider": "embedder provider",
+    "embedder.name": "embedder name",
+    "embedder.onnx_sha256": "embedder model file",
+    "settings.ingest": "ingest arm",
+    "settings.speakers": "speaker labels",
+    "settings.captions": "image captions",
+    "memory.corpus": "stored corpus",
+}
+_MODE_WORDS: Final = {"llm": "consolidated", "raw": "raw"}
+
+
+def _value_text(key: str, value: Any) -> str:
+    if value is None:
+        return "not set"
+    if isinstance(value, bool):
+        return "on" if value else "off"
+    if key == "mode":
+        return _MODE_WORDS.get(value, str(value))
+    return f"{str(value)[:12]}..." if key.endswith("sha256") else str(value)
+
+
+def _difference_text(difference: _qa_catalog.Difference) -> str:
+    """A difference in plain words. A key without a name here keeps the raw text of the catalog."""
+    if (word := _PROFILE_WORDS.get(difference.key)) is None:
+        return difference.text()
+    return (
+        f"{word.capitalize()}: {_value_text(difference.key, difference.source)} in the store, "
+        f"{_value_text(difference.key, difference.request)} in the request"
+    )
+
+
+def _reason_text(near: _qa_catalog.Near) -> str:
+    return " ".join(f"{text}." for text in [*map(_difference_text, near.differences), *near.others])
+
+
+def _listing(case_ids: Sequence[str]) -> str:
+    shown = ", ".join(case_ids[:_LISTED_CASES])
+    more = len(case_ids) - _LISTED_CASES
+    return f"{shown} and {more} more" if more > 0 else shown
+
+
+def _store_lines(near: Mapping[str, Sequence[_qa_catalog.Near]]) -> list[str]:
+    """One line for each near store. The shards of one store with the same reasons share a line."""
+    items = {item.entry.run_dir: item for holders in near.values() for item in holders}
+    counts = Counter(item.entry.run_dir for holders in near.values() for item in holders)
+    groups: dict[tuple[str, str], list[Path]] = {}
+    for path, item in sorted(items.items()):
+        parent = _qa_catalog.label(path, item.entry.kind).split("/")[0]
+        groups.setdefault((parent, _reason_text(item)), []).append(path)
+    lines = []
+    for (parent, reason), paths in groups.items():
+        kind = items[paths[0]].entry.kind
+        name, verb = (
+            (f"Shards of {parent} ({len(paths)} shards)", "hold")
+            if len(paths) > 1
+            else (
+                f"{'Shard' if kind == 'shard' else 'Store'} {_qa_catalog.label(paths[0], kind)}",
+                "holds",
+            )
+        )
+        total = sum(counts[path] for path in paths)
+        lines.append(f"  {name} {verb} {_cases(total)} of these. {reason}")
     return lines
+
+
+def _way_out_match(near: Mapping[str, Sequence[_qa_catalog.Near]]) -> str:
+    """The third way out: name the settings of the request that differ, without repeats."""
+    names = dict.fromkeys(
+        _PROFILE_WORDS.get(difference.key, difference.key)
+        for holders in near.values()
+        for item in holders
+        for difference in item.differences
+    )
+    return (
+        f"  Change the request to match a store. These settings differ: {', '.join(names)}."
+        if names
+        else "  Change the request to match a store, as the reasons above say."
+    )
+
+
+def _tiny(match: _qa_catalog.Match, hours: float | None, usd: Usd) -> bool:
+    """True when the build is small enough that a refusal costs more than the build."""
+    build = usd(sorted(match.missing))
+    return (
+        len(match.missing) < TINY_CASES
+        and build is not None
+        and build[1] < TINY_USD
+        and hours is not None
+        and hours < TINY_HOURS
+    )
+
+
+def refusal_lines(view: View | None, mode: str, usd: Usd) -> list[str]:
+    """The text of a refusal, or an empty list when the run may build.
+
+    Mode auto refuses when a store of the same dataset holds a case that no compatible store
+    holds, unless the build is tiny. The ingest hours come from the rows of those stores. A row
+    without a recorded time makes the hours unknown, and an unknown time is never tiny."""
+    if mode != AUTO or view is None or not (near := view.match.near):
+        return []
+    match, figures, timed = view.match, view.repaid, view.repaid_timed
+    if _tiny(match, figures["ingestSeconds"] / _SECONDS_PER_HOUR if timed else None, usd):
+        return []
+    loads = len(match.reusable)
+    return [
+        BANNER,
+        "REFUSED: --reuse auto does not build cases that a finished store of this dataset holds.",
+        *(
+            [
+                f"{loads} of {_cases(match.requested)} load from finished stores.",
+                f"{_cases(len(match.missing))} would be built: {_listing(match.missing)}.",
+            ]
+            if loads
+            else []
+        ),
+        (
+            f"A fresh build would repeat {_cases(len(near))} that these stores already hold: "
+            f"{_listing(list(near))}."
+        ),
+        "These stores cannot supply them:",
+        *_store_lines(near),
+        f"The stores would repay about {_cost_text(figures, timed=timed)}.",
+        "Choose one way out:",
+        "  --reuse never: build every case fresh on purpose. This pays for these cases again.",
+        *(
+            [
+                f"  --reuse partial: load the {_cases(loads)} that match and build the other "
+                f"{len(match.missing)}."
+            ]
+            if loads
+            else []
+        ),
+        _way_out_match(near),
+        BANNER,
+    ]
 
 
 def decide(

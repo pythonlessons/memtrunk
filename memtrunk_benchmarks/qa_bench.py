@@ -25,6 +25,7 @@ import argparse
 import asyncio
 import contextlib
 import dataclasses
+import functools
 import hashlib
 import hmac
 import json
@@ -518,11 +519,16 @@ def _summarizer_usd(
     )
 
 
+def _reuse_wanted(args: argparse.Namespace, plan: Plan, stages: Collection[str]) -> bool:
+    """True when the run builds cases from scratch, so finished stores can matter."""
+    return args.from_run is None and "ingest" in stages and bool(plan.cases)
+
+
 def _reuse_stores(
     args: argparse.Namespace, plan: Plan, stages: Collection[str]
 ) -> tuple[Path, _qa_catalog.Catalog] | None:
     """The stores directory and its catalog, or None when reuse has nothing to look at."""
-    if args.from_run is not None or "ingest" not in stages or not plan.cases:
+    if not _reuse_wanted(args, plan, stages):
         return None
     stores = _qa_catalog.resolve_stores_dir(args.stores_dir)
     return (stores, catalog) if (catalog := _qa_reuse_run.open_catalog(stores)) else None
@@ -542,26 +548,6 @@ def _reuse_decided(out: Path | None) -> bool:
         return (out / "ingest.jsonl").stat().st_size > 0
     except (OSError, ValueError):
         return False
-
-
-def _reuse_view(
-    args: argparse.Namespace,
-    spec: Spec,
-    plan: Plan,
-    found: tuple[Path, _qa_catalog.Catalog],
-    settings: _qa_llm.QaSettings | None,
-    setup: _qa_consolidate.Setup | None,
-    basis: _qa_cost.Basis,
-) -> _qa_reuse_run.View | None:
-    """What the finished stores hold for the cases of this run."""
-    stores, catalog = found
-    return _qa_reuse_run.consult(
-        catalog,
-        build_manifest(args, spec, plan, settings, None, setup),
-        [case.user_id for case in plan.cases],
-        stores,
-        lambda cases: _summarizer_usd(args, spec, plan, basis, cases),
-    )
 
 
 def _dataset_entry(args: argparse.Namespace, plan: Plan) -> dict[str, str]:
@@ -1988,9 +1974,21 @@ def _parser() -> argparse.ArgumentParser:
         choices=_qa_reuse_run.MODES,
         default=_qa_reuse_run.AUTO,
         help="auto (default): load each case that a finished store of the same corpus holds, and "
-        "build only the other cases. never: build every case again. The run prints a loud "
-        "warning when finished stores already hold cases that it builds again. The choice "
-        "applies when the run directory is new. A resume keeps the first choice",
+        "build only the other cases. The run refuses to start, with exit code "
+        f"{_qa_reuse_run.REFUSED_EXIT}, when it would build a case that a finished store of the "
+        "same dataset holds. That store cannot supply the case. A small build is exempt. "
+        "partial: load the cases that match and build the rest, with no refusal. "
+        "never: build every case again. The run prints a loud warning when finished stores "
+        "already hold cases that it builds again. The choice applies when the run directory is "
+        "new. A resume keeps the first choice",
+    )
+    parser.add_argument(
+        "--reuse-preflight",
+        action="store_true",
+        help="Run the reuse check that an ingest start runs, then stop. The run prints nothing "
+        "and exits 0 when it may build. It prints the refusal to stderr and exits "
+        f"{_qa_reuse_run.REFUSED_EXIT} when --reuse auto refuses. It writes nothing and calls no "
+        "model. It does not combine with --estimate, --grid or --preflight",
     )
     parser.add_argument(
         "--stores-dir",
@@ -2524,6 +2522,8 @@ async def amain(
         parser.error("--grid-selector and --grid-k need --grid")
     args.grid_selector = args.grid_selector or _qa_arms.SELECTORS
     args.grid_k = args.grid_k or (10, 25, 50)
+    if args.reuse_preflight and (args.estimate or args.grid or args.preflight):
+        parser.error("--reuse-preflight does not combine with --estimate, --grid or --preflight")
     if args.preflight:
         if args.out is None or args.smoke:
             parser.error("--preflight needs --out and no --smoke: it makes real calls")
@@ -2602,8 +2602,19 @@ async def amain(
                 if not args.estimate:
                     raise
                 found, coverage = None, [f"Reuse coverage is not checked: {exc}."]
-        view = _reuse_view(args, spec, plan, found, settings, setup, basis) if found else None
+        usd = functools.partial(_summarizer_usd, args, spec, plan, basis)
+        request = build_manifest(args, spec, plan, settings, None, setup) if found else {}
+        view = (
+            _qa_reuse_run.consult(
+                found[1], request, [case.user_id for case in plan.cases], found[0], usd
+            )
+            if found
+            else None
+        )
         decided = _reuse_decided(args.out)
+        refusal = (
+            [] if decided or args.smoke else _qa_reuse_run.refusal_lines(view, args.reuse, usd)
+        )
         build = None if decided else _qa_reuse_run.to_build(view, args.reuse)
         counted = plan if build is None else _restricted(plan, build)
         estimate = _stage_estimate(
@@ -2625,19 +2636,31 @@ async def amain(
             report["warnings"] += [note] if note else []
             if args.json:
                 report["warnings"] += coverage
-                report |= {_qa_reuse_run.KEY: _qa_reuse_run.block(view, args.reuse)} if view else {}
+                report |= (
+                    {
+                        _qa_reuse_run.KEY: _qa_reuse_run.block(view, args.reuse)
+                        | ({"refusal": refusal} if refusal else {})
+                    }
+                    if view
+                    else {}
+                )
                 print(json.dumps(report, indent=2))
             else:
                 print(
                     "\n".join(
                         [
                             *(_qa_reuse_run.guard_lines(view, args.reuse) if view else []),
+                            *refusal,
                             *coverage,
                             _qa_cost.format_estimate(estimate, prices, load, basis),
                             *([note] if note else []),
                         ]
                     )
                 )
+            return 0
+        if refusal:
+            raise _qa_reuse_run.NearMatchRefused(refusal)
+        if args.reuse_preflight:
             return 0
         await _qa_selection.preflight(args, [] if args.from_run else stages)
         if args.from_run is not None:
@@ -2661,6 +2684,14 @@ async def amain(
         if view and not decided:
             for line in _qa_reuse_run.guard_lines(view, args.reuse):
                 say(line)
+        if (
+            args.reuse == _qa_reuse_run.AUTO
+            and not (decided or args.smoke)
+            and _reuse_wanted(args, plan, stages)
+            and not (found and found[1].holds_dataset(request))
+        ):
+            for line in _qa_reuse_run.fresh_lines(found[1] if found else None, view):
+                say(line)
         if not args.smoke and estimate:
             say(_qa_cost.format_estimate(estimate, prices, load, basis))
             if setup and settings and counted.cases:
@@ -2677,6 +2708,10 @@ async def amain(
             summary = await _run(
                 args, spec, plan, stages, settings, client_options or {}, setup, write_path, view
             )
+    except _qa_reuse_run.NearMatchRefused as exc:
+        for line in exc.lines:
+            say(line)
+        return _qa_reuse_run.REFUSED_EXIT
     except (
         _qa_llm.QaLlmError,
         _qa_store.StoreError,

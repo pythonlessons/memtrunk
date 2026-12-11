@@ -356,6 +356,193 @@ def test_match_lists_every_compatible_source_of_a_case_in_the_order_of_the_choic
     assert "c9" not in match.candidates
 
 
+def edit_source(run: Path, mutate: Any) -> None:
+    body = json.loads((run / "manifest.json").read_text(encoding="utf-8"))
+    mutate(body)
+    (run / "manifest.json").write_text(json.dumps(body), encoding="utf-8")
+
+
+def held_by(tmp_path: Path, request_manifest: dict[str, Any], *cases: str) -> _qa_catalog.Match:
+    """Match a request against one finished source that holds c1 and c2."""
+    root = tmp_path / "stores"
+    make_run(root / "held", ["c1", "c2"])
+    return _qa_catalog.scan(root).match(request_manifest, list(cases) or ["c1", "c2", "c3"])
+
+
+def flipped(value: Any) -> Any:
+    return not value if isinstance(value, bool) else value + 1
+
+
+MISMATCHES = [
+    pytest.param(change("memory.consolidation", "off"), ["mode"], id="mode"),
+    *(
+        pytest.param(
+            change(f"memory.consolidation_switches.{name}", flipped(value)),
+            [f"switches.{name}"],
+            id=name,
+        )
+        for name, value in SWITCHES.items()
+    ),
+    pytest.param(
+        change("memory.summarizer.model", "other"), ["summarizer.model"], id="summarizer-model"
+    ),
+    pytest.param(
+        change("memory.summarizer.protocol", "openai"),
+        ["summarizer.protocol"],
+        id="summarizer-protocol",
+    ),
+    pytest.param(
+        change("memory.summarizer.provider", "other"),
+        ["summarizer.provider"],
+        id="summarizer-provider",
+    ),
+    pytest.param(
+        change("memory.embedding_model.onnx_sha256", "f" * 64),
+        ["embedder.onnx_sha256"],
+        id="embedder-hash",
+    ),
+    pytest.param(
+        change("memory.embedding_model.name", "other"), ["embedder.name"], id="embedder-name"
+    ),
+    pytest.param(
+        change("memory.embedding_provider", "remote"), ["embedder.provider"], id="embedder-provider"
+    ),
+    pytest.param(change("settings.speakers", "name"), ["settings.speakers"], id="speakers"),
+    pytest.param(change("settings.ingest", "hook"), ["settings.ingest"], id="ingest"),
+    pytest.param(change("settings.captions", True), ["settings.captions"], id="captions"),
+    pytest.param(change("memory.corpus", "other"), ["memory.corpus"], id="corpus"),
+]
+
+
+@pytest.mark.parametrize(("request_manifest", "keys"), MISMATCHES)
+def test_a_source_of_the_same_dataset_that_differs_in_the_profile_is_a_near_match(
+    tmp_path: Path, request_manifest: dict[str, Any], keys: list[str]
+) -> None:
+    match = held_by(tmp_path, request_manifest)
+
+    assert match.reusable == {} and match.missing == ["c1", "c2", "c3"]
+    assert list(match.near) == ["c1", "c2"]
+    for holders in match.near.values():
+        [near] = holders
+        assert near.entry.run_dir.name == "held"
+        assert [difference.key for difference in near.differences] == keys
+        assert near.reasons == _qa_catalog.compatible(request_manifest, near.entry)
+        assert near.others == []
+
+
+def test_a_new_write_path_epoch_is_a_near_match_with_no_profile_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(_qa_catalog.WRITE_PATH_EPOCHS, "0.29.0", 2)
+
+    match = held_by(tmp_path, manifest(**{"memtrunk-memory": "0.29.0"}))
+
+    [near] = match.near["c1"]
+    assert near.differences == []
+    assert near.others == near.reasons == ["write-path epoch differs: request 2, source 1"]
+
+
+def test_a_version_without_an_epoch_is_a_near_match_with_no_profile_key(tmp_path: Path) -> None:
+    match = held_by(tmp_path, manifest(**{"memtrunk-memory": "9.9.9"}))
+
+    [near] = match.near["c2"]
+    assert near.differences == []
+    assert [r for r in near.others if "9.9.9 in the request manifest" in r]
+
+
+def test_a_near_match_keeps_the_profile_differences_and_the_other_reasons_apart(
+    tmp_path: Path,
+) -> None:
+    request_manifest = manifest(**{"memtrunk-memory": "9.9.9"})
+    request_manifest["settings"]["captions"] = True
+
+    [near] = held_by(tmp_path, request_manifest).near["c1"]
+
+    assert [difference.key for difference in near.differences] == ["settings.captions"]
+    assert len(near.others) == 1 and "9.9.9" in near.others[0]
+    assert near.reasons == [near.differences[0].text(), *near.others]
+
+
+def test_a_different_dataset_is_not_a_near_match(tmp_path: Path) -> None:
+    match = held_by(tmp_path, change("dataset.sha256", "e" * 64))
+
+    assert match.near == {} and match.reusable == {}
+    assert [r.cases for r in match.rejected] == [2]
+
+
+def test_a_different_benchmark_is_not_a_near_match(tmp_path: Path) -> None:
+    match = held_by(tmp_path, change("benchmark", "locomo"))
+
+    assert match.near == {} and match.reusable == {}
+
+
+def test_a_source_that_holds_no_requested_case_is_not_a_near_match(tmp_path: Path) -> None:
+    match = held_by(tmp_path, change("memory.consolidation", "off"), "c8", "c9")
+
+    assert match.near == {} and match.sources == []
+
+
+def test_a_compatible_source_that_holds_the_case_removes_it_from_the_near_matches(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "stores"
+    make_run(root / "twin", ["c1"])
+    make_run(root / "other", ["c1", "c2"])
+    edit_source(root / "other", lambda body: body["settings"].update(captions=True))
+
+    match = _qa_catalog.scan(root).match(manifest(), ["c1", "c2"])
+
+    assert list(match.reusable) == ["c1"] and match.missing == ["c2"]
+    assert list(match.near) == ["c2"]
+    assert [n.entry.run_dir.name for n in match.near["c2"]] == ["other"]
+
+
+def test_a_case_held_by_two_near_sources_lists_both_in_the_order_of_the_scan(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "stores"
+    make_run(root / "b", ["c1"])
+    make_run(root / "a", ["c1"])
+
+    match = _qa_catalog.scan(root).match(change("memory.consolidation", "off"), ["c1"])
+
+    assert sorted(n.entry.run_dir.name for n in match.near["c1"]) == ["a", "b"]
+
+
+def test_a_near_match_does_not_change_the_rejected_list(tmp_path: Path) -> None:
+    match = held_by(tmp_path, change("memory.consolidation", "off"))
+
+    [rejected] = match.rejected
+    assert rejected.reasons == ["mode differs: request 'raw', source 'llm'"]
+    assert rejected.cases == 2
+
+
+def test_the_catalog_knows_whether_a_source_has_the_dataset_of_the_request(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "stores"
+    make_run(root / "held", ["c1"])
+    found = _qa_catalog.scan(root)
+
+    assert found.holds_dataset(manifest())
+    assert found.holds_dataset(change("memory.consolidation", "off"))
+    assert not found.holds_dataset(change("dataset.sha256", "e" * 64))
+    assert not found.holds_dataset(change("benchmark", "locomo"))
+    assert not _qa_catalog.scan(tmp_path / "absent").holds_dataset(manifest())
+
+
+def test_a_source_of_the_dataset_counts_when_it_holds_none_of_the_requested_cases(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "stores"
+    make_run(root / "held", ["c1"])
+
+    found = _qa_catalog.scan(root)
+
+    assert found.match(manifest(), ["c9"]).sources == []
+    assert found.holds_dataset(manifest())
+
+
 def test_a_source_label_is_the_name_and_for_a_shard_the_parent_and_the_name(stores: Path) -> None:
     found = {
         e.run_dir: _qa_catalog.label(e.run_dir, e.kind) for e in _qa_catalog.scan(stores).entries
