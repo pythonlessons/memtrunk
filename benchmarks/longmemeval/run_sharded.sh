@@ -217,9 +217,14 @@ watcher_alive() {
 # A file that is older than the pid file of this start is from an earlier start and does not count.
 # No file gives no output.
 refusal_reason() {
-  local marker
-  marker="$(ls -t "${runs}"/*-"${preset}"-shard"$1"of"${count}"/REUSE_REFUSED \
-    "${runs}"/*-"${preset}"-shard"$1"of"${count}"-*/REUSE_REFUSED 2>/dev/null | head -n 1)" || true
+  local marker="" candidate
+  for candidate in "${runs}"/*-"${preset}"-shard"$1"of"${count}"/REUSE_REFUSED \
+    "${runs}"/*-"${preset}"-shard"$1"of"${count}"-*/REUSE_REFUSED; do
+    [ -f "${candidate}" ] || continue
+    if [ -z "${marker}" ] || [ "${candidate}" -nt "${marker}" ]; then
+      marker="${candidate}"
+    fi
+  done
   if [ -n "${marker}" ] && [ ! "${logs}/shard-$1.pid" -nt "${marker}" ]; then
     head -n "${reason_lines}" "${marker}"
   fi
