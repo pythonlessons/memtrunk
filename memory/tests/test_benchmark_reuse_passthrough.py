@@ -270,3 +270,182 @@ def test_the_shard_launcher_gives_the_options_to_every_shard_and_to_the_merge(
         "--shards", "3", "--reuse", "auto",
     )  # fmt: skip
     assert "--reuse auto --yes --merge-shards 3" in merge.stdout
+
+
+CONFIG = """
+[reader]
+protocol = "anthropic"
+base_url = "https://api.example.invalid/v1"
+key_file = "{key}"
+model = "reader-model"
+auth_style = "x-api-key"
+max_tokens = 4096
+
+[judge]
+model = "judge-model"
+max_tokens = 4096
+"""
+
+
+def paid_request(tmp_path: Path, *extra: str) -> list[str]:
+    key = tmp_path / "reader.key"
+    key.write_text("not-a-real-key\n", encoding="utf-8")
+    key.chmod(0o600)
+    config = tmp_path / "llms.toml"
+    config.write_text(CONFIG.format(key=key), encoding="utf-8")
+    dataset = tmp_path / "longmemeval.json"
+    dataset.write_text("[]", encoding="utf-8")
+    return [
+        "--benchmark", "longmemeval", "--preset", "llm", "--config", str(config),
+        "--dataset", str(dataset), "--runs-dir", str(tmp_path / "runs"),
+        "--results-dir", str(tmp_path / "results"), "--yes", *extra,
+    ]  # fmt: skip
+
+
+def spy_steps(monkeypatch: pytest.MonkeyPatch, *, refuse: bool = False) -> list[str]:
+    """Replace every step of a paid start with a spy that writes its name, in call order."""
+    order: list[str] = []
+
+    def spy(name: str, *, raises: Exception | None = None) -> Any:
+        def step(*args: Any, **kwargs: Any) -> None:
+            order.append(name)
+            if raises is not None:
+                raise raises
+
+        return step
+
+    monkeypatch.setattr(run_script, "git_info", lambda *args, **kwargs: ("abc1234", False))
+    refusal = run_script.ReuseRefused(REFUSAL_TEXT) if refuse else None
+    for name, step in (
+        ("check", "check_reuse"), ("estimate", "run_estimate"), ("confirm", "confirm"),
+        ("preflight", "run_preflight"), ("start", "start_chain"), ("wait", "wait_for_chain"),
+        ("finalize", "finalize"),
+    ):  # fmt: skip
+        monkeypatch.setattr(
+            run_script, step, spy(name, raises=refusal if name == "check" else None)
+        )
+    return order
+
+
+def test_a_refused_request_returns_20_before_the_estimate_the_prompt_and_the_paid_preflight(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    order = spy_steps(monkeypatch, refuse=True)
+    code = run_script.main(
+        [*paid_request(tmp_path), "--shard", "1/2"], default_benchmark="longmemeval"
+    )
+    assert code == 20 and order == ["check"]
+    captured = capsys.readouterr()
+    assert captured.err == REFUSAL_TEXT + "\n" and "Start the run?" not in captured.out
+    (marker,) = (tmp_path / "runs").glob("*/REUSE_REFUSED")
+    assert marker.read_text(encoding="utf-8") == REFUSAL_TEXT + "\n"
+
+
+def test_a_request_that_passes_the_check_keeps_the_order_of_the_steps(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    order = spy_steps(monkeypatch)
+    code = run_script.main(
+        [*paid_request(tmp_path), "--shard", "1/2"], default_benchmark="longmemeval"
+    )
+    assert code == 0
+    assert order == ["check", "estimate", "confirm", "preflight", "start", "wait"]
+
+
+def test_the_reuse_check_option_runs_the_check_only_and_makes_no_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    order = spy_steps(monkeypatch)
+    code = run_script.main(
+        [*paid_request(tmp_path), "--shard", "1/2", "--reuse-check"],
+        default_benchmark="longmemeval",
+    )
+    captured = capsys.readouterr()
+    assert code == 0 and order == ["check"] and captured.out == "" and captured.err == ""
+    assert not (tmp_path / "runs").exists() and not (tmp_path / "results").exists()
+
+
+def test_the_reuse_check_option_exits_20_with_the_refusal_and_makes_no_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    order = spy_steps(monkeypatch, refuse=True)
+    code = run_script.main(
+        [*paid_request(tmp_path), "--shard", "1/2", "--reuse-check"],
+        default_benchmark="longmemeval",
+    )
+    captured = capsys.readouterr()
+    assert code == 20 and order == ["check"]
+    assert captured.err == REFUSAL_TEXT + "\n" and captured.out == ""
+    assert not (tmp_path / "runs").exists() and not (tmp_path / "results").exists()
+
+
+def test_the_reuse_check_option_of_a_retrieval_preset_is_refused(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    order = spy_steps(monkeypatch)
+    code = run_script.main(
+        ["--benchmark", "longmemeval", "--preset", "retrieval-gate-on", "--smoke", "--reuse-check"],
+        default_benchmark="longmemeval",
+    )
+    assert code == 1 and order == []
+    assert "--reuse-check is an option of the QA presets" in capsys.readouterr().err
+
+
+def test_a_retrieval_start_runs_no_reuse_check(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    order = spy_steps(monkeypatch)
+    code = run_script.main(
+        [
+            "--benchmark", "longmemeval", "--preset", "retrieval-gate-on", "--smoke",
+            "--runs-dir", str(tmp_path / "runs"), "--results-dir", str(tmp_path / "results"),
+        ],
+        default_benchmark="longmemeval",
+    )  # fmt: skip
+    assert code == 0 and order == ["start", "wait", "finalize"]
+
+
+def test_the_check_runs_the_runner_with_the_arguments_of_a_chain_start(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    seen = fake_subprocess(monkeypatch)
+    preset = preset_with("--reuse", "partial", "--stores-dir", STORES)
+    run_script.check_reuse(
+        tmp_path / "run", preset, None, None, smoke=True, max_tokens=5, shard=(1, 2)
+    )
+    run_script.start_chain(
+        tmp_path / "run", preset, None, None, run_script.Console(), smoke=True, max_tokens=5,
+        shard=(1, 2),
+    )  # fmt: skip
+    check, chain = seen[0], seen[1]
+    assert check[2:3] == ["memtrunk_benchmarks.qa_bench"]
+    shared = run_script.chain_arguments(preset, None, None, smoke=True, max_tokens=5, shard=(1, 2))
+    assert check[3 : 3 + len(shared)] == shared
+    assert chain[3:] == shared
+    assert check[3 + len(shared) :] == [
+        "--stages", "ingest", "--out", str(tmp_path / "run"), "--resume", "--reuse-preflight",
+    ]  # fmt: skip
+    assert not (tmp_path / "run").exists()
+
+
+def test_the_check_raises_the_refusal_for_20_and_a_plain_failure_for_any_other_status(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    fake_chain(monkeypatch, 20, REFUSAL_TEXT)
+    with pytest.raises(run_script.ReuseRefused) as raised:
+        run_script.check_reuse(
+            tmp_path / "run", preset_with(), None, None, smoke=True, max_tokens=None
+        )
+    assert str(raised.value) == REFUSAL_TEXT
+    for code in (1, 2, 21):
+        fake_chain(monkeypatch, code, "boom")
+        with pytest.raises(run_script.RunFailed, match=f"status {code}") as plain:
+            run_script.check_reuse(
+                tmp_path / "run", preset_with(), None, None, smoke=True, max_tokens=None
+            )
+        assert not isinstance(plain.value, run_script.ReuseRefused)
+
+
+def test_the_usage_text_of_the_runner_names_the_reuse_check_option() -> None:
+    text = run_script.build_parser().format_help()
+    assert "--reuse-check" in text and "exit code 20" in text and "writes nothing" in text

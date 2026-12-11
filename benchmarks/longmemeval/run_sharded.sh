@@ -38,10 +38,15 @@
 # Files in LOGS (default RUNS_DIR/shard-logs): shard-I.log, shard-I.pid, watch.log, watch.heartbeat,
 # and one marker
 # for each shard: shard-I.finished, shard-I.failed, shard-I.stopped or shard-I.refused.
-# When run.sh exits with status 20, the reuse guard refused the shard. The supervisor writes
-# shard-I.refused and does not retry. The supervisor and the --merge form then exit with status 20,
-# unless a shard failed: a failure keeps status 1. Other shards go on. Run the start command again
-# with --reuse never or --reuse partial, or change the request.
+# Before the start form runs anything, it checks every shard in the foreground and in order with
+# "run.sh --shard I/N --reuse-check". When the reuse guard would refuse a shard, the start form
+# prints the refusal of the first refused shard and exits with status 20. It starts no watcher, no
+# supervisor and no run. A check that fails in another way ends the start with status 1.
+# When run.sh exits with status 20 during a run, the reuse guard refused the shard. The supervisor
+# prints the reason, writes shard-I.refused and does not retry. The supervisor and the --merge form
+# then exit with status 20, unless a shard failed: a failure keeps status 1. The --merge form prints
+# the reason of each refused shard. Other shards go on. Run the start command again with
+# --reuse never or --reuse partial, or change the request.
 # --dry-run prints the commands and starts nothing.
 set -euo pipefail
 
@@ -59,6 +64,7 @@ die() {
 }
 
 refused_status=20
+reason_lines=6
 preset=""
 runs=""
 count=""
@@ -207,6 +213,41 @@ watcher_alive() {
     "${logs}/watch.heartbeat" "$((3 * watch_every + 30))" 2>/dev/null
 }
 
+# The first lines of the REUSE_REFUSED file that a refusal of shard $1 left in its run directory.
+# A file that is older than the pid file of this start is from an earlier start and does not count.
+# No file gives no output.
+refusal_reason() {
+  local marker
+  marker="$(ls -t "${runs}"/*-"${preset}"-shard"$1"of"${count}"/REUSE_REFUSED \
+    "${runs}"/*-"${preset}"-shard"$1"of"${count}"-*/REUSE_REFUSED 2>/dev/null | head -n 1)" || true
+  if [ -n "${marker}" ] && [ ! "${logs}/shard-$1.pid" -nt "${marker}" ]; then
+    head -n "${reason_lines}" "${marker}"
+  fi
+}
+
+# The reuse check of every shard, in order, before anything starts. The runner makes no model call
+# and writes nothing in this mode. Status 20 is a refusal. Any other failure ends the start with 1.
+check_reuse() {
+  local index rc output first="" refused=0
+  for index in $(seq 1 "${count}"); do
+    rc=0
+    output="$(bash "${run_sh}" "${common[@]}" --shard "${index}/${count}" --reuse-check 2>&1 >/dev/null)" || rc=$?
+    if [ "${rc}" -eq "${refused_status}" ]; then
+      refused=$((refused + 1))
+      [ -n "${first}" ] || first="${output}"
+    elif [ "${rc}" -ne 0 ]; then
+      echo "${output}" >&2
+      echo "run_sharded.sh: the reuse check of shard ${index} failed with status ${rc}: nothing was started" >&2
+      exit 1
+    fi
+  done
+  [ "${refused}" -gt 0 ] || return 0
+  echo "${first}" >&2
+  echo "run_sharded.sh: ${refused} of ${count} shards would be refused by the reuse guard: nothing was started" >&2
+  echo "run_sharded.sh: run the start command again with --reuse never or --reuse partial, or change the request" >&2
+  exit "${refused_status}"
+}
+
 supervise_shard() {
   local index="$1" attempt=0 rc
   echo $$ >"${logs}/shard-${index}.pid"
@@ -233,6 +274,7 @@ supervise_shard() {
     fi
     if [ "${rc}" -eq "${refused_status}" ]; then
       echo "$(date -u +%FT%TZ) shard ${index}: refused by the reuse guard: no retry"
+      refusal_reason "${index}"
       touch "${logs}/shard-${index}.refused"
       return "${refused_status}"
     fi
@@ -294,9 +336,11 @@ wait_for_shards() {
     if [ "$((done_count + refused_count))" -ge "$((count - ${#without[@]}))" ]; then
       [ "${refused_count}" -gt 0 ] || return 0
       for index in $(seq 1 "${count}"); do
-        [ "$(shard_state "${index}")" != refused ] ||
-          echo "run_sharded.sh: shard ${index} was refused by the reuse guard: see ${logs}/shard-${index}.log" >&2
+        [ "$(shard_state "${index}")" = refused ] || continue
+        echo "run_sharded.sh: shard ${index} was refused by the reuse guard: see ${logs}/shard-${index}.log" >&2
+        refusal_reason "${index}" | while IFS= read -r line; do echo "  ${line}" >&2; done
       done
+      echo "run_sharded.sh: ${refused_count} of ${count} shards refused" >&2
       return "${refused_status}"
     fi
     sleep "${pause}"
@@ -329,6 +373,9 @@ fi
 
 if [ "${dry_run}" = 1 ]; then
   print_limits
+  for index in $(seq 1 "${count}"); do
+    echo "check first, in the foreground: bash ${run_sh} ${common[*]} --shard ${index}/${count} --reuse-check"
+  done
   [ -z "${ceiling}" ] || echo "detach first: bash ${self_path} --watch ${self[*]}  >> ${logs}/watch.log"
   [ -z "${ceiling}" ] || echo "  the watcher: bash ${run_sh} ${common[*]} ${watcher[*]}"
   for index in $(seq 1 "${count}"); do
@@ -349,7 +396,6 @@ for index in $(seq 1 "${count}"); do
   ! alive "${logs}/shard-${index}.pid" || die "the supervisor of shard ${index} is running"
   rm -f "${logs}/shard-${index}".{pid,finished,failed,stopped,refused}
 done
-print_limits
 if [ -n "${ceiling}" ]; then
   # The watcher needs a price for the reader and the judge. Find out before the shards start.
   rc=0
@@ -365,6 +411,8 @@ if [ "${smoke}" = 0 ]; then
   [ -z "${data_dir}" ] || fetch_args=(--dir "${data_dir}")
   bash "${here}/scripts/fetch_dataset.sh" ${fetch_args[@]+"${fetch_args[@]}"}
 fi
+check_reuse
+print_limits
 if [ -n "${ceiling}" ]; then
   # The watcher starts first. The supervisors refuse a paid start until its heartbeat file exists.
   rm -f "${logs}/watch.heartbeat"

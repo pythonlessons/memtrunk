@@ -26,6 +26,10 @@ pytest.importorskip(
 
 import memtrunk_benchmarks  # noqa: E402
 from memtrunk_benchmarks import longmemeval_bench  # noqa: E402
+from tests import locomo_benchmark_support as support  # noqa: E402
+
+support.require_folder()
+bench_run = support.load_script("bench_run")
 
 pytestmark = pytest.mark.timeout(300)
 
@@ -352,3 +356,68 @@ def test_a_stage_that_exits_with_another_status_still_ends_the_chain_with_1(
 def test_the_usage_text_of_the_script_names_the_refusal() -> None:
     head: Any = RUN_QA.read_text(encoding="utf-8").split("set -euo pipefail")[0]
     assert "--reuse-preflight" in head and "status 20" in head and "REUSE_REFUSED" in head
+
+
+CHECK_CONFIG = """
+[reader]
+protocol = "anthropic"
+base_url = "https://api.example.invalid/v1"
+key_file = "{key}"
+model = "reader-model"
+auth_style = "x-api-key"
+max_tokens = 4096
+
+[judge]
+model = "judge-model"
+max_tokens = 4096
+"""
+
+
+def check_reuse_of_runner(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    world: dict[str, Path],
+    stores: str,
+    *extra: str,
+) -> int:
+    for key, value in environment(tmp_path).items():
+        monkeypatch.setenv(key, value)
+    patched = tmp_path / "patched_qa_bench.py"
+    monkeypatch.setattr(
+        bench_run,
+        "python_module",
+        lambda module, *arguments: [sys.executable, str(patched), *arguments],
+    )
+    monkeypatch.setattr(bench_run, "git_info", lambda *args, **kwargs: ("abc1234", False))
+    key = tmp_path / "reader.key"
+    key.write_text("not-a-real-key\n", encoding="utf-8")
+    key.chmod(0o600)
+    config = tmp_path / "llms.toml"
+    config.write_text(CHECK_CONFIG.format(key=key), encoding="utf-8")
+    return bench_run.main(
+        [
+            "--benchmark", "longmemeval", "--preset", "raw", "--dataset", str(world["data"]),
+            "--config", str(config),
+            "--stores-dir", str(world[stores]), "--runs-dir", str(tmp_path / "runs"),
+            "--results-dir", str(tmp_path / "results"), "--yes", "--reuse-check", *extra,
+        ],
+        default_benchmark="longmemeval",
+    )  # fmt: skip
+
+
+def test_the_reuse_check_of_the_shared_runner_refuses_a_near_store_and_writes_nothing(
+    tmp_path: Path, world: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    code = check_reuse_of_runner(monkeypatch, tmp_path, world, "near")
+    assert code == REFUSED_EXIT
+    assert not (tmp_path / "runs").exists() and not (tmp_path / "results").exists()
+    assert not list(tmp_path.glob("**/REUSE_REFUSED"))
+
+
+@pytest.mark.parametrize("mode", ["never", "partial"])
+def test_the_reuse_check_of_the_shared_runner_passes_a_request_with_a_way_out(
+    tmp_path: Path, world: dict[str, Path], monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    code = check_reuse_of_runner(monkeypatch, tmp_path, world, "near", "--reuse", mode)
+    assert code == 0
+    assert not (tmp_path / "runs").exists() and not (tmp_path / "results").exists()

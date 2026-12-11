@@ -1346,8 +1346,9 @@ The three modes:
   match. The banner names these cases and the cost of paying for them a second time (summarizer
   calls, USD and ingest hours).
 
-**The refusal.** The refusal exits with code 20. It happens before any ingest and before any paid
-call of the runner. It prints to stderr:
+**The refusal.** The refusal exits with code 20. It happens before any ingest and before any model
+call. A `run.sh` start runs the check before the estimate, before the confirmation prompt and before
+the paid preflight (see the launchers below). It prints to stderr:
 
 - the stores that it found, each with the number of requested cases that it holds and the reason
   that it cannot supply them, in plain words,
@@ -1357,20 +1358,23 @@ call of the runner. It prints to stderr:
   and build the rest) and a change of the request. The text names the settings that differ.
 
 The text offers `--reuse partial` only when some cases load. A partial match refuses too. Then the
-text says how many cases load, and it names the cases that a build would add. This example has the
-shape of the real text. The tests pin it with a test store. The text of your run names your stores.
+text says how many cases load, and it names the cases that a build would add. This example is the
+real output of `refusal_lines` for a test store. The test store holds four cases, and the case ids
+are placeholders. The text of your run names your stores. A single finished run is a "Store". A
+shard store is a "Shard", and its name has a slash (`parent/s1`). The text lists the differences in
+the order of the sorted profile keys, so the summarizer model comes before the known facts.
 
 ```text
-!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
 REFUSED: --reuse auto does not build cases that a finished store of this dataset holds.
 A fresh build would repeat 4 cases that these stores already hold: c1, c2, c3, c4.
 These stores cannot supply them:
-  Store longmemeval-llm500-memory-0.28.0-f27d66f/s1 holds 4 cases of these. Known facts: on in the store, off in the request. Summarizer model: haiku in the store, other in the request.
+  Store longmemeval-llm500-memory-0.28.0-f27d66f holds 4 cases of these. Summarizer model: haiku in the store, other in the request. Known facts: on in the store, off in the request.
 The stores would repay about 20 summarizer calls, USD 2.00, 4.0 ingest hours.
 Choose one way out:
   --reuse never: build every case fresh on purpose. This pays for these cases again.
   Change the request to match a store. These settings differ: summarizer model, known facts.
-!!!!
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
 ```
 
 When no finished store of the same benchmark and dataset exists, `auto` has nothing to refuse. It
@@ -1386,13 +1390,21 @@ dataset exists` and adds that an unreadable store may hold the dataset.
 
 An unknown ingest time, or an unknown price, counts as not tiny. The three limits are chosen. We did
 not measure them. Below them, a mistaken rebuild costs less than the time to read a refusal.
-Hours count too, because a raw build makes no model call and still wastes embedding time. In the
-four finished stores that we built with `memtrunk-memory` 0.28.0 (a read-only look at
-`ingest.jsonl`, fields `ingestWallS` and `summarizer_calls`), an LLM-arm case took a median of about 560 s on LoCoMo and about 850 s on
-LongMemEval, with about 43 summarizer calls (LoCoMo) and about 49 (LongMemEval) on average. So
-0.25 hours is about one LLM-arm case. A raw LongMemEval case took a median of about 21 s. Ten raw
-cases are about 0.07 hours, so the case limit binds. A full raw LongMemEval build of 500 cases is
-about 3.8 hours, and it refuses. The module constants set the limits. They are not options.
+Hours count too, because a raw build makes no model call and still wastes embedding time. We read
+the four finished stores that we built with `memtrunk-memory` 0.28.0. The look was read only, on the
+fields `ingestWallS` and `summarizer_calls` of `ingest.jsonl`. These are the figures:
+
+| Arm and benchmark | Cases | Ingest time of a case, median | Ingest time of a case, mean | Summarizer calls of a case, mean |
+|---|---|---|---|---|
+| LLM, LoCoMo | 10 | 564 s | 616 s | 42.7 |
+| LLM, LongMemEval | 500 | 850 s | 1,081 s | 49.3 |
+| Raw, LongMemEval | 500 | 21 s | 27.5 s | 0 |
+
+So 0.25 hours (900 s) is about one LLM-arm case. The raw LongMemEval build of 500 cases is 3.81
+hours in total: that is the sum of the 500 recorded rows, and it needs the mean per case, not the
+median. At the mean of 27.5 s, ten raw cases are about 0.076 hours, so the case limit binds. A full
+raw LongMemEval build of 500 cases refuses. The module constants set the limits. They are not
+options.
 
 **What does not refuse.** The refusal does not apply to:
 
@@ -1421,11 +1433,27 @@ It exits 20 and prints the refusal to stderr when `auto` refuses. It does not co
   marker file `REUSE_REFUSED` in the run directory. A stage of the chain that exits with 20 writes
   the marker too, and the chain ends with 20. A later start that passes the check removes the
   marker.
-- `run.sh` of a benchmark (`bench_run.py`) returns 20 with one message.
-- `run_sharded.sh` writes `shard-N.refused` for a refused shard, never retries it, and exits 20
-  when at least one shard was refused and no shard failed. A failure keeps exit code 1. The other
-  shards keep running after one shard is refused. One refusal usually repeats in every shard.
-  Whether a refusal should stop the sibling shards is not decided yet.
+- `run.sh` of a benchmark (`bench_run.py`) runs the same check first. It runs it after the run
+  directory exists and before the estimate, before the confirmation prompt and before the paid
+  preflight. A refused request prints the refusal and returns 20, and it makes no model call. It
+  also writes the message to `REUSE_REFUSED` in the run directory. The check is skipped for a
+  retrieval preset. A smoke run and a resume of a decided run pass it.
+- `run.sh --reuse-check` runs only that check and stops. It returns 0 when the request may start
+  and 20 when `--reuse auto` refuses it, with the refusal on stderr. It prints no estimate, asks
+  nothing, and writes no run file: no run directory, no lock and no log. The launcher still
+  fetches a missing dataset first. A QA preset needs it, and a retrieval preset refuses it.
+- `run_sharded.sh` checks every shard before it starts anything. The start form runs
+  `run.sh --shard I/N --reuse-check` for each shard in the foreground and in order. When at least
+  one shard would be refused, it prints the refusal of the first refused shard once and the line
+  `N of M shards would be refused by the reuse guard: nothing was started`, and it exits 20. It
+  starts no watcher, no supervisor and no run. When a check fails in another way, it prints the
+  failure and exits 1 and starts nothing.
+- When a shard is refused during a run, `run_sharded.sh` writes `shard-N.refused`, never retries
+  it, and the supervisor prints the first lines of the refusal. The `--merge` form prints the
+  reason of each refused shard and the line `N of M shards refused`. It exits 20 when at least one
+  shard was refused and no shard failed. A failure keeps exit code 1. The other shards keep running
+  after one shard is refused. One refusal usually repeats in every shard. Whether a refusal should
+  stop the sibling shards is not decided yet.
 - A script that calls `run_qa.sh` in a retry loop and ignores the exit code must check
   `REUSE_REFUSED` and stop.
 
@@ -1546,6 +1574,9 @@ run on it. A run without the block is not affected.
 - The vectors of a reused case come from the build of the source. The vectors of a built case follow
   the embedding cache mode of the new run.
 - The import copies the rows. It does not prove that the source build was correct.
+- The guard cannot see these stores: a store that it cannot read, a store outside the stores
+  directory, a store without a `DONE` file, a store deeper than depth 2 below the stores directory,
+  and a dataset that was exported again with another SHA-256.
 
 **Commands.**
 
@@ -1558,7 +1589,8 @@ python -m memtrunk_benchmarks.qa_bench --benchmark longmemeval --dataset longmem
   --consolidate --seed 0 --selection on --render product --estimate
 
 # (c) Build all 500 cases in 10 shards. Each shard loads the cases that a store holds.
-# A shard that a near match blocks is refused with exit code 20.
+# The start checks all 10 shards first. A near match ends the start with exit code 20.
+# Nothing has started then.
 bash benchmarks/longmemeval/run_sharded.sh --config benchmarks/longmemeval/config/llms.toml \
   --preset llm-all-score --runs-dir benchmarks/longmemeval/runs --shards 10 --yes \
   --cost-ceiling-usd 150 --max-total-tokens 20000000 --auto-merge \
