@@ -10,7 +10,7 @@ from collections.abc import AsyncIterator, Collection
 from contextlib import asynccontextmanager
 from typing import Any
 
-from sqlalchemy import Select, func, or_, select
+from sqlalchemy import Select, String, func, literal_column, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..shared.platform import clock
@@ -22,9 +22,26 @@ from ..shared.models import (
     SessionMemory,
 )
 from . import principals
-from .session_memory import _ARCHIVED_TURN, _content_floor, _ownership_orm, _unenriched_conditions
+from .session_memory import (
+    _ARCHIVED_TURN,
+    _content_floor,
+    _enrichable_turn_conditions,
+    _ownership_orm,
+)
 from ..shared.entities import normalize_entity
 from ..shared.project_scope import _NO_PROJECT, ProjectInjectScope
+
+# Both backlog counts state "the turn has no memory row" as NOT EXISTS, not as a LEFT JOIN with an
+# IS NULL test. The planner turns NOT EXISTS into an anti-join on the unique index of
+# sessionContentId. On a large table the LEFT JOIN form could pick a merge join with a disk sort
+# and run past the statement timeout.
+_HAS_MEMORY = (
+    select(SessionMemory.id).where(SessionMemory.sessionContentId == MemoryCaptureTurn.id).exists()
+)
+
+# The tier is a literal in the SQL text, not a bound parameter. Under a generic plan the planner
+# cannot prove the predicate of ix_session_memory_userId_docPath_knowledge from a parameter.
+_KNOWLEDGE_TIER = literal_column("'knowledge'", String)
 
 
 @asynccontextmanager
@@ -82,6 +99,7 @@ async def embedding_counts(
 async def knowledge_type_counts(
     sm: async_sessionmaker[AsyncSession], *, user_id: str, session: AsyncSession | None = None
 ) -> dict[str, int]:
+    # IS NOT NULL is the predicate of ix_session_memory_userId_knowledgeType and must stay.
     stmt = (
         select(SessionMemory.knowledgeType, func.count())
         .where(_ownership_orm(user_id), SessionMemory.knowledgeType.is_not(None))
@@ -133,7 +151,7 @@ async def count_knowledge_docs(
     stmt = (
         select(func.count(func.distinct(SessionMemory.docPath)))
         .select_from(SessionMemory)
-        .where(SessionMemory.userId == user_id, SessionMemory.tier == "knowledge")
+        .where(SessionMemory.userId == user_id, SessionMemory.tier == _KNOWLEDGE_TIER)
     )
     async with _session_or(sm, session) as session:
         return (await session.scalar(stmt)) or 0
@@ -154,8 +172,7 @@ async def enrichment_backlog(
     stmt = (
         select(func.count())
         .select_from(MemoryCaptureTurn)
-        .outerjoin(SessionMemory, SessionMemory.sessionContentId == MemoryCaptureTurn.id)
-        .where(*_unenriched_conditions(exclude_pairs, min_content_chars))
+        .where(~_HAS_MEMORY, *_enrichable_turn_conditions(exclude_pairs, min_content_chars))
     )
     async with _session_or(sm, session) as session:
         return (await session.scalar(stmt)) or 0
@@ -230,8 +247,7 @@ async def awaiting_embedding_by_project(
     "(none)" NULL-project bucket is global, never disable-able, and always survives."""
     stmt = (
         select(MemoryCaptureTurn.project, func.count())
-        .outerjoin(SessionMemory, SessionMemory.sessionContentId == MemoryCaptureTurn.id)
-        .where(MemoryCaptureTurn.userId == user_id, SessionMemory.id.is_(None), ~_ARCHIVED_TURN)
+        .where(MemoryCaptureTurn.userId == user_id, ~_HAS_MEMORY, ~_ARCHIVED_TURN)
         .group_by(MemoryCaptureTurn.project)
     )
     if min_content_chars > 0:
