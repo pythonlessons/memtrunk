@@ -1,4 +1,4 @@
-"""Tier-2 live-PostgreSQL proof of memory's data-bearing revisions (0004, 0006, 0008, 0009, 0011, 0012, 0013, 0014, 0015, 0016, 0017, 0018, 0019) and the chain.
+"""Tier-2 live-PostgreSQL proof of memory's data-bearing revisions (0004, 0006, 0008, 0009, 0011, 0012, 0013, 0014, 0015, 0016, 0017, 0018, 0019, 0020) and the chain.
 
 Runs ONLY against a live Postgres bed, skipped unless MEMTRUNK_TEST_PG_DIRECT_URL is set:
 
@@ -27,14 +27,22 @@ from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
 from alembic.script import ScriptDirectory
-from sqlalchemy import event
+from sqlalchemy import event, text
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from memtrunk_memory.repositories import session_memory
+from memtrunk_memory.admin import reads
+from memtrunk_memory.repositories import session_memory, stats
 from memtrunk_memory.shared.models import MemoryBase, MemoryDedupLabel, SessionMemoryArchive
 from memtrunk_memory.shared.platform.migrations import make_memory_alembic_config
 from memtrunk_memory.shared.settings import get_memory_settings
+from tests.overview_counts_support import (
+    FLOOR,
+    old_awaiting_embedding_counts,
+    old_enrichment_backlog,
+    seed_mixed_turns,
+)
 
 T = TypeVar("T")
 
@@ -1401,3 +1409,229 @@ def test_the_session_agent_id_downgrade_drops_the_column_and_a_second_upgrade_re
     assert _session_agent_id_columns(bed) == set()
     _migrate(bed, "upgrade", _SESSION_AGENT_ID)
     assert _session_agent_id_columns(bed) == {("session_memory", "agentId", "YES", "")}
+
+
+_OVERVIEW_COUNTS = "0020_overview_count_indexes"
+_OVERVIEW_DEFINITIONS = {
+    "ix_memory_entity_mention_userId": ('memory_entity_mention USING btree ("userId")'),
+    "ix_memory_entity_userId": 'memory_entity USING btree ("userId")',
+    "ix_session_memory_userId_docPath_knowledge": (
+        'session_memory USING btree ("userId", "docPath") '
+        "WHERE ((tier)::text = 'knowledge'::text)"
+    ),
+    "ix_session_memory_userId_knowledgeType": (
+        'session_memory USING btree ("userId", "knowledgeType") WHERE ("knowledgeType" IS NOT NULL)'
+    ),
+}
+_OVERVIEW_INDEX_STATE = (
+    "SELECT c.relname, i.indisvalid, i.indisready, pg_get_indexdef(i.indexrelid) "
+    "FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname = ANY($1) "
+    "ORDER BY c.relname"
+)
+_SEED_KNOWLEDGE_ROWS = """
+INSERT INTO session_memory ("userId", ts, role, content, "enrichedAt", tier, "knowledgeType", "docPath")
+SELECT 'u' || (g % 20), '2026-01-01T00:00:00Z', 'user', 'row ' || g, '2026-01-01T00:00:00Z',
+       CASE WHEN g % 10 = 0 THEN 'knowledge' ELSE 'working' END,
+       CASE WHEN g % 10 = 0 THEN 'fact' END,
+       CASE WHEN g % 10 = 0 THEN '/doc/' || (g % 7) END
+FROM generate_series(1, 4000) g;
+ANALYZE session_memory
+"""
+
+
+def _overview_indexes(url: str) -> dict[str, tuple[bool, bool, str]]:
+    """The four count indexes: name -> (valid, ready, definition from the table name on)."""
+    rows = _fetch(url, _OVERVIEW_INDEX_STATE, list(_OVERVIEW_DEFINITIONS))
+    return {
+        name: (valid, ready, definition.split(" ON public.")[1])
+        for name, valid, ready, definition in rows
+    }
+
+
+def _overview_read_plan(url: str, read: Callable[..., Coroutine], keep: str) -> str:
+    """The GENERIC plan of the statement that ``read`` sends, with ``keep`` as the only index left.
+
+    A generic plan hides the bound values from the planner, so it proves that the statement text
+    carries the predicate of a partial index. The competing indexes are dropped inside a
+    transaction that rolls back."""
+
+    async def run() -> str:
+        engine = create_async_engine(url)
+        sent: list[tuple[str, tuple]] = []
+
+        @event.listens_for(engine.sync_engine, "before_cursor_execute")
+        def _capture(_connection, _cursor, statement, parameters, _context, _many) -> None:  # noqa: ANN001
+            if "FROM session_memory" in statement:
+                sent.append((statement, tuple(parameters)))
+
+        try:
+            await read(async_sessionmaker(engine, expire_on_commit=False), user_id="u0")
+        finally:
+            await engine.dispose()
+        ((statement, parameters),) = sent
+        connection = await asyncpg.connect(**_dsn(url))
+        try:
+            transaction = connection.transaction()
+            await transaction.start()
+            for (name,) in await connection.fetch(_COMPETING_INDEXES, [keep]):
+                await connection.execute(f'DROP INDEX "{name}"')
+            await connection.execute(
+                "SET LOCAL plan_cache_mode = force_generic_plan; "
+                "SET LOCAL enable_seqscan = off; SET LOCAL enable_bitmapscan = off"
+            )
+            await connection.execute(f"PREPARE overview_read AS {statement}")
+            arguments = ", ".join(repr(value) for value in parameters)
+            plan = "\n".join(
+                row[0]
+                for row in await connection.fetch(f"EXPLAIN EXECUTE overview_read({arguments})")
+            )
+            await transaction.rollback()
+            return plan
+        finally:
+            await connection.close()
+
+    return _run(run)
+
+
+def test_the_overview_count_revision_builds_four_valid_btree_indexes_the_reads_use(bed) -> None:
+    _migrate(bed, "upgrade", _SESSION_AGENT_ID)
+    _execute(bed, _SEED_KNOWLEDGE_ROWS)
+    assert _overview_indexes(bed) == {}
+
+    _migrate(bed, "upgrade", _OVERVIEW_COUNTS)
+
+    assert _version(bed) == _OVERVIEW_COUNTS
+    assert _overview_indexes(bed) == {
+        name: (True, True, definition) for name, definition in _OVERVIEW_DEFINITIONS.items()
+    }
+    for keep, read in (
+        ("ix_session_memory_userId_knowledgeType", stats.knowledge_type_counts),
+        ("ix_session_memory_userId_docPath_knowledge", stats.count_knowledge_docs),
+    ):
+        plan = _overview_read_plan(bed, read, keep)
+        assert f'using "{keep}" on session_memory' in plan, (keep, plan)
+    assert _fetch(bed, "SELECT count(*) FROM session_memory") == [(4000,)]
+
+
+def test_a_second_run_of_the_overview_count_revision_changes_nothing(bed) -> None:
+    _migrate(bed, "upgrade", _OVERVIEW_COUNTS)
+    before = _fetch(
+        bed,
+        "SELECT c.relname, c.oid::int FROM pg_class c WHERE c.relname = ANY($1) ORDER BY 1",
+        list(_OVERVIEW_DEFINITIONS),
+    )
+
+    _migrate(bed, "stamp", _SESSION_AGENT_ID)
+    _migrate(bed, "upgrade", _OVERVIEW_COUNTS)
+
+    assert _version(bed) == _OVERVIEW_COUNTS
+    assert len(before) == 4
+    assert (
+        _fetch(
+            bed,
+            "SELECT c.relname, c.oid::int FROM pg_class c WHERE c.relname = ANY($1) ORDER BY 1",
+            list(_OVERVIEW_DEFINITIONS),
+        )
+        == before
+    )
+
+
+def test_the_overview_count_downgrade_drops_only_its_indexes_and_a_second_run_repeats_it(
+    bed,
+) -> None:
+    _migrate(bed, "upgrade", _SESSION_AGENT_ID)
+    _execute(bed, _SEED_KNOWLEDGE_ROWS)
+    others = _fetch(bed, "SELECT count(*) FROM pg_indexes WHERE schemaname = 'public'")
+    _migrate(bed, "upgrade", _OVERVIEW_COUNTS)
+
+    _migrate(bed, "downgrade", _SESSION_AGENT_ID)
+
+    assert _version(bed) == _SESSION_AGENT_ID
+    assert _overview_indexes(bed) == {}
+    assert _fetch(bed, "SELECT count(*) FROM pg_indexes WHERE schemaname = 'public'") == others
+    assert _fetch(bed, "SELECT count(*) FROM session_memory") == [(4000,)]
+    _migrate(bed, "stamp", _OVERVIEW_COUNTS)
+    _migrate(bed, "downgrade", _SESSION_AGENT_ID)
+    assert _overview_indexes(bed) == {}
+    _migrate(bed, "upgrade", _OVERVIEW_COUNTS)
+    assert set(_overview_indexes(bed)) == set(_OVERVIEW_DEFINITIONS)
+
+
+async def test_the_overview_count_revision_recovers_from_an_invalid_leftover(bed) -> None:
+    """A build that waits on an older write transaction past ``lock_timeout`` fails and leaves an
+    INVALID index. The next upgrade drops it and builds a valid one."""
+    await asyncio.to_thread(_migrate, bed, "upgrade", _SESSION_AGENT_ID)
+    writer, builder = await asyncio.gather(*(asyncpg.connect(**_dsn(bed)) for _ in range(2)))
+    try:
+        transaction = writer.transaction()
+        await transaction.start()
+        await writer.execute(
+            'INSERT INTO session_memory ("userId", ts, role, content, "enrichedAt", tier) '
+            "VALUES ('u1', '2026-01-01T00:00:00Z', 'user', 'x', '2026-01-01T00:00:00Z', 'working')"
+        )
+        await builder.execute("SET lock_timeout = '300ms'")
+        with pytest.raises(asyncpg.LockNotAvailableError):
+            await builder.execute(
+                'CREATE INDEX CONCURRENTLY "ix_session_memory_userId_knowledgeType" ON session_memory ("userId")'
+            )
+        await transaction.rollback()
+    finally:
+        await asyncio.gather(writer.close(), builder.close())
+    leftover = await asyncio.to_thread(_overview_indexes, bed)
+    assert leftover["ix_session_memory_userId_knowledgeType"][0] is False
+
+    await asyncio.to_thread(_migrate, bed, "upgrade", _OVERVIEW_COUNTS)
+
+    assert await asyncio.to_thread(_overview_indexes, bed) == {
+        name: (True, True, definition) for name, definition in _OVERVIEW_DEFINITIONS.items()
+    }
+
+
+async def test_the_not_exists_counts_equal_the_old_form_on_postgresql(bed) -> None:
+    await asyncio.to_thread(_migrate, bed, "upgrade", "head")
+    engine = create_async_engine(bed)
+    try:
+        sm = async_sessionmaker(engine, expire_on_commit=False)
+        ids = await seed_mixed_turns(sm)
+        for floor in (0, FLOOR):
+            new = await stats.enrichment_backlog(sm, min_content_chars=floor)
+            assert new == await old_enrichment_backlog(sm, min_content_chars=floor)
+            assert 0 < new < len(ids)
+            for user in ("u1", "u2"):
+                counts = await stats.awaiting_embedding_by_project(
+                    sm, user_id=user, min_content_chars=floor
+                )
+                old = await old_awaiting_embedding_counts(sm, user_id=user, min_content_chars=floor)
+                assert counts == {project: n for project, n in old.items() if project != "/off"}
+                assert counts
+    finally:
+        await engine.dispose()
+
+
+async def test_a_statement_timeout_in_an_overview_facet_leaves_the_shared_transaction_usable(
+    bed,
+) -> None:
+    """PostgreSQL aborts the whole transaction on a timeout. The savepoint of the facet rolls back
+    and the next facet on the same session still runs. Without the savepoint it does not."""
+    engine = create_async_engine(bed)
+    sleep, timeout = text("SELECT pg_sleep(5)"), text("SET LOCAL statement_timeout = '200ms'")
+
+    async def slow(session) -> None:  # noqa: ANN001
+        await session.execute(sleep)
+
+    async def fast(session) -> int:  # noqa: ANN001
+        return (await session.execute(text("SELECT 7"))).scalar_one()
+
+    try:
+        async with async_sessionmaker(engine, expire_on_commit=False)() as session:
+            await session.execute(timeout)
+            assert await reads._fail_open("slow", slow, session, nested_in=session) is None
+            assert await reads._fail_open("fast", fast, session, nested_in=session) == 7
+        async with async_sessionmaker(engine, expire_on_commit=False)() as session:
+            await session.execute(timeout)
+            with pytest.raises(DBAPIError, match="statement timeout"):
+                await slow(session)
+            with pytest.raises(DBAPIError, match="current transaction is aborted"):
+                await fast(session)
+    finally:
+        await engine.dispose()

@@ -12,7 +12,9 @@ from __future__ import annotations
 import asyncio
 import math
 from collections import defaultdict
-from typing import Any
+from collections.abc import Awaitable, Callable
+from functools import partial
+from typing import Any, TypeVar
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -98,6 +100,8 @@ from .envelope import AdminCall, AdminResult, AuditEvent, MemoryActor, MemoryAdm
 from .settings_view import embedder_health_view, memory_settings_view
 
 NO_PROJECT = "(none)"
+
+_T = TypeVar("_T")
 
 
 def resolve_subject(actor: MemoryActor, requested: str | None) -> str:
@@ -284,6 +288,31 @@ def _deep_admin_view(state: FeatureState | None) -> dict[str, Any]:
     }
 
 
+async def _fail_open(
+    label: str,
+    read: Callable[..., Awaitable[_T]],
+    *args: Any,
+    nested_in: AsyncSession | None = None,
+    **kwargs: Any,
+) -> _T | None:
+    """Run one overview read and return ``None`` when it raises, so one slow facet never fails the page.
+
+    A read on a shared session runs inside a SAVEPOINT (*nested_in*). PostgreSQL aborts the whole
+    transaction on a statement error or a statement timeout, and only a rollback to the savepoint
+    lets the next read on that session run. The log line holds the exception type and never the
+    message, because a database error message can carry a connection string. A cancellation is
+    not an ``Exception``, so it still propagates.
+    """
+    try:
+        if nested_in is None:
+            return await read(*args, **kwargs)
+        async with nested_in.begin_nested():
+            return await read(*args, **kwargs)
+    except Exception as exc:  # noqa: BLE001
+        logger.warn(f"[MemoryOverview] {label} failed: {type(exc).__name__}")
+        return None
+
+
 async def overview(actor: MemoryActor, call: AdminCall) -> AdminResult:
     """Everything of the Memory page that memory owns: counts, graph size, pipeline state, backlog,
     speed metrics, share pools and linked sources, all for the subject.
@@ -298,8 +327,12 @@ async def overview(actor: MemoryActor, call: AdminCall) -> AdminResult:
     source reads share ONE session; the remaining independent reads (graph, both pipeline backlogs,
     the summarizer probes) then run concurrently on their own sessions, never more than 5 memory-pool
     connections at once. ``enrichmentBacklog`` is GLOBAL pipeline state served from a short-TTL cache.
-    ``degraded`` is True when the embed-metrics or outcome-label query itself failed; that field is
-    then None rather than a partial read and every other field is unaffected.
+
+    Every count facet fails open on its own. A facet whose query raises is ``None`` and sets
+    ``degraded``, and every other facet is unaffected. The facets are ``memoryHealth``, ``tiers``,
+    ``knowledgeTypes``, ``projects``, ``knowledgeDocs``, ``graph``, ``awaitingEmbedding``,
+    ``awaitingConsolidation``, ``enrichmentBacklog``, ``embedMetrics`` and ``outcomeLabels``. The
+    two maps that derive from ``awaitingConsolidation`` are ``None`` with it.
     """
     subject_id = resolve_subject(actor, call.body["userId"])
     deep_enabled, deep_disabled = (
@@ -319,17 +352,36 @@ async def overview(actor: MemoryActor, call: AdminCall) -> AdminResult:
             proj: [m for m in await project_share_list_members(session, proj) if m != subject_id]
             for proj in sorted(shared_projects)
         }
-        memory_health = await recall_health_aggregate(
+        on_session = partial(_fail_open, nested_in=session)
+        memory_health = await on_session(
+            "memory health",
+            recall_health_aggregate,
             session,
             subject_id,
             low_confidence_floor=server.get(
                 "memoryLowConfidenceFloor", low_confidence_floor_default()
             ),
         )
-        tiers = await stats_tier_counts(sm, user_id=subject_id, session=session)
-        knowledge_types = await stats_knowledge_type_counts(sm, user_id=subject_id, session=session)
-        projects = await stats_project_counts(sm, user_id=subject_id, session=session)
-        knowledge_docs = await stats_count_knowledge_docs(sm, user_id=subject_id, session=session)
+        tiers = await on_session(
+            "tier counts", stats_tier_counts, sm, user_id=subject_id, session=session
+        )
+        knowledge_types = await on_session(
+            "knowledge type counts",
+            stats_knowledge_type_counts,
+            sm,
+            user_id=subject_id,
+            session=session,
+        )
+        projects = await on_session(
+            "project counts", stats_project_counts, sm, user_id=subject_id, session=session
+        )
+        knowledge_docs = await on_session(
+            "knowledge doc count",
+            stats_count_knowledge_docs,
+            sm,
+            user_id=subject_id,
+            session=session,
+        )
         deep_gate = (
             (await principals.get_gate_inputs(session, [subject_id])).get(subject_id)
             if actor.auth_enabled
@@ -347,11 +399,20 @@ async def overview(actor: MemoryActor, call: AdminCall) -> AdminResult:
         summarizer_llm_configured,
         adjudicator_summarizer_configured,
     ) = await asyncio.gather(
-        stats_graph_counts(sm, user_id=subject_id),
-        stats_awaiting_embedding_by_project(
-            sm, user_id=subject_id, min_content_chars=effective_min_content_chars()
+        _fail_open("graph counts", stats_graph_counts, sm, user_id=subject_id),
+        _fail_open(
+            "awaiting embedding counts",
+            stats_awaiting_embedding_by_project,
+            sm,
+            user_id=subject_id,
+            min_content_chars=effective_min_content_chars(),
         ),
-        stats_awaiting_consolidation_by_project(sm, user_id=subject_id),
+        _fail_open(
+            "awaiting consolidation counts",
+            stats_awaiting_consolidation_by_project,
+            sm,
+            user_id=subject_id,
+        ),
         llm_summarizer_available_for(sm, subject_id, "digest"),
         adjudication_available_for(sm, subject_id),
     )
@@ -359,29 +420,35 @@ async def overview(actor: MemoryActor, call: AdminCall) -> AdminResult:
     if not actor.auth_enabled or actor.is_master_admin:
         instance_warnings = (await llm_endpoint_status(sm)).warnings
         warnings.extend(w for w in instance_warnings if w != NO_ENDPOINT_WARNING)
-    enrichment_backlog = await get_enrichment_backlog(sm)
-    embed_metrics: dict[str, Any] | None = None
-    label_health: dict[str, Any] | None = None
-    degraded = False
-    try:
-        embed_metrics = await _embed_metrics_view(sm)
-    except Exception as exc:  # noqa: BLE001
-        logger.warn(f"[MemoryEnrichment] embed metrics query failed: {type(exc).__name__}")
-        degraded = True
-    try:
-        label_health = await _label_health_view(sm, subject_id)
-    except Exception as exc:  # noqa: BLE001
-        logger.warn(
-            f"[MemoryInjectionSignalWorker] outcome label query failed: {type(exc).__name__}"
+    enrichment_backlog = await _fail_open("enrichment backlog", get_enrichment_backlog, sm)
+    embed_metrics = await _fail_open("embed metrics", _embed_metrics_view, sm)
+    label_health = await _fail_open("outcome labels", _label_health_view, sm, subject_id)
+    degraded = any(
+        facet is None
+        for facet in (
+            memory_health,
+            tiers,
+            knowledge_types,
+            projects,
+            knowledge_docs,
+            graph,
+            awaiting_embedding,
+            awaiting_consolidation,
+            enrichment_backlog,
+            embed_metrics,
+            label_health,
         )
-        degraded = True
-    eligible = {
-        k: v
-        for k, v in awaiting_consolidation.items()
-        if not memory_off
-        and k != NO_PROJECT
-        and deep_state_for_project(k, deep_enabled, deep_disabled, root_default=root_default)
-    }
+    )
+    eligible = gated = None
+    if awaiting_consolidation is not None:
+        eligible = {
+            k: v
+            for k, v in awaiting_consolidation.items()
+            if not memory_off
+            and k != NO_PROJECT
+            and deep_state_for_project(k, deep_enabled, deep_disabled, root_default=root_default)
+        }
+        gated = {k: v for k, v in awaiting_consolidation.items() if k not in eligible}
     body = {
         "settingsGates": memory_settings_view(server),
         "knowledgeDocs": knowledge_docs,
@@ -408,9 +475,7 @@ async def overview(actor: MemoryActor, call: AdminCall) -> AdminResult:
         # without an explicit ancestor inherit; blocked = an admin forbid or a memory hard off),
         # resolved by the same evaluator the worker and the backlog split above use.
         "deepMemoryAdmin": _deep_admin_view(deep),
-        "awaitingConsolidationGated": {
-            k: v for k, v in awaiting_consolidation.items() if k not in eligible
-        },
+        "awaitingConsolidationGated": gated,
         "recallMetrics": recall_metrics_snapshot(user_id=subject_id),
         "pipeline": {
             "embeddingModel": current_embedder_model(),
