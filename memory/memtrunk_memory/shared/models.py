@@ -1185,7 +1185,6 @@ class MemoryEntityMention(MemoryBase):
 
     __tablename__ = "memory_entity_mention"
     __table_args__ = (
-        Index("ix_memory_entity_mention_entityId", "entityId"),
         Index("ix_memory_entity_mention_memoryId", "memoryId"),
         Index("uq_memory_entity_mention_pair", "entityId", "memoryId", unique=True),
     )

@@ -1,4 +1,4 @@
-"""Tier-2 live-PostgreSQL proof of memory's data-bearing revisions (0004, 0006, 0008, 0009, 0011, 0012, 0013, 0014, 0015, 0016, 0017, 0018, 0019, 0020) and the chain.
+"""Tier-2 live-PostgreSQL proof of memory's data-bearing revisions (0004, 0006, 0008, 0009, 0011, 0012, 0013, 0014, 0015, 0016, 0017, 0018, 0019, 0020, 0021) and the chain.
 
 Runs ONLY against a live Postgres bed, skipped unless MEMTRUNK_TEST_PG_DIRECT_URL is set:
 
@@ -1585,6 +1585,149 @@ async def test_the_overview_count_revision_recovers_from_an_invalid_leftover(bed
     assert await asyncio.to_thread(_overview_indexes, bed) == {
         name: (True, True, definition) for name, definition in _OVERVIEW_DEFINITIONS.items()
     }
+
+
+_DROP_MENTION = "0021_drop_mention_entityid_index"
+_MENTION_PLAIN = "ix_memory_entity_mention_entityId"
+_MENTION_PAIR = "uq_memory_entity_mention_pair"
+_MENTION_INDEX_STATE = (
+    "SELECT c.relname, i.indisvalid, i.indisready, i.indisunique, pg_get_indexdef(i.indexrelid) "
+    "FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid "
+    "WHERE c.relname = ANY($1) ORDER BY c.relname"
+)
+_SEED_MENTIONS = """
+INSERT INTO memory_entity_mention ("entityId", "memoryId", "userId")
+SELECT g % 2000, g, 'u1' FROM generate_series(1, 20000) g;
+ANALYZE memory_entity_mention
+"""
+_MENTION_ENTITY_READ = 'EXPLAIN SELECT "memoryId" FROM memory_entity_mention WHERE "entityId" = 7'
+_MENTION_PLAIN_DEFINITION = 'memory_entity_mention USING btree ("entityId")'
+_MENTION_PAIR_DEFINITION = 'memory_entity_mention USING btree ("entityId", "memoryId")'
+
+
+def _mention_indexes(url: str) -> dict[str, tuple[bool, bool, bool, str]]:
+    """The two ``"entityId"`` indexes: name -> (valid, ready, unique, definition from the table)."""
+    rows = _fetch(url, _MENTION_INDEX_STATE, [_MENTION_PLAIN, _MENTION_PAIR])
+    return {
+        name: (valid, ready, unique, definition.split(" ON public.")[1])
+        for name, valid, ready, unique, definition in rows
+    }
+
+
+def test_the_drop_mention_revision_drops_the_plain_index_and_keeps_the_pair_index(bed) -> None:
+    _migrate(bed, "upgrade", _OVERVIEW_COUNTS)
+    _execute(bed, _SEED_MENTIONS)
+    before = _mention_indexes(bed)
+    assert before[_MENTION_PLAIN] == (True, True, False, _MENTION_PLAIN_DEFINITION)
+
+    _migrate(bed, "upgrade", _DROP_MENTION)
+
+    assert _version(bed) == _DROP_MENTION
+    assert _mention_indexes(bed) == {_MENTION_PAIR: before[_MENTION_PAIR]}
+    assert before[_MENTION_PAIR] == (True, True, True, _MENTION_PAIR_DEFINITION)
+    plan = "\n".join(row[0] for row in _fetch(bed, _MENTION_ENTITY_READ))
+    assert _MENTION_PAIR in plan, plan
+    assert _fetch(bed, "SELECT count(*) FROM memory_entity_mention") == [(20000,)]
+
+
+def test_a_second_run_of_the_drop_mention_revision_changes_nothing(bed) -> None:
+    _migrate(bed, "upgrade", _DROP_MENTION)
+    before = _mention_indexes(bed)
+
+    _migrate(bed, "stamp", _OVERVIEW_COUNTS)
+    _migrate(bed, "upgrade", _DROP_MENTION)
+
+    assert _version(bed) == _DROP_MENTION
+    assert _mention_indexes(bed) == before
+    assert set(before) == {_MENTION_PAIR}
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        pytest.param(f'DROP INDEX "{_MENTION_PAIR}"', id="missing"),
+        pytest.param(
+            "UPDATE pg_index SET indisvalid = false "
+            f"WHERE indexrelid = '{_MENTION_PAIR}'::regclass",
+            id="invalid",
+        ),
+        pytest.param(
+            "UPDATE pg_index SET indisready = false "
+            f"WHERE indexrelid = '{_MENTION_PAIR}'::regclass",
+            id="not-ready",
+        ),
+    ],
+)
+def test_the_drop_mention_upgrade_raises_and_keeps_the_plain_index_without_a_usable_pair_index(
+    bed, damage: str
+) -> None:
+    _migrate(bed, "upgrade", _OVERVIEW_COUNTS)
+    _execute(bed, damage)
+
+    with pytest.raises(RuntimeError, match=_MENTION_PAIR):
+        _migrate(bed, "upgrade", _DROP_MENTION)
+
+    assert _version(bed) == _OVERVIEW_COUNTS
+    assert _mention_indexes(bed)[_MENTION_PLAIN] == (True, True, False, _MENTION_PLAIN_DEFINITION)
+
+
+def test_the_drop_mention_downgrade_builds_a_valid_plain_index_and_a_second_run_repeats_it(
+    bed,
+) -> None:
+    _migrate(bed, "upgrade", _OVERVIEW_COUNTS)
+    _execute(bed, _SEED_MENTIONS)
+    _migrate(bed, "upgrade", _DROP_MENTION)
+    pair = _mention_indexes(bed)[_MENTION_PAIR]
+
+    _migrate(bed, "downgrade", _OVERVIEW_COUNTS)
+
+    assert _version(bed) == _OVERVIEW_COUNTS
+    assert _mention_indexes(bed) == {
+        _MENTION_PLAIN: (True, True, False, _MENTION_PLAIN_DEFINITION),
+        _MENTION_PAIR: pair,
+    }
+    assert _fetch(bed, "SELECT count(*) FROM memory_entity_mention") == [(20000,)]
+    _migrate(bed, "stamp", _DROP_MENTION)
+    _migrate(bed, "downgrade", _OVERVIEW_COUNTS)
+    assert _mention_indexes(bed)[_MENTION_PLAIN][:2] == (True, True)
+    _migrate(bed, "upgrade", _DROP_MENTION)
+    assert set(_mention_indexes(bed)) == {_MENTION_PAIR}
+
+
+async def test_the_drop_mention_downgrade_replaces_an_invalid_leftover_of_a_failed_build(
+    bed,
+) -> None:
+    """A build that waits on an older write transaction past ``lock_timeout`` fails and leaves an
+    INVALID index. The downgrade drops it and builds a valid one."""
+    await asyncio.to_thread(_migrate, bed, "upgrade", _DROP_MENTION)
+    writer, builder = await asyncio.gather(*(asyncpg.connect(**_dsn(bed)) for _ in range(2)))
+    try:
+        transaction = writer.transaction()
+        await transaction.start()
+        await writer.execute(
+            'INSERT INTO memory_entity_mention ("entityId", "memoryId", "userId") '
+            "VALUES (1, 1, 'u1')"
+        )
+        await builder.execute("SET lock_timeout = '300ms'")
+        with pytest.raises(asyncpg.LockNotAvailableError):
+            await builder.execute(
+                f'CREATE INDEX CONCURRENTLY "{_MENTION_PLAIN}" '
+                'ON memory_entity_mention ("entityId")'
+            )
+        await transaction.rollback()
+    finally:
+        await asyncio.gather(writer.close(), builder.close())
+    leftover = await asyncio.to_thread(_mention_indexes, bed)
+    assert leftover[_MENTION_PLAIN][0] is False
+
+    await asyncio.to_thread(_migrate, bed, "downgrade", _OVERVIEW_COUNTS)
+
+    assert (await asyncio.to_thread(_mention_indexes, bed))[_MENTION_PLAIN] == (
+        True,
+        True,
+        False,
+        _MENTION_PLAIN_DEFINITION,
+    )
 
 
 async def test_the_not_exists_counts_equal_the_old_form_on_postgresql(bed) -> None:
