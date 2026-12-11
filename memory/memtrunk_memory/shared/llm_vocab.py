@@ -4,6 +4,9 @@ A strict call is refused by the receiving route BEFORE any generation with a nat
 ``x-memtrunk-no-generation: <token>``; the client believes that proof only from the instance
 gateway and only for a token and status pair listed here. The gateway holds its own copy
 (memory may not import the gateway), pinned equal by the gateway's vocabulary contract test.
+
+``LIVE_NO_GENERATION_TOKENS`` lists the tokens that a call without the strict flag also honors.
+Every other token has a status of its own that the live path already classifies.
 """
 
 from __future__ import annotations
@@ -19,8 +22,10 @@ NO_GENERATION_TOKEN_STATUSES: Mapping[str, frozenset[int]] = {
     "no_account": frozenset({503}),
     "overloaded": frozenset({529}),
     "pool_capacity": frozenset({429, 529}),
+    "model_unserved": frozenset({500}),
 }
 NO_GENERATION_TOKENS = tuple(NO_GENERATION_TOKEN_STATUSES)
+LIVE_NO_GENERATION_TOKENS = frozenset({"model_unserved"})
 UPSTREAM_STATUS_HEADER = "x-memtrunk-upstream-status"
 UPSTREAM_ERROR_STATUSES = frozenset({500, 502, 503, 504, 529})
 _PLAIN_CLAUDE_MODEL = re.compile(r"claude-[a-z0-9][a-z0-9.-]*")
