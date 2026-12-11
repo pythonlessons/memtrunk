@@ -776,16 +776,17 @@ _RACE_SCRIPT = textwrap.dedent(
 def test_first_calls_at_once_start_exactly_one_service(data_dir: Path, callers: int) -> None:
     gate = data_dir.parent / "gate"
     env = service_env()
-    processes = [
-        subprocess.Popen(
-            [sys.executable, "-c", _RACE_SCRIPT, str(gate), str(data_dir)],
-            stdout=subprocess.PIPE,
-            env=env,
-            text=True,
-        )
-        for _ in range(callers)
-    ]
+    processes: list[subprocess.Popen[str]] = []
     try:
+        for _ in range(callers):
+            processes.append(
+                subprocess.Popen(
+                    [sys.executable, "-c", _RACE_SCRIPT, str(gate), str(data_dir)],
+                    stdout=subprocess.PIPE,
+                    env=env,
+                    text=True,
+                )
+            )
         assert wait_for(lambda: len(list(gate.parent.glob(f"{gate.name}.ready-*"))) == callers, 60)
         gate.touch()
         outputs = [process.communicate(timeout=60)[0].strip() for process in processes]

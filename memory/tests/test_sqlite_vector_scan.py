@@ -433,7 +433,7 @@ async def _fill_big_table(session, rng: random.Random, *, dim: int = 384) -> lis
     return random_vector(rng, dim)
 
 
-async def test_a_recall_on_twenty_thousand_rows_does_not_block_the_event_loop(
+async def test_scoring_a_recall_on_twenty_thousand_rows_does_not_block_the_event_loop(
     db_engine_concurrent, monkeypatch
 ):
     """The event loop must run a ticker while the scan scores 20,000 rows.
