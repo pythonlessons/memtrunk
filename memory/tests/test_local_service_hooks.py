@@ -324,6 +324,7 @@ def test_a_hook_that_starts_the_service_for_real_leaves_one_service_that_answers
     ``HANG_GUARD_SEC`` only ends a hang. A failure names the state, the log and the host.
     """
     monkeypatch.setenv(SETTING, "30")
+    monkeypatch.setenv("PYTHONPATH", service_env()["PYTHONPATH"])
     monkeypatch.setenv("MEMTRUNK_CONFIG_DIR", str(data_dir))
     reset_settings_caches()
     run_memory_migrations_upgrade_head()

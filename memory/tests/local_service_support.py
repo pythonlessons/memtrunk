@@ -33,6 +33,7 @@ STUB_ENV = {
     "MEMORY_LOCAL_SELECTION": "off",
     "MEMTRUNK_MEMORY_EXTENSIONS": "off",
 }
+SERVICE_PLUGIN = Path(__file__).parent / "service_plugin"
 USER = "local-user"
 START_WAIT_SEC = 100.0
 _MODULE = "memtrunk_memory.local_service"
@@ -133,8 +134,12 @@ def attach(data_dir: Path, env: Mapping[str, str]) -> Running:
 
 
 def service_env(minutes: float | str = 30, **extra: str) -> dict[str, str]:
+    """The environment of a test service. ``PYTHONPATH`` holds ``service_plugin``, which gives the
+    service the 30 second time limits of ``service_time_limits``."""
     env = {key: value for key, value in os.environ.items() if not wire.is_secret_name(key)}
-    return env | STUB_ENV | {"MEMORY_LOCAL_SERVICE_IDLE_MINUTES": str(minutes)} | extra
+    path = os.pathsep.join(filter(None, [str(SERVICE_PLUGIN), env.get("PYTHONPATH")]))
+    own = {"MEMORY_LOCAL_SERVICE_IDLE_MINUTES": str(minutes), "PYTHONPATH": path}
+    return env | STUB_ENV | own | extra
 
 
 def parse_ps_time(text: str) -> float:
@@ -355,7 +360,9 @@ def lag_first_enrichment(plugin_dir: Path, seconds: float) -> dict[str, str]:
     """The environment of a service whose first background enrichment starts *seconds* late.
 
     A ``sitecustomize`` module in *plugin_dir* wraps the enrichment step in the service process.
-    The service code stays as it is.
+    The service code stays as it is. The module comes before ``service_plugin`` on ``PYTHONPATH``
+    and so it replaces the shared ``sitecustomize``. It imports ``service_time_limits`` itself, so
+    the lagged service has the same 30 second limits as every other test service.
     """
     plugin_dir.mkdir()
     (plugin_dir / "sitecustomize.py").write_text(
@@ -363,6 +370,7 @@ def lag_first_enrichment(plugin_dir: Path, seconds: float) -> dict[str, str]:
             f"""
             import asyncio
 
+            import service_time_limits  # noqa: F401
             from memtrunk_memory import hooks_cli
 
             _real = hooks_cli._enrich_captured
@@ -380,8 +388,8 @@ def lag_first_enrichment(plugin_dir: Path, seconds: float) -> dict[str, str]:
             """
         ).lstrip()
     )
-    path = os.pathsep.join(filter(None, [str(plugin_dir), os.environ.get("PYTHONPATH")]))
-    return service_env(PYTHONPATH=path)
+    env = service_env()
+    return env | {"PYTHONPATH": os.pathsep.join([str(plugin_dir), env["PYTHONPATH"]])}
 
 
 def recall(running: Running, query: str, session: str = "s-recall") -> str:
