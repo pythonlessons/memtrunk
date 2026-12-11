@@ -416,20 +416,41 @@ def test_the_command_says_so_when_it_finds_no_store(
 REAL = Path("~/memtrunk-bench/stores").expanduser()
 
 
-@pytest.mark.skipif(
+needs_real_stores = pytest.mark.skipif(
     not REAL.is_dir(), reason="the finished benchmark stores are not on this machine"
 )
-def test_the_real_stores_scan_as_the_readme_says() -> None:
+
+
+@needs_real_stores
+def test_no_real_store_is_unreadable() -> None:
+    assert _qa_catalog.scan(REAL).unreadable == ()
+
+
+@needs_real_stores
+@pytest.mark.parametrize(
+    ("prefix", "manifest_name", "kind", "sources", "cases", "mode"),
+    [
+        ("longmemeval-llm500-", "merged-manifest.json", "shard", 10, 500, "llm"),
+        ("longmemeval-raw-", "manifest.json", "single", 1, 500, "raw"),
+        ("locomo-llm-", "manifest.json", "single", 1, 10, "llm"),
+        ("locomo-raw-", "manifest.json", "single", 1, 10, "raw"),
+    ],
+)
+def test_a_real_store_scans_and_supplies_all_its_cases(
+    prefix: str, manifest_name: str, kind: str, sources: int, cases: int, mode: str
+) -> None:
+    if (own := next(iter(sorted(REAL.glob(f"{prefix}*"))), None)) is None:
+        pytest.skip(f"no store named {prefix}* on this machine")
     found = _qa_catalog.scan(REAL)
-    llm = [s for s in found.sources if "llm428" in str(s.run_dir)]
-    raw = [s for s in found.sources if "raw" in s.run_dir.name]
-    assert (len(llm), sum(s.cases for s in llm)) == (10, 428)
-    assert (len(raw), sum(s.cases for s in raw)) == (1, 500)
-    assert {s.kind for s in llm} == {"shard"}
-    assert found.unreadable == ()
-    merged = json.loads(next(iter(REAL.glob("*llm428*/merged-manifest.json"))).read_text("utf-8"))
-    case_ids = [e.case_id for e in found.entries if e.kind == "shard"]
-    match = found.match(merged, case_ids)
-    assert (len(match.reusable), match.missing) == (428, [])
-    assert {e.run_dir for e in match.reusable.values()} == {s.run_dir for s in llm}
-    assert [r.reasons for r in match.rejected] == [["mode differs: request 'llm', source 'raw'"]]
+    mine = [s for s in found.sources if s.run_dir.is_relative_to(own)]
+    assert (len(mine), sum(s.cases for s in mine)) == (sources, cases)
+    assert {s.kind for s in mine} == {kind}
+    request = json.loads((own / manifest_name).read_text("utf-8"))
+    case_ids = [e.case_id for e in found.entries if e.run_dir.is_relative_to(own)]
+    match = found.match(request, case_ids)
+    assert (len(match.reusable), match.missing) == (cases, [])
+    assert {e.run_dir for e in match.reusable.values()} == {s.run_dir for s in mine}
+    other = "raw" if mode == "llm" else "llm"
+    assert {tuple(r.reasons) for r in match.rejected} <= {
+        (f"mode differs: request '{mode}', source '{other}'",)
+    }

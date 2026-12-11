@@ -29,6 +29,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import importlib.metadata
 import json
 import math
 import os
@@ -46,6 +47,7 @@ from typing import Any, Final, Literal
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
 
+import memtrunk_memory
 from memtrunk_memory.hooks_cli import (
     ENCODER_NAME,
     ENCODER_ONNX_SHA256,
@@ -139,6 +141,17 @@ class Measured:
     recalled_tokens: int
     haystack_tokens: int
     latency_ms: float
+
+
+def distribution_version(distribution: str) -> str | None:
+    """The installed version of a distribution. For memtrunk-memory, the version of the code that runs.
+
+    A root-only install bundles memtrunk_memory but has no memtrunk-memory metadata.
+    """
+    try:
+        return importlib.metadata.version(distribution)
+    except importlib.metadata.PackageNotFoundError:
+        return memtrunk_memory.__version__ if distribution == "memtrunk-memory" else None
 
 
 def tokens(text: str) -> tuple[str, ...]:

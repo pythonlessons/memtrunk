@@ -373,7 +373,7 @@ def test_the_stated_counts_of_the_product_runs_agree_in_every_readme() -> None:
     )
     assert "Each setting ran once." not in flat["benchdoc"]
     assert (
-        "has twelve committed runs with the product render. Six use the default settings, the shipped default. They are the gate on three times (369, 365 and 365 of 500) and the gate off three times (404, 399 and 405 of 500). Six use the opt-in chat-history profile. They are the gate on three times (415, 411 and 408 of 500) and the gate off three times (426, 428 and 433 of 500)."
+        "has twelve committed runs with the product render. Six use the default settings and the score packer, the shipped default before memtrunk-memory 0.28.0. They are the gate on three times (369, 365 and 365 of 500) and the gate off three times (404, 399 and 405 of 500). Six use the opt-in chat-history profile. They are the gate on three times (415, 411 and 408 of 500) and the gate off three times (426, 428 and 433 of 500)."
         in flat["benchdoc"]
     )
     assert "(mean of three runs: 369, 365 and 365 of 500)" in flat["benchdoc"] + " " + flat["bench"]
@@ -390,7 +390,10 @@ def test_the_stated_counts_of_the_product_runs_agree_in_every_readme() -> None:
         "Twelve product-render runs on LongMemEval_S compare the gate on and off." in flat["gate"]
     )
     assert "Nineteen runs of the mode `raw` use the product render." in flat["lme"]
-    assert "Six of them use the default settings, the shipped default." in flat["lme"]
+    assert (
+        "Six of them use the default settings and the score packer, the shipped default before memtrunk-memory 0.28.0."
+        in flat["lme"]
+    )
     assert "Six use the opt-in chat-history profile." in flat["lme"]
     assert "one run for each setting" not in flat["lme"]
     assert "The gate on has a repeat run, which scores 73.00 percent." in flat["lme"]

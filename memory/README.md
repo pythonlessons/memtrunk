@@ -359,8 +359,10 @@ The floor adds the next rows of the recall. The row limit keeps each turn short,
 keeps the part of a long turn that holds the words of your prompt. The four settings are one bundle
 for chat-history memories. They are not tuned for coding sessions.
 
-On LongMemEval-S with the public gate, the shipped default scores 73.3 percent with the gate on.
-The opt-in chat-history profile scores 82.3 percent. The profile is a floor of 30, a row limit of
+On LongMemEval-S with the public gate, the default settings with the score packer score 73.3 percent
+with the gate on. Those runs are from before memtrunk-memory 0.28.0, which made the density packer
+the default. The paired comparison of the two packers found no proven gain for the density packer.
+The opt-in chat-history profile scores 82.3 percent, also in score order. The profile is a floor of 30, a row limit of
 500, the excerpt on and 3 exempt turns. With the gate on, it costs about 18 percent more reader tokens for each
 question. It is not the product default. The gate alone decides the default size of the context.
 To turn the profile on, set `MEMORY_SELECTION_KEEP_FLOOR=30`,

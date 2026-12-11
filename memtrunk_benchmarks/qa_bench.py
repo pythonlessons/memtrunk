@@ -27,7 +27,6 @@ import contextlib
 import dataclasses
 import hashlib
 import hmac
-import importlib.metadata
 import json
 import math
 import os
@@ -565,13 +564,6 @@ def _reuse_view(
     )
 
 
-def _version(distribution: str) -> str:
-    try:
-        return importlib.metadata.version(distribution)
-    except importlib.metadata.PackageNotFoundError:
-        return "unknown"
-
-
 def _dataset_entry(args: argparse.Namespace, plan: Plan) -> dict[str, str]:
     if args.dataset is None:
         listing = [[i.id, i.question, i.gold, i.date] for i in plan.items]
@@ -778,7 +770,7 @@ def build_manifest(
         "versions": {
             "python": ".".join(map(str, sys.version_info[:3])),
             **{
-                name: _version(name)
+                name: _common.distribution_version(name) or "unknown"
                 for name in ("memtrunk", "memtrunk-memory", "memtrunk-embedder", "httpx")
             },
         },

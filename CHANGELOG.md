@@ -33,11 +33,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The QA runner now reuses finished cases by default. Before, it ingested every case. `--reuse never` builds every case fresh and prints the cost guard. The guard prints at the stage that makes the decision, also under `--resume`. A stage after the ingest prints no guard.
 - `merge_shards`, `verify_results.py` and `metrics_build.py` now read `from_run_shards` and the block `reuse`. A joined run that copies or loads its cases from many source shards now verifies and builds its metrics from them.
 - The benchmark metrics (the `cost` section) and `spend_watch.py` leave out the summarizer calls that came with loaded cases. An earlier run paid for them. The cost basis text says how many calls it left out, and `metrics.json` gets the optional key `cost.carriedSummarizerCalls`. The metrics schema allows the key, and `SCHEMA_VERSION` stays the same. The sections `calls` and `latencyMs` still count these calls, because they describe the write path of the corpus.
+- Correction to the entries of 0.8.0 that call the LongMemEval_S figure 73.27 percent (369, 365 and 365 of 500) the shipped default. Those runs packed in score order, with memtrunk-memory 0.18.0 and 0.18.1. The density packer became the default in memtrunk-memory 0.28.0, and no committed raw run of LongMemEval_S measures it with the default settings. The README, the benchmark page and the benchmark READMEs now say this. The paired packer comparison found no proven gain for the density packer. The benchmark READMEs also say to compare two runs only when `embedding_cache.enabled` and `reuse` in their manifests match.
 
 ### Fixed
 
 - `verify_results.py` and `metrics_build.py` read only `from_run`, so they ignored the field `from_run_shards` of a joined twin run. They now read both fields.
 - `memtrunk-embedder --help` prints the usage and exits. Before, the command ignored its arguments, started the server and downloaded the embedding model. The command now rejects an unknown argument with exit status 2. Compose and the container image pass no argument, so they are not affected.
+- The benchmark runner now reads the `memtrunk-memory` version from the code when the distribution `memtrunk-memory` is not installed, as on a root-only install. Before, the version was "unknown" and the catalog refused every finished store, so reuse found no case. The installed version still comes first, so existing manifests record the same value.
 
 ## [0.8.0] - 2026-12-08
 

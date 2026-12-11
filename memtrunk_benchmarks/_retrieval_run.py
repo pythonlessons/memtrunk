@@ -19,7 +19,6 @@ import argparse
 import asyncio
 import dataclasses
 import hashlib
-import importlib.metadata
 import os
 import secrets
 import sys
@@ -57,13 +56,6 @@ class RunRefused(Exception):
 
 def say(message: str) -> None:
     print(message, file=sys.stderr, flush=True)
-
-
-def _version(distribution: str) -> str:
-    try:
-        return importlib.metadata.version(distribution)
-    except importlib.metadata.PackageNotFoundError:
-        return "unknown"
 
 
 def _now() -> str:
@@ -117,7 +109,7 @@ def build_manifest(
         "recall_deadline": _common.recall_deadline_record(),
         "versions": {
             "python": ".".join(map(str, sys.version_info[:3])),
-            **{name: _version(name) for name in PACKAGES},
+            **{name: _common.distribution_version(name) or "unknown" for name in PACKAGES},
         },
         "write_path": {
             "mode": "llm" if args.consolidate else "raw",
