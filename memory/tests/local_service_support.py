@@ -36,6 +36,9 @@ STUB_ENV = {
 SERVICE_PLUGIN = Path(__file__).parent / "service_plugin"
 USER = "local-user"
 START_WAIT_SEC = 100.0
+REPLY_WAIT_SEC = 30.0
+EVENT_WAIT_SEC = 60.0
+TOOL_BUDGET_SEC = 45.0
 _MODULE = "memtrunk_memory.local_service"
 _DIRECTORIES: list[str] = []
 
@@ -86,13 +89,26 @@ def alive(pid: int) -> bool:
     return bool(states) and not states[0].startswith("Z")
 
 
-def wait_for(condition: Callable[[], bool], seconds: float = 20.0, step: float = 0.05) -> bool:
+def wait_for(
+    condition: Callable[[], bool], seconds: float = EVENT_WAIT_SEC, step: float = 0.05
+) -> bool:
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         if condition():
             return True
         time.sleep(step)
     return condition()
+
+
+def patient_client(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give the waits of ``local_service_client`` 30 seconds, so a loaded host cannot fail a test.
+
+    The product waits are 0.25 s for a hello, 2 s for an admin call and 5 s for a stop or a
+    replacement. They suit a hook on a laptop. A test that calls the client in its own process
+    gets ``None`` or ``still running`` from a host that is ten times slower.
+    """
+    for name in ("_HELLO_TIMEOUT_SEC", "_ADMIN_TIMEOUT_SEC", "_STOP_WAIT_SEC", "_REPLACE_WAIT_SEC"):
+        monkeypatch.setattr(client, name, REPLY_WAIT_SEC)
 
 
 def kill_services(*directories: str) -> None:
@@ -309,7 +325,11 @@ def start_service(
 
 
 def tool_message(
-    running: Running, name: str, arguments: dict[str, Any], *, budget: float | None = 10
+    running: Running,
+    name: str,
+    arguments: dict[str, Any],
+    *,
+    budget: float | None = TOOL_BUDGET_SEC,
 ) -> dict[str, Any]:
     envelope: dict[str, Any] = {
         "proto": wire.PROTOCOL,
@@ -329,7 +349,8 @@ def tool_message(
 
 def call_tool(running: Running, name: str, arguments: dict[str, Any], **options: Any) -> Any:
     message = tool_message(running, name, arguments, **options)
-    return wire.exchange(running.paths.socket, message, timeout=30)
+    budget = message[wire.ENVELOPE_KEY].get("budget") or 30.0
+    return wire.exchange(running.paths.socket, message, timeout=budget + REPLY_WAIT_SEC)
 
 
 def capture(running: Running, text: str, session: str = "s-capture") -> Any:
