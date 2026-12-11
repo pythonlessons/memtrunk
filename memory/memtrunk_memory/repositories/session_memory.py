@@ -676,6 +676,23 @@ def _unenriched_conditions(
 ) -> list[ColumnElement[bool]]:
     """The enrichment-eligibility predicate shared by both selection legs.
 
+    It is the anti-join on "has no ``SessionMemory`` row yet", which the caller's ``FROM`` must
+    supply, plus every rule of :func:`_enrichable_turn_conditions`.
+    """
+    return [
+        SessionMemory.id.is_(None),
+        *_enrichable_turn_conditions(exclude_pairs, min_content_chars),
+    ]
+
+
+def _enrichable_turn_conditions(
+    exclude_pairs: Collection[tuple[str, str]] | None,
+    min_content_chars: int = 0,
+) -> list[ColumnElement[bool]]:
+    """The eligibility rules of a capture turn, without the "has no memory row yet" rule.
+
+    A caller that only counts turns states that rule itself, as a ``NOT EXISTS`` over the turn id.
+
     Extracted so the priority lane cannot drift from the FIFO backlog on WHICH rows are
     enrichable: a lane that skipped either opt-out filter would enrich exactly the rows a
     user disabled memory for, and would do it on the fast path. The two legs differ only in
@@ -700,11 +717,7 @@ def _unenriched_conditions(
         )
         .exists()
     )
-    conditions: list[ColumnElement[bool]] = [
-        SessionMemory.id.is_(None),
-        ~_ARCHIVED_TURN,
-        ~disabled_project,
-    ]
+    conditions: list[ColumnElement[bool]] = [~_ARCHIVED_TURN, ~disabled_project]
     if min_content_chars > 0:
         conditions.append(_content_floor(min_content_chars))
     if exclude_pairs:
