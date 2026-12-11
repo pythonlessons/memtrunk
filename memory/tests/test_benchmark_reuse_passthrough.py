@@ -35,9 +35,9 @@ def preset_with(*argv: str) -> Any:
     )
 
 
-def test_the_reuse_option_takes_auto_or_never_and_nothing_else() -> None:
+def test_the_reuse_option_takes_auto_partial_or_never_and_nothing_else() -> None:
     assert options().reuse is None
-    for value in ("auto", "never"):
+    for value in ("auto", "partial", "never"):
         assert options("--reuse", value).reuse == value
     for value in ("always", "off", ""):
         with pytest.raises(SystemExit):
@@ -86,6 +86,107 @@ def test_the_environment_record_shows_the_choice_and_hides_the_path() -> None:
     assert "private-stores" not in json.dumps(record)
     only_auto = run_script.environment_record(preset_with("--reuse", "auto"), None, smoke=True)
     assert only_auto["forwarded_options"] == {"--reuse": "auto"}
+    partial = run_script.environment_record(preset_with("--reuse", "partial"), None, smoke=True)
+    assert partial["forwarded_options"] == {"--reuse": "partial"}
+
+
+@pytest.mark.parametrize("value", ["auto", "partial", "never"])
+def test_each_reuse_value_reaches_the_qa_command_line_unchanged(value: str) -> None:
+    arguments = run_script.runner_arguments(preset_with("--reuse", value), None, None, smoke=True)
+    assert arguments.count("--reuse") == 1
+    assert arguments[arguments.index("--reuse") + 1] == value
+
+
+def fake_chain(monkeypatch: pytest.MonkeyPatch, code: int, stderr: str) -> list[list[str]]:
+    seen: list[list[str]] = []
+
+    def fake_run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        seen.append(command)
+        return subprocess.CompletedProcess(command, code, stdout="", stderr=stderr)
+
+    monkeypatch.setattr(run_script.subprocess, "run", fake_run)
+    return seen
+
+
+REFUSAL_TEXT = "REFUSED: --reuse auto does not build cases.\n== refused by the reuse guard: x"
+
+
+def test_a_start_that_run_qa_refuses_with_20_raises_the_refusal_with_the_text_once(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake_chain(monkeypatch, 20, REFUSAL_TEXT)
+    with pytest.raises(run_script.ReuseRefused) as raised:
+        run_script.start_chain(
+            tmp_path / "run", preset_with(), None, None, run_script.Console(),
+            smoke=True, max_tokens=None,
+        )  # fmt: skip
+    assert str(raised.value) == REFUSAL_TEXT
+    assert isinstance(raised.value, run_script.RunFailed)
+    assert capsys.readouterr().out == ""
+
+
+def test_a_start_that_fails_with_another_status_is_a_plain_failure(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    for code in (1, 2, 19, 21):
+        fake_chain(monkeypatch, code, "boom")
+        with pytest.raises(run_script.RunFailed) as raised:
+            run_script.start_chain(
+                tmp_path / "run", preset_with(), None, None, run_script.Console(),
+                smoke=True, max_tokens=None,
+            )  # fmt: skip
+        assert not isinstance(raised.value, run_script.ReuseRefused)
+        assert f"status {code}" in str(raised.value)
+
+
+def test_the_wait_for_a_chain_raises_the_refusal_that_the_marker_holds(tmp_path: Path) -> None:
+    (tmp_path / "REUSE_REFUSED").write_text(REFUSAL_TEXT + "\n", encoding="utf-8")
+    with pytest.raises(run_script.ReuseRefused) as raised:
+        run_script.wait_for_chain(tmp_path, run_script.Console(), poll=0.01)
+    assert str(raised.value) == REFUSAL_TEXT
+
+
+def test_a_finished_run_is_never_taken_for_a_refused_one(tmp_path: Path) -> None:
+    (tmp_path / "REUSE_REFUSED").write_text("old\n", encoding="utf-8")
+    (tmp_path / "DONE").write_text("done\n", encoding="utf-8")
+    run_script.wait_for_chain(tmp_path, run_script.Console(), poll=0.01)
+
+
+def test_the_command_line_exits_with_20_and_prints_the_refusal_once(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def refuse(args: argparse.Namespace) -> int:
+        raise run_script.ReuseRefused(REFUSAL_TEXT)
+
+    monkeypatch.setattr(run_script, "run", refuse)
+    code = run_script.main(
+        ["--benchmark", "longmemeval", "--smoke", "--preset", "d2v3-llm"],
+        default_benchmark="longmemeval",
+    )
+    captured = capsys.readouterr()
+    assert code == run_script.REUSE_REFUSED_EXIT == 20
+    assert captured.err == REFUSAL_TEXT + "\n" and captured.out == ""
+    assert captured.err.count("REFUSED:") == 1 and "run.sh: " not in captured.err
+
+
+def test_the_other_exit_codes_of_the_command_line_do_not_move(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for error, expected in (
+        (run_script.RunFailed("x"), 1),
+        (run_script.UserStopped("x"), 130),
+    ):
+
+        def fail(args: argparse.Namespace, error: Exception = error) -> int:
+            raise error
+
+        monkeypatch.setattr(run_script, "run", fail)
+        code = run_script.main(
+            ["--benchmark", "longmemeval", "--smoke", "--preset", "d2v3-llm"],
+            default_benchmark="longmemeval",
+        )
+        assert code == expected
+        assert capsys.readouterr().err == "run.sh: x\n"
 
 
 @pytest.mark.parametrize(

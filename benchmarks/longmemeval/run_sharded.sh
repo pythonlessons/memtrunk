@@ -37,7 +37,11 @@
 #
 # Files in LOGS (default RUNS_DIR/shard-logs): shard-I.log, shard-I.pid, watch.log, watch.heartbeat,
 # and one marker
-# for each shard: shard-I.finished, shard-I.failed or shard-I.stopped.
+# for each shard: shard-I.finished, shard-I.failed, shard-I.stopped or shard-I.refused.
+# When run.sh exits with status 20, the reuse guard refused the shard. The supervisor writes
+# shard-I.refused and does not retry. The supervisor and the --merge form then exit with status 20,
+# unless a shard failed: a failure keeps status 1. Other shards go on. Run the start command again
+# with --reuse never or --reuse partial, or change the request.
 # --dry-run prints the commands and starts nothing.
 set -euo pipefail
 
@@ -54,6 +58,7 @@ die() {
   exit 2
 }
 
+refused_status=20
 preset=""
 runs=""
 count=""
@@ -203,7 +208,7 @@ watcher_alive() {
 }
 
 supervise_shard() {
-  local index="$1" attempt=0
+  local index="$1" attempt=0 rc
   echo $$ >"${logs}/shard-${index}.pid"
   while :; do
     if [ -e "${logs}/STOP" ]; then
@@ -219,10 +224,17 @@ supervise_shard() {
     fi
     attempt=$((attempt + 1))
     echo "$(date -u +%FT%TZ) shard ${index}: start ${attempt} of ${tries}"
-    if bash "${run_sh}" "${common[@]}" --stop-file "${logs}/STOP" --shard "${index}/${count}"; then
+    rc=0
+    bash "${run_sh}" "${common[@]}" --stop-file "${logs}/STOP" --shard "${index}/${count}" || rc=$?
+    if [ "${rc}" -eq 0 ]; then
       echo "$(date -u +%FT%TZ) shard ${index}: finished"
       touch "${logs}/shard-${index}.finished"
       return 0
+    fi
+    if [ "${rc}" -eq "${refused_status}" ]; then
+      echo "$(date -u +%FT%TZ) shard ${index}: refused by the reuse guard: no retry"
+      touch "${logs}/shard-${index}.refused"
+      return "${refused_status}"
     fi
     if [ "${attempt}" -ge "${tries}" ]; then
       echo "$(date -u +%FT%TZ) shard ${index}: failed after ${tries} starts"
@@ -241,19 +253,22 @@ left_out() {
   return 1
 }
 
-# What the marker files of a shard say: finished, ended (failed or stopped) or nothing.
+# What the marker files of a shard say: finished, refused, ended (failed or stopped) or nothing.
 shard_state() {
   if [ -e "${logs}/shard-$1.finished" ]; then
     echo finished
+  elif [ -e "${logs}/shard-$1.refused" ]; then
+    echo refused
   elif [ -e "${logs}/shard-$1.failed" ] || [ -e "${logs}/shard-$1.stopped" ]; then
     echo ended
   fi
 }
 
 wait_for_shards() {
-  local index done_count state
+  local index done_count refused_count state
   while :; do
     done_count=0
+    refused_count=0
     for index in $(seq 1 "${count}"); do
       if left_out "${index}"; then
         continue
@@ -269,21 +284,30 @@ wait_for_shards() {
       fi
       case "${state}" in
         finished) done_count=$((done_count + 1)) ;;
+        refused) refused_count=$((refused_count + 1)) ;;
         ended)
           echo "run_sharded.sh: shard ${index} did not finish: see ${logs}/shard-${index}.log" >&2
           return 1
           ;;
       esac
     done
-    [ "${done_count}" -lt "$((count - ${#without[@]}))" ] || return 0
+    if [ "$((done_count + refused_count))" -ge "$((count - ${#without[@]}))" ]; then
+      [ "${refused_count}" -gt 0 ] || return 0
+      for index in $(seq 1 "${count}"); do
+        [ "$(shard_state "${index}")" != refused ] ||
+          echo "run_sharded.sh: shard ${index} was refused by the reuse guard: see ${logs}/shard-${index}.log" >&2
+      done
+      return "${refused_status}"
+    fi
     sleep "${pause}"
   done
 }
 
 if [ -n "${supervise}" ]; then
   mkdir -p "${logs}"
-  supervise_shard "${supervise}" || exit 1
-  exit 0
+  rc=0
+  supervise_shard "${supervise}" || rc=$?
+  exit "${rc}"
 fi
 
 if [ "${watch}" = 1 ]; then
@@ -323,7 +347,7 @@ mkdir -p "${logs}"
 [ ! -e "${logs}/STOP" ] || die "${logs}/STOP exists: remove it to start"
 for index in $(seq 1 "${count}"); do
   ! alive "${logs}/shard-${index}.pid" || die "the supervisor of shard ${index} is running"
-  rm -f "${logs}/shard-${index}".{pid,finished,failed,stopped}
+  rm -f "${logs}/shard-${index}".{pid,finished,failed,stopped,refused}
 done
 print_limits
 if [ -n "${ceiling}" ]; then

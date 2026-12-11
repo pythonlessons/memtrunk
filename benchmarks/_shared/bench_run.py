@@ -80,6 +80,8 @@ KEPT_VARIABLES = frozenset(
 )
 HIDDEN_SUFFIXES = ("_BASE_URL", "_API_KEY_FILE", "_PYTHON", "_CACHE_DIR", "_CACHE_PATH")
 FINALIZED = "FINALIZED"
+REUSE_REFUSED = "REUSE_REFUSED"
+REUSE_REFUSED_EXIT: Final = 20
 
 
 def scratch_prefix(profile: Profile) -> str:
@@ -100,6 +102,10 @@ class RunFailed(Exception):
 
 class UserStopped(RunFailed):
     """The user closed the prompt or pressed Ctrl-C. Nothing was started."""
+
+
+class ReuseRefused(RunFailed):
+    """The reuse guard of the runner refused the run. The message holds the reasons and the ways out."""
 
 
 def check_name(value: str, what: str) -> str:
@@ -238,7 +244,7 @@ def render_command(
     return " ".join([*env, *(shlex.quote(part) for part in runner)])
 
 
-REUSE_CHOICES: Final = ("auto", "never")
+REUSE_CHOICES: Final = ("auto", "partial", "never")
 PASSTHROUGH: Final[tuple[tuple[str, str, frozenset[str]], ...]] = (
     ("embedding_cache", "--embedding-cache", frozenset({"off"})),
     ("reuse", "--reuse", frozenset(REUSE_CHOICES)),
@@ -603,6 +609,8 @@ def wait_for_chain(run_dir: Path, console: Console, *, poll: float) -> None:
     while True:
         if (run_dir / "DONE").is_file():
             return
+        if (marker := run_dir / REUSE_REFUSED).is_file():
+            raise ReuseRefused(marker.read_text(encoding="utf-8", errors="replace").strip())
         if lock_holder(run_dir) is not None:
             seen_alive = True
         elif seen_alive or time.monotonic() > deadline:
@@ -653,6 +661,8 @@ def start_chain(
         env=environment,
         capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL,
     )  # fmt: skip
+    if result.returncode == REUSE_REFUSED_EXIT:
+        raise ReuseRefused(result.stderr.strip())
     console.say(result.stdout.strip() or result.stderr.strip())
     if result.returncode:
         raise RunFailed(
@@ -990,8 +1000,10 @@ def build_parser(default_benchmark: str = "locomo") -> argparse.ArgumentParser:
         "--reuse",
         choices=REUSE_CHOICES,
         help="auto: load each case that a finished store of the same corpus holds, and build "
-        "the rest. never: build every case again, which costs money. QA presets only. The "
-        "default is the default of qa_bench: auto",
+        "the rest. The run refuses to start, with exit code 20, when a finished store of the "
+        "same dataset holds a case that it cannot supply. partial: load the cases that match "
+        "and build the rest, with no refusal. never: build every case again, which costs "
+        "money. QA presets only. The default is the default of qa_bench: auto",
     )
     parser.add_argument(
         "--stores-dir",
@@ -1445,6 +1457,9 @@ def main(argv: Sequence[str] | None = None, default_benchmark: str = "locomo") -
     except UserStopped as exc:
         print(f"run.sh: {exc}", file=sys.stderr)
         return 130
+    except ReuseRefused as exc:
+        print(exc, file=sys.stderr)
+        return REUSE_REFUSED_EXIT
     except (RunFailed, export_run.ExportError) as exc:
         print(f"run.sh: {exc}", file=sys.stderr)
         return 1
