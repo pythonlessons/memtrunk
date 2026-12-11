@@ -66,6 +66,7 @@ from ..clients.llm_client import (
     LLMEndpoint,
     LLMError,
     LLMNoGeneration,
+    LLMNoGenerationTransient,
     LLMPayloadRejected,
     LLMQuotaExhausted,
     LLMUnavailable,
@@ -98,7 +99,13 @@ from .spend_meter import (
 
 # Failures that happen before the upstream generates anything: the attempt is a known zero.
 # Any other failed status (a 5xx, an unmarked 400/429) stays unknown on the spend meter.
-_REFUSALS = (LLMAuthRejected, LLMBudgetExhausted, LLMQuotaExhausted, LLMNoGeneration)
+_REFUSALS = (
+    LLMAuthRejected,
+    LLMBudgetExhausted,
+    LLMQuotaExhausted,
+    LLMNoGeneration,
+    LLMNoGenerationTransient,
+)
 
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|\n+")
 _WORD_RE = re.compile(r"\w+")
@@ -388,6 +395,19 @@ class SummarizerNoGenerationError(SummarizerError):
         self.token = token
 
 
+class SummarizerNoGenerationTransientError(SummarizerTransientError):
+    """A call without the strict flag that the instance gateway proved never generated
+    (``token`` is one of ``llm_vocab.LIVE_NO_GENERATION_TOKENS``, ``status`` the HTTP status that
+    carried it). It is a SummarizerTransientError, so every failover driver advances to the next
+    candidate as before. It is not a SummarizerUnavailableError, so once every candidate has
+    failed, the item takes the counted-failure path. Only a caller that reads ``token`` treats
+    the attempt as a free refusal."""
+
+    def __init__(self, message: str, *, token: str, status: int) -> None:
+        super().__init__(message, status=status)
+        self.token = token
+
+
 class SummarizerUpstreamStatusError(SummarizerTransientError):
     """A strict single-attempt call failed with a clean upstream HTTP error status that the
     instance gateway reported (``upstream_status``). Cost stays unknown, and the failover driver
@@ -415,6 +435,10 @@ def summarizer_error(exc: LLMError) -> SummarizerError:
     translated: SummarizerError
     if isinstance(exc, LLMNoGeneration):
         translated = SummarizerNoGenerationError(str(exc), token=exc.token, status=exc.status or 0)
+    elif isinstance(exc, LLMNoGenerationTransient):
+        translated = SummarizerNoGenerationTransientError(
+            str(exc), token=exc.token, status=exc.status or 0
+        )
     elif isinstance(exc, LLMUpstreamStatus):
         translated = SummarizerUpstreamStatusError(
             str(exc), status=status, upstream_status=exc.upstream_status

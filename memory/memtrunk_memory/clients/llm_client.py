@@ -31,7 +31,12 @@ from typing import Any, Literal
 
 import httpx
 
-from ..shared.llm_vocab import ACCEPT_TRUNCATED_HEADER, no_generation_token, upstream_error_status
+from ..shared.llm_vocab import (
+    ACCEPT_TRUNCATED_HEADER,
+    LIVE_NO_GENERATION_TOKENS,
+    no_generation_token,
+    upstream_error_status,
+)
 from ..shared.platform.http import get_http_client, get_single_attempt_client
 
 API_TIMEOUT_S = 60.0
@@ -159,6 +164,16 @@ class LLMUpstreamStatus(LLMTransientError):
     def __init__(self, message: str, *, status: int, upstream_status: int) -> None:
         super().__init__(message, status=status, cost=UNKNOWN_COST)
         self.upstream_status = upstream_status
+
+
+class LLMNoGenerationTransient(LLMTransientError):
+    """A call without the strict flag that the instance gateway proved never generated
+    (``token`` is one of ``llm_vocab.LIVE_NO_GENERATION_TOKENS``, ``status`` the HTTP status that
+    carried it). It stays a transient error, so a failover driver advances, and it cost nothing."""
+
+    def __init__(self, message: str, *, token: str, status: int) -> None:
+        super().__init__(message, status=status, cost=NOT_BILLED)
+        self.token = token
 
 
 class LLMPayloadRejected(LLMError):
@@ -555,7 +570,9 @@ class LLMClient:
         call additionally validates the reply as exactly one plain generation and believes a
         no-generation refusal only from the instance gateway. ``accept_truncated`` makes a
         single-attempt call accept a reply cut off at the token cap, reported as ``truncated``,
-        and asks the gateway to pass such a reply through. It does nothing outside a strict call."""
+        and asks the gateway to pass such a reply through. It does nothing outside a strict call.
+        A call without the strict flag believes only the tokens in ``LIVE_NO_GENERATION_TOKENS``,
+        by the same gateway rule, and raises ``LLMNoGenerationTransient`` for one."""
         if single_attempt and accept_truncated:
             headers = {**(headers or {}), ACCEPT_TRUNCATED_HEADER: "1"}
         response = await self._post(
@@ -596,6 +613,18 @@ class LLMClient:
                 status=response.status_code,
             )
         if not response.is_success:
+            if (
+                live_token := no_generation_token(
+                    trusted=self.trusted_gateway and ep.protocol == "anthropic",
+                    status=response.status_code,
+                    headers=response.headers,
+                )
+            ) in LIVE_NO_GENERATION_TOKENS:
+                raise LLMNoGenerationTransient(
+                    f"summarizer api error: HTTP {response.status_code}",
+                    token=live_token,
+                    status=response.status_code,
+                )
             try:
                 raise_for_status(
                     response.status_code,
