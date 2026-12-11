@@ -30,6 +30,7 @@ from memtrunk_memory import local_service_client as client
 from memtrunk_memory import local_service_wire as wire
 from tests import local_service_support
 from tests.local_service_support import (
+    REPLY_WAIT_SEC,
     START_WAIT_SEC,
     STUB_ENV,
     USER,
@@ -43,6 +44,7 @@ from tests.local_service_support import (
     kill_services,
     lag_first_enrichment,
     parse_ps_time,
+    patient_client,
     process_cpu_seconds,
     recall,
     service_absence_message,
@@ -56,6 +58,11 @@ from tests.local_service_support import (
 )
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the service uses Unix sockets")
+
+
+@pytest.fixture(autouse=True)
+def _patient_client(monkeypatch: pytest.MonkeyPatch) -> None:
+    patient_client(monkeypatch)
 
 
 def _mode(path: str | Path) -> int:
@@ -259,15 +266,15 @@ def test_a_work_request_extends_the_idle_timer_and_hello_and_status_do_not(
     data_dir: Path,
 ) -> None:
     """The service reports the idle time that it has left, so the test compares those values and no
-    wall-clock bound. A timer of 60 s keeps the idle exit out of the test. The exit itself is the
-    subject of the next test."""
+    wall-clock bound. A timer of 10 minutes keeps the idle exit out of the test, so a stalled host
+    cannot end the service. The exit itself is the subject of the next test."""
 
     def idle_left() -> float:
-        reply = client._call(running.paths.socket, "service/hello", timeout=30)
+        reply = client._call(running.paths.socket, "service/hello", timeout=REPLY_WAIT_SEC)
         assert reply is not None
         return float(reply["idleLeftSeconds"])
 
-    running = start_service(data_dir, minutes=1)
+    running = start_service(data_dir, minutes=10)
     time.sleep(2.0)
     before_work = idle_left()
     assert capture(running, "A pelican keeps a lighthouse ledger")["result"]["isError"] is False
@@ -280,9 +287,10 @@ def test_a_work_request_extends_the_idle_timer_and_hello_and_status_do_not(
 
 
 def test_after_the_idle_timer_nothing_is_left_behind(data_dir: Path) -> None:
-    running = start_service(data_dir, minutes=2 / 60)
-    assert wait_for(lambda: running.process.poll() is not None, 20)
+    running = start_service(data_dir, minutes=2 / 60, wait=False)
+    assert wait_for(lambda: running.process.poll() is not None, 60)
     assert running.process.returncode == 0
+    assert "idle for" in running.log.read_text()
     assert not Path(running.paths.socket).exists()
     assert client._lock_is_free(running.paths.lock)
     assert services_of(str(data_dir)) == []
@@ -293,12 +301,14 @@ def test_the_shutdown_method_and_sigterm_end_the_process_and_remove_the_socket(
     data_dir: Path,
 ) -> None:
     running = start_service(data_dir)
-    assert client._call(running.paths.socket, "service/shutdown", timeout=5) == {"ok": True}
-    assert wait_for(lambda: running.process.poll() is not None, 15)
+    assert client._call(running.paths.socket, "service/shutdown", timeout=REPLY_WAIT_SEC) == {
+        "ok": True
+    }
+    assert wait_for(lambda: running.process.poll() is not None)
     assert not Path(running.paths.socket).exists()
     second = start_service(data_dir)
     second.process.send_signal(signal.SIGTERM)
-    assert wait_for(lambda: second.process.poll() is not None, 15)
+    assert wait_for(lambda: second.process.poll() is not None)
     assert second.process.returncode == 0
     assert not Path(second.paths.socket).exists()
 
@@ -314,14 +324,14 @@ def test_after_kill_9_the_lock_is_free_and_the_next_start_replaces_the_stale_soc
     assert client._lock_is_free(first.paths.lock)
     assert client.hello(first.paths) is None
     assert client.start_in_background(data_dir, USER, first.env) is True
-    assert wait_for(lambda: client.hello(first.paths) is not None, 30)
+    assert wait_for(lambda: client.hello(first.paths) is not None)
     assert client.hello(first.paths)["pid"] != old_pid  # type: ignore[index]
 
 
 def test_a_second_service_exits_at_once_while_the_first_holds_the_lock(data_dir: Path) -> None:
     first = start_service(data_dir)
     second = start_service(data_dir, wait=False)
-    assert wait_for(lambda: second.process.poll() is not None, 20)
+    assert wait_for(lambda: second.process.poll() is not None)
     assert second.process.returncode == 0
     assert first.process.poll() is None
     assert first.hello() is not None
@@ -336,24 +346,24 @@ def test_the_service_exits_when_its_data_directory_is_gone(data_dir: Path) -> No
         child.unlink()
     (data_dir / "service").rmdir()
     data_dir.rmdir()
-    assert wait_for(lambda: running.process.poll() is not None, 20)
+    assert wait_for(lambda: running.process.poll() is not None)
 
 
 def test_the_service_exits_when_its_socket_file_is_removed(data_dir: Path) -> None:
     running = start_service(data_dir, arguments=("--watchdog-sec", "0.2"))
     os.unlink(running.paths.socket)
-    assert wait_for(lambda: running.process.poll() is not None, 20)
+    assert wait_for(lambda: running.process.poll() is not None)
 
 
 def test_the_idle_timer_is_read_from_the_setting(data_dir: Path) -> None:
-    running = start_service(data_dir, minutes="0.5")
+    running = start_service(data_dir, minutes="7.5")
     status = client.status(running.paths)
-    assert status is not None and status["idleMinutes"] == 0.5
+    assert status is not None and status["idleMinutes"] == 7.5
 
 
 def test_a_service_started_with_the_value_zero_exits_at_once(data_dir: Path) -> None:
     running = start_service(data_dir, minutes=0, wait=False)
-    assert wait_for(lambda: running.process.poll() is not None, 20)
+    assert wait_for(lambda: running.process.poll() is not None)
     assert running.process.returncode == 0
     assert not Path(running.paths.socket).exists()
 
@@ -410,7 +420,7 @@ def test_a_tool_outside_the_allow_list_is_refused(data_dir: Path) -> None:
     running = start_service(data_dir)
     for name in ("memory_remember", "memory_forget", "memory_status", "anything"):
         message = tool_message(running, name, {})
-        reply = wire.exchange(running.paths.socket, message, timeout=5)
+        reply = wire.exchange(running.paths.socket, message, timeout=REPLY_WAIT_SEC)
         assert reply["error"]["code"] == -32602, name
 
 
@@ -428,13 +438,13 @@ def test_the_envelope_must_match_the_protocol_the_data_directory_and_the_configu
         "budget-text": (_envelope(running, budget="9"), -32602),
     }
     for name, (message, code) in cases.items():
-        assert wire.exchange(path, message, timeout=5)["error"]["code"] == code, name
+        assert wire.exchange(path, message, timeout=REPLY_WAIT_SEC)["error"]["code"] == code, name
     missing = _envelope(running)
     del missing[wire.ENVELOPE_KEY]
-    assert wire.exchange(path, missing, timeout=5)["error"]["code"] == -32602
+    assert wire.exchange(path, missing, timeout=REPLY_WAIT_SEC)["error"]["code"] == -32602
     no_arguments = _envelope(running)
     no_arguments["params"]["arguments"] = [1]
-    assert wire.exchange(path, no_arguments, timeout=5)["error"]["code"] == -32602
+    assert wire.exchange(path, no_arguments, timeout=REPLY_WAIT_SEC)["error"]["code"] == -32602
 
 
 def test_an_invalid_argument_gets_the_error_of_the_tool_and_not_a_crash(data_dir: Path) -> None:
@@ -457,7 +467,7 @@ def test_a_silent_client_is_dropped_after_the_read_timeout(data_dir: Path) -> No
     with socket.socket(socket.AF_UNIX) as silent:
         silent.connect(running.paths.socket)
         assert running.hello() is not None
-        silent.settimeout(wire.READ_TIMEOUT_SEC + 5)
+        silent.settimeout(wire.READ_TIMEOUT_SEC + REPLY_WAIT_SEC)
         assert json.loads(silent.recv(4096))["error"]["code"] == -32600
 
 
@@ -507,8 +517,8 @@ async def test_a_recall_waits_for_the_enrichment_of_a_capture_that_the_service_a
         await asyncio.sleep(0)
     assert not recalling.done()
     gate.set()
-    await asyncio.wait_for(recalling, 10)
-    await service._drain.close(10)
+    await asyncio.wait_for(recalling, REPLY_WAIT_SEC)
+    await service._drain.close(REPLY_WAIT_SEC)
     assert order[:3] == ["memory_capture_turn", "enriched", "memory_recall"]
 
 
@@ -522,9 +532,11 @@ def test_the_log_is_private_and_holds_no_request_text(data_dir: Path) -> None:
     capture(running, f"note the {marker_text}")
     recall(running, marker_text)
     wire.exchange(
-        paths.socket, {"jsonrpc": "2.0", "id": 1, "method": "service/shutdown"}, timeout=5
+        paths.socket,
+        {"jsonrpc": "2.0", "id": 1, "method": "service/shutdown"},
+        timeout=REPLY_WAIT_SEC,
     )
-    assert wait_for(lambda: not services_of(str(data_dir)), 20)
+    assert wait_for(lambda: not services_of(str(data_dir)))
     log = Path(paths.log)
     assert _mode(log) == 0o600
     text = log.read_text()
@@ -647,7 +659,7 @@ def test_a_connection_of_another_user_is_closed_without_an_answer(
                 writer.write(hello)
                 await writer.drain()
                 try:
-                    answers.append(await asyncio.wait_for(reader.read(), 5))
+                    answers.append(await asyncio.wait_for(reader.read(), REPLY_WAIT_SEC))
                 except (
                     ConnectionResetError
                 ):  # Linux resets a connection that the server drops unread
@@ -707,10 +719,10 @@ def test_a_service_of_an_older_version_is_asked_to_leave_when_a_new_one_starts(
     )
     old = subprocess.Popen([sys.executable, "-c", script, str(service_dir)], start_new_session=True)
     try:
-        assert wait_for(old_socket.exists, 10)
+        assert wait_for(old_socket.exists)
         env = service_env()
         assert client.start_in_background(data_dir, USER, env) is True
-        assert wait_for(lambda: old.poll() is not None, 20)
+        assert wait_for(lambda: old.poll() is not None)
         paths = client.ServicePaths.of(data_dir)
         assert wait_for(lambda: client.hello(paths) is not None, 60)
         assert paths.socket != str(old_socket)
@@ -728,7 +740,7 @@ def test_a_service_with_another_configuration_is_replaced_once_it_is_old_enough(
     assert first.process.poll() is None
     monkeypatch.setattr(client, "_REPLACE_MIN_UPTIME_SEC", 0.0)
     assert client.start_in_background(data_dir, USER, changed) is True
-    assert wait_for(lambda: first.process.poll() is not None, 20)
+    assert wait_for(lambda: first.process.poll() is not None)
     assert wait_for(
         lambda: (hello := first.hello()) is not None and hello["pid"] != first.process.pid, 60
     )
@@ -751,7 +763,9 @@ _RACE_SCRIPT = textwrap.dedent(
     import os, sys, time
     from memtrunk_memory import local_service_client as c
     gate, data_dir = sys.argv[1], sys.argv[2]
-    while not os.path.exists(gate):
+    open(f"{gate}.ready-{os.getpid()}", "w").close()
+    deadline = time.monotonic() + 120
+    while not os.path.exists(gate) and time.monotonic() < deadline:
         time.sleep(0.001)
     print(int(c.start_in_background(data_dir, "local-user")))
     """
@@ -771,17 +785,22 @@ def test_first_calls_at_once_start_exactly_one_service(data_dir: Path, callers: 
         )
         for _ in range(callers)
     ]
-    time.sleep(1.5)
-    gate.touch()
-    outputs = [process.communicate(timeout=60)[0].strip() for process in processes]
-    assert sorted(outputs) == ["0"] * (callers - 1) + ["1"]
-    paths = client.ServicePaths.of(data_dir)
-    assert wait_for(lambda: client.hello(paths) is not None, 60)
-    time.sleep(0.5)
-    assert len(services_of(str(data_dir))) == 1
-    pid = client.hello(paths)["pid"]  # type: ignore[index]
-    assert services_of(str(data_dir)) == [pid]
-    assert alive(pid)
+    try:
+        assert wait_for(lambda: len(list(gate.parent.glob(f"{gate.name}.ready-*"))) == callers, 60)
+        gate.touch()
+        outputs = [process.communicate(timeout=60)[0].strip() for process in processes]
+        assert sorted(outputs) == ["0"] * (callers - 1) + ["1"]
+        paths = client.ServicePaths.of(data_dir)
+        assert wait_for(lambda: client.hello(paths) is not None, 60)
+        pid = client.hello(paths)["pid"]  # type: ignore[index]
+        assert wait_for(lambda: services_of(str(data_dir)) == [pid])
+        assert alive(pid)
+    finally:
+        gate.touch()
+        for process in processes:
+            process.kill()
+            process.wait()
+            process.stdout.close()  # type: ignore[union-attr]
 
 
 def test_many_clients_get_answers_while_the_requests_run_one_at_a_time(data_dir: Path) -> None:
@@ -826,7 +845,7 @@ def _hold_the_lock(data_dir: Path, *marks: str) -> subprocess.Popen[bytes]:
     (data_dir / "service").mkdir(mode=0o700, exist_ok=True)
     lock = client.ServicePaths.of(data_dir).lock
     holder = subprocess.Popen([sys.executable, "-c", _HOLDER, lock, *marks], start_new_session=True)
-    assert wait_for(lambda: Path(lock).exists() and Path(lock).read_text().strip() != "", 10)
+    assert wait_for(lambda: Path(lock).exists() and Path(lock).read_text().strip() != "")
     return holder
 
 
@@ -846,8 +865,10 @@ def test_status_calls_a_service_that_has_no_socket_yet_starting_and_stop_ends_it
 
 
 def test_stop_never_signals_a_process_that_is_not_a_service_of_the_directory(
-    data_dir: Path,
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(client, "_STOP_WAIT_SEC", 0.5)
+    monkeypatch.setattr(client, "_LOADING_PID_WAIT_SEC", 0.5)
     holder = _hold_the_lock(data_dir)
     try:
         assert client.stop(data_dir) == "still running"
