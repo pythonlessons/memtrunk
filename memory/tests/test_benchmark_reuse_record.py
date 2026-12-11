@@ -144,6 +144,17 @@ def test_a_run_that_loaded_nothing_is_accepted_in_every_mode(tmp_path: Path) -> 
         assert reuse_problems(tmp_path, block | {"summarizerCallsCarried": 0}) == [], mode
 
 
+def test_a_partial_block_is_accepted_and_accounted_like_an_auto_block(tmp_path: Path) -> None:
+    block = reuse_block(mode="partial")
+    assert reuse_problems(tmp_path, block, ingest_rows()) == []
+    assert reuse_problems(tmp_path, reuse_block(mode="partial", requested=4)) == [
+        "run: manifest.json reuse accounts for 3 cases, it requested 4"
+    ]
+    extra = [*ingest_rows(), {"id": "longmemeval-5555aaaa"}]
+    found = reuse_problems(tmp_path, block, extra)
+    assert any("the cases of reuse differ from the cases of ingest.jsonl" in p for p in found)
+
+
 def test_a_joined_block_of_mixed_modes_is_accepted(tmp_path: Path) -> None:
     block = reuse_block(mode="mixed", requested=10, shards=2)
     assert reuse_problems(tmp_path, block, ingest_rows()) == []

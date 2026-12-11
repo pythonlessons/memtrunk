@@ -1069,6 +1069,128 @@ def test_the_launcher_starts_the_watcher_first_and_waits_for_its_heartbeat(
         (logs / "STOP").write_text("stop\n")
 
 
+def exit_launcher(tmp_path: Path, codes: dict[int, int]) -> tuple[Path, Path]:
+    """A copy of the launcher next to a run.sh that logs each call and exits with the code of its shard."""
+    here = tmp_path / "bin"
+    here.mkdir()
+    launcher = here / "run_sharded.sh"
+    launcher.write_text(LAUNCHER.read_text())
+    starts = tmp_path / "starts.log"
+    cases = "".join(f'  *" --shard {i}/2"*) exit {code} ;;\n' for i, code in codes.items())
+    (here / "run.sh").write_text(f'echo "$*" >>"{starts}"\ncase " $* " in\n{cases}esac\nexit 0\n')
+    return launcher, starts
+
+
+def supervise_stub(tmp_path: Path, launcher: Path, index: int, tries: int = 3) -> Any:
+    return shell(
+        launcher, "--supervise", str(index), "--preset", "raw", "--runs-dir", str(tmp_path / "runs"),
+        "--shards", "2", "--logs-dir", str(tmp_path / "logs"), "--tries", str(tries), "--pause", "0",
+    )  # fmt: skip
+
+
+def shard_starts(starts: Path, index: int) -> int:
+    lines = starts.read_text().splitlines() if starts.exists() else []
+    return sum(f"--shard {index}/2" in line for line in lines)
+
+
+def test_a_shard_that_the_reuse_guard_refused_starts_once_and_ends_the_supervisor_with_20(
+    tmp_path: Path,
+) -> None:
+    launcher, starts = exit_launcher(tmp_path, {1: 20})
+    done = supervise_stub(tmp_path, launcher, 1)
+    logs = tmp_path / "logs"
+    assert done.returncode == 20, done.stderr
+    assert shard_starts(starts, 1) == 1
+    assert "shard 1: refused by the reuse guard: no retry" in done.stdout
+    assert "failed after" not in done.stdout and "start 2" not in done.stdout
+    assert (logs / "shard-1.refused").is_file()
+    assert not (logs / "shard-1.failed").exists() and not (logs / "shard-1.finished").exists()
+    assert not (logs / "shard-1.stopped").exists()
+
+
+@pytest.mark.parametrize("code", [1, 2, 3, 19, 21, 130])
+def test_a_shard_that_fails_with_any_other_status_still_gets_every_try(
+    tmp_path: Path, code: int
+) -> None:
+    launcher, starts = exit_launcher(tmp_path, {1: code})
+    done = supervise_stub(tmp_path, launcher, 1)
+    logs = tmp_path / "logs"
+    assert done.returncode == 1, done.stderr
+    assert shard_starts(starts, 1) == 3
+    assert "shard 1: failed after 3 starts" in done.stdout and "refused" not in done.stdout
+    assert (logs / "shard-1.failed").is_file() and not (logs / "shard-1.refused").exists()
+
+
+def merge_stub(tmp_path: Path, launcher: Path) -> Any:
+    return shell(
+        launcher, "--merge", "--preset", "raw", "--runs-dir", str(tmp_path / "runs"),
+        "--shards", "2", "--logs-dir", str(tmp_path / "logs"), "--pause", "1",
+    )  # fmt: skip
+
+
+def test_the_merge_form_exits_with_20_when_one_shard_was_refused_and_the_other_finished(
+    tmp_path: Path,
+) -> None:
+    launcher, starts = exit_launcher(tmp_path, {1: 20, 2: 0})
+    assert supervise_stub(tmp_path, launcher, 1).returncode == 20
+    assert supervise_stub(tmp_path, launcher, 2).returncode == 0
+    done = merge_stub(tmp_path, launcher)
+    assert done.returncode == 20, done.stderr
+    assert "shard 1 was refused by the reuse guard" in done.stderr
+    assert "shard 2" not in done.stderr and "did not finish" not in done.stderr
+    assert "--merge-shards" not in starts.read_text()
+
+
+def test_the_merge_form_keeps_status_1_when_a_shard_failed_and_another_was_refused(
+    tmp_path: Path,
+) -> None:
+    launcher, _ = exit_launcher(tmp_path, {1: 20, 2: 1})
+    assert supervise_stub(tmp_path, launcher, 1).returncode == 20
+    assert supervise_stub(tmp_path, launcher, 2, tries=1).returncode == 1
+    done = merge_stub(tmp_path, launcher)
+    assert done.returncode == 1 and "shard 2 did not finish" in done.stderr
+
+
+def test_the_merge_form_waits_for_a_running_shard_before_it_reports_the_refusal(
+    tmp_path: Path,
+) -> None:
+    launcher, _ = exit_launcher(tmp_path, {1: 20})
+    assert supervise_stub(tmp_path, launcher, 1).returncode == 20
+    logs = tmp_path / "logs"
+    (logs / "shard-2.pid").write_text(f"{os.getpid()}\n")
+    waiting = subprocess.Popen(
+        ["bash", str(launcher), "--merge", "--preset", "raw", "--runs-dir", str(tmp_path / "runs"),
+         "--shards", "2", "--logs-dir", str(logs), "--pause", "1"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL,
+    )  # fmt: skip
+    try:
+        with pytest.raises(subprocess.TimeoutExpired):
+            waiting.communicate(timeout=3)
+        (logs / "shard-2.finished").write_text("")
+        _, error = waiting.communicate(timeout=30)
+    finally:
+        waiting.kill()
+        waiting.wait()
+    assert waiting.returncode == 20 and "shard 1 was refused by the reuse guard" in error
+
+
+def test_a_new_start_removes_the_refused_marker_of_an_earlier_start(tmp_path: Path) -> None:
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    (logs / "shard-1.refused").write_text("")
+    done = start_smoke_stub(tmp_path, dict(os.environ))
+    try:
+        assert done.returncode == 0, done.stderr
+        for _ in range(120):
+            if (logs / "shard-1.finished").is_file():
+                break
+            time.sleep(0.25)
+        assert (logs / "shard-1.finished").is_file()
+        assert not (logs / "shard-1.refused").exists()
+    finally:
+        (logs / "STOP").write_text("stop\n")
+
+
 def late_supervisors(tmp_path: Path, behaviour: str, only: str = "") -> dict[str, str]:
     """An environment whose ``bash`` delays or drops a supervisor start, like a loaded host.
 
@@ -1662,3 +1784,224 @@ def test_the_launcher_refuses_new(tmp_path: Path) -> None:
         "--shards", "2",
     )  # fmt: skip
     assert done.returncode == 2 and "--new is not supported" in done.stderr
+
+
+# --- the start form checks every shard before it starts anything ----------------------------
+
+
+def check_launcher(tmp_path: Path, codes: dict[int, int]) -> tuple[Path, Path]:
+    """A copy of the launcher next to a run.sh that logs each call and answers each reuse check.
+
+    A shard that is in ``codes`` exits with its code for ``--reuse-check`` and prints a refusal
+    when the code is 20. Every other call exits with 0.
+    """
+    here = tmp_path / "bin"
+    (here / "scripts").mkdir(parents=True)
+    launcher = here / "run_sharded.sh"
+    launcher.write_text(LAUNCHER.read_text())
+    (here / "scripts" / "fetch_dataset.sh").write_text("exit 0\n")
+    calls = tmp_path / "calls.log"
+    arms = "".join(
+        f'    *" --shard {i}/3 "*) echo "REFUSED: fake store of shard {i}" >&2; exit {code} ;;\n'
+        for i, code in codes.items()
+    )
+    (here / "run.sh").write_text(
+        f'echo "$*" >>"{calls}"\n'
+        f'case " $* " in *" --reuse-check "*)\n  case " $* " in\n{arms}  esac ;;\nesac\nexit 0\n'
+    )
+    return launcher, calls
+
+
+def start_checked(tmp_path: Path, launcher: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["bash", str(launcher), "--smoke", "--preset", "raw", "--runs-dir", str(tmp_path / "runs"),
+         "--shards", "3", "--logs-dir", str(tmp_path / "logs")],
+        capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL, check=False,
+    )  # fmt: skip
+
+
+def call_lines(calls: Path) -> list[str]:
+    return calls.read_text().splitlines() if calls.exists() else []
+
+
+def nothing_started(tmp_path: Path, calls: Path) -> bool:
+    logs = tmp_path / "logs"
+    only_checks = all("--reuse-check" in line for line in call_lines(calls))
+    return only_checks and not list(logs.glob("*")) and not (tmp_path / "runs").exists()
+
+
+def test_the_start_form_stops_with_20_and_starts_nothing_when_every_shard_would_be_refused(
+    tmp_path: Path,
+) -> None:
+    launcher, calls = check_launcher(tmp_path, {1: 20, 2: 20, 3: 20})
+    done = start_checked(tmp_path, launcher)
+    assert done.returncode == 20, done.stderr
+    assert done.stderr.count("REFUSED: fake store of shard 1") == 1
+    assert "fake store of shard 2" not in done.stderr and "fake store of shard 3" not in done.stderr
+    assert "3 of 3 shards would be refused by the reuse guard: nothing was started" in done.stderr
+    assert "--reuse never or --reuse partial, or change the request" in done.stderr
+    assert "started" not in done.stdout.replace("nothing was started", "")
+    assert len(call_lines(calls)) == 3 and nothing_started(tmp_path, calls)
+
+
+def test_one_refused_shard_of_three_stops_the_whole_start(tmp_path: Path) -> None:
+    launcher, calls = check_launcher(tmp_path, {2: 20})
+    done = start_checked(tmp_path, launcher)
+    assert done.returncode == 20, done.stderr
+    assert done.stderr.count("REFUSED: fake store of shard 2") == 1
+    assert "1 of 3 shards would be refused by the reuse guard: nothing was started" in done.stderr
+    assert len(call_lines(calls)) == 3 and nothing_started(tmp_path, calls)
+
+
+def test_the_start_form_checks_the_shards_in_order_then_detaches_when_every_check_passes(
+    tmp_path: Path,
+) -> None:
+    launcher, calls = check_launcher(tmp_path, {})
+    done = start_checked(tmp_path, launcher)
+    logs = tmp_path / "logs"
+    try:
+        assert done.returncode == 0, done.stderr
+        assert "started 3 shards" in done.stdout
+        checks = [line for line in call_lines(calls) if "--reuse-check" in line]
+        assert [line.split("--shard ")[1].split()[0] for line in checks] == ["1/3", "2/3", "3/3"]
+        assert call_lines(calls)[:3] == checks
+        for _ in range(120):
+            if all((logs / f"shard-{i}.finished").is_file() for i in (1, 2, 3)):
+                break
+            time.sleep(0.25)
+        assert all((logs / f"shard-{i}.finished").is_file() for i in (1, 2, 3))
+        assert sum("--reuse-check" not in line for line in call_lines(calls)) == 3
+    finally:
+        (logs / "STOP").write_text("stop\n")
+
+
+def test_a_reuse_check_that_fails_in_another_way_ends_the_start_with_1(tmp_path: Path) -> None:
+    launcher, calls = check_launcher(tmp_path, {2: 3})
+    done = start_checked(tmp_path, launcher)
+    assert done.returncode == 1, done.stderr
+    assert "the reuse check of shard 2 failed with status 3: nothing was started" in done.stderr
+    assert nothing_started(tmp_path, calls)
+
+
+def test_the_dry_run_names_the_reuse_check_of_every_shard_and_runs_none(tmp_path: Path) -> None:
+    launcher, calls = check_launcher(tmp_path, {1: 20})
+    done = shell(
+        launcher, "--dry-run", "--smoke", "--preset", "raw", "--runs-dir", str(tmp_path / "runs"),
+        "--shards", "3",
+    )  # fmt: skip
+    assert done.returncode == 0, done.stderr
+    for index in (1, 2, 3):
+        assert f"--shard {index}/3 --reuse-check" in done.stdout
+    assert not calls.exists()
+
+
+MARKER_TEXT = "".join(f"marker line {i}\n" for i in range(1, 10))
+
+
+def marker_launcher(tmp_path: Path, codes: dict[int, int], *, marker_for: set[int]) -> Path:
+    """A copy of the launcher next to a run.sh that, for the shards in ``marker_for``, leaves a
+    REUSE_REFUSED file in the run directory of its shard, as the runner does."""
+    here = tmp_path / "bin"
+    here.mkdir()
+    launcher = here / "run_sharded.sh"
+    launcher.write_text(LAUNCHER.read_text())
+    runs = tmp_path / "runs"
+    arms = "".join(
+        f'  *" --shard {i}/2"*)\n'
+        + (
+            f'    mkdir -p "{runs}/20261128-abc1234-raw-shard{i}of2"\n'
+            f"    printf '%s' '{MARKER_TEXT}' >\"{runs}/20261128-abc1234-raw-shard{i}of2/REUSE_REFUSED\"\n"
+            if i in marker_for
+            else ""
+        )
+        + f"    exit {code} ;;\n"
+        for i, code in codes.items()
+    )
+    (here / "run.sh").write_text(f'case " $* " in\n{arms}esac\nexit 0\n')
+    return launcher
+
+
+def test_the_supervisor_prints_the_first_lines_of_the_refusal_of_its_shard(
+    tmp_path: Path,
+) -> None:
+    launcher = marker_launcher(tmp_path, {1: 20}, marker_for={1})
+    done = supervise_stub(tmp_path, launcher, 1)
+    assert done.returncode == 20, done.stderr
+    lines = done.stdout.splitlines()
+    assert "refused by the reuse guard: no retry" in lines[-7]
+    assert lines[-6:] == [f"marker line {i}" for i in range(1, 7)]
+    assert done.stdout.count("marker line 1") == 1 and "marker line 7" not in done.stdout
+
+
+def test_the_supervisor_prints_no_refusal_file_that_an_earlier_start_left(tmp_path: Path) -> None:
+    launcher = marker_launcher(tmp_path, {1: 20}, marker_for=set())
+    old = tmp_path / "runs" / "20261128-abc1234-raw-shard1of2"
+    old.mkdir(parents=True)
+    (old / "REUSE_REFUSED").write_text(MARKER_TEXT)
+    past = time.time() - 3600
+    os.utime(old / "REUSE_REFUSED", (past, past))
+    done = supervise_stub(tmp_path, launcher, 1)
+    assert done.returncode == 20 and "marker line" not in done.stdout
+
+
+def test_the_merge_form_names_the_reason_of_each_refused_shard_and_counts_them(
+    tmp_path: Path,
+) -> None:
+    launcher = marker_launcher(tmp_path, {1: 20, 2: 20}, marker_for={1, 2})
+    assert supervise_stub(tmp_path, launcher, 1).returncode == 20
+    assert supervise_stub(tmp_path, launcher, 2).returncode == 20
+    done = merge_stub(tmp_path, launcher)
+    assert done.returncode == 20, done.stderr
+    assert "shard 1 was refused by the reuse guard" in done.stderr
+    assert "shard 2 was refused by the reuse guard" in done.stderr
+    assert done.stderr.count("  marker line 1") == 2 and "marker line 7" not in done.stderr
+    assert "2 of 2 shards refused" in done.stderr
+
+
+def test_the_merge_form_counts_one_refused_shard_of_two(tmp_path: Path) -> None:
+    launcher = marker_launcher(tmp_path, {1: 20, 2: 0}, marker_for={1})
+    assert supervise_stub(tmp_path, launcher, 1).returncode == 20
+    assert supervise_stub(tmp_path, launcher, 2).returncode == 0
+    done = merge_stub(tmp_path, launcher)
+    assert done.returncode == 20 and "  marker line 1" in done.stderr
+    assert "1 of 2 shards refused" in done.stderr
+
+
+def test_the_watcher_ends_when_every_shard_is_finished_or_refused(tmp_path: Path) -> None:
+    dirs = two_shards(tmp_path)
+    (dirs[0] / "DONE").write_text("done\n")
+    (dirs[1] / "REUSE_REFUSED").write_text("refused\n")
+    code, said = watch(dirs, 99.0, tmp_path / "STOP", interval=60.0)
+    assert code == 0 and "refused by the reuse guard" in said.lines[-1]
+
+
+def test_the_watcher_ends_when_every_shard_is_refused(tmp_path: Path) -> None:
+    dirs = two_shards(tmp_path)
+    for path in dirs:
+        (path / "REUSE_REFUSED").write_text("refused\n")
+    code, said = watch(dirs, 99.0, tmp_path / "STOP", interval=60.0)
+    assert code == 0 and "refused by the reuse guard" in said.lines[-1]
+
+
+def test_the_watcher_goes_on_while_a_shard_is_neither_finished_nor_refused(
+    tmp_path: Path,
+) -> None:
+    dirs = two_shards(tmp_path)
+    (dirs[0] / "REUSE_REFUSED").write_text("refused\n")
+    with pytest.raises(AssertionError, match="the watcher kept waiting"):
+        watch(dirs, 99.0, tmp_path / "STOP", interval=60.0)
+
+
+@pytest.mark.parametrize("folder", ["longmemeval", "locomo"])
+def test_the_reuse_check_option_passes_through_run_sh_and_makes_no_file(
+    tmp_path: Path, folder: str
+) -> None:
+    script = profiles.LONGMEMEVAL.folder.parent / folder / "run.sh"
+    done = shell(
+        script, "--smoke", "--yes", "--preset", "raw" if folder == "longmemeval" else "d2v3-llm",
+        "--runs-dir", str(tmp_path / "runs"), "--results-dir", str(tmp_path / "results"),
+        "--reuse-check",
+    )  # fmt: skip
+    assert done.returncode == 0, done.stderr
+    assert done.stdout == "" and not (tmp_path / "runs").exists()
+    assert not (tmp_path / "results").exists()

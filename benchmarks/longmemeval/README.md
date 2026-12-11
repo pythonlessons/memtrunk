@@ -259,7 +259,7 @@ sessions in `corpus_result.undigested_sessions`, and `metrics.json` counts them 
 The runner stops when a `raw` preset sets a `MEMORY_SUMMARIZER_*` variable. It also drops every
 `MEMORY_*` and `MEMTRUNK_QA_*` variable of your shell that the preset and the config do not name, except `MEMORY_LOCAL_EMBEDDER_CACHE_DIR` and `MEMORY_EMBEDDING_CACHE_PATH`. The runner uses an embedding cache file by default. Pass `--embedding-cache off` to `run.sh` to turn it off (see the embedding cache section of `memtrunk_benchmarks/README.md`). Compare two runs only when `embedding_cache.enabled` and `reuse` in their manifests match. See [How to read a result](../README.md#how-to-read-a-result).
 
-The QA presets also load a case from a finished store when one holds the same corpus. Pass `--reuse never` to `run.sh` or `run_sharded.sh` to build every case again, or `--stores-dir DIR` to name the stores directory (see "Reusing finished cases" in `memtrunk_benchmarks/README.md`).
+The QA presets also load a case from a finished store when one holds the same corpus. Pass `--reuse never` to `run.sh` or `run_sharded.sh` to build every case again, or `--stores-dir DIR` to name the stores directory. When a finished store of the same dataset holds a case that it cannot supply, the default `--reuse auto` refuses and exits with code 20, and `run_sharded.sh` marks such a shard `shard-N.refused`. The ways out are `--reuse never`, `--reuse partial` (load the cases that match and build the rest) and a request that matches a store. See "Reusing finished cases" in `memtrunk_benchmarks/README.md`.
 
 ## The gate-off twin
 

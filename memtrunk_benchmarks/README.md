@@ -1311,16 +1311,151 @@ number. Two versions with the same epoch store the same rows. A release that cha
 stores (the digest prompt, the schema or the stored columns) must get a new epoch. To allow a new
 version that stores the same rows, add it to the table with the epoch of the last version.
 
-**The guard.** The default is `--reuse auto`. The run loads each case that a compatible store
-holds and builds the rest. The estimate and the run print how many cases load from which store.
-The default is `auto` because a build that repeats a finished build only costs money and gives
-the same rows.
+**A near match.** A near match is a finished store, or a shard store, that has the same benchmark
+and the same dataset SHA-256 as the request and holds a requested case, but cannot supply it. One
+or more of these differences cause it:
 
-`--reuse never` builds every case again. It is a deliberate choice. Before any work the estimate
-and the run print a banner with `FRESH BUILD REQUESTED`. The banner names the cases that finished
-stores already hold and the cost of paying for them a second time (summarizer calls, USD and ingest
-hours). A run with `--from-run` skips reuse by design and records `mode: skipped` with the reason.
+- a key of the write-path profile: the write mode, a consolidation switch (synthesis, digest
+  pitfall check, dedup adjudicator, fact quality gate, known facts and their count and size limit),
+  a threshold or size (the dedup adjudicator confidence bar, the dedup candidate floor, the digest
+  chunk size, the consolidation window size), the summarizer provider, model or protocol, the
+  embedder provider or name, the settings `ingest`, `speakers` or `captions`, or the stored corpus
+  (`memory.corpus`),
+- the SHA-256 of the embedder ONNX file,
+- the write-path epoch of the `memtrunk-memory` version.
+
+Source: `_PROFILE_WORDS` in `_qa_reuse_run.py` and `profile` in `_qa_catalog.py`.
+
+**The guard.** The default is `--reuse auto`. The run loads each case that a compatible store
+holds. It builds a case itself only when no finished store of the same dataset holds that case.
+When it would build a case that a near match holds, it refuses to start. The estimate and the run
+print how many cases load from which store. The default is `auto` because a build that repeats a
+finished build only costs money and gives the same rows.
+
+Before the refusal existed, `auto` printed one line about the store that it did not reuse, and then
+it built every case. A full 500-case build ran on that line. A mismatch is now a refusal.
+
+The three modes:
+
+- `auto` (default) loads the cases that match, builds the others, and refuses on a near match.
+- `partial` loads the cases that match and builds the others. It never refuses. It is the earlier
+  `auto`. The manifest block `reuse` records `mode: "partial"`.
+- `never` builds every case again. It is a deliberate choice. Before any work the estimate and the
+  run print a banner with `FRESH BUILD REQUESTED`. The banner appears whenever a finished store of
+  the dataset holds a case that the request would build. Such a store can be compatible or a near
+  match. The banner names these cases and the cost of paying for them a second time (summarizer
+  calls, USD and ingest hours).
+
+**The refusal.** The refusal exits with code 20. It happens before any ingest and before any model
+call. A `run.sh` start runs the check before the estimate, before the confirmation prompt and before
+the paid preflight (see the launchers below). It prints to stderr:
+
+- the stores that it found, each with the number of requested cases that it holds and the reason
+  that it cannot supply them, in plain words,
+- the cases that a fresh build would repeat,
+- about how many summarizer calls, USD and ingest hours the stores would repay,
+- the ways out: `--reuse never` (a fresh build on purpose), `--reuse partial` (load what matches
+  and build the rest) and a change of the request. The text names the settings that differ.
+
+The text offers `--reuse partial` only when some cases load. A partial match refuses too. Then the
+text says how many cases load, and it names the cases that a build would add. This example is the
+real output of `refusal_lines` for a test store. The test store holds four cases, and the case ids
+are placeholders. The text of your run names your stores. A single finished run is a "Store". A
+shard store is a "Shard", and its name has a slash (`parent/s1`). The text lists the differences in
+the order of the sorted profile keys, so the summarizer model comes before the known facts.
+
+```text
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+REFUSED: --reuse auto does not build cases that a finished store of this dataset holds.
+A fresh build would repeat 4 cases that these stores already hold: c1, c2, c3, c4.
+These stores cannot supply them:
+  Store longmemeval-llm500-memory-0.28.0-f27d66f holds 4 cases of these. Summarizer model: haiku in the store, other in the request. Known facts: on in the store, off in the request.
+The stores would repay about 20 summarizer calls, USD 2.00, 4.0 ingest hours.
+Choose one way out:
+  --reuse never: build every case fresh on purpose. This pays for these cases again.
+  Change the request to match a store. These settings differ: summarizer model, known facts.
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+```
+
+When no finished store of the same benchmark and dataset exists, `auto` has nothing to refuse. It
+builds every case and prints one line: `No finished store of this dataset exists: building every
+case fresh.` When only unreadable stores exist, the line says `No readable finished store of this
+dataset exists` and adds that an unreadable store may hold the dataset.
+
+**The tiny build.** A build is tiny, and does not refuse, when all three limits hold:
+
+- fewer than 10 cases (`TINY_CASES`),
+- under 1.0 USD of estimated summarizer cost (`TINY_USD`),
+- under 0.25 hours of recorded ingest time of the stores that would be repaid (`TINY_HOURS`).
+
+An unknown ingest time, or an unknown price, counts as not tiny. The three limits are chosen. We did
+not measure them. Below them, a mistaken rebuild costs less than the time to read a refusal.
+Hours count too, because a raw build makes no model call and still wastes embedding time. We read
+the four finished stores that we built with `memtrunk-memory` 0.28.0. The look was read only, on the
+fields `ingestWallS` and `summarizer_calls` of `ingest.jsonl`. These are the figures:
+
+| Arm and benchmark | Cases | Ingest time of a case, median | Ingest time of a case, mean | Summarizer calls of a case, mean |
+|---|---|---|---|---|
+| LLM, LoCoMo | 10 | 564 s | 616 s | 42.7 |
+| LLM, LongMemEval | 500 | 850 s | 1,081 s | 49.3 |
+| Raw, LongMemEval | 500 | 21 s | 27.5 s | 0 |
+
+So 0.25 hours (900 s) is about one LLM-arm case. The raw LongMemEval build of 500 cases is 3.81
+hours in total: that is the sum of the 500 recorded rows, and it needs the mean per case, not the
+median. At the mean of 27.5 s, ten raw cases are about 0.076 hours, so the case limit binds. A full
+raw LongMemEval build of 500 cases refuses. The module constants set the limits. They are not
+options.
+
+**What does not refuse.** The refusal does not apply to:
+
+- `--reuse never` and `--reuse partial`,
+- `--estimate`, which prints the refusal text as a notice and exits 0. With `--json`, the block
+  `reuse` gets the optional key `refusal`, a list of the lines. The key exists only when a refusal
+  would happen,
+- a run directory that already decided (a stored `reuse` block, or ingest rows), so a resume
+  proceeds,
+- a run with `--from-run`, which skips reuse by design and records `mode: skipped` with the reason,
+- a run with no ingest stage,
+- `--smoke`,
+- a tiny build.
+
 `--grid` is not covered by reuse: the grid estimate counts every case.
+
+**The preflight.** `--reuse-preflight` runs the same check that an ingest start runs, and then it
+stops. It writes nothing and calls no model. It exits 0 and prints nothing when the run may build.
+It exits 20 and prints the refusal to stderr when `auto` refuses. It does not combine with
+`--estimate`, `--grid` or `--preflight`.
+
+**The launchers.** A launcher does not hide the refusal.
+
+- `run_qa.sh` runs `--reuse-preflight` in the foreground before it detaches the chain. A direct
+  caller sees exit code 20 at once, and no chain starts. The script also writes the message to the
+  marker file `REUSE_REFUSED` in the run directory. A stage of the chain that exits with 20 writes
+  the marker too, and the chain ends with 20. A later start that passes the check removes the
+  marker.
+- `run.sh` of a benchmark (`bench_run.py`) runs the same check first. It runs it after the run
+  directory exists and before the estimate, before the confirmation prompt and before the paid
+  preflight. A refused request prints the refusal and returns 20, and it makes no model call. It
+  also writes the message to `REUSE_REFUSED` in the run directory. The check is skipped for a
+  retrieval preset. A smoke run and a resume of a decided run pass it.
+- `run.sh --reuse-check` runs only that check and stops. It returns 0 when the request may start
+  and 20 when `--reuse auto` refuses it, with the refusal on stderr. It prints no estimate, asks
+  nothing, and writes no run file: no run directory, no lock and no log. The launcher still
+  fetches a missing dataset first. A QA preset needs it, and a retrieval preset refuses it.
+- `run_sharded.sh` checks every shard before it starts anything. The start form runs
+  `run.sh --shard I/N --reuse-check` for each shard in the foreground and in order. When at least
+  one shard would be refused, it prints the refusal of the first refused shard once and the line
+  `N of M shards would be refused by the reuse guard: nothing was started`, and it exits 20. It
+  starts no watcher, no supervisor and no run. When a check fails in another way, it prints the
+  failure and exits 1 and starts nothing.
+- When a shard is refused during a run, `run_sharded.sh` writes `shard-N.refused`, never retries
+  it, and the supervisor prints the first lines of the refusal. The `--merge` form prints the
+  reason of each refused shard and the line `N of M shards refused`. It exits 20 when at least one
+  shard was refused and no shard failed. A failure keeps exit code 1. The other shards keep running
+  after one shard is refused. One refusal usually repeats in every shard. Whether a refusal should
+  stop the sibling shards is not decided yet.
+- A script that calls `run_qa.sh` in a retry loop and ignores the exit code must check
+  `REUSE_REFUSED` and stop.
 
 A run directory decides once. The launchers pass `--resume` on every stage, so `--resume` does not
 tell a first launch from a later one. The run prints the guard whenever the decision is new in this
@@ -1367,7 +1502,9 @@ two added keys: `reusedFrom` (the source run, the SHA-256 of its manifest and th
 
 **The manifest block `reuse`.** The runner writes the block. `merge_shards` joins the blocks of the
 shards. The joined block has `mode: mixed` when the modes of the shards differ, and a `shards`
-count. The sums of its `requested`, `summarizerCallsCarried` and `saving` add up the shards.
+count. The sums of its `requested`, `summarizerCallsCarried` and `saving` add up the shards. The
+values in the example below are an illustration. The case ids, the hashes and the counts are
+placeholders.
 
 ```json
 "reuse": {
@@ -1379,7 +1516,7 @@ count. The sums of its `requested`, `summarizerCallsCarried` and `saving` add up
     {
       "case": "longmemeval-e47becba",
       "storeUser": "longmemeval-e47becba~ba5fdedb",
-      "source": "longmemeval-llm428-memory-0.28.0-f27d66f/s1",
+      "source": "longmemeval-llm500-memory-0.28.0-f27d66f/s1",
       "sourceManifestSha256": "<hex>",
       "digest": "<hex>",
       "lookahead": 1,
@@ -1402,20 +1539,24 @@ ingest times of the reused cases. It is not wall time, because shards run in par
 
 With `--reuse never` the block has `"reused": []`, a zero `saving` and a key `available`. `available`
 holds the saving that loading would have given. A joined block also has `"shards": 10`. A
-`--from-run` run has `"mode": "skipped"` and a `reason`.
+`--from-run` run has `"mode": "skipped"` and a `reason`. A `--reuse partial` run has
+`"mode": "partial"` and the same keys as `auto`. A `--estimate --json` run adds the optional key
+`refusal` to the block when `auto` would refuse. The runner never writes that key to a manifest,
+because a refused run starts no ingest.
 
 The list `reused` is sorted by case id, and so is `built`. The list `rejected` names each source
 that held requested cases but that the catalog refused, with the reasons.
 
 **How verify and metrics treat the block.** `metrics.json` says in the reason text of
 `reproducibility.sourceRunId` and `sourceManifestSha256` how many cases the run loaded:
-`this run loads 428 of 500 cases from finished stores: manifest.json lists them in reuse`. The
-Corpus column of a repeats table then shows `reused cases (428 of 500)`.
+`this run loads N of M cases from finished stores: manifest.json lists them in reuse`. N is the
+count of loaded cases and M is the count of requested cases. The Corpus column of a repeats table
+then shows `reused cases (N of M)`.
 
 `verify_results.py` checks a run that has the block. It refuses the run when:
 
 - a case is in `reused` and in `built`, or twice in one list,
-- `reused` and `built` do not hold the requested cases once each (mode `auto` or `never`),
+- `reused` and `built` do not hold the requested cases once each (mode `auto`, `partial` or `never`),
 - the mode is unknown, or the mode is `never` or `skipped` with reused cases,
 - `summarizerCallsCarried` differs from the sum of `summarizerCalls` of the reused cases,
 - the reason text does not name the field `reuse`,
@@ -1433,6 +1574,9 @@ run on it. A run without the block is not affected.
 - The vectors of a reused case come from the build of the source. The vectors of a built case follow
   the embedding cache mode of the new run.
 - The import copies the rows. It does not prove that the source build was correct.
+- The guard cannot see these stores: a store that it cannot read, a store outside the stores
+  directory, a store without a `DONE` file, a store deeper than depth 2 below the stores directory,
+  and a dataset that was exported again with another SHA-256.
 
 **Commands.**
 
@@ -1445,6 +1589,8 @@ python -m memtrunk_benchmarks.qa_bench --benchmark longmemeval --dataset longmem
   --consolidate --seed 0 --selection on --render product --estimate
 
 # (c) Build all 500 cases in 10 shards. Each shard loads the cases that a store holds.
+# The start checks all 10 shards first. A near match ends the start with exit code 20.
+# Nothing has started then.
 bash benchmarks/longmemeval/run_sharded.sh --config benchmarks/longmemeval/config/llms.toml \
   --preset llm-all-score --runs-dir benchmarks/longmemeval/runs --shards 10 --yes \
   --cost-ceiling-usd 150 --max-total-tokens 20000000 --auto-merge \
@@ -1454,11 +1600,17 @@ bash benchmarks/longmemeval/run_sharded.sh --config benchmarks/longmemeval/confi
 bash benchmarks/longmemeval/run_sharded.sh --config benchmarks/longmemeval/config/llms.toml \
   --preset llm-all-score --runs-dir benchmarks/longmemeval/runs --shards 10 --yes \
   --cost-ceiling-usd 150 --max-total-tokens 20000000 --auto-merge --reuse never
+
+# (e) Check a request against the stores. Exit 0 and no output: the run may build.
+# Exit 20: the refusal is on stderr.
+python -m memtrunk_benchmarks.qa_bench --benchmark longmemeval --dataset longmemeval_s.json \
+  --consolidate --seed 0 --selection on --render product --reuse-preflight
 ```
 
 The two ceilings in (c) and (d) are examples. The launcher passes `--reuse` and `--stores-dir` to
 each shard, to the spend watcher and to the merge. `run.sh` of a benchmark takes the same two
-options and gives them to `qa_bench`. The retrieval presets refuse them.
+options and gives them to `qa_bench`. The retrieval presets refuse them. The launcher accepts the values `auto`,
+`partial` and `never` of `--reuse`.
 
 ### The run directory and resume
 

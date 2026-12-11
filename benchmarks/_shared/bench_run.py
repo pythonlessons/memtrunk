@@ -80,6 +80,8 @@ KEPT_VARIABLES = frozenset(
 )
 HIDDEN_SUFFIXES = ("_BASE_URL", "_API_KEY_FILE", "_PYTHON", "_CACHE_DIR", "_CACHE_PATH")
 FINALIZED = "FINALIZED"
+REUSE_REFUSED = "REUSE_REFUSED"
+REUSE_REFUSED_EXIT: Final = 20
 
 
 def scratch_prefix(profile: Profile) -> str:
@@ -100,6 +102,10 @@ class RunFailed(Exception):
 
 class UserStopped(RunFailed):
     """The user closed the prompt or pressed Ctrl-C. Nothing was started."""
+
+
+class ReuseRefused(RunFailed):
+    """The reuse guard of the runner refused the run. The message holds the reasons and the ways out."""
 
 
 def check_name(value: str, what: str) -> str:
@@ -238,7 +244,7 @@ def render_command(
     return " ".join([*env, *(shlex.quote(part) for part in runner)])
 
 
-REUSE_CHOICES: Final = ("auto", "never")
+REUSE_CHOICES: Final = ("auto", "partial", "never")
 PASSTHROUGH: Final[tuple[tuple[str, str, frozenset[str]], ...]] = (
     ("embedding_cache", "--embedding-cache", frozenset({"off"})),
     ("reuse", "--reuse", frozenset(REUSE_CHOICES)),
@@ -603,6 +609,8 @@ def wait_for_chain(run_dir: Path, console: Console, *, poll: float) -> None:
     while True:
         if (run_dir / "DONE").is_file():
             return
+        if (marker := run_dir / REUSE_REFUSED).is_file():
+            raise ReuseRefused(marker.read_text(encoding="utf-8", errors="replace").strip())
         if lock_holder(run_dir) is not None:
             seen_alive = True
         elif seen_alive or time.monotonic() > deadline:
@@ -632,27 +640,67 @@ def refuse_when_stopped(stop_file: Path | None) -> None:
         raise RunFailed(f"the STOP file exists ({stop_file.name}): the chain is not started")
 
 
+def chain_arguments(
+    preset: Preset, config: Config | None, dataset: Path | None, *, smoke: bool,
+    max_tokens: int | None, profile: Profile = LOCOMO, shard: tuple[int, int] | None = None,
+) -> list[str]:  # fmt: skip
+    """The options that every stage of the chain gets, and that the reuse check gets too."""
+    arguments = runner_arguments(preset, config, dataset, smoke=smoke, profile=profile, shard=shard)
+    if preset.runner != "retrieval":
+        if not smoke:
+            arguments.append("--require-preflight")
+        if max_tokens is not None:
+            arguments += ["--max-total-tokens", str(max_tokens)]
+        arguments.append("--yes")
+    return arguments
+
+
+def check_reuse(
+    run_dir: Path, preset: Preset, config: Config | None, dataset: Path | None,
+    *, smoke: bool, max_tokens: int | None, profile: Profile = LOCOMO,
+    shard: tuple[int, int] | None = None,
+) -> None:  # fmt: skip
+    """Run the reuse check of the runner. Raise ReuseRefused with its text when the guard refuses.
+
+    The check makes no model call and writes nothing. A resume of a decided run passes it."""
+    arguments = chain_arguments(
+        preset, config, dataset, smoke=smoke, max_tokens=max_tokens, profile=profile, shard=shard
+    )
+    result = subprocess.run(
+        python_module(
+            "memtrunk_benchmarks.qa_bench", *arguments,
+            "--stages", "ingest", "--out", str(run_dir), "--resume", "--reuse-preflight",
+        ),
+        env=runner_environment(preset, config, smoke=smoke),
+        capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL,
+    )  # fmt: skip
+    if result.returncode == REUSE_REFUSED_EXIT:
+        raise ReuseRefused(result.stderr.strip())
+    if result.returncode:
+        raise RunFailed(
+            f"the reuse check failed (status {result.returncode}):\n{result.stderr.strip()}"
+        )
+
+
 def start_chain(
     run_dir: Path, preset: Preset, config: Config | None, dataset: Path | None, console: Console,
     *, smoke: bool, max_tokens: int | None, profile: Profile = LOCOMO,
     shard: tuple[int, int] | None = None, stop_file: Path | None = None,
 ) -> None:  # fmt: skip
     refuse_when_stopped(stop_file)
-    arguments = runner_arguments(preset, config, dataset, smoke=smoke, profile=profile, shard=shard)
+    arguments = chain_arguments(
+        preset, config, dataset, smoke=smoke, max_tokens=max_tokens, profile=profile, shard=shard
+    )
     environment = runner_environment(preset, config, smoke=smoke)
     if preset.runner == "retrieval":
         environment[RETRIEVAL_MODULE_VARIABLE] = str(profile.retrieval_module)
-    else:
-        if not smoke:
-            arguments.append("--require-preflight")
-        if max_tokens is not None:
-            arguments += ["--max-total-tokens", str(max_tokens)]
-        arguments.append("--yes")
     result = subprocess.run(
         ["bash", str(RUN_QA), str(run_dir), *arguments],
         env=environment,
         capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL,
     )  # fmt: skip
+    if result.returncode == REUSE_REFUSED_EXIT:
+        raise ReuseRefused(result.stderr.strip())
     console.say(result.stdout.strip() or result.stderr.strip())
     if result.returncode:
         raise RunFailed(
@@ -990,8 +1038,18 @@ def build_parser(default_benchmark: str = "locomo") -> argparse.ArgumentParser:
         "--reuse",
         choices=REUSE_CHOICES,
         help="auto: load each case that a finished store of the same corpus holds, and build "
-        "the rest. never: build every case again, which costs money. QA presets only. The "
-        "default is the default of qa_bench: auto",
+        "the rest. The run refuses to start, with exit code 20, when a finished store of the "
+        "same dataset holds a case that it cannot supply. partial: load the cases that match "
+        "and build the rest, with no refusal. never: build every case again, which costs "
+        "money. QA presets only. The default is the default of qa_bench: auto",
+    )
+    parser.add_argument(
+        "--reuse-check",
+        action="store_true",
+        help="run only the reuse check that every start runs before the estimate, then stop. Exit "
+        f"code 0: the run may start. Exit code {REUSE_REFUSED_EXIT}: --reuse auto refuses it, and "
+        "the refusal goes to stderr. It prints no estimate, asks nothing, makes no model call "
+        "and writes nothing: no run directory, no lock, no log. QA presets only",
     )
     parser.add_argument(
         "--stores-dir",
@@ -1197,8 +1255,10 @@ def watch_spend(
             console.say(f"{_now()} the STOP file exists: the watcher ends")
             return 0
         listed = shard_dirs()
-        if listed and all((path / "DONE").is_file() for path in listed):
-            console.say(f"{_now()} every shard is finished")
+        if listed and all(
+            (path / "DONE").is_file() or (path / REUSE_REFUSED).is_file() for path in listed
+        ):
+            console.say(f"{_now()} every shard is finished or refused by the reuse guard")
             return 0
         time.sleep(interval)
 
@@ -1235,7 +1295,7 @@ def run(args: argparse.Namespace) -> int:
         return 0 if target and target.is_dir() else 1
     scratch = (
         Path(tempfile.mkdtemp(prefix=scratch_prefix(profile)))
-        if smoke and not (args.runs_dir and args.results_dir)
+        if smoke and not (args.runs_dir and args.results_dir) and not args.reuse_check
         else None
     )
     runs_dir = args.runs_dir or (scratch if scratch else profile.folder / "runs")
@@ -1303,6 +1363,15 @@ def run(args: argparse.Namespace) -> int:
             args.watch_spend, args.stop_file, runs_dir, console,
             interval=args.watch_interval, once=args.watch_once,
         )  # fmt: skip
+    if args.reuse_check:
+        if retrieval:
+            raise RunFailed(f"--reuse-check is an option of the QA presets, not of {preset.name}")
+        if not (finished or (run_dir / "DONE").is_file()):
+            check_reuse(
+                run_dir, preset, config, dataset, smoke=smoke, max_tokens=args.max_total_tokens,
+                profile=profile, shard=args.shard,
+            )  # fmt: skip
+        return 0
     partial_note = None
     if args.merge_shards and (finished or (run_dir / "DONE").is_file()):
         joined = (
@@ -1373,6 +1442,15 @@ def run(args: argparse.Namespace) -> int:
         )
     if not (run_dir / "DONE").is_file():
         refuse_when_stopped(args.stop_file)
+        if not retrieval:
+            try:
+                check_reuse(
+                    run_dir, preset, config, dataset, smoke=smoke, max_tokens=args.max_total_tokens,
+                    profile=profile, shard=args.shard,
+                )  # fmt: skip
+            except ReuseRefused as exc:
+                (run_dir / REUSE_REFUSED).write_text(f"{exc}\n", encoding="utf-8")
+                raise
         if not smoke and not retrieval:
             run_estimate(run_dir, preset, config, dataset, console, profile, shard=args.shard)
             confirm(console, yes=args.yes)
@@ -1445,6 +1523,9 @@ def main(argv: Sequence[str] | None = None, default_benchmark: str = "locomo") -
     except UserStopped as exc:
         print(f"run.sh: {exc}", file=sys.stderr)
         return 130
+    except ReuseRefused as exc:
+        print(exc, file=sys.stderr)
+        return REUSE_REFUSED_EXIT
     except (RunFailed, export_run.ExportError) as exc:
         print(f"run.sh: {exc}", file=sys.stderr)
         return 1
