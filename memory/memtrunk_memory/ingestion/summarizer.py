@@ -769,6 +769,7 @@ class ExtractiveSummarizer:
         *,
         known_facts: list[str] | None = None,
         progress: ProgressCallback | None = None,
+        max_tokens: int | None = None,
     ) -> dict[str, Any]:
         """Deterministic approximation of the structured digest: summary from
         the salience extractor, decisions from the decision cues, entities from the
@@ -779,7 +780,8 @@ class ExtractiveSummarizer:
         *known_facts* is part of the shared digest signature and unused here — this
         provider has no prompt to inject it into. So is *progress*: this
         provider awaits nothing external and cannot stall mid-digest, and the caller's
-        own next step boundary is the following progress unit either way.
+        own next step boundary is the following progress unit either way. *max_tokens* is part
+        of the shared signature and unused here too.
         """
         from ..shared.entities import extract_entity_mentions  # noqa: PLC0415
 
@@ -1267,7 +1269,7 @@ class ApiSummarizer:
         if not truncated:
             return text
 
-        if not _truncation_retry_enabled():
+        if not _truncation_retry_enabled() or max_tokens >= _TRUNCATION_RETRY_MAX_TOKENS:
             logger.warn(
                 f"summarizer output truncated ({self._protocol}, max_tokens={max_tokens}),"
                 " retry disabled"
@@ -1416,6 +1418,7 @@ class ApiSummarizer:
         *,
         observation_date: str = "",
         known_facts: list[str] | None = None,
+        max_tokens: int | None = None,
     ) -> dict[str, Any]:
         """ONE structured LLM call -> digest + typed facts + graph payload, with
         one stricter-prompt retry on a failed quality gate (agentmemory's proven
@@ -1430,10 +1433,12 @@ class ApiSummarizer:
         prompt = _digest_user_prompt(self._transcript(turns), observation_date, known_facts)
         # Resolved once so the stricter retry cannot land on the other pitfall-gate arm.
         system = digest_system_prompt()
-        digest = parse_digest_xml(await self._complete(system, prompt), prompt=prompt)
+        # No keyword when unset, so a caller that never asks makes the call it always made.
+        limit: dict[str, Any] = {} if max_tokens is None else {"max_tokens": max_tokens}
+        digest = parse_digest_xml(await self._complete(system, prompt, **limit), prompt=prompt)
         if not _digest_is_valid(digest):
             digest = parse_digest_xml(
-                await self._complete(system + _DIGEST_STRICTER_SUFFIX, prompt),
+                await self._complete(system + _DIGEST_STRICTER_SUFFIX, prompt, **limit),
                 prompt=prompt,
             )
         if not _digest_is_valid(digest):
@@ -1451,6 +1456,7 @@ class ApiSummarizer:
         *,
         known_facts: list[str] | None = None,
         progress: ProgressCallback | None = None,
+        max_tokens: int | None = None,
     ) -> dict[str, Any]:
         """Structured digest of one session. A session that fits ONE chunk
         (``pack_digest_chunks``: within the digestChunkChars budget and digestMaxTurns) is
@@ -1471,6 +1477,10 @@ class ApiSummarizer:
         exactly the cross-call restatement this block exists to suppress, and a chunk
         that could not see the stored claims would re-emit them.
 
+        *max_tokens* is the reply-size floor of every call, passed to `_complete`. A floor that
+        already equals the truncation-retry ceiling disables that retry, which could not go higher.
+        None leaves the calls as they were.
+
         *progress* is awaited once per completed chunk and once on the fast path.
         That is what lets the caller judge a long map-reduce on whether it is ADVANCING
         rather than on a wall-clock budget guessed from the turn count: this call's duration
@@ -1482,7 +1492,10 @@ class ApiSummarizer:
         chunks = pack_digest_chunks(turns)
         if len(chunks) <= 1:
             digest = await self._digest_one(
-                turns, observation_date=observation_date, known_facts=known_facts
+                turns,
+                observation_date=observation_date,
+                known_facts=known_facts,
+                max_tokens=max_tokens,
             )
             await _report_progress(progress, "digest")
             return digest
@@ -1500,7 +1513,10 @@ class ApiSummarizer:
             async with sem:
                 try:
                     digest = await self._digest_one(
-                        chunk, observation_date=observation_date, known_facts=known_facts
+                        chunk,
+                        observation_date=observation_date,
+                        known_facts=known_facts,
+                        max_tokens=max_tokens,
                     )
                     result = digest, False
                 except SummarizerPermanentError as exc:
@@ -1642,6 +1658,7 @@ class FakeSummarizer:
         *,
         known_facts: list[str] | None = None,
         progress: ProgressCallback | None = None,
+        max_tokens: int | None = None,
     ) -> dict[str, Any]:
         head = str(turns[0].get("content") or "")[:80] if turns else ""
         return {
