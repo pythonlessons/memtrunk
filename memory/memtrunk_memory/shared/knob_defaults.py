@@ -338,6 +338,16 @@ MEMORY_KNOB_DEFAULTS: dict[str, Any] = {
     # Whether a new agent report is also mined for typed semantic and procedural rows. Off by
     # default: the mining is one more paid call per report. DB-only.
     "memoryAgentReportFactsEnabled": False,
+    # The subagent turn-facts stage mines the raw assistant text of a finished subagent run for
+    # typed rows. All four keys are DB-only, and the stage is off until an admin sets a mode and
+    # lists a user. Mode: off, shadow (hidden rows) or on (live rows, with a holdout share).
+    # The list holds the user ids that may run it, and an empty list means nobody. The two shares
+    # are percents: the spend share of the daily digest cap (0 to 40) and the share of runs that
+    # write live rows in mode on (0 to 100).
+    "memorySubagentTurnFactsMode": "off",
+    "memorySubagentTurnFactsUserIds": [],
+    "memorySubagentTurnFactsSpendSharePct": 20,
+    "memorySubagentTurnFactsOnSharePct": 100,
     "memoryInjectionEnabled": True,
     # Tiered consolidation master switch (default ON): the background
     # working->episodic->semantic->procedural pipeline. A session still needs the

@@ -73,6 +73,18 @@ SUBAGENT_RECALL_MODES: Final = ("seed", "own", "ab")
 INBLOCK_DEDUP_MIN_THRESHOLD: Final = 0.80
 INBLOCK_DEDUP_MAX_THRESHOLD: Final = 1.0
 
+# The subagent turn-facts stage: its mode, the user-id list that gates it, and the bounds of its two
+# percent knobs. The list holds at most this many ids, and an id is a non-blank string of at most
+# this many characters. A stored list over the cap reads as empty, so a partly read list never
+# opens the stage to a subset of users.
+SUBAGENT_TURN_FACTS_MODES: Final = ("off", "shadow", "on")
+DEFAULT_SUBAGENT_TURN_FACTS_MODE: Final = "off"
+SUBAGENT_TURN_FACTS_USER_IDS_MAX: Final = 100
+SUBAGENT_TURN_FACTS_USER_ID_CHARS_MAX: Final = 200
+SUBAGENT_TURN_FACTS_SPEND_SHARE_MAX: Final = 40
+DEFAULT_SUBAGENT_TURN_FACTS_SPEND_SHARE: Final = 20
+DEFAULT_SUBAGENT_TURN_FACTS_ON_SHARE: Final = 100
+
 MergePolicy = Literal["replace", "max"]
 
 _N = TypeVar("_N", int, float)
@@ -287,6 +299,71 @@ def archive_export_enabled() -> bool:
 def agent_report_facts_enabled() -> bool:
     """True only when an admin stored the literal ``True`` for the agent report facts stage."""
     return bool_setting("memoryAgentReportFactsEnabled")
+
+
+def subagent_turn_facts_mode() -> Literal["off", "shadow", "on"]:
+    """The mode of the subagent turn-facts stage (``memorySubagentTurnFactsMode``).
+
+    Anything that is not one of ``SUBAGENT_TURN_FACTS_MODES`` (absent, unreadable, another case,
+    a bool, a number) reads as ``off``.
+    """
+    match _server_value("memorySubagentTurnFactsMode"):
+        case "off" | "shadow" | "on" as mode:
+            return mode
+        case _:
+            return DEFAULT_SUBAGENT_TURN_FACTS_MODE
+
+
+def subagent_turn_facts_user_ids() -> frozenset[str]:
+    """The user ids that the stage may run for (``memorySubagentTurnFactsUserIds``).
+
+    An absent or unreadable value, a value that is not a list and a list over
+    ``SUBAGENT_TURN_FACTS_USER_IDS_MAX`` entries all read as empty, and empty means nobody. An
+    entry that is not a non-blank string of a sane length is dropped.
+    """
+    raw = _server_value("memorySubagentTurnFactsUserIds")
+    if not isinstance(raw, list) or len(raw) > SUBAGENT_TURN_FACTS_USER_IDS_MAX:
+        return frozenset()
+    return frozenset(
+        entry
+        for entry in raw
+        if isinstance(entry, str)
+        and entry.strip()
+        and len(entry) <= SUBAGENT_TURN_FACTS_USER_ID_CHARS_MAX
+    )
+
+
+def subagent_turn_facts_enabled_for(user_id: str) -> bool:
+    """True when the mode is not ``off`` and *user_id* is on the list."""
+    return subagent_turn_facts_mode() != "off" and user_id in subagent_turn_facts_user_ids()
+
+
+def _stored_percent(key: str, *, default: int, hi: int) -> int:
+    raw = _server_value(key)
+    return raw if type(raw) is int and 0 <= raw <= hi else default
+
+
+def subagent_turn_facts_spend_share_pct() -> int:
+    """The percent of the daily digest cap that the stage may spend. A stored 0 stops the stage.
+
+    Only an int inside ``[0, SUBAGENT_TURN_FACTS_SPEND_SHARE_MAX]`` counts. Anything else (absent,
+    a bool, a string, a negative, a value over the ceiling) reads as the default, which is 20.
+    """
+    return _stored_percent(
+        "memorySubagentTurnFactsSpendSharePct",
+        default=DEFAULT_SUBAGENT_TURN_FACTS_SPEND_SHARE,
+        hi=SUBAGENT_TURN_FACTS_SPEND_SHARE_MAX,
+    )
+
+
+def subagent_turn_facts_on_share_pct() -> int:
+    """The percent of runs that write live rows in mode ``on``. The other runs write hidden rows.
+
+    Only an int inside ``[0, 100]`` counts. Anything else reads as the default, which is 100.
+    """
+    return _stored_percent(
+        "memorySubagentTurnFactsOnSharePct", default=DEFAULT_SUBAGENT_TURN_FACTS_ON_SHARE, hi=100
+    )
 
 
 def recall_query_capture_mode() -> str:

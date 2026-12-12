@@ -21,6 +21,12 @@ from ..clients.embedder_client import (
 )
 from ..shared.knob_store import knob_snapshot, set_knobs
 from ..shared.platform.logs import logger
+from ..shared.runtime_config import (
+    SUBAGENT_TURN_FACTS_MODES,
+    SUBAGENT_TURN_FACTS_SPEND_SHARE_MAX,
+    SUBAGENT_TURN_FACTS_USER_ID_CHARS_MAX,
+    SUBAGENT_TURN_FACTS_USER_IDS_MAX,
+)
 from ..shared.text_scrub import REDACTED
 from .envelope import AdminCall, AdminResult, AuditEvent, MemoryActor, MemoryAdminError
 from .settings_view import (
@@ -48,6 +54,47 @@ SIDECAR_CONNECTION_KEYS = frozenset(
 # The embedder alert throttle divides by the first key, so a stored 0 or None would raise. A stored 0
 # in the second key would alert on the first failed probe, before the transient-failure guard applies.
 ALERT_COUNT_KEYS = ("embedderHealthThrottleHours", "embedderHealthMinConsecutiveFailures")
+
+
+def _validate_subagent_turn_facts(updates: dict[str, Any]) -> None:
+    """Refuse a bad value of the four turn-facts keys before it is stored.
+
+    The readers in ``runtime_config`` also fall back on a bad stored value, but a save that the
+    reader would ignore would only hide the mistake from the admin.
+    """
+    if "memorySubagentTurnFactsMode" in updates and (
+        updates["memorySubagentTurnFactsMode"] not in SUBAGENT_TURN_FACTS_MODES
+    ):
+        raise MemoryAdminError(
+            422, f"memorySubagentTurnFactsMode must be one of {', '.join(SUBAGENT_TURN_FACTS_MODES)}"
+        )
+    if "memorySubagentTurnFactsUserIds" in updates:
+        ids = updates["memorySubagentTurnFactsUserIds"]
+        if not isinstance(ids, list) or len(ids) > SUBAGENT_TURN_FACTS_USER_IDS_MAX:
+            raise MemoryAdminError(
+                422,
+                "memorySubagentTurnFactsUserIds must be a list of at most "
+                f"{SUBAGENT_TURN_FACTS_USER_IDS_MAX} user ids",
+            )
+        if not all(
+            isinstance(entry, str)
+            and entry.strip() == entry != ""
+            and len(entry) <= SUBAGENT_TURN_FACTS_USER_ID_CHARS_MAX
+            for entry in ids
+        ):
+            raise MemoryAdminError(
+                422,
+                "memorySubagentTurnFactsUserIds entries must be non-blank strings of at most "
+                f"{SUBAGENT_TURN_FACTS_USER_ID_CHARS_MAX} characters, with no outer whitespace",
+            )
+        if len(set(ids)) != len(ids):
+            raise MemoryAdminError(422, "memorySubagentTurnFactsUserIds entries must be unique")
+    for key, hi in (
+        ("memorySubagentTurnFactsSpendSharePct", SUBAGENT_TURN_FACTS_SPEND_SHARE_MAX),
+        ("memorySubagentTurnFactsOnSharePct", 100),
+    ):
+        if key in updates and not (type(value := updates[key]) is int and 0 <= value <= hi):
+            raise MemoryAdminError(422, f"{key} must be an integer from 0 to {hi}")
 
 
 async def get_settings(actor: MemoryActor, call: AdminCall) -> AdminResult:
@@ -177,6 +224,7 @@ async def put_settings(actor: MemoryActor, call: AdminCall) -> AdminResult:
     for key in ALERT_COUNT_KEYS:
         if key in updates and not (type(value := updates[key]) is int and value >= 1):
             raise MemoryAdminError(422, f"{key} must be an integer of at least 1")
+    _validate_subagent_turn_facts(updates)
     # before/after are built from MEMORY_SETTING_KEYS (construct-safe) plus the two secret-bearing
     # keys, recorded as a redacted sentinel / the masked endpoint projection and never the raw
     # value: redact_secrets only recurses into nested DICTS, never lists, so a raw endpoint list
