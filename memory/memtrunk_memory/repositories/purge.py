@@ -62,6 +62,13 @@ with a table that turns on it:
   access rather than the subject's personal data. The subject's own PRIVATE
   credential config is personal data and IS erased: user_summarizer_config carries
   the user's endpoint key (sealed, or legacy plaintext) and nobody else reads it.
+* A ledger of the subject's own activity is erased even when it carries no content.
+  subagent_turn_fact_run holds counts, a model name, a prompt hash and a cost for each of the
+  subject's finished subagent runs, keyed on userId. Those rows describe what the subject did,
+  and they hold no content, like memory_injection_event and memory_recall_stat, which are erased
+  too. The ledger is not a control. The spend cap rides digest_spend_daily, not this table. The
+  ledger is also the done marker of its stage, and erasing it cannot cause a second paid run,
+  because the same purge erases the agent_reported row that names the run.
 * A control or ledger carrying no content is excluded. digest_spend_daily is the
   durable per-(user, day) accumulator behind dailyDigestSpendCapUsd;
   purging it resets the counter mid-day and silently releases a spend control —
@@ -109,6 +116,7 @@ from ..shared.models import (
     SessionMemory,
     SessionMemoryArchive,
     SessionMemoryChunk,
+    SubagentTurnFactRun,
     UserSummarizerConfig,
 )
 
@@ -137,6 +145,9 @@ _PURGE_MODELS: Final[tuple[Any, ...]] = (
     # Dedup adjudication labels: ids, hashes and enums, plus claim text only when an add-on stores
     # it. Keyed on userId alone, so the purge reaches every row whatever project it names.
     MemoryDedupLabel,
+    # Subagent turn-facts run ledger: counts, a model name, a prompt hash and a cost, no text.
+    # Keyed on userId alone, so the purge reaches every row.
+    SubagentTurnFactRun,
     # Independent per-user memory-domain tables — no parent/child relationship.
     MemoryRecallStat,
     ConsolidationJob,

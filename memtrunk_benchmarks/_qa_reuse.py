@@ -129,6 +129,7 @@ _EMPTY_SCOPES: Final = (
             "session_memory_archive",
             "usefulness_tool_excerpt",
             "memory_dedup_label",
+            "subagent_turn_fact_run",
             "project_memory_source",
             "memory_project_share",
             "user_summarizer_config",

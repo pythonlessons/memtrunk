@@ -1,4 +1,4 @@
-"""Tier-2 live-PostgreSQL proof of memory's data-bearing revisions (0004, 0006, 0008, 0009, 0011, 0012, 0013, 0014, 0015, 0016, 0017, 0018, 0019, 0020, 0021) and the chain.
+"""Tier-2 live-PostgreSQL proof of memory's data-bearing revisions (0004, 0006, 0008, 0009, 0011, 0012, 0013, 0014, 0015, 0016, 0017, 0018, 0019, 0020, 0021, 0022) and the chain.
 
 Runs ONLY against a live Postgres bed, skipped unless MEMTRUNK_TEST_PG_DIRECT_URL is set:
 
@@ -34,7 +34,12 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from memtrunk_memory.admin import reads
 from memtrunk_memory.repositories import session_memory, stats
-from memtrunk_memory.shared.models import MemoryBase, MemoryDedupLabel, SessionMemoryArchive
+from memtrunk_memory.shared.models import (
+    MemoryBase,
+    MemoryDedupLabel,
+    SessionMemoryArchive,
+    SubagentTurnFactRun,
+)
 from memtrunk_memory.shared.platform.migrations import make_memory_alembic_config
 from memtrunk_memory.shared.settings import get_memory_settings
 from tests.overview_counts_support import (
@@ -1778,3 +1783,65 @@ async def test_a_statement_timeout_in_an_overview_facet_leaves_the_shared_transa
                 await fast(session)
     finally:
         await engine.dispose()
+
+
+_RUN_LEDGER = "0022_subagent_turn_fact_run"
+_RUN_INSERT = (
+    'INSERT INTO subagent_turn_fact_run ("userId", "reportId", mode, arm, status, "createdAt") '
+    "VALUES ('u1', $1, $2, 'shadow', 'ok', '2026-01-01T00:00:00Z')"
+)
+
+
+def test_the_run_ledger_revision_creates_the_table_with_its_key_and_index(bed) -> None:
+    _migrate(bed, "upgrade", _DROP_MENTION)
+    assert _fetch(bed, "SELECT to_regclass('subagent_turn_fact_run')::text") == [(None,)]
+
+    _migrate(bed, "upgrade", _RUN_LEDGER)
+
+    assert _version(bed) == _RUN_LEDGER
+    assert _fetch(
+        bed,
+        "SELECT count(*) FROM information_schema.columns WHERE table_name = 'subagent_turn_fact_run'",
+    ) == [(len(SubagentTurnFactRun.__table__.c),)]
+    assert _fetch(
+        bed,
+        "SELECT conname FROM pg_constraint "
+        "WHERE conrelid = 'subagent_turn_fact_run'::regclass AND contype IN ('u', 'f') ORDER BY 1",
+    ) == [("uq_subagent_turn_fact_run_reportId_mode",)]
+    assert _fetch(
+        bed,
+        "SELECT indexname FROM pg_indexes WHERE tablename = 'subagent_turn_fact_run' "
+        "AND indexname LIKE 'ix_%'",
+    ) == [("ix_subagent_turn_fact_run_userId_createdAt",)]
+
+
+def test_the_run_ledger_closes_a_report_and_mode_to_one_row_and_defaults_its_counters(bed) -> None:
+    _migrate(bed, "upgrade", _RUN_LEDGER)
+
+    _execute(bed, _RUN_INSERT, 7, "shadow")
+    _execute(bed, _RUN_INSERT, 7, "on")
+
+    with pytest.raises(asyncpg.UniqueViolationError):
+        _execute(bed, _RUN_INSERT, 7, "shadow")
+    assert _fetch(
+        bed,
+        'SELECT items, rejects, folded, "newRows", "wouldSupersede", "inputChars", windows, '
+        '"truncatedWindows", "costUsd", model, "promptHash" FROM subagent_turn_fact_run '
+        "WHERE mode = 'on'",
+    ) == [(0, 0, 0, 0, 0, 0, 0, 0, 0.0, None, None)]
+
+
+def test_the_run_ledger_downgrade_drops_the_table_and_the_upgrade_rebuilds_it(bed) -> None:
+    _migrate(bed, "upgrade", _RUN_LEDGER)
+    _execute(bed, _RUN_INSERT, 7, "shadow")
+
+    _migrate(bed, "downgrade", _DROP_MENTION)
+
+    assert _version(bed) == _DROP_MENTION
+    assert _fetch(bed, "SELECT to_regclass('subagent_turn_fact_run')::text") == [(None,)]
+    assert _fetch(
+        bed, "SELECT count(*) FROM pg_indexes WHERE indexname LIKE 'ix_subagent_turn_fact_run_%'"
+    ) == [(0,)]
+
+    _migrate(bed, "upgrade", _RUN_LEDGER)
+    assert _fetch(bed, "SELECT count(*) FROM subagent_turn_fact_run") == [(0,)]
