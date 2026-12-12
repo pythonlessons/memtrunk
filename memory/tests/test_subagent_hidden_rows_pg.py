@@ -145,3 +145,85 @@ async def test_the_ledger_insert_reports_a_duplicate_on_postgresql(pg_sessionmak
         assert await ledger.cost_stats(session, owner, "shadow") == (1, 0.0)
         assert await ledger.delete_hidden_runs(session, owner, [910_001]) == 1
         await session.commit()
+
+
+async def test_the_stage_runs_end_to_end_on_postgresql(pg_sessionmaker, owner, monkeypatch):
+    """The fence, the planned dedup reads, the hidden insert and the ledger on a live server."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from memtrunk_memory.clients.embedder_client import reset_models_for_testing
+    from memtrunk_memory.ingestion import subagent_turn_facts as stage
+    from memtrunk_memory.ingestion.consolidation_throttle import RateLimiter
+    from memtrunk_memory.shared import knob_store
+    from memtrunk_memory.shared.models import MemoryAttemptFence
+    from tests.settings_support import reset_settings_caches
+
+    monkeypatch.setenv("MEMORY_EMBEDDING_PROVIDER", "fake")
+    reset_settings_caches()
+    reset_models_for_testing()
+    consent = "2026-10-01T00:00:00.000Z"
+    monkeypatch.setattr(stage.report_repository, "enrollment", AsyncMock(return_value=consent))
+    knob_store._cache = {
+        "memorySubagentTurnFactsMode": "shadow",
+        "memorySubagentTurnFactsUserIds": [owner],
+    }
+    knob_store._normalized_cache = None
+    fact = "The memory service keeps its own database so that its schema history stays separate."
+    reply = (
+        "<digest><title>t</title><summary>s</summary>"
+        f'<fact type="architecture" confidence="0.8">{fact}</fact></digest>'
+    )
+    async with pg_sessionmaker() as session:
+        turn = _row(owner, "An assistant turn about the memory service.", role="assistant")
+        turn.tier = "working"
+        session.add(turn)
+        await session.commit()
+        turn_id = turn.id
+
+    async def eligible() -> bool:
+        return True
+
+    job = stage.TurnFactsJob(
+        user_id=owner,
+        project="/w/pg",
+        session_id="s",
+        agent_id="a",
+        report_id=910_002,
+        turn_ids=[turn_id],
+        ts=TS,
+        consent=consent,
+        model="claude-haiku-4-5",
+        pricing={"input": 3.0, "output": 15.0},
+        cap=100.0,
+        source_origins=frozenset({"agent"}),
+    )
+    summarizer = SimpleNamespace(complete_single_attempt=AsyncMock(return_value=reply))
+    try:
+        status = await stage.run_subagent_turn_facts(
+            pg_sessionmaker, job, summarizer=summarizer, eligible=eligible, limiter=RateLimiter()
+        )
+        assert status == "written"
+        async with pg_sessionmaker() as session:
+            hidden = list(
+                await session.scalars(
+                    select(SessionMemory).where(
+                        SessionMemory.userId == owner, repo.subagent_hidden_clause(owner)
+                    )
+                )
+            )
+            assert [(row.content, row.sourceIds) for row in hidden] == [(fact, [910_002])]
+            assert await ledger.run_exists(session, owner, 910_002, "shadow")
+        again = await stage.run_subagent_turn_facts(
+            pg_sessionmaker, job, summarizer=summarizer, eligible=eligible, limiter=RateLimiter()
+        )
+        assert again == "done"
+        summarizer.complete_single_attempt.assert_awaited_once()
+    finally:
+        knob_store._cache = None
+        knob_store._normalized_cache = None
+        async with pg_sessionmaker() as session:
+            await session.execute(
+                delete(MemoryAttemptFence).where(MemoryAttemptFence.userId == owner)
+            )
+            await session.commit()

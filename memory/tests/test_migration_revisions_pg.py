@@ -1845,3 +1845,66 @@ def test_the_run_ledger_downgrade_drops_the_table_and_the_upgrade_rebuilds_it(be
 
     _migrate(bed, "upgrade", _RUN_LEDGER)
     assert _fetch(bed, "SELECT count(*) FROM subagent_turn_fact_run") == [(0,)]
+
+
+_HIDDEN_INDEX = "0023_hidden_row_marker_index"
+_HIDDEN_INDEX_NAME = "ix_session_memory_userId_subagent_hidden"
+_HIDDEN_INDEX_DEFINITION = (
+    'session_memory USING btree ("userId") WHERE (("isLatest" IS FALSE) AND '
+    "(\"originClass\" = 'agent'::text) AND (\"sessionKind\" = 'subagent'::text) AND "
+    '("supersededBy" IS NULL))'
+)
+_HIDDEN_INDEX_STATE = (
+    "SELECT i.indisvalid, i.indisready, pg_get_indexdef(i.indexrelid) FROM pg_index i "
+    "JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname = $1"
+)
+
+
+def _hidden_index(url: str) -> list[tuple]:
+    return [
+        (valid, ready, definition.split(" ON public.")[1])
+        for valid, ready, definition in _fetch(url, _HIDDEN_INDEX_STATE, _HIDDEN_INDEX_NAME)
+    ]
+
+
+def test_the_hidden_marker_revision_builds_one_valid_partial_index(bed) -> None:
+    _migrate(bed, "upgrade", _RUN_LEDGER)
+    _execute(bed, _SEED_KNOWLEDGE_ROWS)
+    assert _hidden_index(bed) == []
+
+    _migrate(bed, "upgrade", _HIDDEN_INDEX)
+
+    assert _version(bed) == _HIDDEN_INDEX
+    assert _hidden_index(bed) == [(True, True, _HIDDEN_INDEX_DEFINITION)]
+    assert _fetch(bed, "SELECT count(*) FROM session_memory") == [(4000,)]
+
+
+def test_a_second_run_of_the_hidden_marker_revision_changes_nothing(bed) -> None:
+    _migrate(bed, "upgrade", _HIDDEN_INDEX)
+    sql = "SELECT c.oid::int FROM pg_class c WHERE c.relname = $1"
+    before = _fetch(bed, sql, _HIDDEN_INDEX_NAME)
+
+    _migrate(bed, "stamp", _RUN_LEDGER)
+    _migrate(bed, "upgrade", _HIDDEN_INDEX)
+
+    assert _version(bed) == _HIDDEN_INDEX
+    assert len(before) == 1 and _fetch(bed, sql, _HIDDEN_INDEX_NAME) == before
+
+
+def test_the_hidden_marker_downgrade_drops_only_its_index_and_a_second_run_repeats_it(bed) -> None:
+    _migrate(bed, "upgrade", _RUN_LEDGER)
+    _execute(bed, _SEED_KNOWLEDGE_ROWS)
+    others = _fetch(bed, "SELECT count(*) FROM pg_indexes WHERE schemaname = 'public'")
+    _migrate(bed, "upgrade", _HIDDEN_INDEX)
+
+    _migrate(bed, "downgrade", _RUN_LEDGER)
+
+    assert _version(bed) == _RUN_LEDGER
+    assert _hidden_index(bed) == []
+    assert _fetch(bed, "SELECT count(*) FROM pg_indexes WHERE schemaname = 'public'") == others
+    assert _fetch(bed, "SELECT count(*) FROM session_memory") == [(4000,)]
+    _migrate(bed, "stamp", _HIDDEN_INDEX)
+    _migrate(bed, "downgrade", _RUN_LEDGER)
+    assert _hidden_index(bed) == []
+    _migrate(bed, "upgrade", _HIDDEN_INDEX)
+    assert len(_hidden_index(bed)) == 1

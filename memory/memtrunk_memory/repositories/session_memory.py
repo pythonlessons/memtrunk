@@ -3464,13 +3464,19 @@ def subagent_hidden_clause(user_id: str) -> ColumnElement[bool]:
     A shadow or holdout run writes rows that carry this marker and that no reader may show.
     One predicate serves the page read and the delete check, so a count and a delete agree.
     A live row of the stage has ``isLatest = true`` and never matches. A live row that a later
-    retirement closed does match, and a reader that applies this clause skips it too.
+    supersession closed has a ``supersededBy`` and never matches, so it stays visible like any
+    other closed row. Nothing supersedes a hidden row, so ``supersededBy`` is NULL for every one of
+    them. A live row that a retirement closed with no recorded successor does match, and a reader
+    that applies this clause skips it. The partial index of revision
+    ``0023_hidden_row_marker_index`` has the same predicate on its first four terms, and a
+    guard test pins the two together.
     """
     return and_(
         SessionMemory.userId == user_id,
         SessionMemory.originClass == literal_column("'agent'"),
         SessionMemory.sessionKind == literal_column("'subagent'"),
         SessionMemory.isLatest.is_(False),
+        SessionMemory.supersededBy.is_(None),
         SessionMemory.tier.in_(("semantic", "procedural")),
     )
 

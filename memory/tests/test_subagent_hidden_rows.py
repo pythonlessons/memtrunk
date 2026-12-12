@@ -62,16 +62,18 @@ async def _matching(user_id: str = "u1") -> set[int]:
 
 async def test_the_marker_matches_only_a_closed_agent_subagent_derived_row(db_engine):
     hidden, procedural = await _store(_hidden(), _hidden(tier="procedural", role="procedure"))
-    live, other_origin, other_kind, working, other_user = await _store(
+    live, other_origin, other_kind, working, other_user, superseded = await _store(
         _hidden(isLatest=True),
         _hidden(originClass="user"),
         _hidden(sessionKind="main"),
         _hidden(tier="working"),
         _hidden(userId="u2"),
+        _hidden(supersededBy=hidden),
     )
     assert await _matching() == {hidden, procedural}
     assert await _matching("u2") == {other_user}
     assert {live, other_origin, other_kind, working}.isdisjoint(await _matching())
+    assert superseded not in await _matching(), "a row that a supersession closed is not hidden"
 
 
 async def test_a_page_of_hidden_rows_is_bounded_by_id_and_carries_its_lineage(db_engine):

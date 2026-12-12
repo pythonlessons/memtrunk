@@ -96,7 +96,8 @@ from .injection.injection import build_recalled_memory_block_with_ids
 from .shared.gate_scope import gate_refusal
 from .shared.runtime_config import effective_recall_deadline_ms  # noqa: F401
 from .repositories.fallback_summarizer import DEFAULT_DAILY_CAP_USD
-from .repositories.session_memory import get_unenriched, not_subagent_hidden
+from .repositories.session_memory import get_unenriched
+from .repositories.stats import grouped_counts_without_hidden
 from .shared._recall_executor import recall_threads_still_running, run_on_recall_executor
 from .shared.llm_call_log import collect_calls as collect_summarizer_calls  # noqa: F401
 from .shared.models import MemoryPrincipalProject, SessionMemory
@@ -323,13 +324,14 @@ async def digested_session_ids(user_id: str) -> frozenset[str]:
 async def store_rows(user_id: str) -> dict[str, Any]:
     """Read-only count of the memory rows of one user, by tier and by role, and of its digests."""
     async with get_memory_sessionmaker()() as session:
-        grouped = (
-            await session.execute(
-                select(SessionMemory.tier, SessionMemory.role, func.count())
-                .where(SessionMemory.userId == user_id, not_subagent_hidden(user_id))
-                .group_by(SessionMemory.tier, SessionMemory.role)
-            )
-        ).all()
+        counts = await grouped_counts_without_hidden(
+            session,
+            select(SessionMemory.tier, SessionMemory.role, func.count())
+            .where(SessionMemory.userId == user_id)
+            .group_by(SessionMemory.tier, SessionMemory.role),
+            user_id,
+        )
+    grouped = [(tier, role, count) for (tier, role), count in counts.items()]
     by_tier: dict[str, int] = {}
     by_role: dict[str, int] = {}
     for tier, role, count in grouped:

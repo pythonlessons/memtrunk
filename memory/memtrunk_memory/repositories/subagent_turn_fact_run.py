@@ -62,8 +62,8 @@ async def cost_stats(session: AsyncSession, user_id: str, mode: str) -> tuple[in
 async def hidden_report_ids(session: AsyncSession, user_id: str) -> set[int]:
     """Report ids whose hidden rows a purge may delete: a hidden-arm run row and no ``on`` row.
 
-    A report with an ``on`` run row may own live rows. A live row that retirement closed looks
-    like a hidden row, so a purge leaves every row of such a report alone.
+    A report with an ``on`` run row may own live rows. A live row that a retirement closed with no
+    recorded successor looks like a hidden row, so a purge leaves every row of such a report alone.
     """
     hidden = select(Row.reportId).where(Row.userId == user_id, Row.arm.in_(HIDDEN_ARMS))
     live = select(Row.reportId).where(Row.userId == user_id, Row.arm == "on")

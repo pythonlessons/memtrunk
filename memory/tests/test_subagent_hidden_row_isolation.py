@@ -33,6 +33,7 @@ TS = "2026-01-01T10:00:00.000Z"
 HIDDEN_TEXT = "The zorblaxian flumph allocator arena is set to 48 megabytes"
 LIVE_TEXT = "The quuxfrobnicator deployment runs on the blue cluster"
 CLOSED_TEXT = "The old flumph arena was 16 megabytes"
+SUPERSEDED_TEXT = "The previous flumph arena was 32 megabytes"
 
 
 @pytest.fixture(autouse=True)
@@ -72,18 +73,28 @@ async def _row(text: str, **change) -> dict:
 
 @pytest.fixture
 async def ids(db_engine) -> dict[str, int]:
-    """Row ids by name: ``hidden``, ``live`` and ``closed``."""
+    """Row ids by name: ``hidden``, ``live``, ``closed`` and ``superseded``.
+
+    ``superseded`` is a live row of the stage that a later supersession closed.
+    """
     rows = [
         await _row(
             HIDDEN_TEXT, isLatest=False, originClass="agent", sessionKind="subagent", sourceIds=[10]
         ),
         await _row(LIVE_TEXT, originClass="agent", sessionKind="subagent"),
         await _row(CLOSED_TEXT, isLatest=False, supersededBy=2),
+        await _row(
+            SUPERSEDED_TEXT,
+            isLatest=False,
+            supersededBy=2,
+            originClass="agent",
+            sessionKind="subagent",
+        ),
     ]
     async with get_memory_sessionmaker()() as session:
         written = await repo.insert_memories(session, rows, current_model=current_embedder_model())
         await session.commit()
-    return dict(zip(("hidden", "live", "closed"), written, strict=True))
+    return dict(zip(("hidden", "live", "closed", "superseded"), written, strict=True))
 
 
 async def test_the_clause_separates_the_three_rows(ids):
@@ -95,7 +106,7 @@ async def test_the_clause_separates_the_three_rows(ids):
             await session.scalars(select(SessionMemory.id).where(repo.not_subagent_hidden(USER)))
         )
     assert hidden == {ids["hidden"]}
-    assert shown == {ids["live"], ids["closed"]}
+    assert shown == {ids["live"], ids["closed"], ids["superseded"]}
 
 
 async def test_recall_never_returns_the_hidden_row_though_the_legs_find_it(ids):
@@ -134,14 +145,18 @@ async def test_the_final_gate_and_the_fact_reads_skip_the_hidden_row(ids):
 
 async def test_the_overview_counts_and_the_browse_skip_the_hidden_row_and_keep_the_closed_one(ids):
     sm = get_memory_sessionmaker()
-    assert await stats.tier_counts(sm, user_id=USER) == {"semantic": 2}
-    assert await stats.project_counts(sm, user_id=USER) == {PROJECT: 2}
-    assert await stats.knowledge_type_counts(sm, user_id=USER) == {"fact": 2}
-    assert await stats.embedding_counts(sm, user_id=USER) == {"embedded": 2, "unembedded": 0}
+    assert await stats.tier_counts(sm, user_id=USER) == {"semantic": 3}
+    assert await stats.project_counts(sm, user_id=USER) == {PROJECT: 3}
+    assert await stats.knowledge_type_counts(sm, user_id=USER) == {"fact": 3}
+    assert await stats.embedding_counts(sm, user_id=USER) == {"embedded": 3, "unembedded": 0}
 
     browsed = await stats.browse_memories(sm, user_id=USER)
-    assert browsed["total"] == 2
-    assert {row["id"] for row in browsed["rows"]} == {ids["live"], ids["closed"]}
+    assert browsed["total"] == 3
+    assert {row["id"] for row in browsed["rows"]} == {
+        ids["live"],
+        ids["closed"],
+        ids["superseded"],
+    }
 
 
 async def test_the_owner_export_skips_the_hidden_row_and_keeps_the_closed_one(ids):
@@ -150,12 +165,12 @@ async def test_the_owner_export_skips_the_hidden_row_and_keeps_the_closed_one(id
         rows, oversized = await export.owned_page(
             session, USER, after=0, high_water=high_water, remaining=10**9
         )
-    assert (count, oversized) == (2, False)
-    assert {row["id"] for row in rows} == {ids["live"], ids["closed"]}
+    assert (count, oversized) == (3, False)
+    assert {row["id"] for row in rows} == {ids["live"], ids["closed"], ids["superseded"]}
 
 
 async def test_the_hook_status_count_skips_the_hidden_row(ids):
-    assert (await hooks_cli.store_rows(USER))["byTier"] == {"semantic": 2}
+    assert (await hooks_cli.store_rows(USER))["byTier"] == {"semantic": 3}
 
 
 async def test_another_user_is_never_affected_by_the_marker(ids):
