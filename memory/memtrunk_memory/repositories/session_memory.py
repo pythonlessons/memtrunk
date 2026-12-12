@@ -1936,19 +1936,36 @@ async def fetch_in_window(
     return out
 
 
+_ACCESS_BUMP_SLICE: Final = 50
+
+
 async def record_access(
     sm: async_sessionmaker[AsyncSession], *, memory_ids: list[int], stamp_iso: str
 ) -> None:
-    """Bump access counters for recalled rows. One UPDATE,
-    fire-and-forget from the injection path — errors are the caller's to swallow."""
-    if not memory_ids:
+    """Bump access counters for recalled rows, fire-and-forget from the injection path.
+
+    Errors are the caller's to swallow. The counter is an advisory ranking input, so the bump
+    never waits on a row lock. Each slice of `_ACCESS_BUMP_SLICE` rows locks them in ascending id
+    order with ``FOR UPDATE SKIP LOCKED`` and updates only the rows it got. Another transaction
+    that holds a row makes this call miss one count on that row. SQLite has no row locks, so
+    there the clause renders as nothing and every row bumps.
+    """
+    ids = sorted(set(memory_ids))
+    if not ids:
         return
     async with sm() as session:
-        await session.execute(
-            update(SessionMemory)
-            .where(SessionMemory.id.in_(memory_ids))
-            .values(accessCount=SessionMemory.accessCount + 1, lastAccessedAt=stamp_iso)
-        )
+        for start in range(0, len(ids), _ACCESS_BUMP_SLICE):
+            unlocked = (
+                select(SessionMemory.id)
+                .where(SessionMemory.id.in_(ids[start : start + _ACCESS_BUMP_SLICE]))
+                .order_by(SessionMemory.id)
+                .with_for_update(skip_locked=True)
+            )
+            await session.execute(
+                update(SessionMemory)
+                .where(SessionMemory.id.in_(unlocked))
+                .values(accessCount=SessionMemory.accessCount + 1, lastAccessedAt=stamp_iso)
+            )
         await session.commit()
 
 
@@ -2086,15 +2103,18 @@ async def promote_and_stamp(
     rows stay fully retrievable after consolidation (additive discipline). Issues one
     UPDATE per *chunk_size*-sized slice of memory_ids instead of a single unbounded
     statement — a large session's turn count otherwise scales the statement
-    past the per-statement timeout.
+    past the per-statement timeout. The ids are sorted before slicing, so each statement
+    touches its rows in ascending id order. That reduces lock-order conflicts with a
+    concurrent stamper. It does not guarantee a lock order, because the plan decides the
+    order in which an UPDATE visits its rows.
     """
     if not memory_ids:
         return
-    for start in range(0, len(memory_ids), chunk_size):
-        chunk = memory_ids[start : start + chunk_size]
+    ordered = sorted(memory_ids)
+    for start in range(0, len(ordered), chunk_size):
         await session.execute(
             update(SessionMemory)
-            .where(SessionMemory.id.in_(chunk))
+            .where(SessionMemory.id.in_(ordered[start : start + chunk_size]))
             .values(tier=tier, consolidatedAt=stamp_iso)
         )
 
@@ -2104,15 +2124,15 @@ async def stamp_consolidated(
 ) -> None:
     """Stamp consolidatedAt on *memory_ids* without changing tier (caller commits).
 
-    Chunked the same way as promote_and_stamp — see its docstring.
+    Chunked and sorted the same way as promote_and_stamp — see its docstring.
     """
     if not memory_ids:
         return
-    for start in range(0, len(memory_ids), chunk_size):
-        chunk = memory_ids[start : start + chunk_size]
+    ordered = sorted(memory_ids)
+    for start in range(0, len(ordered), chunk_size):
         await session.execute(
             update(SessionMemory)
-            .where(SessionMemory.id.in_(chunk))
+            .where(SessionMemory.id.in_(ordered[start : start + chunk_size]))
             .values(consolidatedAt=stamp_iso)
         )
 
@@ -3485,10 +3505,15 @@ async def stamp_agent_report(
 
     The ``agentReportAt IS NULL`` guard (inside the pending predicate) is what makes two
     concurrent stampers split the rows instead of both claiming them.
+
+    The ids are sorted before slicing, so each statement touches its rows in ascending id order.
+    That reduces lock-order conflicts between stampers. It does not guarantee a lock order,
+    because the plan decides the order in which an UPDATE visits its rows.
     """
     stamped = 0
-    for start in range(0, len(memory_ids), AGENT_REPORT_STAMP_SLICE):
-        ids = memory_ids[start : start + AGENT_REPORT_STAMP_SLICE]
+    ordered = sorted(memory_ids)
+    for start in range(0, len(ordered), AGENT_REPORT_STAMP_SLICE):
+        ids = ordered[start : start + AGENT_REPORT_STAMP_SLICE]
         result = await session.execute(
             update(SessionMemory)
             .where(
