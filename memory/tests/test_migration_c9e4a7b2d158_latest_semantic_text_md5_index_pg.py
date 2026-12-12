@@ -353,6 +353,23 @@ async def test_a_claim_in_any_script_takes_the_index_path_and_equals_the_full_re
         assert "md5(lower(btrim(content" in _index_cond(await _plan(filled_url, statement, params))
 
 
+_PADDED_CLAIM = "\t\u00a0Deploys go out on tuesday\u3000\n"
+
+
+async def test_a_padded_claim_finds_the_unpadded_stored_row_on_the_index_path(
+    pg_sessionmaker, user_id
+) -> None:
+    """The claim side trims the same characters as ``strip()``, so padding cannot hide a row."""
+    stored = ["deploys go out on tuesday", f" {_PADDED_CLAIM} ", "an unrelated fact"]
+    await _seed(pg_sessionmaker, user_id, [*_FACTS, *stored])
+
+    rows, sent = await _read(pg_sessionmaker, user_id, [_PADDED_CLAIM])
+
+    assert "unnest(" in sent[-1][0]
+    assert _sorted(rows) == await _full_filtered(pg_sessionmaker, user_id, [_PADDED_CLAIM])
+    assert sorted(row["content"] for row in rows) == sorted(stored[:2])
+
+
 async def test_a_sharp_s_claim_reads_in_full_and_matches_both_spellings(
     pg_sessionmaker, user_id
 ) -> None:
@@ -452,3 +469,34 @@ async def test_a_batch_of_many_claims_keeps_one_statement_shape(pg_sessionmaker,
 
     assert len(small_rows) == 2 and len(large_rows) == len(_FACTS)
     assert small_sent[-1][0] == large_sent[-1][0]
+
+
+async def test_postgresql_lower_equals_python_lower_outside_the_special_set(migrated_url) -> None:
+    """The pre-filter assumes the database ``lower`` folds as Python ``lower`` for every character
+    outside `_casefold_special_chars`. A character that breaks this goes into
+    `_POSTGRES_LOWER_DIVERGENCES`. A Python release with newer case tables than the server can
+    list more characters, and CI runs Python 3.12 to 3.14."""
+    connection = await asyncpg.connect(**_dsn(migrated_url))
+    try:
+        rows = await connection.fetch(
+            "SELECT n, lower(chr(n)) AS lowered FROM generate_series(1, 1114111) AS n "
+            "WHERE n NOT BETWEEN 55296 AND 57343 AND lower(chr(n)) <> chr(n)"
+        )
+    finally:
+        await connection.close()
+    server = {row["n"]: row["lowered"] for row in rows}
+    python = {n: char.lower() for n in range(1, 0x110000) if (char := chr(n)).lower() != char}
+    special = {ord(char) for char in repo._casefold_special_chars()}
+
+    diverging = sorted(
+        n for n in server.keys() | python.keys() if server.get(n, chr(n)) != python.get(n, chr(n))
+    )
+    unlisted = [n for n in diverging if n not in special]
+
+    assert not unlisted, (
+        "PostgreSQL lower() and Python lower() differ outside _casefold_special_chars() for "
+        f"{[f'U+{n:04X}' for n in unlisted]}. Add them to _POSTGRES_LOWER_DIVERGENCES. "
+        f"_POSTGRES_LOWER_DIVERGENCES holds {sorted(map(ord, repo._POSTGRES_LOWER_DIVERGENCES))} "
+        "already."
+    )
+    assert special >= {ord(char) for char in repo._POSTGRES_LOWER_DIVERGENCES}

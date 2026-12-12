@@ -2284,10 +2284,9 @@ async def _custom_plan(session: AsyncSession) -> AsyncIterator[None]:
     PgBouncer reuses one server-side prepared statement per query text. From its sixth execution
     ``plan_cache_mode = auto`` can run a generic plan. A generic plan cannot match the partial
     index ``ix_session_memory_latest_semantic_text_md5``, because ``tier`` and the trim characters
-    are parameters then. It reads about 50,000 blocks where the custom plan reads 30. ``SET LOCAL``
-    lasts to the end of the transaction, and the session of the caller keeps working after the
-    body, so the default returns after the body. A failed body aborts the transaction. The
-    rollback ends the setting then, and a restore statement would hide the original error.
+    are parameters then. ``SET LOCAL`` lasts to the end of the transaction, and the session of the
+    caller keeps working after the body, so the default returns after the body. A server error
+    aborts the transaction. A restore statement would then fail and hide the original error.
     """
     if session.bind.dialect.name != "postgresql":
         yield
@@ -2351,9 +2350,14 @@ async def _latest_semantic_rows(
 
     Residual: only the claim is checked for a special character, so a stored row that holds one
     is missed when the claim is spelled without it. Examples are a stored ``ß`` against the claim
-    ``strasse`` and a stored ``İstanbul`` against the claim ``i̇stanbul``. The pre-filter also
-    assumes that the database ``lower`` folds the letters of a claim as Python does, which a
-    ``C`` locale would not.
+    ``strasse`` and a stored ``İstanbul`` against the claim ``i̇stanbul``. The miss is accepted. The
+    batch then adds one extra row where a reinforce was due, and the dedup sweep can merge it.
+
+    The pre-filter also assumes that the database ``lower`` folds the letters of a claim as Python
+    does. A ``C`` locale folds only ASCII, so it breaks that assumption. Two further assumptions
+    have no test: that the database applies the word-final sigma rule as Python does, and that the
+    server tables hold every letter outside `_casefold_special_chars`. A live test compares
+    ``lower`` for every other code point.
     """
     stmt = select(*columns).where(
         SessionMemory.userId == user_id,
