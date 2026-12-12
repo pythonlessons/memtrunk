@@ -29,7 +29,6 @@ from ..ingestion.consolidation import (
     effective_consolidation_window_chars,
     effective_decay_access_grace_days,
     effective_decay_every_n_ticks,
-    effective_dedup_candidates_per_fact,
     effective_known_facts_k,
     fact_quality_gate_enabled,
     known_facts_enabled,
@@ -47,6 +46,7 @@ from ..ingestion.enrichment import (
     effective_reembed_stall_warn_ticks,
     effective_throttle_ms,
 )
+from ..ingestion.ingest_plan import effective_dedup_candidates_per_fact
 from ..ingestion.summarizer import (
     effective_digest_chunk_chars,
     effective_digest_pitfall_enabled,

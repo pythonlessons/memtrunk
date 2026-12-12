@@ -14,7 +14,6 @@ from ..ingestion.consolidation import (
     effective_consolidation_window_chars,
     effective_decay_access_grace_days,
     effective_decay_every_n_ticks,
-    effective_dedup_candidates_per_fact,
     effective_heartbeat_cutoff_sec,
     effective_known_facts_k,
     fact_quality_gate_enabled,
@@ -42,6 +41,7 @@ from ..ingestion.enrichment import (
     effective_throttle_ms,
 )
 from ..ingestion.enrichment_backlog_cache import get_enrichment_backlog
+from ..ingestion.ingest_plan import effective_dedup_candidates_per_fact
 from ..observability.injection_signal_worker import effective_injection_signal_batch_size
 from ..repositories.consolidation_jobs import (
     consolidation_gate_health,
