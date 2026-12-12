@@ -1,0 +1,525 @@
+"""Opt-in mining of the raw assistant text of a finished subagent run for typed rows.
+
+The agent report and the report facts stage work from a summary. This stage works from the
+subagent's own assistant turns, which hold detail that a summary drops. It runs once for each run,
+right after the worker commits the run's ``agent_reported`` row, and it is a pilot.
+
+Gates, in this order. Every skip happens before any upstream call.
+
+1. ``memorySubagentTurnFactsMode`` is not ``off``.
+2. The run has a project.
+3. No source turn has an untrusted origin.
+4. The user is in ``memorySubagentTurnFactsUserIds``. An empty list means nobody.
+5. The per-project enrollment consent still holds (``eligible``). The stage repeats the check before
+   each paid call, and again inside the write transaction, which rolls back when the consent is gone.
+
+The user list and the consent are both required. The list is the operator's choice of who takes
+part in the pilot. The consent is memtrunk's own rule and the list never replaces it.
+
+Arms. Mode ``shadow`` runs every report as the ``shadow`` arm. Mode ``on`` splits the reports by a
+stable hash of the report id. ``memorySubagentTurnFactsOnSharePct`` percent run as the ``on`` arm and
+the rest as the ``holdout`` arm. The ``on`` arm writes live rows through the shared dedup path. The
+``shadow`` and ``holdout`` arms run the same dedup path as a plan and write the rows it would insert
+as hidden rows instead (``isLatest = false``, see ``subagent_hidden_clause``). No reader shows a
+hidden row. They exist so an operator can compare the arms. Every run leaves one counts-only row in
+``subagent_turn_fact_run``, and the row holds no text.
+
+Spend. The fence has one claim for the whole run, and the claim reserves the price of every planned
+window. The family share of the fence limits the claim to ``memorySubagentTurnFactsSpendSharePct``
+percent of the daily digest cap. Each window is one single-attempt request, because a retry inside
+the call would send a request that the reservation does not cover. The fence is the done marker. It
+allows one attempt, so a failed run is never repeated. A window that fails ends the run, and the
+claims that earlier windows gave are still written. The single-attempt call reports a truncated reply
+as an ordinary failure, so ``truncatedWindows`` stays 0.
+
+The stage fails open. Nothing it does can fail, retry or remove the report.
+"""
+
+import asyncio
+import hashlib
+import time
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass, field
+from typing import Any, Final
+
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from ..repositories import agent_report as report_repository
+from ..repositories import attempt_fence, subagent_turn_fact_run
+from ..repositories.session_memory import fetch_assistant_turns_by_ids, insert_memories
+from ..shared.models import MEMORY_NON_PROMOTABLE_ORIGIN_CLASSES
+from ..shared.platform.logs import logger
+from ..shared.platform.periodic import touch_heartbeat
+from ..shared.runtime_config import (
+    subagent_turn_facts_mode,
+    subagent_turn_facts_on_share_pct,
+    subagent_turn_facts_spend_share_pct,
+    subagent_turn_facts_user_ids,
+)
+from ..shared.text_scrub import scrub_secrets_text
+from .agent_report_facts import ORIGIN_CLASS, Claims, digest_claims
+from .attempt_guard import MIN_COST_USD, guarded_attempt
+from .consolidation import (
+    _FACT_BASE_IMPORTANCE,
+    _apply_ingest_plan,
+    _apply_worker_statement_timeout,
+    _known_facts_for_digest,
+    _queue_settings,
+)
+from .consolidation_throttle import RateLimiter
+from .ingest_plan import IngestPlan, plan_ingest, plan_outcome, procedure_ingest_kwargs
+from .spend_meter import spend_meter_scope
+from .summarizer import (
+    ApiSummarizer,
+    _digest_user_prompt,
+    _forged_digest_values,
+    _observation_date,
+    _render_turn,
+    digest_system_prompt,
+    parse_digest_xml,
+)
+
+FAMILY: Final = "subagent-turn-facts"
+VERSION: Final = "subagent-turn-facts-v1"
+HEARTBEAT_LABEL: Final = "MemoryAgentReport"
+ROW_EXTRA: Final = {"sessionKind": "subagent"}
+WINDOW_TURNS: Final = 60
+WINDOW_CHARS: Final = 100_000
+MAX_WINDOWS: Final = 6
+MAX_ITEMS: Final = 60
+MAX_SECONDS: Final = 240.0
+WINDOW_TIMEOUT_S: Final = 120.0
+MAX_TOKENS: Final = 16_384
+# The digest parser scans to the end of the text for each unclosed tag. A reply of MAX_TOKENS stays
+# below both bounds. A reply above either bound is refused before the parser runs.
+MAX_REPLY_CHARS: Final = 70_000
+MAX_REPLY_TAGS: Final = 1_000
+_PROMPT_HASH_CHARS: Final = 12
+_LABEL = "MemorySubagentTurnFacts"
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TurnFactsJob:
+    """One finished subagent run with a committed report, and the context the worker resolved."""
+
+    user_id: str
+    project: str | None
+    session_id: str
+    agent_id: str
+    report_id: int
+    turn_ids: Sequence[int]
+    ts: str
+    consent: str
+    model: str
+    pricing: dict[str, float]
+    cap: float
+    source_origins: frozenset[str | None]
+
+
+@dataclass(slots=True)
+class Extraction:
+    """What the paid part of one run did.
+
+    *capped* is True when a cap (windows, items, wall clock) or a failed window cut the run short.
+    *rejects* counts the claims that the forged-tag filter and the quality gate removed.
+    """
+
+    facts: list[dict[str, Any]] = field(default_factory=list)
+    procedures: list[str] = field(default_factory=list)
+    windows: int = 0
+    input_chars: int = 0
+    rejects: int = 0
+    capped: bool = False
+    failed: bool = False
+    ineligible: bool = False
+
+
+def assistant_text_turns(rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The assistant rows with non-blank text, in order, with the credentials scrubbed from the text."""
+    return [
+        {**row, "content": scrub_secrets_text(str(row["content"]))}
+        for row in rows
+        if row.get("role") == "assistant" and str(row.get("content") or "").strip()
+    ]
+
+
+def make_windows(turns: Sequence[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    """Cut *turns* in order. A window closes at the turn that reaches a limit and keeps that turn."""
+    windows: list[list[dict[str, Any]]] = []
+    current: list[dict[str, Any]] = []
+    size = 0
+    for turn in turns:
+        current.append(turn)
+        size += len(str(turn.get("content") or ""))
+        if len(current) >= WINDOW_TURNS or size >= WINDOW_CHARS:
+            windows.append(current)
+            current, size = [], 0
+    return [*windows, current] if current else windows
+
+
+def arm_for(report_id: int | str, mode: str, on_share_pct: int) -> str:
+    """``shadow``, ``on`` or ``holdout`` for one report. Pure and stable for a report id."""
+    if mode == "shadow":
+        return "shadow"
+    bucket = int.from_bytes(hashlib.sha256(str(report_id).encode()).digest(), "big") % 100
+    return "on" if bucket < on_share_pct else "holdout"
+
+
+def _without_forged(digest: dict[str, Any], window: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """The digest minus every claim that a grammar tag in the window's own text delimited.
+
+    The provenance check inside ``parse_digest_xml`` measures the whole prompt. When the
+    ``<known_facts>`` block is present, its rule text holds a literal ``<fact>`` and
+    ``<procedure>``. They pair with a forged closing tag in a turn and hide the forged value. This
+    pass measures the transcript alone with the same shipped function.
+    """
+    forged = _forged_digest_values("\n".join(_render_turn(turn) for turn in window))
+
+    def kept(text: Any) -> bool:
+        return str(text or "").casefold() not in forged
+
+    return {
+        **digest,
+        "key_decisions": [item for item in digest.get("key_decisions") or [] if kept(item)],
+        "facts": [item for item in digest.get("facts") or [] if kept(item.get("text"))],
+        "procedures": [item for item in digest.get("procedures") or [] if kept(item)],
+    }
+
+
+def _normalised(text: str) -> str:
+    return " ".join(text.lower().split())
+
+
+def _merge(
+    kept: list[Any],
+    seen: set[str],
+    claims: Sequence[Any],
+    *,
+    text_of: Callable[[Any], str],
+    room: int,
+) -> bool:
+    """Append the claims not seen yet, up to *room*. True when the cap dropped one."""
+    for claim in claims:
+        if (key := _normalised(text_of(claim))) in seen:
+            continue
+        if room <= 0:
+            return True
+        seen.add(key)
+        kept.append(claim)
+        room -= 1
+    return False
+
+
+def _prompt_hash(system: str) -> str:
+    return hashlib.sha256(system.encode()).hexdigest()[:_PROMPT_HASH_CHARS]
+
+
+def _window_price(system: str, prompt: str, pricing: dict[str, float]) -> float:
+    return max(
+        MIN_COST_USD,
+        (
+            (len((system + prompt).encode("utf-8")) + 1024) * pricing["input"]
+            + MAX_TOKENS * pricing["output"]
+        )
+        / 1_000_000,
+    )
+
+
+def _window_claims(reply: str, window: Sequence[dict[str, Any]], prompt: str) -> tuple[Claims, int]:
+    """The kept claims of one reply and the number of claims that the filters removed."""
+    if len(reply) > MAX_REPLY_CHARS or reply.count("<") > MAX_REPLY_TAGS:
+        logger.debug(f"[{_LABEL}] reply refused before parsing: chars={len(reply)}")
+        return ([], []), 0
+    parsed = parse_digest_xml(reply, prompt=prompt)
+    facts, procedures = digest_claims(_without_forged(parsed, window))
+    seen = (
+        len(parsed.get("key_decisions") or [])
+        + len(parsed.get("facts") or [])
+        + len(parsed.get("procedures") or [])
+    )
+    return (facts, procedures), seen - len(facts) - len(procedures)
+
+
+async def _run_windows(
+    summarizer: ApiSummarizer,
+    *,
+    system: str,
+    windows: Sequence[Sequence[dict[str, Any]]],
+    prompts: Sequence[str],
+    eligible: Callable[[], Awaitable[bool]],
+    limiter: RateLimiter,
+    clock: Callable[[], float],
+) -> Extraction:
+    """Send one single-attempt request for each window, until a cap or a failure stops the run."""
+    out = Extraction()
+    seen_facts: set[str] = set()
+    seen_procedures: set[str] = set()
+    started = clock()
+    for window, prompt in zip(windows, prompts, strict=True):
+        if clock() - started >= MAX_SECONDS or len(out.facts) + len(out.procedures) >= MAX_ITEMS:
+            out.capped = True
+            break
+        if not await eligible():
+            out.ineligible = True
+            break
+        await limiter.acquire()
+        out.windows += 1
+        out.input_chars += sum(len(str(turn["content"])) for turn in window)
+        try:
+            async with asyncio.timeout(WINDOW_TIMEOUT_S):
+                reply = await asyncio.create_task(
+                    summarizer.complete_single_attempt(
+                        system, prompt, max_tokens=MAX_TOKENS, no_persist=True
+                    )
+                )
+        except Exception as exc:  # noqa: BLE001 — a failed window ends the run, never the report
+            logger.warn(f"[{_LABEL}] window failed: {type(exc).__name__}")
+            out.failed = out.capped = True
+            break
+        finally:
+            touch_heartbeat(HEARTBEAT_LABEL)
+        (facts, procedures), rejected = _window_claims(reply, window, prompt)
+        out.rejects += rejected
+        room = MAX_ITEMS - len(out.facts) - len(out.procedures)
+        out.capped |= _merge(
+            out.facts, seen_facts, facts, text_of=lambda claim: str(claim["text"]), room=room
+        )
+        room = MAX_ITEMS - len(out.facts) - len(out.procedures)
+        out.capped |= _merge(out.procedures, seen_procedures, procedures, text_of=str, room=room)
+    return out
+
+
+async def _plan_tiers(
+    sm: async_sessionmaker[AsyncSession],
+    session: AsyncSession,
+    job: TurnFactsJob,
+    out: Extraction,
+    *,
+    apply: bool,
+) -> list[IngestPlan]:
+    """Plan the fact tier, then the procedural tier. Apply each plan when *apply* is True.
+
+    The second plan runs after the first is applied, so a live run sees the rows of its own fact
+    tier. A hidden run applies nothing and plans both tiers against the same stored rows.
+    """
+    kwargs: dict[str, Any] = {
+        "user_id": job.user_id,
+        "source_ids": [job.report_id],
+        "event_ts": job.ts,
+        "project": job.project,
+        "session": session,
+        "origin_class": ORIGIN_CLASS,
+        "row_extra": ROW_EXTRA,
+    }
+    tiers = [
+        {
+            "facts": out.facts,
+            "tier": "semantic",
+            "role": "fact",
+            "importance": _FACT_BASE_IMPORTANCE,
+        },
+        procedure_ingest_kwargs(out.procedures),
+    ]
+    plans: list[IngestPlan] = []
+    for tier in tiers:
+        if not tier["facts"]:
+            continue
+        plans.append(plan := await plan_ingest(sm, **kwargs, **tier))
+        if apply:
+            await _apply_ingest_plan(sm, plan, session=session)
+    return plans
+
+
+def _ledger_row(
+    job: TurnFactsJob, *, mode: str, arm: str, status: str, prompt_hash: str, **counts: Any
+) -> dict[str, Any]:
+    return {
+        "userId": job.user_id,
+        "reportId": job.report_id,
+        "mode": mode,
+        "arm": arm,
+        "model": job.model,
+        "promptHash": prompt_hash,
+        "status": status,
+        **counts,
+    }
+
+
+class _MarkerTaken(Exception):
+    """Another run holds the ledger marker of this report and mode, so this write must roll back."""
+
+
+async def _write(
+    sm: async_sessionmaker[AsyncSession],
+    job: TurnFactsJob,
+    out: Extraction,
+    *,
+    mode: str,
+    arm: str,
+    prompt_hash: str,
+    cost_usd: float,
+) -> bool:
+    """Write the claims and the ledger row in one transaction that opens after the paid call.
+
+    The ledger row goes last, with the counts of the plans. A unique-key conflict means another
+    run holds the marker, so the transaction rolls back and this returns False. The consent check
+    takes the owner-row lock after the writes and just before the commit, so the lock never spans
+    the embed or the adjudicator call. A withdrawn consent rolls back everything, ledger row
+    included.
+    """
+    try:
+        async with sm() as session, session.begin():
+            await _apply_worker_statement_timeout(
+                session, int(_queue_settings()["consolidationStatementTimeoutMs"])
+            )
+            plans = await _plan_tiers(sm, session, job, out, apply=arm == "on")
+            outcomes = [plan_outcome(plan) for plan in plans]
+            if arm != "on" and (rows := [row for outcome in outcomes for row in outcome.rows]):
+                await insert_memories(
+                    session,
+                    [{**row, "isLatest": False, "concepts": []} for row in rows],
+                    current_model=next((plan.model for plan in plans if plan.model), None),
+                )
+            if not await subagent_turn_fact_run.insert_run(
+                session,
+                _ledger_row(
+                    job,
+                    mode=mode,
+                    arm=arm,
+                    status="ok" if out.facts or out.procedures else "no_items",
+                    prompt_hash=prompt_hash,
+                    inputChars=out.input_chars,
+                    windows=out.windows,
+                    items=len(out.facts) + len(out.procedures),
+                    rejects=out.rejects,
+                    folded=sum(outcome.folded for outcome in outcomes),
+                    newRows=sum(len(outcome.rows) for outcome in outcomes),
+                    wouldSupersede=sum(outcome.would_supersede for outcome in outcomes),
+                    costUsd=cost_usd,
+                ),
+            ):
+                raise _MarkerTaken
+            current = await report_repository.enrollment(
+                session, user_id=job.user_id, project=job.project, lock=True
+            )
+            if current != job.consent:
+                raise report_repository.RunChangedError()
+    except _MarkerTaken:
+        return False
+    return True
+
+
+async def _record_skipped(
+    job: TurnFactsJob, sm: async_sessionmaker[AsyncSession], **row: Any
+) -> None:
+    async with sm() as session, session.begin():
+        await subagent_turn_fact_run.insert_run(session, _ledger_row(job, status="skipped", **row))
+
+
+async def run_subagent_turn_facts(
+    sm: async_sessionmaker[AsyncSession],
+    job: TurnFactsJob,
+    *,
+    summarizer: ApiSummarizer,
+    eligible: Callable[[], Awaitable[bool]],
+    limiter: RateLimiter,
+    clock: Callable[[], float] = time.monotonic,
+) -> str:
+    """Mine one finished subagent run and return a short status word.
+
+    The status is ``off``, ``no_project``, ``untrusted_source``, ``not_allowed``, ``ineligible``,
+    ``no_spend_share``, ``done``, ``no_turns``, ``failed``, ``no_items`` or ``written``. A fence
+    refusal returns the status of the fence. *eligible* repeats the worker gates and the consent
+    check. The ``clock`` argument exists for the wall-clock cap.
+    """
+    if (mode := subagent_turn_facts_mode()) == "off":
+        return "off"
+    if job.project is None:
+        return "no_project"
+    if job.source_origins & MEMORY_NON_PROMOTABLE_ORIGIN_CLASSES:
+        return "untrusted_source"
+    if job.user_id not in subagent_turn_facts_user_ids():
+        return "not_allowed"
+    if not await eligible():
+        return "ineligible"
+    if not (share := subagent_turn_facts_spend_share_pct()):
+        return "no_spend_share"
+    arm = arm_for(job.report_id, mode, subagent_turn_facts_on_share_pct())
+    system = digest_system_prompt()
+    prompt_hash = _prompt_hash(system)
+    async with sm() as session:
+        if await subagent_turn_fact_run.run_exists(session, job.user_id, job.report_id, mode):
+            return "done"
+        rows = await fetch_assistant_turns_by_ids(
+            session, user_id=job.user_id, ids=list(job.turn_ids)
+        )
+    if not (turns := assistant_text_turns(rows)):
+        await _record_skipped(job, sm, mode=mode, arm=arm, prompt_hash=prompt_hash)
+        return "no_turns"
+    windows = make_windows(turns)[:MAX_WINDOWS]
+    known_facts = await _known_facts_for_digest(
+        sm, user_id=job.user_id, turns=windows[0], project=job.project
+    )
+    prompts = [
+        _digest_user_prompt(
+            "\n".join(_render_turn(turn) for turn in window), _observation_date(window), known_facts
+        )
+        for window in windows
+    ]
+    prices = [_window_price(system, prompt, job.pricing) for prompt in prompts]
+
+    async def call() -> Extraction:
+        return await _run_windows(
+            summarizer,
+            system=system,
+            windows=windows,
+            prompts=prompts,
+            eligible=eligible,
+            limiter=limiter,
+            clock=clock,
+        )
+
+    with spend_meter_scope():
+        outcome = await guarded_attempt(
+            sm,
+            user_id=job.user_id,
+            family=FAMILY,
+            subject_key=attempt_fence.subject_key(
+                VERSION, job.session_id, job.agent_id, job.project
+            ),
+            max_attempts=1,
+            request_prices_usd=prices,
+            daily_cap_usd=job.cap,
+            family_share_pct=float(share),
+            candidate_count=len(prices),
+            call=call,
+            session_id=job.session_id,
+            project=job.project,
+        )
+    if outcome.status != "completed":
+        return outcome.status
+    if (out := outcome.value) is None or out.ineligible:
+        return "ineligible"
+    if out.failed and not (out.facts or out.procedures):
+        return "failed"
+    if not await eligible():
+        return "ineligible"
+    try:
+        written = await _write(
+            sm,
+            job,
+            out,
+            mode=mode,
+            arm=arm,
+            prompt_hash=prompt_hash,
+            cost_usd=sum(prices),
+        )
+    except report_repository.RunChangedError:
+        return "ineligible"
+    if not written:
+        return "done"
+    logger.info(
+        f"[{_LABEL}] run mined: arm={arm} windows={out.windows} "
+        f"items={len(out.facts) + len(out.procedures)} rejects={out.rejects}"
+    )
+    return "written" if out.facts or out.procedures else "no_items"

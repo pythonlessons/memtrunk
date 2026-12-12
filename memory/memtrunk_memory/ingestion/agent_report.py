@@ -39,6 +39,7 @@ from .agent_report_prompt import (
 from .attempt_guard import MIN_COST_USD, guarded_attempt
 from .consolidation_throttle import RateLimiter
 from .spend_meter import spend_meter_scope
+from .subagent_turn_facts import TurnFactsJob, run_subagent_turn_facts
 from .summarizer import ApiSummarizer
 from .summarizer_resolution import resolve_summarizer_key_source
 
@@ -309,6 +310,26 @@ async def _process(
             eligible=lambda: owner_unchanged(check_source=False),
             limiter=limiter,
         )
+        await _mine_turn_facts(
+            sm,
+            lambda: TurnFactsJob(
+                user_id=user_id,
+                project=run.project,
+                session_id=session_id,
+                agent_id=run.agent_id,
+                report_id=report_id,
+                turn_ids=[t["id"] for t in turns],
+                ts=run.newest_ts,
+                consent=consent,
+                model=candidate.model,
+                pricing=pricing,
+                cap=cap,
+                source_origins=frozenset(t["originClass"] for t in turns),
+            ),
+            summarizer=summarizer,
+            eligible=lambda: owner_unchanged(check_source=False),
+            limiter=limiter,
+        )
     return PAID
 
 
@@ -331,6 +352,27 @@ async def _mine_report(
         logger.debug(f"[{_LABEL}] report facts stage: {status}")
     except Exception as exc:  # noqa: BLE001 — the report row already committed
         logger.warn(f"[{_LABEL}] report facts stage failed: {type(exc).__name__}")
+
+
+async def _mine_turn_facts(
+    sm: async_sessionmaker[AsyncSession],
+    make_job: Callable[[], TurnFactsJob],
+    *,
+    summarizer: ApiSummarizer,
+    eligible: Callable[[], Awaitable[bool]],
+    limiter: RateLimiter,
+) -> None:
+    """Run the subagent turn-facts stage after the report row committed. A failure never reaches it.
+
+    *make_job* runs inside the guard, so an error while it builds the job stays local too.
+    """
+    try:
+        status = await run_subagent_turn_facts(
+            sm, make_job(), summarizer=summarizer, eligible=eligible, limiter=limiter
+        )
+        logger.debug(f"[{_LABEL}] subagent turn facts stage: {status}")
+    except Exception as exc:  # noqa: BLE001 — the report row already committed
+        logger.warn(f"[{_LABEL}] subagent turn facts stage failed: {type(exc).__name__}")
 
 
 async def _skip(
