@@ -13,13 +13,14 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from memtrunk_memory.clients.embedder_client import reset_models_for_testing
 from memtrunk_memory.ingestion import subagent_turn_facts as stage
 from memtrunk_memory.ingestion.consolidation_throttle import RateLimiter
 from memtrunk_memory.ingestion.summarizer import reset_summarizer_for_testing
-from memtrunk_memory.repositories.session_memory import subagent_hidden_clause
+from memtrunk_memory.repositories import purge, session_erasure
+from memtrunk_memory.repositories.session_memory import delete_by_project, subagent_hidden_clause
 from memtrunk_memory.shared import knob_store
 from memtrunk_memory.shared.models import (
     DigestSpendDaily,
@@ -624,3 +625,101 @@ async def test_the_statement_budget_is_set_before_the_first_read_of_the_write(
     monkeypatch.setattr(stage, "_apply_worker_statement_timeout", record)
     assert await _run(await _seed(), _summarizer()) == "written"
     assert len(seen) == 1 and seen[0] > 0
+
+
+# --- erasure and purge of hidden rows ------------------------------------------------------------
+
+
+async def _seed_report_and_turns() -> list[int]:
+    """A subagent session: its working turns and the committed report row that names the run."""
+    turn_ids = await _seed()
+    async with get_memory_sessionmaker()() as session, session.begin():
+        session.add(
+            SessionMemory(
+                id=REPORT_ID,
+                userId=USER,
+                sessionId="session",
+                project=PROJECT,
+                ts=CONSENT,
+                enrichedAt=CONSENT,
+                role="agent_reported",
+                tier="agent_reported",
+                content="The report text.",
+                originClass="agent",
+                sessionKind="subagent",
+            )
+        )
+        for turn_id in turn_ids:
+            await session.execute(
+                update(SessionMemory)
+                .where(SessionMemory.id == turn_id)
+                .values(sessionId="session", project=PROJECT)
+            )
+    return turn_ids
+
+
+@pytest.mark.parametrize("mode", ["shadow", "on"])
+@pytest.mark.parametrize(
+    ("linked", "remaining"), [(True, 0), (False, 2)], ids=["report-lineage", "no-lineage-control"]
+)
+async def test_session_erasure_removes_the_derived_rows_of_every_arm_through_the_report_lineage(
+    db_engine_concurrent, mode, linked, remaining
+):
+    """Hidden and live rows carry no sessionId. Only the report id in their sourceIds reaches them."""
+    _set_knobs(mode=mode, on=0 if mode == "on" else 100)
+    turn_ids = await _seed_report_and_turns()
+    assert await _run(turn_ids, _summarizer()) == "written"
+    derived = [row for row in await _derived() if row.id != REPORT_ID]
+    assert len(derived) == 2 and {row.isLatest for row in derived} == {False}
+    async with get_memory_sessionmaker()() as session, session.begin():
+        if not linked:
+            await session.execute(
+                update(SessionMemory)
+                .where(SessionMemory.id.in_([r.id for r in derived]))
+                .values(sourceIds=[])
+            )
+        await session_erasure.remove(
+            session, user_id=USER, project=PROJECT, session_ids=["session"]
+        )
+    survivors = await _all(SessionMemory)
+    assert len(survivors) == remaining
+    assert all(
+        row.id != REPORT_ID and row.role not in ("assistant", "agent_reported") for row in survivors
+    )
+
+
+async def test_a_user_purge_removes_the_hidden_rows_and_the_ledger_of_that_user_only(
+    db_engine_concurrent,
+):
+    turn_ids = await _seed_report_and_turns()
+    assert await _run(turn_ids, _summarizer()) == "written"
+    async with get_memory_sessionmaker()() as session, session.begin():
+        session.add(
+            SessionMemory(
+                userId="other",
+                ts=TS,
+                enrichedAt=TS,
+                role="fact",
+                tier="semantic",
+                content="Another user's hidden row.",
+                isLatest=False,
+                originClass="agent",
+                sessionKind="subagent",
+                sourceIds=[REPORT_ID],
+            )
+        )
+    report = await purge.purge_user(get_memory_sessionmaker(), USER)
+    assert report.failed_table is None
+    assert report.deleted["subagent_turn_fact_run"] == 1
+    assert report.remaining is not None and not any(report.remaining.values())
+    assert {row.userId for row in await _all(SessionMemory)} == {"other"}
+    assert await _all(SubagentTurnFactRun) == []
+
+
+async def test_a_project_delete_removes_the_hidden_rows_of_that_project(db_engine_concurrent):
+    turn_ids = await _seed_report_and_turns()
+    assert await _run(turn_ids, _summarizer()) == "written"
+    async with get_memory_sessionmaker()() as session, session.begin():
+        removed = await delete_by_project(session, user_id=USER, project=PROJECT)
+    assert removed >= 2
+    assert not [row for row in await _all(SessionMemory) if row.project == PROJECT]
