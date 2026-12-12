@@ -16,6 +16,7 @@ number lives in `pyproject.toml`.
 - [Run the service](#run-the-service)
 - [Lock files](#lock-files)
 - [Configuration](#configuration)
+  - [Subagent turn facts](#subagent-turn-facts)
 - [The local engine](#the-local-engine)
   - [The embedding provider](#the-embedding-provider)
   - [The warm local service](#the-warm-local-service)
@@ -181,6 +182,37 @@ recall hook stops its work three seconds after Python starts, and the consolidat
 The MCP tool runs its enrichment in the background, so most tool calls do not wait for it. A recall
 call waits for it for at most two seconds.
 A hook with `--url` does not enrich, because the service has its own worker.
+
+### Subagent turn facts
+
+The subagent turn-facts stage is a pilot and it is off. It mines the raw assistant text of a
+finished subagent run for typed facts and procedures. It runs once for each run, right after the
+worker commits the run's report row. Four admin settings control it. The service stores them in
+the settings table, so they have no environment key.
+
+| Setting | Default | Range |
+|---------|---------|-------|
+| `memorySubagentTurnFactsMode` | `off` | `off`, `shadow` or `on` |
+| `memorySubagentTurnFactsUserIds` | `[]` | At most 100 unique user ids. An empty list means nobody |
+| `memorySubagentTurnFactsSpendSharePct` | `20` | 0 to 40. This is the percent of the daily digest spend cap. 0 stops the stage |
+| `memorySubagentTurnFactsOnSharePct` | `100` | 0 to 100. This is the percent of runs that write live rows in mode `on` |
+
+A run needs the mode, a place on the user list and the enrollment consent of its project. The user
+list never replaces the consent. A bad stored value reads as the default, and the settings PUT
+refuses it with a 422.
+
+Mode `shadow` writes every result as hidden rows. A hidden row has `isLatest = false`, and no
+recall, overview, export or count shows it. Mode `on` writes live rows for the share of runs in
+`memorySubagentTurnFactsOnSharePct`, chosen by a stable hash of the report id. The other runs are
+the holdout, and they write hidden rows.
+
+Each run leaves one row in `subagent_turn_fact_run`. That
+row holds counts, a model name, a prompt hash and a cost, and no text. The user purge and the
+session erasure delete hidden rows with the other rows of their owner.
+
+Each run sends at most 6 requests, one for each window of up to 60 turns or 100,000 characters.
+One fence claim reserves the price of every request, and the run keeps at most 60 claims. The
+spend share limits that claim.
 
 ## The local engine
 

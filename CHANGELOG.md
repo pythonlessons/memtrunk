@@ -43,6 +43,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `digest_session` takes `max_tokens`. The value is the reply-size floor of each completion call. A floor that equals the truncation-retry ceiling skips the retry, which could not go higher. A caller that passes nothing makes the same calls as before.
 - `memtrunk_memory.repositories.session_memory` has the helpers `fetch_assistant_turns_by_ids`, `existing_assistant_turn_ids`, `subagent_hidden_clause`, `not_subagent_hidden`, `max_memory_id`, `subagent_hidden_rows` and `delete_subagent_hidden_rows`. A shadow or holdout run will write rows that `subagent_hidden_clause` marks. No reader may show such a row.
 - The test `test_session_memory_reader_census.py` lists every function that reads `session_memory` and requires a class for it. A new reader fails the test until it states how it treats a hidden row.
+- The subagent turn-facts stage `memtrunk_memory.ingestion.subagent_turn_facts` mines the raw assistant text of a finished subagent run for typed facts and procedures. It is a pilot and it is off. It runs once for each run, right after the worker commits the run's report row.
+- A run needs a mode other than `off`, a project, trusted source turns, a place on the user list and the enrollment consent. The list and the consent are both required. The user list never replaces the consent.
+- The stage sends at most 6 requests for each run. Each request covers one window of up to 60 turns or 100,000 characters. One fence claim reserves the price of every request, and the spend share limits that claim. The run keeps at most 60 claims and stops after 240 seconds. The fence allows one try for each run.
+- `memorySubagentTurnFactsMode` is `off`, `shadow` or `on`, and the default is `off`. `memorySubagentTurnFactsUserIds` is a list of at most 100 unique user ids. The default is an empty list, and an empty list means nobody.
+- `memorySubagentTurnFactsSpendSharePct` is the percent of the daily digest cap that the stage may spend. The range is 0 to 40 and the default is 20. `memorySubagentTurnFactsOnSharePct` is the percent of runs that write live rows in mode `on`. The range is 0 to 100 and the default is 100.
+- A bad stored value of these settings reads as the default. The settings PUT refuses a bad value with a 422. The settings view shows the value that the stage uses.
+- Mode `shadow` writes the claims of every run as hidden rows. Mode `on` writes live rows for the share of runs that a stable hash of the report id picks. The other runs write hidden rows as a holdout.
+- Each run leaves one counts-only row in `subagent_turn_fact_run`. The session erasure, the project delete and the user purge remove the hidden rows with the other rows of their owner.
+- `digest_claims` in `memtrunk_memory.ingestion.agent_report_facts` returns the claims of one parsed digest after the quality gate. `parse_claims` now uses it.
 
 ### Changed
 
