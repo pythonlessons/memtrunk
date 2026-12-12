@@ -144,3 +144,54 @@ async def test_the_turn_read_binds_the_ids_in_chunks(db_engine):
         rows = await repo.fetch_assistant_turns_by_ids(session, user_id="u1", ids=ids)
         assert [row["id"] for row in rows] == ids
         assert await repo.existing_assistant_turn_ids(session, user_id="u1", ids=ids) == set(ids)
+
+
+async def _lexical(query: str) -> list[int]:
+    sm = get_memory_sessionmaker()
+    return [row_id for row_id, _score in await repo.lexical_search(sm, user_id="u1", query=query)]
+
+
+def _fts_text(word: str, index: int) -> str:
+    return f"Notes {index}: the {word} service restarts nightly after the backup job."
+
+
+COMMON_WORDS = "alpha beta gamma delta epsilon zeta eta theta iota kappa"
+
+
+async def test_hidden_rows_do_not_change_the_term_weights_of_the_live_lexical_search(db_engine):
+    """Four hidden rows that hold the rare term of a live row must not make that term common.
+
+    A term that at most three rows hold keeps its hit. With the hidden rows counted, five rows
+    hold the term, its weight falls below the share of ten common words, and the hit is lost.
+    """
+    (live,) = await _store(_row(content=_fts_text("quuxflange", 0), role="fact", tier="semantic"))
+    await _store(*(_row(content=f"{COMMON_WORDS} filler row {n}") for n in range(6)))
+    query = f"quuxflange {COMMON_WORDS}"
+    before = await _lexical(query)
+    assert live in before
+
+    await _store(*(_hidden(content=_fts_text("quuxflange", n + 1)) for n in range(4)))
+
+    assert await _lexical(query) == before
+
+
+async def test_a_hidden_row_never_takes_a_slot_of_the_lexical_hits(db_engine):
+    await _store(*(_hidden(content=_fts_text("zorbnix", n)) for n in range(5)))
+    (live,) = await _store(_row(content=_fts_text("zorbnix", 9), role="fact", tier="semantic"))
+    sm = get_memory_sessionmaker()
+    found = await repo.lexical_search(sm, user_id="u1", query="zorbnix", limit=1)
+    assert [row_id for row_id, _ in found] == [live]
+
+
+def test_the_raw_sql_marker_repeats_every_term_of_the_orm_marker():
+    orm = str(repo.subagent_hidden_clause("u1").compile(compile_kwargs={"literal_binds": True}))
+    raw = repo._HIDDEN_MARKER_SQL.format(a="")
+    for term in (
+        '"isLatest"',
+        "\"originClass\" = 'agent'",
+        "\"sessionKind\" = 'subagent'",
+        '"supersededBy" IS NULL',
+        "tier IN ('semantic', 'procedural')",
+    ):
+        assert term in raw
+    assert all(name in orm for name in ("isLatest", "originClass", "sessionKind", "supersededBy"))

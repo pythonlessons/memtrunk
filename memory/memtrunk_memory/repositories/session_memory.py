@@ -858,10 +858,29 @@ async def get_unenriched_for_sessions(
 _TERM_COUNTS_PER_STATEMENT: Final = 500
 
 
+_HIDDEN_MARKER_SQL: Final = (
+    "{a}\"isLatest\" = 0 AND {a}\"originClass\" = 'agent' AND {a}\"sessionKind\" = 'subagent' "
+    "AND {a}\"supersededBy\" IS NULL AND {a}tier IN ('semantic', 'procedural')"
+)
+
+
+def _not_hidden_sql(alias: str = "") -> str:
+    """Raw-SQL twin of `not_subagent_hidden` for the SQLite full-text path, for any owner list.
+
+    It repeats the terms of `subagent_hidden_clause` and a test pins the two together. The
+    ``coalesce`` keeps a closed row whose marker columns are NULL, as `not_subagent_hidden` does.
+    """
+    return f"NOT coalesce({_HIDDEN_MARKER_SQL.format(a=alias)}, 0)"
+
+
 async def _term_stats(
     session: AsyncSession, fts_query: FtsQuery, user_id: str | list[str]
 ) -> TermStats:
     """The stats of each term of *fts_query*, counted over the rows of the owners in *user_id*.
+
+    The counts leave out the hidden rows of the subagent turn-facts stage. A hidden row would
+    otherwise change the weight of a term and so change which live rows a search keeps. Only the
+    SQLite full-text path has term statistics. PostgreSQL ranks with ``ts_rank_cd``, which has none.
 
     A file with no row of another owner counts through the full-text index alone. Otherwise each
     count joins the table with the ownership clause of the search, so a user never learns the
@@ -873,7 +892,8 @@ async def _term_stats(
     rows, everyone = (
         await session.execute(
             text(
-                f"SELECT (SELECT count(*) FROM session_memory WHERE {owned}), "
+                "SELECT (SELECT count(*) FROM session_memory "
+                f"WHERE {owned} AND {_not_hidden_sql()}), "
                 "(SELECT count(*) FROM session_memory)"
             ),
             params,
@@ -885,7 +905,8 @@ async def _term_stats(
         count = (
             "(SELECT count(*) FROM session_memory_fts JOIN session_memory sm "
             "ON sm.id = session_memory_fts.rowid "
-            f"WHERE session_memory_fts MATCH :t{{i}} AND {_ownership_clause(user_id, alias='sm.')})"
+            f"WHERE session_memory_fts MATCH :t{{i}} AND {_ownership_clause(user_id, alias='sm.')} "
+            f"AND {_not_hidden_sql('sm.')})"
         )
     document_counts: list[int] = []
     for batch in batched(fts_query.phrases, _TERM_COUNTS_PER_STATEMENT):
@@ -1033,7 +1054,7 @@ async def lexical_search(
                 "FROM session_memory_fts "
                 "JOIN session_memory sm ON sm.id = session_memory_fts.rowid "
                 "WHERE session_memory_fts MATCH :q AND "
-                f"{_ownership_clause(user_id, alias='sm.')}"
+                f"{_ownership_clause(user_id, alias='sm.')} AND {_not_hidden_sql('sm.')}"
                 f"{_tier_sql(tier_filter, column='sm.tier')}{_project_sql(project, alias='sm.')}"
                 f"{_role_sql(role_filter, alias='sm.')}"
                 f"{_age_exclusion_sql(subagent_working_before, digested_raw_before, alias='sm.')} "
