@@ -293,6 +293,13 @@ def _project_equals(project: str | None):  # noqa: ANN202 — SQLAlchemy express
     return SessionMemory.project.is_not_distinct_from(project)
 
 
+def _project_exact(project: str | None):  # noqa: ANN202 — SQLAlchemy expression type
+    """The same rows as _project_equals, written as `project IS NULL` or `project = $n`.
+
+    PostgreSQL cannot answer IS NOT DISTINCT FROM with a btree on project. It can answer this form."""
+    return SessionMemory.project.is_(None) if project is None else SessionMemory.project == project
+
+
 def _project_orm(project: str | list[str] | None):  # noqa: ANN202 — SQLAlchemy expression type
     """Project-isolation filter. Three scopes, one per distinct meaning — the overload
     that made a resolved and an UNRESOLVED
@@ -1943,19 +1950,42 @@ async def fetch_in_window(
     return out
 
 
+_ACCESS_BUMP_SLICE: Final = 50
+
+
 async def record_access(
     sm: async_sessionmaker[AsyncSession], *, memory_ids: list[int], stamp_iso: str
 ) -> None:
-    """Bump access counters for recalled rows. One UPDATE,
-    fire-and-forget from the injection path — errors are the caller's to swallow."""
-    if not memory_ids:
+    """Bump access counters for recalled rows, fire-and-forget from the injection path.
+
+    Errors are the caller's to swallow. The ids are sorted and de-duplicated, and each slice of
+    `_ACCESS_BUMP_SLICE` rows is one UPDATE. The counter is an advisory ranking input, so on
+    PostgreSQL the bump never waits on a row lock. The slice locks its rows in ascending id order
+    with ``FOR UPDATE SKIP LOCKED`` and updates only the rows it got. Another transaction that
+    holds a row makes this call miss one count on that row. SQLite has no row locks. There the
+    UPDATE uses the plain id list, because a subselect keeps a statement open while a
+    concurrent commit runs on the shared test connection.
+    """
+    ids = sorted(set(memory_ids))
+    if not ids:
         return
     async with sm() as session:
-        await session.execute(
-            update(SessionMemory)
-            .where(SessionMemory.id.in_(memory_ids))
-            .values(accessCount=SessionMemory.accessCount + 1, lastAccessedAt=stamp_iso)
-        )
+        skip_locked = session.get_bind().dialect.name == "postgresql"
+        for start in range(0, len(ids), _ACCESS_BUMP_SLICE):
+            chunk = ids[start : start + _ACCESS_BUMP_SLICE]
+            target = (
+                select(SessionMemory.id)
+                .where(SessionMemory.id.in_(chunk))
+                .order_by(SessionMemory.id)
+                .with_for_update(skip_locked=True)
+                if skip_locked
+                else chunk
+            )
+            await session.execute(
+                update(SessionMemory)
+                .where(SessionMemory.id.in_(target))
+                .values(accessCount=SessionMemory.accessCount + 1, lastAccessedAt=stamp_iso)
+            )
         await session.commit()
 
 
@@ -2093,15 +2123,18 @@ async def promote_and_stamp(
     rows stay fully retrievable after consolidation (additive discipline). Issues one
     UPDATE per *chunk_size*-sized slice of memory_ids instead of a single unbounded
     statement — a large session's turn count otherwise scales the statement
-    past the per-statement timeout.
+    past the per-statement timeout. The ids are sorted before slicing, so each statement
+    touches its rows in ascending id order. That reduces lock-order conflicts with a
+    concurrent stamper. It does not guarantee a lock order, because the plan decides the
+    order in which an UPDATE visits its rows.
     """
     if not memory_ids:
         return
-    for start in range(0, len(memory_ids), chunk_size):
-        chunk = memory_ids[start : start + chunk_size]
+    ordered = sorted(memory_ids)
+    for start in range(0, len(ordered), chunk_size):
         await session.execute(
             update(SessionMemory)
-            .where(SessionMemory.id.in_(chunk))
+            .where(SessionMemory.id.in_(ordered[start : start + chunk_size]))
             .values(tier=tier, consolidatedAt=stamp_iso)
         )
 
@@ -2111,15 +2144,15 @@ async def stamp_consolidated(
 ) -> None:
     """Stamp consolidatedAt on *memory_ids* without changing tier (caller commits).
 
-    Chunked the same way as promote_and_stamp — see its docstring.
+    Chunked and sorted the same way as promote_and_stamp — see its docstring.
     """
     if not memory_ids:
         return
-    for start in range(0, len(memory_ids), chunk_size):
-        chunk = memory_ids[start : start + chunk_size]
+    ordered = sorted(memory_ids)
+    for start in range(0, len(ordered), chunk_size):
         await session.execute(
             update(SessionMemory)
-            .where(SessionMemory.id.in_(chunk))
+            .where(SessionMemory.id.in_(ordered[start : start + chunk_size]))
             .values(consolidatedAt=stamp_iso)
         )
 
@@ -2956,25 +2989,42 @@ async def apply_decay(
     )
 
 
+_DOC_PATH_CHUNK: Final = 500
+
+
 async def get_knowledge_doc_hashes(
-    sm: async_sessionmaker[AsyncSession], *, user_id: str, project: str | None
+    sm: async_sessionmaker[AsyncSession],
+    *,
+    user_id: str,
+    project: str | None,
+    doc_paths: Collection[str] | None = None,
 ) -> dict[str, str]:
-    """{docPath: docHash} for every knowledge doc *user_id* ingested into *project*
+    """{docPath: docHash} for the *doc_paths* that *user_id* already ingested into *project*
     (NULL-safe: project=None matches only NULL-project rows) — change detection
-    for the capture-from-context knowledge worker."""
-    stmt = (
-        select(SessionMemory.docPath, SessionMemory.docHash)
-        .where(
-            SessionMemory.userId == user_id,
-            SessionMemory.tier == "knowledge",
-            SessionMemory.docPath.is_not(None),
-            _project_equals(project),
-        )
-        .distinct()
+    for the capture-from-context knowledge worker.
+
+    None returns every document of the (user, project). An empty collection returns {} and
+    runs no query. The statement binds at most _DOC_PATH_CHUNK paths, far below the 32,767
+    bound parameters that asyncpg allows."""
+    if doc_paths is not None and not doc_paths:
+        return {}
+    base = select(SessionMemory.docPath, SessionMemory.docHash).where(
+        SessionMemory.userId == user_id, SessionMemory.tier == "knowledge", _project_exact(project)
     )
+    paths = None if doc_paths is None else list(doc_paths)
+    stmts = (
+        [base.where(SessionMemory.docPath.is_not(None)).distinct()]
+        if paths is None
+        else [
+            base.where(SessionMemory.docPath.in_(paths[start : start + _DOC_PATH_CHUNK])).distinct()
+            for start in range(0, len(paths), _DOC_PATH_CHUNK)
+        ]
+    )
+    hashes: dict[str, str] = {}
     async with sm() as session:
-        rows = (await session.execute(stmt)).all()
-    return {row.docPath: row.docHash for row in rows}
+        for stmt in stmts:
+            hashes.update({row.docPath: row.docHash for row in (await session.execute(stmt)).all()})
+    return hashes
 
 
 async def delete_knowledge_path(
@@ -2992,7 +3042,7 @@ async def delete_knowledge_path(
         SessionMemory.userId == user_id,
         SessionMemory.tier == "knowledge",
         SessionMemory.docPath == doc_path,
-        _project_equals(project),
+        _project_exact(project),
     )
     doomed_ids = select(SessionMemory.id).where(clause)
     await session.execute(delete(MemoryConcept).where(MemoryConcept.memoryId.in_(doomed_ids)))
@@ -3614,10 +3664,15 @@ async def stamp_agent_report(
 
     The ``agentReportAt IS NULL`` guard (inside the pending predicate) is what makes two
     concurrent stampers split the rows instead of both claiming them.
+
+    The ids are sorted before slicing, so each statement touches its rows in ascending id order.
+    That reduces lock-order conflicts between stampers. It does not guarantee a lock order,
+    because the plan decides the order in which an UPDATE visits its rows.
     """
     stamped = 0
-    for start in range(0, len(memory_ids), AGENT_REPORT_STAMP_SLICE):
-        ids = memory_ids[start : start + AGENT_REPORT_STAMP_SLICE]
+    ordered = sorted(memory_ids)
+    for start in range(0, len(ordered), AGENT_REPORT_STAMP_SLICE):
+        ids = ordered[start : start + AGENT_REPORT_STAMP_SLICE]
         result = await session.execute(
             update(SessionMemory)
             .where(

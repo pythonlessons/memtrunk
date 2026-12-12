@@ -83,9 +83,16 @@ async def sync_doc_rows(rows: Sequence[DocSyncRow]) -> DocSyncResult | None:
     """
     sm = get_memory_sessionmaker()
     try:
+        paths_by_scope: dict[tuple[str, str | None], list[str]] = {}
+        for row in rows:
+            scope_paths = paths_by_scope.setdefault((row.user_id, row.project), [])
+            if row.kind == "content":
+                scope_paths.append(row.doc_path)
         stored = {
-            scope: await get_knowledge_doc_hashes(sm, user_id=scope[0], project=scope[1])
-            for scope in dict.fromkeys((row.user_id, row.project) for row in rows)
+            (user_id, project): await get_knowledge_doc_hashes(
+                sm, user_id=user_id, project=project, doc_paths=paths
+            )
+            for (user_id, project), paths in paths_by_scope.items()
         }
     except Exception as exc:  # noqa: BLE001 - fail-open: the caller retries
         logger.warn(f"[DocSync] stored-hash lookup failed: {type(exc).__name__}", exc_info=True)
