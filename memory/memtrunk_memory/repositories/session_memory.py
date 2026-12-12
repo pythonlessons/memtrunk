@@ -24,6 +24,7 @@ from sqlalchemy import (
     bindparam,
     case,
     delete,
+    false,
     func,
     insert,
     literal,
@@ -3472,6 +3473,17 @@ def subagent_hidden_clause(user_id: str) -> ColumnElement[bool]:
         SessionMemory.isLatest.is_(False),
         SessionMemory.tier.in_(("semantic", "procedural")),
     )
+
+
+def not_subagent_hidden(user_id: str) -> ColumnElement[bool]:
+    """The rows of *user_id* that a reader may show: every row that `subagent_hidden_clause` misses.
+
+    A plain negation drops rows by mistake. ``originClass`` and ``sessionKind`` are nullable, and
+    for a closed row with both NULL the marker evaluates to NULL, so ``NOT marker`` is NULL and
+    the row would vanish. Every reader that shows rows without an ``isLatest`` filter must use
+    this function and never ``~subagent_hidden_clause(...)``.
+    """
+    return not_(func.coalesce(subagent_hidden_clause(user_id), false()))
 
 
 async def max_memory_id(session: AsyncSession) -> int:

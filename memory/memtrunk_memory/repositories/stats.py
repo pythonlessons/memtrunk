@@ -10,7 +10,7 @@ from collections.abc import AsyncIterator, Collection
 from contextlib import asynccontextmanager
 from typing import Any
 
-from sqlalchemy import Select, String, func, literal_column, or_, select
+from sqlalchemy import Select, String, and_, func, literal_column, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..shared.platform import clock
@@ -27,6 +27,7 @@ from .session_memory import (
     _content_floor,
     _enrichable_turn_conditions,
     _ownership_orm,
+    not_subagent_hidden,
 )
 from ..shared.entities import normalize_entity
 from ..shared.project_scope import _NO_PROJECT, ProjectInjectScope
@@ -68,7 +69,7 @@ async def tier_counts(
 ) -> dict[str, int]:
     stmt = (
         select(SessionMemory.tier, func.count())
-        .where(_ownership_orm(user_id))
+        .where(_ownership_orm(user_id), not_subagent_hidden(user_id))
         .group_by(SessionMemory.tier)
     )
     async with _session_or(sm, session) as session:
@@ -80,7 +81,7 @@ async def embedding_counts(
 ) -> dict[str, int]:
     """How many rows of *user_id* hold a vector and how many still lack one. A row with no content
     counts as neither, because it never gets a vector."""
-    owner = _ownership_orm(user_id)
+    owner = and_(_ownership_orm(user_id), not_subagent_hidden(user_id))
     stmt = select(
         select(func.count())
         .select_from(SessionMemory)
@@ -102,7 +103,11 @@ async def knowledge_type_counts(
     # IS NOT NULL is the predicate of ix_session_memory_userId_knowledgeType and must stay.
     stmt = (
         select(SessionMemory.knowledgeType, func.count())
-        .where(_ownership_orm(user_id), SessionMemory.knowledgeType.is_not(None))
+        .where(
+            _ownership_orm(user_id),
+            not_subagent_hidden(user_id),
+            SessionMemory.knowledgeType.is_not(None),
+        )
         .group_by(SessionMemory.knowledgeType)
     )
     async with _session_or(sm, session) as session:
@@ -114,7 +119,7 @@ async def project_counts(
 ) -> dict[str, int]:
     stmt = (
         select(SessionMemory.project, func.count())
-        .where(SessionMemory.userId == user_id)
+        .where(SessionMemory.userId == user_id, not_subagent_hidden(user_id))
         .group_by(SessionMemory.project)
     )
     async with _session_or(sm, session) as session:
@@ -292,7 +297,7 @@ async def browse_memories(
     offset: int = 0,
 ) -> dict[str, Any]:
     """Paged browse of the caller's own memories."""
-    where = [_ownership_orm(user_id)]
+    where = [_ownership_orm(user_id), not_subagent_hidden(user_id)]
     if tier:
         where.append(SessionMemory.tier == tier)
     if knowledge_type:

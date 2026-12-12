@@ -96,7 +96,7 @@ from .injection.injection import build_recalled_memory_block_with_ids
 from .shared.gate_scope import gate_refusal
 from .shared.runtime_config import effective_recall_deadline_ms  # noqa: F401
 from .repositories.fallback_summarizer import DEFAULT_DAILY_CAP_USD
-from .repositories.session_memory import get_unenriched
+from .repositories.session_memory import get_unenriched, not_subagent_hidden
 from .shared._recall_executor import recall_threads_still_running, run_on_recall_executor
 from .shared.llm_call_log import collect_calls as collect_summarizer_calls  # noqa: F401
 from .shared.models import MemoryPrincipalProject, SessionMemory
@@ -326,7 +326,7 @@ async def store_rows(user_id: str) -> dict[str, Any]:
         grouped = (
             await session.execute(
                 select(SessionMemory.tier, SessionMemory.role, func.count())
-                .where(SessionMemory.userId == user_id)
+                .where(SessionMemory.userId == user_id, not_subagent_hidden(user_id))
                 .group_by(SessionMemory.tier, SessionMemory.role)
             )
         ).all()
