@@ -3415,6 +3415,111 @@ async def agent_run_turns(
     return [dict(row._mapping) for row in (await session.execute(stmt)).all()]
 
 
+def _assistant_turns_where(user_id: str, ids: Sequence[int]) -> ColumnElement[bool]:
+    return and_(
+        SessionMemory.userId == user_id,
+        SessionMemory.id.in_(ids),
+        SessionMemory.tier == literal_column("'working'"),
+        SessionMemory.role == literal_column("'assistant'"),
+    )
+
+
+async def fetch_assistant_turns_by_ids(
+    session: AsyncSession, *, user_id: str, ids: Sequence[int]
+) -> list[dict[str, Any]]:
+    """The user's working assistant turns among *ids*, with their full content, oldest first.
+
+    An id that retention removed, that belongs to another user or that is not an assistant turn
+    is absent from the result. The ids are bound `_ID_CHUNK` at a time.
+    """
+    columns = (
+        SessionMemory.id,
+        SessionMemory.ts,
+        SessionMemory.role,
+        SessionMemory.content,
+        SessionMemory.project,
+    )
+    rows: list[dict[str, Any]] = []
+    for chunk in batched(sorted(set(ids)), _ID_CHUNK):
+        stmt = select(*columns).where(_assistant_turns_where(user_id, chunk))
+        rows += [dict(row._mapping) for row in (await session.execute(stmt)).all()]
+    return sorted(rows, key=lambda row: (row["ts"], row["id"]))
+
+
+async def existing_assistant_turn_ids(
+    session: AsyncSession, *, user_id: str, ids: Sequence[int]
+) -> set[int]:
+    """The subset of *ids* that is still a working assistant turn of the user. Reads no text."""
+    found: set[int] = set()
+    for chunk in batched(sorted(set(ids)), _ID_CHUNK):
+        stmt = select(SessionMemory.id).where(_assistant_turns_where(user_id, chunk))
+        found.update((await session.scalars(stmt)).all())
+    return found
+
+
+def subagent_hidden_clause(user_id: str) -> ColumnElement[bool]:
+    """The marker of a hidden row of the subagent turn-facts stage, for one user.
+
+    A shadow or holdout run writes rows that carry this marker and that no reader may show.
+    One predicate serves the page read and the delete check, so a count and a delete agree.
+    A live row of the stage has ``isLatest = true`` and never matches. A live row that a later
+    retirement closed does match, and a reader that applies this clause skips it too.
+    """
+    return and_(
+        SessionMemory.userId == user_id,
+        SessionMemory.originClass == literal_column("'agent'"),
+        SessionMemory.sessionKind == literal_column("'subagent'"),
+        SessionMemory.isLatest.is_(False),
+        SessionMemory.tier.in_(("semantic", "procedural")),
+    )
+
+
+async def max_memory_id(session: AsyncSession) -> int:
+    return (await session.scalar(select(func.max(SessionMemory.id)))) or 0
+
+
+async def subagent_hidden_rows(
+    session: AsyncSession, *, user_id: str, after_id: int, upto_id: int
+) -> list[tuple[int, Any]]:
+    """``(id, sourceIds)`` of the user's hidden rows with ``after_id < id <= upto_id``."""
+    stmt = (
+        select(SessionMemory.id, SessionMemory.sourceIds)
+        .where(
+            subagent_hidden_clause(user_id),
+            SessionMemory.id > after_id,
+            SessionMemory.id <= upto_id,
+        )
+        .order_by(SessionMemory.id)
+    )
+    return [(row[0], row[1]) for row in (await session.execute(stmt)).all()]
+
+
+async def delete_subagent_hidden_rows(
+    session: AsyncSession, *, user_id: str, ids: Sequence[int]
+) -> int:
+    """Delete the rows among *ids* that still carry the hidden marker, with their child rows.
+
+    The marker is checked again inside the transaction, so an id that turned live is never
+    deleted. Returns the row count. The caller commits.
+    """
+    deleted = 0
+    for chunk in batched(ids, _ID_CHUNK):
+        stmt = select(SessionMemory.id).where(
+            SessionMemory.id.in_(chunk), subagent_hidden_clause(user_id)
+        )
+        if not (marked := list((await session.scalars(stmt)).all())):
+            continue
+        for child in (MemoryEntityMention, MemoryConcept, SessionMemoryChunk):
+            await session.execute(delete(child).where(child.memoryId.in_(marked)))
+        result = await session.execute(
+            delete(SessionMemory).where(
+                SessionMemory.id.in_(marked), subagent_hidden_clause(user_id)
+            )
+        )
+        deleted += cast(CursorResult[Any], result).rowcount or 0
+    return deleted
+
+
 async def unreconstructable_pending_ids(
     session: AsyncSession, *, user_id: str, project: str | None = None, limit: int = 500
 ) -> list[int]:
