@@ -94,6 +94,10 @@ async def test_hash_map_empty_paths_runs_no_query():
     assert hashes == {}
 
 
+def test_the_chunk_size_is_500():
+    assert session_memory._DOC_PATH_CHUNK == 500
+
+
 async def test_hash_map_binds_paths_in_chunks(db_session, monkeypatch):
     monkeypatch.setattr(session_memory, "_DOC_PATH_CHUNK", 2)
     paths = [f"doc-{n}.md" for n in range(5)]

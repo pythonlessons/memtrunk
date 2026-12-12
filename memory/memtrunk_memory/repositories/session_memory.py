@@ -1944,26 +1944,32 @@ async def record_access(
 ) -> None:
     """Bump access counters for recalled rows, fire-and-forget from the injection path.
 
-    Errors are the caller's to swallow. The counter is an advisory ranking input, so the bump
-    never waits on a row lock. Each slice of `_ACCESS_BUMP_SLICE` rows locks them in ascending id
-    order with ``FOR UPDATE SKIP LOCKED`` and updates only the rows it got. Another transaction
-    that holds a row makes this call miss one count on that row. SQLite has no row locks, so
-    there the clause renders as nothing and every row bumps.
+    Errors are the caller's to swallow. The ids are sorted and de-duplicated, and each slice of
+    `_ACCESS_BUMP_SLICE` rows is one UPDATE. The counter is an advisory ranking input, so on
+    PostgreSQL the bump never waits on a row lock. The slice locks its rows in ascending id order
+    with ``FOR UPDATE SKIP LOCKED`` and updates only the rows it got. Another transaction that
+    holds a row makes this call miss one count on that row. SQLite has no row locks. There the
+    UPDATE uses the plain id list, because a subselect keeps a statement open while a
+    concurrent commit runs on the shared test connection.
     """
     ids = sorted(set(memory_ids))
     if not ids:
         return
     async with sm() as session:
+        skip_locked = session.get_bind().dialect.name == "postgresql"
         for start in range(0, len(ids), _ACCESS_BUMP_SLICE):
-            unlocked = (
+            chunk = ids[start : start + _ACCESS_BUMP_SLICE]
+            target = (
                 select(SessionMemory.id)
-                .where(SessionMemory.id.in_(ids[start : start + _ACCESS_BUMP_SLICE]))
+                .where(SessionMemory.id.in_(chunk))
                 .order_by(SessionMemory.id)
                 .with_for_update(skip_locked=True)
+                if skip_locked
+                else chunk
             )
             await session.execute(
                 update(SessionMemory)
-                .where(SessionMemory.id.in_(unlocked))
+                .where(SessionMemory.id.in_(target))
                 .values(accessCount=SessionMemory.accessCount + 1, lastAccessedAt=stamp_iso)
             )
         await session.commit()

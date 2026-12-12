@@ -191,7 +191,8 @@ async def stop_buffering() -> None:
     Call after every worker that charges has stopped. The loop is never cancelled. A flush that
     already runs finishes first, so a committed batch is never written twice. A charge made after
     the loop has ended writes through. Spend that the final flush cannot write is logged and
-    discarded. A process that never started buffering makes this call a no-op.
+    discarded. A process that never started buffering makes this call a no-op. A cancelled stop
+    skips the final flush and loses the buffered spend.
 
     The references stay set until the final flush ends. So `start_buffering` is a no-op while a
     stop runs, and a second concurrent stop returns at once.

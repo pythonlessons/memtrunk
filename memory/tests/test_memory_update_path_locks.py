@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 from sqlalchemy import event, select
-from sqlalchemy.dialects import postgresql
+from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.sql import ClauseElement
 
 from memtrunk_memory.repositories import session_memory
@@ -25,8 +25,12 @@ STAMP = "2026-01-10T12:00:00.000Z"
 
 
 class _RecordingSession:
-    def __init__(self) -> None:
+    def __init__(self, dialect: str = "sqlite") -> None:
         self.statements: list[ClauseElement] = []
+        self.dialect = dialect
+
+    def get_bind(self) -> Any:
+        return SimpleNamespace(dialect=SimpleNamespace(name=self.dialect))
 
     async def __aenter__(self) -> _RecordingSession:
         return self
@@ -90,8 +94,9 @@ async def _counts(db_session, ids: list[int]) -> list[tuple[int, str | None]]:
     return [(row.accessCount, row.lastAccessedAt) for row in rows]
 
 
-async def test_record_access_slices_the_sorted_distinct_ids() -> None:
-    session = _RecordingSession()
+@pytest.mark.parametrize("dialect", ["sqlite", "postgresql"])
+async def test_record_access_slices_the_sorted_distinct_ids(dialect: str) -> None:
+    session = _RecordingSession(dialect)
     ids = [*range(130, 0, -1), 5, 5, 77]
     await session_memory.record_access(lambda: session, memory_ids=ids, stamp_iso=STAMP)  # type: ignore[arg-type]
     expected = sorted(set(ids))
@@ -99,13 +104,23 @@ async def test_record_access_slices_the_sorted_distinct_ids() -> None:
 
 
 async def test_record_access_renders_a_skip_locked_ordered_subselect_on_postgres() -> None:
-    session = _RecordingSession()
+    session = _RecordingSession("postgresql")
     await session_memory.record_access(lambda: session, memory_ids=[3, 1, 2], stamp_iso=STAMP)  # type: ignore[arg-type]
     (statement,) = session.statements
     sql = str(statement.compile(dialect=postgresql.dialect()))
     assert sql.startswith('UPDATE session_memory SET "accessCount"=')
     assert "WHERE session_memory.id IN (SELECT session_memory.id" in sql
     assert "ORDER BY session_memory.id FOR UPDATE SKIP LOCKED)" in sql
+
+
+async def test_record_access_renders_the_plain_sorted_id_list_on_sqlite() -> None:
+    session = _RecordingSession("sqlite")
+    await session_memory.record_access(lambda: session, memory_ids=[3, 1, 2], stamp_iso=STAMP)  # type: ignore[arg-type]
+    (statement,) = session.statements
+    sql = str(statement.compile(dialect=sqlite.dialect()))
+    assert "SELECT" not in sql and "FOR UPDATE" not in sql
+    assert "WHERE session_memory.id IN (" in sql
+    assert _in_lists([statement]) == [[1, 2, 3]]
 
 
 async def test_record_access_ignores_an_empty_list(updates) -> None:
