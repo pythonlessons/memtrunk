@@ -96,11 +96,13 @@ from .api import (
     start_memory_enrichment,
     start_memory_injection_signal_scan,
     start_memory_invalidation_listener,
+    start_spend_buffering,
     stop_agent_report,
     stop_memory_consolidation,
     stop_memory_enrichment,
     stop_memory_injection_signal_scan,
     stop_memory_invalidation_listener,
+    stop_spend_buffering,
     sync_docs,
     upsert_gateway_policy,
     upsert_principal,
@@ -178,6 +180,10 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
         if runs_workers(role):
             await acquire_memory_worker_lock()
             stack.push_async_callback(release_memory_worker_lock)
+            # Pushed before the workers, so it runs after every worker stop and before the
+            # engine disposal: the final flush needs the engine, and no worker may charge later.
+            start_spend_buffering(get_memory_sessionmaker())
+            stack.push_async_callback(stop_spend_buffering)
             extra = ((start, stop) for _name, start, stop in extensions.get_workers())
             for start, stop in (*_WORKERS, *extra):
                 start()

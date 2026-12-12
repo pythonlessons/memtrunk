@@ -17,6 +17,8 @@ from ..observability.injection_signal_worker import (
     start_memory_injection_signal_scan,
     stop_memory_injection_signal_scan,
 )
+from ..repositories.digest_spend import start_buffering as start_spend_buffering
+from ..repositories.digest_spend import stop_buffering as stop_spend_buffering
 from ..shared._recall_executor import ashutdown_recall_executor
 from ..shared.platform.locks import acquire_memory_worker_lock, release_memory_worker_lock
 from ..shared.platform.migrations import (
@@ -41,10 +43,12 @@ __all__: list[str] = [
     "start_memory_consolidation",
     "start_memory_enrichment",
     "start_memory_injection_signal_scan",
+    "start_spend_buffering",
     "stop_agent_report",
     "stop_memory_consolidation",
     "stop_memory_enrichment",
     "stop_memory_injection_signal_scan",
+    "stop_spend_buffering",
     "validate_embedder_dim",
     "warm_models",
 ]
