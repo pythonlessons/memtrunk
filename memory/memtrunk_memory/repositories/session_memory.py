@@ -795,6 +795,7 @@ async def get_unenriched_for_sessions(
     limit: int,
     exclude_pairs: Collection[tuple[str, str]] | None = None,
     min_content_chars: int = 0,
+    captured_since: str | None = None,
 ) -> list[dict[str, Any]]:
     """The enrichment worker's PRIORITY lane: up to *limit* unenriched rows
     belonging to the currently-live *session_ids*, interleaved round-robin across them.
@@ -815,10 +816,18 @@ async def get_unenriched_for_sessions(
     enrichment consumes its rows permanently, so a skipped session's rows would sit out a
     tick for nothing.
 
+    *captured_since* (an ISO ``ts`` string, None = unbounded) adds ``ts >= captured_since``.
+    A live session keeps old turns that never enrich, and without the bound each tick would
+    read them again. They stay reachable through the backlog leg. The cascade pair scan needs
+    no matching bound, because it reads the whole backlog of every user with an OFF key.
+
     Returns the same ten fields as :func:`get_unenriched`, so the two legs union directly.
     """
     if not session_ids or limit <= 0:
         return []
+    session_conditions: list[ColumnElement[bool]] = [MemoryCaptureTurn.sessionId.in_(session_ids)]
+    if captured_since is not None:
+        session_conditions.append(MemoryCaptureTurn.ts >= captured_since)
     ranked = (
         select(
             MemoryCaptureTurn.id,
@@ -839,10 +848,7 @@ async def get_unenriched_for_sessions(
             .label("rn"),
         )
         .outerjoin(SessionMemory, SessionMemory.sessionContentId == MemoryCaptureTurn.id)
-        .where(
-            MemoryCaptureTurn.sessionId.in_(session_ids),
-            *_unenriched_conditions(exclude_pairs, min_content_chars),
-        )
+        .where(*session_conditions, *_unenriched_conditions(exclude_pairs, min_content_chars))
         .subquery()
     )
     stmt = (
