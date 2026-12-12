@@ -11,7 +11,8 @@ from __future__ import annotations
 import asyncio
 import sys
 import time
-from collections.abc import Collection, Sequence
+from collections.abc import AsyncIterator, Collection, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from functools import cache
 from itertools import batched
@@ -2276,6 +2277,26 @@ def _latest_semantic_text_digest() -> ColumnElement[str]:
     return func.md5(func.lower(func.btrim(SessionMemory.content, _python_whitespace())))
 
 
+@asynccontextmanager
+async def _custom_plan(session: AsyncSession) -> AsyncIterator[None]:
+    """Plan the statements in the body with their bound values on PostgreSQL, a no-op elsewhere.
+
+    PgBouncer reuses one server-side prepared statement per query text. From its sixth execution
+    ``plan_cache_mode = auto`` can run a generic plan. A generic plan cannot match the partial
+    index ``ix_session_memory_latest_semantic_text_md5``, because ``tier`` and the trim characters
+    are parameters then. It reads about 50,000 blocks where the custom plan reads 30. ``SET LOCAL``
+    lasts to the end of the transaction, and the session of the caller keeps working after the
+    body, so the default returns after the body. A failed body aborts the transaction. The
+    rollback ends the setting then, and a restore statement would hide the original error.
+    """
+    if session.bind.dialect.name != "postgresql":
+        yield
+        return
+    await session.execute(text("SET LOCAL plan_cache_mode = force_custom_plan"))
+    yield
+    await session.execute(text("SET LOCAL plan_cache_mode = DEFAULT"))
+
+
 def _text_candidate_filter(texts: Collection[str], dialect_name: str) -> ColumnElement[bool] | None:
     """The SQL pre-filter for the rows that can restate one of *texts*, or None to read in full.
 
@@ -2348,7 +2369,9 @@ async def _latest_semantic_rows(
     if (candidate_filter := _text_candidate_filter(texts, session.bind.dialect.name)) is not None:
         stmt = stmt.where(candidate_filter)
     keys = {_text_key(text) for text in texts}
-    return [row for row in (await session.execute(stmt)).all() if _text_key(row.content) in keys]
+    async with _custom_plan(session):
+        rows = (await session.execute(stmt)).all()
+    return [row for row in rows if _text_key(row.content) in keys]
 
 
 def _build_nearest_semantic_facts_sql(
