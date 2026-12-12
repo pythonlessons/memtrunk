@@ -24,7 +24,7 @@ from ..shared.models import (
     SessionMemoryChunk,
     UsefulnessToolExcerpt,
 )
-from . import agent_report, memory_injection_query
+from . import agent_report, memory_injection_query, subagent_turn_fact_run
 from .label_stat import MEMORY_SCOPE_KINDS
 
 MAX_LINEAGE_ROWS = 5000
@@ -308,6 +308,7 @@ async def remove(
             "memory_injection_event",
             "consolidation_job_progress",
             "consolidation_job",
+            "subagent_turn_fact_run",
             "session_memory",
             "session_memory_archive",
             "memory_capture_turn",
@@ -428,6 +429,9 @@ async def remove(
     )
     iterator = iter(sorted(doomed))
     while batch := list(islice(iterator, BATCH)):
+        counts["subagent_turn_fact_run"] += await subagent_turn_fact_run.delete_runs_of_reports(
+            session, user_id, batch
+        )
         counts["session_memory"] += await _delete(
             session,
             SessionMemory,

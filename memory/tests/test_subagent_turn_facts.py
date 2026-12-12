@@ -14,7 +14,7 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 
 from memtrunk_memory.clients.embedder_client import reset_models_for_testing
 from memtrunk_memory.ingestion import consolidation
@@ -22,7 +22,10 @@ from memtrunk_memory.ingestion import subagent_turn_facts as stage
 from memtrunk_memory.ingestion.consolidation_throttle import RateLimiter
 from memtrunk_memory.ingestion.summarizer import reset_summarizer_for_testing
 from memtrunk_memory.repositories import purge, session_erasure
-from memtrunk_memory.repositories.session_memory import delete_by_project, subagent_hidden_clause
+from memtrunk_memory.repositories.session_memory import (
+    delete_by_project,
+    subagent_hidden_clause,
+)
 from memtrunk_memory.shared import knob_store
 from memtrunk_memory.shared.models import (
     DigestSpendDaily,
@@ -768,3 +771,69 @@ async def test_a_project_delete_removes_the_hidden_rows_of_that_project(db_engin
         removed = await delete_by_project(session, user_id=USER, project=PROJECT)
     assert removed >= 2
     assert not [row for row in await _all(SessionMemory) if row.project == PROJECT]
+
+
+# --- the id of a deleted report row is handed out again ------------------------------------------
+
+
+async def _store_rows(*rows: SessionMemory) -> list[int]:
+    async with get_memory_sessionmaker()() as session, session.begin():
+        session.add_all(rows)
+    return [row.id for row in rows]
+
+
+def _plain(project: str | None, **fields: Any) -> SessionMemory:
+    values = {
+        "userId": USER,
+        "ts": TS,
+        "enrichedAt": TS,
+        "role": "assistant",
+        "tier": "working",
+        "content": "An assistant turn about the memory service.",
+        "project": project,
+        "sessionId": "session",
+    } | fields
+    return SessionMemory(**values)
+
+
+async def test_sqlite_hands_out_the_id_of_the_highest_deleted_row_again(db_engine):
+    """This is the hazard that a run row for a report id has to survive."""
+    await _store_rows(_plain(None), _plain(None))
+    (last,) = await _store_rows(_plain(None))
+    async with get_memory_sessionmaker()() as session, session.begin():
+        await session.execute(delete(SessionMemory).where(SessionMemory.id == last))
+    (again,) = await _store_rows(_plain(None))
+    assert again == last
+
+
+@pytest.mark.parametrize("path", ["session-erasure", "project-delete"])
+async def test_a_reused_report_id_is_never_marked_done_by_a_deleted_report(
+    db_engine_concurrent, path
+):
+    project = PROJECT
+    await _store_rows(*(_plain("/other", sessionId="other") for _ in range(4)))
+    turn_ids = await _store_rows(_plain(project), _plain(project))
+    (report_id,) = await _store_rows(
+        _plain(project, role="agent_reported", tier="agent_reported", content="The report text.")
+    )
+    job = {"report_id": report_id}
+    assert await _run(turn_ids, _summarizer(), **job) == "written"
+    assert len(await _all(SubagentTurnFactRun)) == 1
+
+    async with get_memory_sessionmaker()() as session, session.begin():
+        if path == "session-erasure":
+            await session_erasure.remove(
+                session, user_id=USER, project=project, session_ids=["session"]
+            )
+        else:
+            await delete_by_project(session, user_id=USER, project=PROJECT)
+    assert await _all(SubagentTurnFactRun) == []
+
+    new_turns = await _store_rows(_plain(project), _plain(project))
+    (new_report,) = await _store_rows(
+        _plain(project, role="agent_reported", tier="agent_reported", content="A later report.")
+    )
+    assert new_report == report_id, "SQLite hands the id out again"
+    summarizer = _summarizer()
+    assert await _run(new_turns, summarizer, agent_id="agent-2", **job) == "written"
+    summarizer.complete_single_attempt.assert_awaited_once()

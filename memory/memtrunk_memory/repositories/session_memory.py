@@ -68,6 +68,7 @@ from ..shared.runtime_config import get_settings, int_setting, str_setting
 from ..shared.vector_scan import scan_top_k
 from .principals import hard_off_exists
 from .session_memory_archive import consenting_owners
+from .subagent_turn_fact_run import delete_runs_of_reports
 
 
 def _tier_list(tiers: Sequence[str] | None) -> list[str] | None:
@@ -3135,6 +3136,7 @@ async def delete_by_project(session: AsyncSession, *, user_id: str, project: str
     """
     clause = and_(SessionMemory.userId == user_id, SessionMemory.project == project)
     doomed_ids = select(SessionMemory.id).where(clause)
+    await delete_runs_of_reports(session, user_id, doomed_ids)
     await session.execute(
         delete(MemoryEntityMention).where(MemoryEntityMention.memoryId.in_(doomed_ids))
     )

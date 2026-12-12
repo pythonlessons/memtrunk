@@ -10,7 +10,7 @@ from collections.abc import Mapping, Sequence
 from itertools import batched
 from typing import Any, Final, cast
 
-from sqlalchemy import ColumnElement, CursorResult, and_, delete, func, select
+from sqlalchemy import ColumnElement, CursorResult, Select, and_, delete, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -68,6 +68,23 @@ async def hidden_report_ids(session: AsyncSession, user_id: str) -> set[int]:
     hidden = select(Row.reportId).where(Row.userId == user_id, Row.arm.in_(HIDDEN_ARMS))
     live = select(Row.reportId).where(Row.userId == user_id, Row.arm == "on")
     return set((await session.scalars(hidden.where(Row.reportId.not_in(live)))).all())
+
+
+async def delete_runs_of_reports(
+    session: AsyncSession, user_id: str, report_ids: Sequence[int] | Select[Any]
+) -> int:
+    """Delete the user's run rows of the reports in *report_ids*. The caller commits.
+
+    ``reportId`` is the id of a ``session_memory`` row, and SQLite hands the highest id out again
+    after the row is deleted. A run row that outlived its report would then mark a new row as
+    done. Every delete of report rows calls this first, with the ids of the doomed rows or a
+    subquery that selects them. The caller must call it before the report rows go when it passes
+    a subquery.
+    """
+    result = await session.execute(
+        delete(Row).where(Row.userId == user_id, Row.reportId.in_(report_ids))
+    )
+    return cast(CursorResult[Any], result).rowcount or 0
 
 
 def _hidden_runs_clause(user_id: str, report_ids: Sequence[int]) -> ColumnElement[bool]:
