@@ -285,6 +285,13 @@ def _project_equals(project: str | None):  # noqa: ANN202 — SQLAlchemy express
     return SessionMemory.project.is_not_distinct_from(project)
 
 
+def _project_exact(project: str | None):  # noqa: ANN202 — SQLAlchemy expression type
+    """The same rows as _project_equals, written as `project IS NULL` or `project = $n`.
+
+    PostgreSQL cannot answer IS NOT DISTINCT FROM with a btree on project. It can answer this form."""
+    return SessionMemory.project.is_(None) if project is None else SessionMemory.project == project
+
+
 def _project_orm(project: str | list[str] | None):  # noqa: ANN202 — SQLAlchemy expression type
     """Project-isolation filter. Three scopes, one per distinct meaning — the overload
     that made a resolved and an UNRESOLVED
@@ -2803,25 +2810,42 @@ async def apply_decay(
     )
 
 
+_DOC_PATH_CHUNK: Final = 500
+
+
 async def get_knowledge_doc_hashes(
-    sm: async_sessionmaker[AsyncSession], *, user_id: str, project: str | None
+    sm: async_sessionmaker[AsyncSession],
+    *,
+    user_id: str,
+    project: str | None,
+    doc_paths: Collection[str] | None = None,
 ) -> dict[str, str]:
-    """{docPath: docHash} for every knowledge doc *user_id* ingested into *project*
+    """{docPath: docHash} for the *doc_paths* that *user_id* already ingested into *project*
     (NULL-safe: project=None matches only NULL-project rows) — change detection
-    for the capture-from-context knowledge worker."""
-    stmt = (
-        select(SessionMemory.docPath, SessionMemory.docHash)
-        .where(
-            SessionMemory.userId == user_id,
-            SessionMemory.tier == "knowledge",
-            SessionMemory.docPath.is_not(None),
-            _project_equals(project),
-        )
-        .distinct()
+    for the capture-from-context knowledge worker.
+
+    None returns every document of the (user, project). An empty collection returns {} and
+    runs no query. The statement binds at most _DOC_PATH_CHUNK paths, far below the 32,767
+    bound parameters that asyncpg allows."""
+    if doc_paths is not None and not doc_paths:
+        return {}
+    base = select(SessionMemory.docPath, SessionMemory.docHash).where(
+        SessionMemory.userId == user_id, SessionMemory.tier == "knowledge", _project_exact(project)
     )
+    paths = None if doc_paths is None else list(doc_paths)
+    stmts = (
+        [base.where(SessionMemory.docPath.is_not(None)).distinct()]
+        if paths is None
+        else [
+            base.where(SessionMemory.docPath.in_(paths[start : start + _DOC_PATH_CHUNK])).distinct()
+            for start in range(0, len(paths), _DOC_PATH_CHUNK)
+        ]
+    )
+    hashes: dict[str, str] = {}
     async with sm() as session:
-        rows = (await session.execute(stmt)).all()
-    return {row.docPath: row.docHash for row in rows}
+        for stmt in stmts:
+            hashes.update({row.docPath: row.docHash for row in (await session.execute(stmt)).all()})
+    return hashes
 
 
 async def delete_knowledge_path(
@@ -2839,7 +2863,7 @@ async def delete_knowledge_path(
         SessionMemory.userId == user_id,
         SessionMemory.tier == "knowledge",
         SessionMemory.docPath == doc_path,
-        _project_equals(project),
+        _project_exact(project),
     )
     doomed_ids = select(SessionMemory.id).where(clause)
     await session.execute(delete(MemoryConcept).where(MemoryConcept.memoryId.in_(doomed_ids)))
