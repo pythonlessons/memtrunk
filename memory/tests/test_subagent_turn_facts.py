@@ -21,7 +21,7 @@ from memtrunk_memory.ingestion import consolidation
 from memtrunk_memory.ingestion import subagent_turn_facts as stage
 from memtrunk_memory.ingestion.consolidation_throttle import RateLimiter
 from memtrunk_memory.ingestion.summarizer import reset_summarizer_for_testing
-from memtrunk_memory.repositories import purge, session_erasure
+from memtrunk_memory.repositories import digest_spend, purge, session_erasure
 from memtrunk_memory.repositories.session_memory import (
     delete_by_project,
     subagent_hidden_clause,
@@ -837,3 +837,48 @@ async def test_a_reused_report_id_is_never_marked_done_by_a_deleted_report(
     summarizer = _summarizer()
     assert await _run(new_turns, summarizer, agent_id="agent-2", **job) == "written"
     summarizer.complete_single_attempt.assert_awaited_once()
+
+
+# --- the digest spend buffer of a worker process --------------------------------------------------
+
+
+async def test_the_spend_share_holds_while_the_worker_buffers_its_charges(db_engine_concurrent):
+    """The fence reserves and settles on its own session, so the buffer never holds the reservation."""
+    digest_spend.start_buffering(get_memory_sessionmaker())
+    turn_ids = await _seed()
+    summarizer = _summarizer()
+    _set_knobs(spend=20)
+    assert await _run(turn_ids, summarizer, cap=1.0) == "over_budget"
+    summarizer.complete_single_attempt.assert_not_awaited()
+    assert await _all(DigestSpendDaily) == []
+
+    _set_knobs(spend=40)
+    assert await _run(turn_ids, summarizer, cap=1.0) == "written"
+    summarizer.complete_single_attempt.assert_awaited_once()
+    assert digest_spend._pending == {}, "a reservation is written through, never buffered"
+    buckets = {row.bucketDay for row in await _all(DigestSpendDaily)}
+    assert any(bucket.endswith(f"#{stage.FAMILY}") for bucket in buckets)
+    assert len(buckets) == 2
+
+
+async def test_a_buffered_charge_of_the_day_counts_against_the_cap_of_a_run(db_engine_concurrent):
+    """A charge that this process holds in memory already counts, so the cap sees it."""
+    digest_spend.start_buffering(get_memory_sessionmaker())
+    day = platform_clock.now_iso()[:10]
+    await digest_spend.add_daily_cost(
+        get_memory_sessionmaker(), user_id=USER, bucket_day=day, cost_usd=0.95
+    )
+    assert await _all(DigestSpendDaily) == []
+    _set_knobs(spend=40)
+    summarizer = _summarizer()
+    assert await _run(await _seed(), summarizer, cap=1.0) == "over_budget"
+    summarizer.complete_single_attempt.assert_not_awaited()
+    assert await _all(SubagentTurnFactRun) == []
+
+
+async def test_a_run_with_the_buffer_off_reserves_the_same_amount(db_engine_concurrent):
+    turn_ids = await _seed()
+    _set_knobs(spend=40)
+    assert await _run(turn_ids, _summarizer(), cap=1.0) == "written"
+    write_through = sorted(row.costUsd for row in await _all(DigestSpendDaily))
+    assert len(write_through) == 2 and write_through[0] == write_through[1] > 0

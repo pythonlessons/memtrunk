@@ -254,3 +254,18 @@ def test_the_procedure_tier_arguments_are_one_definition():
         "role": "procedure",
         "importance": consolidation._PROCEDURE_BASE_IMPORTANCE,
     }
+
+
+async def test_the_plan_reads_only_the_stored_rows_that_a_claim_can_restate(db_engine, monkeypatch):
+    from memtrunk_memory.repositories import session_memory as repo
+
+    seen: list[Any] = []
+    original = repo.get_semantic_facts
+
+    async def spy(sm, **kwargs):
+        seen.append(kwargs.get("texts"))
+        return await original(sm, **kwargs)
+
+    monkeypatch.setattr(repo, "get_semantic_facts", spy)
+    await _plan(f"  {MARIA}  ", "", UNRELATED)
+    assert seen == [[MARIA, UNRELATED]]

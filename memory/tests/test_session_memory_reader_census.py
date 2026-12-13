@@ -202,7 +202,12 @@ CLASSIFIED: dict[str, dict[str, tuple[str, ...]]] = {
         "get_working_turns": _WORKING,
         "get_standing_session_digests": _GATED,
         "get_unconsumed_digests": ("other-tier-only", "reads episodic summary rows", "episodic"),
-        "get_semantic_facts": _GATED,
+        "_latest_semantic_rows": _GATED,
+        "_text_candidate_filter": (
+            "ids-or-vectors-only",
+            "builds a predicate over content and selects no row",
+        ),
+        "record_access": ("writer-only", "bumps the access counters of rows that were rendered"),
         "nearest_semantic_facts._query": _GATED,
         "_build_top_known_facts_sql": _GATED,
         "top_known_facts": _GATED,
@@ -639,3 +644,15 @@ def test_the_private_candidate_helpers_have_no_caller_outside_the_repository_mod
         if path.relative_to(REPO).as_posix() == SM or "migrations" in path.parts:
             continue
         assert not any(helper in path.read_text() for helper in helpers), path
+
+
+def test_the_fact_read_of_the_dedup_path_goes_through_the_gated_helper() -> None:
+    """``get_semantic_facts`` reads nothing itself, so the census cannot class it by its own code."""
+    module = ast.parse((REPO / SM).read_text())
+    function = next(
+        node
+        for node in ast.walk(module)
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == "get_semantic_facts"
+    )
+    assert "_latest_semantic_rows(" in ast.unparse(function)
+    assert CLASSIFIED[SM]["_latest_semantic_rows"][0] == "isLatest-gated"
