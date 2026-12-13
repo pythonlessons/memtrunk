@@ -10,7 +10,7 @@ Purely additive, so the previous application revision never touches it. Explicit
 derived from the ORM models. PostgreSQL only, like the baseline.
 
 Revision ID: 0022_subagent_turn_fact_run
-Revises: 0021_drop_mention_entityid_index
+Revises: c9e4a7b2d158
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "0022_subagent_turn_fact_run"
-down_revision = "0021_drop_mention_entityid_index"
+down_revision = "c9e4a7b2d158"
 branch_labels = None
 depends_on = None
 

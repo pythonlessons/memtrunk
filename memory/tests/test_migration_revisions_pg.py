@@ -1787,6 +1787,7 @@ async def test_a_statement_timeout_in_an_overview_facet_leaves_the_shared_transa
         await engine.dispose()
 
 
+_LATEST_TEXT_MD5 = "c9e4a7b2d158"
 _RUN_LEDGER = "0022_subagent_turn_fact_run"
 _RUN_INSERT = (
     'INSERT INTO subagent_turn_fact_run ("userId", "reportId", mode, arm, status, "createdAt") '
@@ -1795,7 +1796,7 @@ _RUN_INSERT = (
 
 
 def test_the_run_ledger_revision_creates_the_table_with_its_key_and_index(bed) -> None:
-    _migrate(bed, "upgrade", _DROP_MENTION)
+    _migrate(bed, "upgrade", _LATEST_TEXT_MD5)
     assert _fetch(bed, "SELECT to_regclass('subagent_turn_fact_run')::text") == [(None,)]
 
     _migrate(bed, "upgrade", _RUN_LEDGER)
@@ -1837,9 +1838,9 @@ def test_the_run_ledger_downgrade_drops_the_table_and_the_upgrade_rebuilds_it(be
     _migrate(bed, "upgrade", _RUN_LEDGER)
     _execute(bed, _RUN_INSERT, 7, "shadow")
 
-    _migrate(bed, "downgrade", _DROP_MENTION)
+    _migrate(bed, "downgrade", _LATEST_TEXT_MD5)
 
-    assert _version(bed) == _DROP_MENTION
+    assert _version(bed) == _LATEST_TEXT_MD5
     assert _fetch(bed, "SELECT to_regclass('subagent_turn_fact_run')::text") == [(None,)]
     assert _fetch(
         bed, "SELECT count(*) FROM pg_indexes WHERE indexname LIKE 'ix_subagent_turn_fact_run_%'"

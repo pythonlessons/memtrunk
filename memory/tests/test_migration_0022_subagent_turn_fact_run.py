@@ -19,7 +19,7 @@ from memtrunk_memory.shared.models import SubagentTurnFactRun
 from memtrunk_memory.shared.platform.migrations import make_memory_alembic_config
 
 _REVISION = "0022_subagent_turn_fact_run"
-_PARENT_REVISION = "0021_drop_mention_entityid_index"
+_PARENT_REVISION = "c9e4a7b2d158"
 _MIGRATION = (
     Path(__file__).resolve().parent.parent
     / "memtrunk_memory"
@@ -77,7 +77,7 @@ def _built_table() -> sa.Table:
     return sa.Table(args[0], sa.MetaData(), *args[1:])
 
 
-def test_revision_chain_has_one_head_and_follows_the_mention_index_revision() -> None:
+def test_revision_chain_follows_the_latest_semantic_text_index_revision() -> None:
     _assert_sole_head_chain(_REVISION, _PARENT_REVISION)
 
 
