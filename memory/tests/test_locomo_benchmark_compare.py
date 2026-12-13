@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import math
+import random
 from pathlib import Path
 
 import pytest
@@ -75,6 +76,25 @@ def test_bootstrap_is_deterministic() -> None:
     low, high = stats.bootstrap_interval(differences)
     assert low < sum(differences) / len(differences) * 100 < high
     assert not math.isnan(low)
+
+
+def plain_interval(differences: list[int], seed: int, resamples: int) -> tuple[float, float]:
+    rng = random.Random(seed)
+    size = len(differences)
+    means = sorted(
+        sum(differences[rng.randrange(size)] for _ in range(size)) / size * 100
+        for _ in range(resamples)
+    )
+    return means[round(resamples * 0.025)], means[round(resamples * 0.975) - 1]
+
+
+@pytest.mark.parametrize("size", [1, 7, 200, 1540])
+def test_the_bootstrap_interval_equals_the_plain_resampling_loop(size: int) -> None:
+    differences = [(1, 0, -1, 0, 1, 1, 0)[i % 7] for i in range(size)]
+    for seed, resamples in ((7, 50), (11, 30)):
+        assert stats.bootstrap_interval(
+            differences, seed=seed, resamples=resamples
+        ) == plain_interval(differences, seed, resamples)
 
 
 def test_cli_prints_the_table_and_json(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
