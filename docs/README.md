@@ -10,6 +10,7 @@ This index lists the pages in this folder in reading order. The root [README](..
 - [Run the services](self-hosting.md): the embedder, the memory service, API keys and Docker Compose.
 - [Benchmarks](benchmarks.md): the results and the commands that reproduce them.
 - [Comparison with other systems](comparison.md): the scores and the features of MemTrunk next to other memory systems, with the source of each number.
+- [Subagent turn facts](subagent-turn-facts.md): the opt-in pilot that mines subagent assistant text, its settings, its cost, and how to roll out, roll back and backfill it.
 - [Upgrade notes](upgrading.md): the changes that need action when you upgrade.
 - [FAQ](faq.md): short answers to common questions, with links to the detail.
 - [Troubleshooting](troubleshooting.md): symptoms, causes and fixes.
