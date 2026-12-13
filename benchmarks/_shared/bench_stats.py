@@ -10,8 +10,10 @@ from __future__ import annotations
 import json
 import random
 import re
+from array import array
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import cache
 from math import comb
 from pathlib import Path
 from typing import Any
@@ -43,6 +45,16 @@ def sign_test(gained: int, lost: int) -> float:
     return min(1.0, 2 * tail)
 
 
+@cache
+def _draws(size: int, seed: int, resamples: int) -> array[int]:
+    """The question indices of every resample, one after the other, for one sample size.
+
+    The draws depend on the size, the seed and the resample count only, so every comparison of the
+    same size reuses them."""
+    rng = random.Random(seed)
+    return array("I", (rng.randrange(size) for _ in range(size * resamples)))
+
+
 def bootstrap_interval(
     differences: Sequence[int],
     *,
@@ -50,11 +62,11 @@ def bootstrap_interval(
     resamples: int = BOOTSTRAP_RESAMPLES,
 ) -> tuple[float, float]:
     """The 95 percent bootstrap interval of the mean of paired differences, in points."""
-    rng = random.Random(seed)
     size = len(differences)
+    draws, pick = _draws(size, seed, resamples), differences.__getitem__
     means = sorted(
-        sum(differences[rng.randrange(size)] for _ in range(size)) / size * 100
-        for _ in range(resamples)
+        sum(map(pick, draws[start : start + size])) / size * 100
+        for start in range(0, size * resamples, size)
     )
     return means[round(resamples * 0.025)], means[round(resamples * 0.975) - 1]
 
