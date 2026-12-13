@@ -637,14 +637,24 @@ def _xml_blocks(text: str, tag: str) -> list[tuple[dict[str, str], str]]:
     lenient about namespaces/ordering, never throws). Attribute order agnostic.
     """
     if tag not in _TAG_RE_CACHE:
-        _TAG_RE_CACHE[tag] = re.compile(
-            rf"<{tag}((?:\s+[\w-]+=\"[^\"]*\")*)\s*(?:/>|>(.*?)</{tag}>)",
-            re.DOTALL,
-        )
+        _TAG_RE_CACHE[tag] = re.compile(rf"<{tag}((?:\s+[\w-]+=\"[^\"]*\")*)\s*(/>|>)")
+    head, close = _TAG_RE_CACHE[tag], f"</{tag}>"
+    # The head pattern has no lazy body, so an unclosed opening tag costs one failed
+    # find instead of a scan to the end of the text per tag (quadratic).
+    last_close = text.rfind(close)
     out: list[tuple[dict[str, str], str]] = []
-    for match in _TAG_RE_CACHE[tag].finditer(text):
-        attrs = dict(re.findall(r'([\w-]+)="([^"]*)"', match.group(1) or ""))
-        out.append((attrs, (match.group(2) or "").strip()))
+    pos = 0
+    while match := head.search(text, pos):
+        body_start = match.end()
+        if match.group(2) == "/>":
+            body, pos = "", body_start
+        elif body_start <= last_close:
+            end = text.find(close, body_start)
+            body, pos = text[body_start:end], end + len(close)
+        else:
+            pos = match.start() + 1
+            continue
+        out.append((dict(re.findall(r'([\w-]+)="([^"]*)"', match.group(1) or "")), body.strip()))
     return out
 
 
@@ -1267,10 +1277,10 @@ class ApiSummarizer:
         if not truncated:
             return text
 
-        if not _truncation_retry_enabled():
+        if not _truncation_retry_enabled() or max_tokens >= _TRUNCATION_RETRY_MAX_TOKENS:
             logger.warn(
                 f"summarizer output truncated ({self._protocol}, max_tokens={max_tokens}),"
-                " retry disabled"
+                " not retried"
             )
             raise SummarizerTruncatedError("summarizer output truncated", status=None)
 

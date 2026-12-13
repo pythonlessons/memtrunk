@@ -658,8 +658,10 @@ async def get_unenriched_project_pairs(
     others. *min_content_chars* applies the length floor of :func:`_unenriched_conditions`
     (0 = disabled). A turn under it can never enrich, so a pair that holds only such turns needs
     no exclusion, and reading those turns is what makes the scan slow on a session with many
-    short turns. Both narrowings keep the scan equal to the pairs the selection can reach, which
-    is what makes the exclusions complete.
+    short turns. Both narrowings keep the scan complete for the pairs the selection can reach.
+    The scan has no capture-time cutoff. The priority lane reads only recent turns
+    (``captured_since``), so the scan covers a superset of the lane rows. That superset makes
+    the exclusions complete.
     """
     if user_ids is not None and not user_ids:
         return []
@@ -3067,7 +3069,7 @@ async def delete_knowledge_path(
     session: AsyncSession, *, doc_path: str, user_id: str, project: str | None
 ) -> int:
     """Delete *user_id*'s knowledge rows for *doc_path* in *project* (NULL-safe;
-    + their concept links); return count.
+    + their concept links and entity mentions); return count.
 
     Replace-on-change is safe for the knowledge tier only — doc rows are a mirror
     of a regenerable source file, not captured conversation. Scoped to
@@ -3081,6 +3083,9 @@ async def delete_knowledge_path(
         _project_exact(project),
     )
     doomed_ids = select(SessionMemory.id).where(clause)
+    await session.execute(
+        delete(MemoryEntityMention).where(MemoryEntityMention.memoryId.in_(doomed_ids))
+    )
     await session.execute(delete(MemoryConcept).where(MemoryConcept.memoryId.in_(doomed_ids)))
     await session.execute(
         delete(SessionMemoryChunk).where(SessionMemoryChunk.memoryId.in_(doomed_ids))
@@ -3685,6 +3690,36 @@ async def fetch_assistant_turns_by_ids(
         stmt = select(*columns).where(_assistant_turns_where(user_id, chunk))
         rows += [dict(row._mapping) for row in (await session.execute(stmt)).all()]
     return sorted(rows, key=lambda row: (row["ts"], row["id"]))
+
+
+async def existing_assistant_turn_ids(
+    session: AsyncSession, *, user_id: str, ids: Sequence[int]
+) -> set[int]:
+    """The ids among *ids* that are still working assistant turns of the user. Reads no text."""
+    found: set[int] = set()
+    for chunk in batched(sorted(set(ids)), _ID_CHUNK):
+        stmt = select(SessionMemory.id).where(_assistant_turns_where(user_id, chunk))
+        found.update((await session.scalars(stmt)).all())
+    return found
+
+
+async def turn_origin_classes(
+    session: AsyncSession, *, user_id: str, ids: Sequence[int]
+) -> frozenset[str | None]:
+    """The origin classes of the user's working turns among *ids*, of every role. Reads no text."""
+    found: set[str | None] = set()
+    for chunk in batched(sorted(set(ids)), _ID_CHUNK):
+        stmt = (
+            select(SessionMemory.originClass)
+            .where(
+                SessionMemory.userId == user_id,
+                SessionMemory.id.in_(chunk),
+                SessionMemory.tier == literal_column("'working'"),
+            )
+            .distinct()
+        )
+        found.update((await session.scalars(stmt)).all())
+    return frozenset(found)
 
 
 def subagent_hidden_clause(user_id: str) -> ColumnElement[bool]:

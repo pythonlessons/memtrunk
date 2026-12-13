@@ -1,9 +1,20 @@
 """Owner-scoped enrollment and atomic report products for the durable attempt guard."""
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any, Literal, cast
 
-from sqlalchemy import ColumnElement, CursorResult, delete, func, insert, or_, select, update
+from sqlalchemy import (
+    ColumnElement,
+    CursorResult,
+    and_,
+    delete,
+    func,
+    insert,
+    or_,
+    select,
+    update,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..shared.models import (
@@ -409,3 +420,60 @@ async def delete_for_scope(
         statement = statement.where(MemoryAgentReport.project == project)
     result = await session.execute(statement)
     return cast(CursorResult[Any], result).rowcount or 0
+
+
+@dataclass(frozen=True, slots=True)
+class ReportedRun:
+    report_id: int
+    session_id: str
+    project: str | None
+    agent_id: str
+    ts: str
+    source_ids: tuple[int, ...]
+
+
+async def reported_runs_page(
+    session: AsyncSession, *, user_id: str, after_id: int, limit: int
+) -> list[ReportedRun]:
+    """The user's agent report rows with ``id > after_id``, oldest id first, at most *limit*.
+
+    Reads no report text. A ``sourceIds`` value that is not a list yields no source ids.
+    """
+    stmt = (
+        select(
+            SessionMemory.id,
+            SessionMemory.project,
+            SessionMemory.ts,
+            SessionMemory.sourceIds,
+            MemoryAgentReport.sessionId,
+            MemoryAgentReport.agentId,
+        )
+        .join(
+            MemoryAgentReport,
+            and_(
+                MemoryAgentReport.memoryId == SessionMemory.id,
+                MemoryAgentReport.userId == SessionMemory.userId,
+            ),
+        )
+        .where(
+            SessionMemory.userId == user_id,
+            SessionMemory.tier == "agent_reported",
+            SessionMemory.role == "agent_reported",
+            SessionMemory.id > after_id,
+        )
+        .order_by(SessionMemory.id)
+        .limit(limit)
+    )
+    return [
+        ReportedRun(
+            report_id,
+            session_id,
+            project,
+            agent_id,
+            ts,
+            tuple(source_ids) if isinstance(source_ids, list) else (),
+        )
+        for report_id, project, ts, source_ids, session_id, agent_id in (
+            await session.execute(stmt)
+        ).all()
+    ]
