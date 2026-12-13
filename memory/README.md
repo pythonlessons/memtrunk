@@ -76,6 +76,7 @@ read of the latest semantic text. `tests/test_memory_custom_plan_pg.py` proves t
 python -m memtrunk_memory db upgrade                      # create memory's database if needed, then migrate it
 MEMORY_SERVICE_AUTH_TOKEN=... python -m memtrunk_memory   # serve on :8084 (MEMORY_SERVICE_PORT or PORT)
 python -m memtrunk_memory keys create --user-id U         # mint a service API key (printed once)
+python -m memtrunk_memory subagent-turn-facts purge       # dry run: plan to delete hidden turn-fact rows
 docker build -t memtrunk-memory .                         # the image runs the same command
 ```
 
@@ -217,6 +218,24 @@ the holdout, and they write hidden rows.
 Each run leaves one row in `subagent_turn_fact_run`. That row holds counts, a model name, a prompt
 hash and a cost, and no text. The cost is the reservation of the run. The user purge, the session
 erasure and the project delete remove hidden rows and run rows with the other rows of their owner.
+
+To roll back a shadow or holdout run, purge its hidden rows. The command reads the database and
+prints a plan without changing anything:
+
+```bash
+python -m memtrunk_memory subagent-turn-facts purge [--user-id U ...]
+python -m memtrunk_memory subagent-turn-facts purge [--user-id U ...] --approve HASH
+```
+
+Without `--user-id`, the plan covers every user that has a hidden run. The plan lists the hidden
+rows and the run rows of each user, and one `purge_hash`. It prints user ids and counts, never row
+text. `--approve` applies the plan when its hash equals the hash of the live plan. Otherwise the
+command exits with code 2 and changes nothing. The purge works with the mode off. It leaves every
+row of a report that has an `on` run row, and every live row. It deletes the hidden rows in batches
+of 500, and then the run rows. An interrupted purge finishes when you run it again. The last
+output line is `purged hidden_rows=N ledger_rows=M`.
+The hash covers the counts of each user, not the row ids. Set the mode to off or stop the stage
+before you purge, so that no run writes rows for a planned report during the purge.
 
 Each run sends at most 6 requests, one for each window of up to 60 turns or 100,000 characters.
 One fence claim reserves the price of every request, and the run keeps at most 60 claims. The

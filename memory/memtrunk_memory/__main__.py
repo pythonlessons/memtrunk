@@ -11,6 +11,7 @@ Usage:
   python -m memtrunk_memory keys create --user-id U [--name N] [--scope mcp] [--scope ingest]
   python -m memtrunk_memory keys list
   python -m memtrunk_memory keys revoke ID
+  python -m memtrunk_memory subagent-turn-facts purge [--user-id U ...] [--approve HASH]
   python -m memtrunk_memory migrate-from-gateway [--dry-run | --apply | --verify | --finalize]
                                                  [--source-url URL] [--target-url URL] [--yes]
 
@@ -61,7 +62,9 @@ from .auth import (
     list_service_api_keys,
     revoke_service_api_key,
 )
+from .ingestion.subagent_turn_facts_purge import PurgeError, run_purge
 from .shared import extensions
+from .shared.platform.engine import get_memory_sessionmaker
 from .shared.platform.logs import LOGGER_NAME
 from .shared.platform.migrations import convert_sqlite_vectors
 from .shared.request_context import get_request_id
@@ -183,6 +186,29 @@ def _keys(args: argparse.Namespace) -> int:
     except ValueError as exc:
         print(f"keys {args.keys_command}: {exc}", file=sys.stderr)
         return 1
+
+
+async def _turn_facts_async(args: argparse.Namespace) -> None:
+    await init_memory_engine()
+    try:
+        await run_purge(get_memory_sessionmaker(), users=args.users, approve=args.approve)
+    finally:
+        await dispose_memory_engine()
+
+
+def _turn_facts(args: argparse.Namespace) -> int:
+    """``subagent-turn-facts``: exit 0 ok, 2 a refused or failed purge."""
+    try:
+        asyncio.run(_turn_facts_async(args))
+    except PurgeError as exc:
+        print(f"subagent-turn-facts {args.turn_facts_command}: {exc}", file=sys.stderr)
+        return 2
+    except (OSError, asyncpg.PostgresError, SQLAlchemyError) as exc:
+        print(
+            f"subagent-turn-facts {args.turn_facts_command}: {type(exc).__name__}", file=sys.stderr
+        )
+        return 2
+    return 0
 
 
 async def _source_head(source_url: str) -> str:
@@ -312,6 +338,22 @@ def _parser() -> argparse.ArgumentParser:
     revoke = key_commands.add_parser("revoke", help="stop a key working")
     revoke.add_argument("key_id", type=int)
 
+    turn_facts = commands.add_parser(
+        "subagent-turn-facts", help="tools for the subagent turn-facts stage"
+    )
+    turn_facts_commands = turn_facts.add_subparsers(dest="turn_facts_command", required=True)
+    purge = turn_facts_commands.add_parser(
+        "purge",
+        help="delete the hidden rows of the shadow and holdout arms (prints the plan unless approved)",
+    )
+    purge.add_argument(
+        "--user-id",
+        action="append",
+        dest="users",
+        help="only this user, repeatable (default: every user with a hidden run)",
+    )
+    purge.add_argument("--approve", metavar="HASH", help="apply the plan with this hash")
+
     hooks_cli.add_commands(commands)
 
     migrate = commands.add_parser(
@@ -342,6 +384,8 @@ def main(argv: Sequence[str] | None = None) -> None:
                 sys.exit(_db(args))
             case "keys":
                 sys.exit(_keys(args))
+            case "subagent-turn-facts":
+                sys.exit(_turn_facts(args))
             case "migrate-from-gateway":
                 sys.exit(_migrate(args))
             case "mcp" if problem := hooks_cli.settings_problem():
