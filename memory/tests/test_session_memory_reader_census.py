@@ -19,10 +19,9 @@ its class:
 - A class with a token needs the token in the code of the function. A docstring does not count.
 - ``worker-only`` and ``tier-limited-sweep`` have their own tests below.
 
-Gap: ``ROOTS`` leaves out ``backend/``, so the closed reader
-``memtrunk_memory_pro/usefulness_evidence.py::memory_metadata`` is not checked here. The proxy
-repository must apply ``not_subagent_hidden`` there. The test with data is in
-test_subagent_hidden_row_isolation.py.
+Gap: this test scans only the directories in ``ROOTS``. A reader of ``session_memory`` outside
+them is not checked here, and its owner needs a check of their own that uses ``not_subagent_hidden``.
+The test with data is in test_subagent_hidden_row_isolation.py.
 
 Classes:
 - ``isLatest-gated``: the function filters ``isLatest`` itself, so a retired row never passes.
