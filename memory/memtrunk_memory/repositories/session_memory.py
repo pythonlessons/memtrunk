@@ -658,8 +658,10 @@ async def get_unenriched_project_pairs(
     others. *min_content_chars* applies the length floor of :func:`_unenriched_conditions`
     (0 = disabled). A turn under it can never enrich, so a pair that holds only such turns needs
     no exclusion, and reading those turns is what makes the scan slow on a session with many
-    short turns. Both narrowings keep the scan equal to the pairs the selection can reach, which
-    is what makes the exclusions complete.
+    short turns. Both narrowings keep the scan complete for the pairs the selection can reach.
+    The scan has no capture-time cutoff. The priority lane reads only recent turns
+    (``captured_since``), so the scan covers a superset of the lane rows. That superset makes
+    the exclusions complete.
     """
     if user_ids is not None and not user_ids:
         return []
@@ -3067,7 +3069,7 @@ async def delete_knowledge_path(
     session: AsyncSession, *, doc_path: str, user_id: str, project: str | None
 ) -> int:
     """Delete *user_id*'s knowledge rows for *doc_path* in *project* (NULL-safe;
-    + their concept links); return count.
+    + their concept links and entity mentions); return count.
 
     Replace-on-change is safe for the knowledge tier only — doc rows are a mirror
     of a regenerable source file, not captured conversation. Scoped to
@@ -3081,6 +3083,9 @@ async def delete_knowledge_path(
         _project_exact(project),
     )
     doomed_ids = select(SessionMemory.id).where(clause)
+    await session.execute(
+        delete(MemoryEntityMention).where(MemoryEntityMention.memoryId.in_(doomed_ids))
+    )
     await session.execute(delete(MemoryConcept).where(MemoryConcept.memoryId.in_(doomed_ids)))
     await session.execute(
         delete(SessionMemoryChunk).where(SessionMemoryChunk.memoryId.in_(doomed_ids))

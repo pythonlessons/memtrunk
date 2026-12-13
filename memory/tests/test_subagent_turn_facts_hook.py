@@ -64,6 +64,7 @@ def worker(monkeypatch):
     monkeypatch.setattr(agent_report, "_gates", lambda: True)
     monkeypatch.setattr(agent_report, "build_prompt", lambda turns: "prompt")
     monkeypatch.setattr(agent_report, "guarded_attempt", guarded)
+    monkeypatch.setattr(agent_report, "_apply_stamp_timeout", AsyncMock())
     monkeypatch.setattr(agent_report, "_mine_report", mine_report)
     monkeypatch.setattr(agent_report, "_mine_turn_facts", mine_turn_facts)
     monkeypatch.setattr(agent_report.summarizer_config, "get_chain_raw", chain)

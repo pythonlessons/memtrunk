@@ -17,7 +17,7 @@ from memtrunk_memory.repositories.session_memory import (
     insert_memories,
 )
 from memtrunk_memory.shared.capture import DocSyncRow
-from memtrunk_memory.shared.models import SessionMemory
+from memtrunk_memory.shared.models import MemoryEntityMention, SessionMemory
 from memtrunk_memory.shared.platform.engine import get_memory_sessionmaker
 
 
@@ -119,6 +119,28 @@ async def test_hash_map_binds_paths_in_chunks(db_session, monkeypatch):
     assert len(statements) == 3
 
 
+async def test_deleting_a_knowledge_path_removes_the_entity_mentions_of_its_rows(db_session):
+    await _store(
+        db_session,
+        _knowledge("u1", None, "gone.md", "h-1"),
+        _knowledge("u1", None, "kept.md", "h-2"),
+    )
+    ids = dict((await db_session.execute(select(SessionMemory.docPath, SessionMemory.id))).all())
+    db_session.add_all(
+        [
+            MemoryEntityMention(entityId=1, memoryId=ids["gone.md"], userId="u1"),
+            MemoryEntityMention(entityId=1, memoryId=ids["kept.md"], userId="u1"),
+        ]
+    )
+    await db_session.commit()
+    deleted = await delete_knowledge_path(
+        db_session, doc_path="gone.md", user_id="u1", project=None
+    )
+    await db_session.commit()
+    assert deleted == 1
+    assert set(await db_session.scalars(select(MemoryEntityMention.memoryId))) == {ids["kept.md"]}
+
+
 @pytest.mark.parametrize("project", [None, "proj-x"])
 async def test_doc_hash_and_delete_statements_avoid_is_not_distinct_from(project):
     executed: list[Any] = []
@@ -146,7 +168,7 @@ async def test_doc_hash_and_delete_statements_avoid_is_not_distinct_from(project
     await delete_knowledge_path(
         RecordingSession(), doc_path="doc.md", user_id="u1", project=project
     )
-    assert len(executed) == 4
+    assert len(executed) == 5
     expected = "project IS NULL" if project is None else "session_memory.project = "
     for stmt in executed:
         sql = str(stmt.compile(dialect=postgresql.dialect()))

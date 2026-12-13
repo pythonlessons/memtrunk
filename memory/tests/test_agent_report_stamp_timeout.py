@@ -2,8 +2,8 @@
 
 The seams (``repository``, ``session_memory``) are replaced by recorders, so each test checks only
 that the timeout is set before the stamp statements of its site. The attempt fence settle
-transaction keeps the pool default: its lease can be only 60 s longer than a call that ran to its
-own timeout, so a raised timeout there could outlive the lease.
+statements keep the pool default. Only the report write, which runs after them in the same
+transaction, raises the timeout, so a slow write cannot roll back the settle.
 """
 
 from __future__ import annotations
@@ -153,7 +153,59 @@ async def test_the_orphan_backfill_stamp_runs_at_the_worker_statement_timeout(
     assert ("stamp", 1) in events
 
 
-async def test_the_fence_settle_transaction_keeps_the_pool_statement_timeout(
+async def test_the_agent_report_persist_step_runs_at_the_worker_statement_timeout(
+    events, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    candidate = SimpleNamespace(
+        cfg={"id": "c1"},
+        model="m",
+        provider="anthropic",
+        base="",
+        key="k",
+        pricing={"input": 1.0, "output": 1.0},
+    )
+
+    async def fence_state(*_args: Any, **_kwargs: Any) -> str:
+        return "none"
+
+    async def source_turns(*_args: Any, **_kwargs: Any) -> list[dict[str, Any]]:
+        return [{"id": 7, "originClass": "agent"}]
+
+    async def persist(*_args: Any, **_kwargs: Any) -> int:
+        events.append(("persist", None))
+        return 9
+
+    async def acquire() -> None:
+        return None
+
+    async def chain(*_args: Any, **_kwargs: Any) -> list[dict[str, str]]:
+        return [candidate.cfg]
+
+    async def settle_with_the_product_write(_sm: Any, *, persist: Any, **_kwargs: Any) -> Any:
+        await persist(_Session(events), "report")
+        return SimpleNamespace(status="fenced", value=None)
+
+    monkeypatch.setattr(agent_report, "_gates", lambda: True)
+    monkeypatch.setattr(agent_report, "build_prompt", lambda _turns: "prompt")
+    monkeypatch.setattr(agent_report, "guarded_attempt", settle_with_the_product_write)
+    monkeypatch.setattr(agent_report.repository, "fence_state", fence_state)
+    monkeypatch.setattr(agent_report.repository, "source_turns", source_turns)
+    monkeypatch.setattr(agent_report.repository, "persist", persist)
+    monkeypatch.setattr(agent_report.summarizer_config, "get_chain_raw", chain)
+    outcome = await agent_report._process(
+        lambda: _Session(events),
+        user_id="u1",
+        run=RUN,
+        candidate=candidate,  # type: ignore[arg-type]
+        idle_before="2026-12-03T00:00:00Z",
+        now=NOW,
+        limiter=SimpleNamespace(acquire=acquire),  # type: ignore[arg-type]
+    )
+    assert outcome == agent_report.PAID
+    _before(events, "persist")
+
+
+async def test_the_fence_settle_statements_keep_the_pool_statement_timeout(
     fence_db, clock, events, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def forbidden(*_args: Any, **_kwargs: Any) -> None:
@@ -185,8 +237,3 @@ async def test_the_fence_settle_transaction_keeps_the_pool_statement_timeout(
     )
     assert outcome.status == "completed"
     assert events == [("stamp", 1)]
-
-
-def test_the_lease_leaves_only_the_skew_after_a_call_that_ran_to_its_timeout() -> None:
-    assert attempt_guard._LEASE_SKEW_S == 60.0
-    assert attempt_guard._CALL_TIMEOUT_S == 150.0

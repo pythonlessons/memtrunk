@@ -44,9 +44,9 @@ hidden rows before you set mode ``on``. Mode ``on`` writes the procedural tier t
 Limits on the text. A turn keeps its first ``MAX_TURN_CHARS`` characters. A turn with more than
 ``MAX_TURN_GRAMMAR_TAGS`` opening grammar tags is dropped. A window closes at
 ``WINDOW_GRAMMAR_TAGS`` of them, and before a turn that would push its tags times its characters
-over ``WINDOW_SCAN_BUDGET``. The shipped parser takes time that grows with that product for each
-tag that is never closed. The stage starts no
-new window after ``MAX_SECONDS``, and each request stops at the time that is left of that cap.
+over ``WINDOW_SCAN_BUDGET``. The parser is linear in the text. These bounds are a second guard that
+keeps a window cheap if a parser loses that property. The stage starts no new window after
+``MAX_SECONDS``, and each request stops at the time that is left of that cap.
 
 The stage fails open. Nothing it does can fail, retry or remove the report.
 """
@@ -108,16 +108,16 @@ MAX_ITEMS: Final = 60
 MAX_SECONDS: Final = 240.0
 WINDOW_TIMEOUT_S: Final = 120.0
 MAX_TOKENS: Final = 16_384
-# The digest parser scans to the end of the text for each unclosed tag. A reply of MAX_TOKENS stays
-# below both bounds. A reply above either bound is refused before the parser runs.
+# A reply of MAX_TOKENS stays below both bounds. A reply above either bound is refused before the
+# parser runs.
 MAX_REPLY_CHARS: Final = 70_000
 MAX_REPLY_TAGS: Final = 1_000
-# The digest parser and the provenance check scan to the end of the text for each grammar tag
-# that is opened and never closed, so their time grows with the number of such tags times the
-# characters of the window. Three bounds keep a window cheap. A turn keeps at most MAX_TURN_CHARS
+# The digest parser and the provenance check are linear in the text. Three bounds are a second
+# guard. They keep a window cheap if a parser loses that property and scans to the end of the text
+# for each grammar tag that is opened and never closed. A turn keeps at most MAX_TURN_CHARS
 # characters. A turn that holds more than MAX_TURN_GRAMMAR_TAGS opening grammar tags is dropped.
 # A window closes before a turn that would push its tags times its characters over
-# WINDOW_SCAN_BUDGET, and it closes at WINDOW_GRAMMAR_TAGS tags. The scan costs about 2.6
+# WINDOW_SCAN_BUDGET, and it closes at WINDOW_GRAMMAR_TAGS tags. A quadratic scan costs about 2.6
 # nanoseconds for each tag and character in each of the two passes (the stage and the parser). At
 # the budget of 20 million that is 0.1 s for the window. A window of ordinary text never reaches a
 # bound.

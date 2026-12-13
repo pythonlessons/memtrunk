@@ -251,6 +251,7 @@ async def _process(
         nonlocal report_id
         if not content or not _gates():
             return
+        await _apply_stamp_timeout(session)
         report_id = await repository.persist(
             session,
             user_id=user_id,
@@ -378,12 +379,13 @@ async def _mine_turn_facts(
 
 
 async def _apply_stamp_timeout(session: AsyncSession) -> None:
-    """Run the rest of this stamp transaction at the worker statement timeout.
+    """Run the rest of this transaction at the worker statement timeout.
 
     The memory pool default of 5 s is too short for a stamp that waits on a row lock held by
-    a concurrent stamper. Call it only on a session that stays outside the attempt fence
-    settle transaction: that transaction keeps the pool default, because its lease can be
-    only 60 s longer than a call that ran to its own timeout."""
+    a concurrent stamper. The report write runs inside the attempt fence settle transaction at
+    the same 5 s default. A slow write there would roll back the settle and lose a paid report.
+    Call it after the settle statements, because it applies only to the statements that
+    follow."""
     await _apply_worker_statement_timeout(
         session, int(_queue_settings()["consolidationStatementTimeoutMs"])
     )
