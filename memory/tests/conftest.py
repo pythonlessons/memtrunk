@@ -31,6 +31,7 @@ from memtrunk_memory.shared.platform.engine import (
 )
 from tests.attempt_fence_support import clock, fence_db  # noqa: F401 — fixtures for the attempt-fence tests
 from tests.agent_report_support import selector_db  # noqa: F401 — fixture for the agent-report selector tests
+from tests.environment_support import environment_is_restored_after_each_module  # noqa: F401 — autouse fixture: no module sees the environment changes of an earlier one
 from tests.local_service_support import _no_service_outlives_the_session, data_dir  # noqa: F401 — fixtures for the warm local service tests
 from tests.service_support import make_service  # noqa: F401 — fixture for the standalone-service tests
 from tests.settings_support import reset_settings_caches

@@ -3692,6 +3692,36 @@ async def fetch_assistant_turns_by_ids(
     return sorted(rows, key=lambda row: (row["ts"], row["id"]))
 
 
+async def existing_assistant_turn_ids(
+    session: AsyncSession, *, user_id: str, ids: Sequence[int]
+) -> set[int]:
+    """The ids among *ids* that are still working assistant turns of the user. Reads no text."""
+    found: set[int] = set()
+    for chunk in batched(sorted(set(ids)), _ID_CHUNK):
+        stmt = select(SessionMemory.id).where(_assistant_turns_where(user_id, chunk))
+        found.update((await session.scalars(stmt)).all())
+    return found
+
+
+async def turn_origin_classes(
+    session: AsyncSession, *, user_id: str, ids: Sequence[int]
+) -> frozenset[str | None]:
+    """The origin classes of the user's working turns among *ids*, of every role. Reads no text."""
+    found: set[str | None] = set()
+    for chunk in batched(sorted(set(ids)), _ID_CHUNK):
+        stmt = (
+            select(SessionMemory.originClass)
+            .where(
+                SessionMemory.userId == user_id,
+                SessionMemory.id.in_(chunk),
+                SessionMemory.tier == literal_column("'working'"),
+            )
+            .distinct()
+        )
+        found.update((await session.scalars(stmt)).all())
+    return frozenset(found)
+
+
 def subagent_hidden_clause(user_id: str) -> ColumnElement[bool]:
     """The marker of a hidden row of the subagent turn-facts stage, for one user.
 

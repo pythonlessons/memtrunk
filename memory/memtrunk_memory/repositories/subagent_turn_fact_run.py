@@ -1,7 +1,8 @@
 """Write and read API of the subagent turn-facts run ledger.
 
 One row is one processed subagent run and one mode, and the row is also the stage's done marker.
-Plain values go in and out. Every read is scoped by owner. Callers own the transaction boundary.
+Plain values go in and out. Every read is scoped by owner, except ``hidden_run_user_ids``, which
+lists the owners for the purge command. Callers own the transaction boundary.
 """
 
 from __future__ import annotations
@@ -57,6 +58,12 @@ async def cost_stats(session: AsyncSession, user_id: str, mode: str) -> tuple[in
     )
     count, average = (await session.execute(stmt)).one()
     return int(count), float(average)
+
+
+async def hidden_run_user_ids(session: AsyncSession) -> list[str]:
+    """The owners that have a hidden-arm run row, in order. This read spans owners."""
+    stmt = select(Row.userId).where(Row.arm.in_(HIDDEN_ARMS)).distinct().order_by(Row.userId)
+    return list((await session.scalars(stmt)).all())
 
 
 async def hidden_report_ids(session: AsyncSession, user_id: str) -> set[int]:
