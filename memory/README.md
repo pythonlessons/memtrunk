@@ -35,7 +35,7 @@ number lives in `pyproject.toml`.
 | `memtrunk_memory/` | The package. `api.py` is its single public surface. `_facade/` holds the per-domain exports |
 | `memtrunk_memory/app.py`, `auth.py`, `roles.py`, `__main__.py` | The standalone service: FastAPI app, credentials, `MEMORY_ROLE`, the `memtrunk-memory` command |
 | `memtrunk_memory/shared/models.py` | `MemoryBase` and every ORM model |
-| `memtrunk_memory/migrations/` | Memory's own Alembic history. The head is `0021_drop_mention_entityid_index` |
+| `memtrunk_memory/migrations/` | Memory's own Alembic history. The head is `c9e4a7b2d158` |
 | `Dockerfile` | The service image (hash-locked install, uid 10001, `/healthz` probe) |
 | `alembic.ini` | Alembic config. Run it from this directory |
 | `tests/` | The package's own suite and its `conftest.py` |
@@ -50,7 +50,7 @@ uv pip install -c requirements-dev.lock -e ".[dev]"
 uv pip install -e "$(git rev-parse --show-toplevel)/embedder" --no-deps
 uv pip install -e "$(git rev-parse --show-toplevel)" --no-deps
 python -m pytest -n auto --dist=worksteal -q
-python -m alembic heads        # exactly one head: 0021_drop_mention_entityid_index
+python -m alembic heads        # exactly one head: c9e4a7b2d158
 ```
 
 The two extra install lines add the sibling packages `embedder_service` and `memtrunk_benchmarks`
@@ -61,6 +61,13 @@ The suite runs on SQLite (`create_all` over `MemoryBase.metadata`). The Alembic 
 PostgreSQL-only. `tests/test_package_self_contained.py` is the self-containment gate. It fails
 when a file under this directory imports the host, reaches a path outside this directory, or
 drifts from `pyproject.toml`, `.env.example` or `alembic.ini`.
+
+A statement with bound parameters that relies on a partial or expression index needs a check
+through a pooler. PgBouncer reuses one prepared statement for each query text. From the sixth
+execution, PostgreSQL can switch to a generic plan, and a generic plan cannot match such an index.
+Run the statement at least 40 times through PgBouncer and confirm that the plan keeps the index.
+`_custom_plan` in `memtrunk_memory/repositories/session_memory.py` pins a custom plan for the
+read of the latest semantic text. `tests/test_memory_custom_plan_pg.py` proves the pin.
 
 ## Run the service
 

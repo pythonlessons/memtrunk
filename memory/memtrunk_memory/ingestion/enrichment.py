@@ -525,6 +525,12 @@ def _note_enrich_selection_stall(error_type: str) -> None:
         )
 
 
+def _iso_seconds_ago(seconds: float) -> str:
+    """The UTC instant *seconds* ago in the format of ``memory_capture_turn.ts``, so a string
+    compare against that column orders by time."""
+    return (datetime.now(UTC) - timedelta(seconds=seconds)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+
 async def _live_session_ids(sm: async_sessionmaker[AsyncSession]) -> list[str]:
     """Sessions that captured a turn within ``effective_live_window_sec()`` — the priority
     lane's input, and the jobs process's only view of who is talking right now (the web
@@ -534,10 +540,14 @@ async def _live_session_ids(sm: async_sessionmaker[AsyncSession]) -> list[str]:
     tick degrades to the pure-FIFO behaviour it had before the priority lane. The failure is still
     counted by the caller — a liveness read that raises every tick means the priority lane
     is permanently off, which must not look like "nobody is active"."""
-    cutoff = datetime.now(UTC) - timedelta(seconds=effective_live_window_sec())
     return await capture_inbox.recently_active_sessions(
-        sm, cutoff_iso=cutoff.strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        sm, cutoff_iso=_iso_seconds_ago(effective_live_window_sec())
     )
+
+
+# Rows of a live session that never enrich (turns under the content floor) stay unenriched
+# forever, so the lane read them again on every tick. Older rows wait for the backlog leg.
+_LANE_ROW_LOOKBACK_SEC = 3600
 
 
 async def _select_batch_rows(
@@ -591,6 +601,7 @@ async def _select_batch_rows(
                 limit=live_cap,
                 exclude_pairs=exclude_pairs,
                 min_content_chars=min_content_chars,
+                captured_since=_iso_seconds_ago(_LANE_ROW_LOOKBACK_SEC),
             )
         except Exception as exc:  # noqa: BLE001 — the backlog leg below still drains
             logger.warn(f"[MemoryEnrichment] live-lane fetch failed: {_brief(exc)}")

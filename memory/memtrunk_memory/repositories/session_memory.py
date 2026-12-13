@@ -9,9 +9,12 @@ leakage, ever.
 from __future__ import annotations
 
 import asyncio
+import sys
 import time
-from collections.abc import Collection, Sequence
+from collections.abc import AsyncIterator, Collection, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from functools import cache
 from itertools import batched
 from typing import Any, Final, cast
 
@@ -20,7 +23,9 @@ import sqlalchemy.exc
 from sqlalchemy import (
     ColumnElement,
     CursorResult,
+    Text,
     and_,
+    any_,
     bindparam,
     case,
     delete,
@@ -36,6 +41,8 @@ from sqlalchemy import (
     union_all,
     update,
 )
+from sqlalchemy import cast as sql_cast
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import aliased, defer, load_only
@@ -252,6 +259,7 @@ def _ownership_orm(user_id: str | list[str]):  # noqa: ANN202 — SQLAlchemy exp
 
 
 _SEMANTIC_PROCEDURAL_TIERS: Final = ("semantic", "procedural")
+_TEXT_PREFILTER_MAX_KEYS: Final = 500
 
 
 def _durable_knowledge_orm():  # noqa: ANN202 — SQLAlchemy expression type
@@ -802,6 +810,7 @@ async def get_unenriched_for_sessions(
     limit: int,
     exclude_pairs: Collection[tuple[str, str]] | None = None,
     min_content_chars: int = 0,
+    captured_since: str | None = None,
 ) -> list[dict[str, Any]]:
     """The enrichment worker's PRIORITY lane: up to *limit* unenriched rows
     belonging to the currently-live *session_ids*, interleaved round-robin across them.
@@ -822,10 +831,18 @@ async def get_unenriched_for_sessions(
     enrichment consumes its rows permanently, so a skipped session's rows would sit out a
     tick for nothing.
 
+    *captured_since* (an ISO ``ts`` string, None = unbounded) adds ``ts >= captured_since``.
+    A live session keeps old turns that never enrich, and without the bound each tick would
+    read them again. They stay reachable through the backlog leg. The cascade pair scan needs
+    no matching bound, because it reads the whole backlog of every user with an OFF key.
+
     Returns the same ten fields as :func:`get_unenriched`, so the two legs union directly.
     """
     if not session_ids or limit <= 0:
         return []
+    session_conditions: list[ColumnElement[bool]] = [MemoryCaptureTurn.sessionId.in_(session_ids)]
+    if captured_since is not None:
+        session_conditions.append(MemoryCaptureTurn.ts >= captured_since)
     ranked = (
         select(
             MemoryCaptureTurn.id,
@@ -846,10 +863,7 @@ async def get_unenriched_for_sessions(
             .label("rn"),
         )
         .outerjoin(SessionMemory, SessionMemory.sessionContentId == MemoryCaptureTurn.id)
-        .where(
-            MemoryCaptureTurn.sessionId.in_(session_ids),
-            *_unenriched_conditions(exclude_pairs, min_content_chars),
-        )
+        .where(*session_conditions, *_unenriched_conditions(exclude_pairs, min_content_chars))
         .subquery()
     )
     stmt = (
@@ -2217,6 +2231,7 @@ async def get_semantic_facts(
     user_id: str,
     project: str | list[str] | None = None,
     session: AsyncSession | None = None,
+    texts: Collection[str] | None = None,
 ) -> list[dict[str, Any]]:
     """A user's LATEST semantic-fact rows (dedup/reinforcement/supersession candidates).
 
@@ -2236,26 +2251,164 @@ async def get_semantic_facts(
     uncommitted work under the SQLite test engine's single shared (StaticPool) connection
     (see shared/platform/engine.py and conftest.py's StaticPool notes) — never just an
     optimization.
+
+    *texts* narrows the read to the rows whose casefolded, stripped content equals the
+    casefolded, stripped form of one of *texts*, which is all an exact-text dedup check needs.
+    Empty *texts* runs no query. ``None`` reads every row in scope. See `_latest_semantic_rows`.
     """
-    stmt = select(
+    columns = (
         SessionMemory.id,
         SessionMemory.content,
         SessionMemory.importance,
         SessionMemory.sourceIds,
         SessionMemory.confidence,
-    ).where(
+    )
+    if session is not None:
+        rows = await _latest_semantic_rows(session, columns, user_id, project, texts)
+    else:
+        async with sm() as owned:
+            rows = await _latest_semantic_rows(owned, columns, user_id, project, texts)
+    return [dict(row._mapping) for row in rows]
+
+
+# The server's case tables are older than Python's, so U+1C89, U+A7CB, U+A7CC, U+A7DA, U+A7DC and
+# U+10D50 to U+10D65 are not letters to PostgreSQL. U+0130 lowers to "i" there but not in Python.
+_POSTGRES_LOWER_DIVERGENCES: Final = frozenset(
+    map(chr, (0x130, 0x1C89, 0xA7CB, 0xA7CC, 0xA7DA, 0xA7DC, *range(0x10D50, 0x10D66)))
+)
+
+
+@cache
+def _casefold_special_chars() -> frozenset[str]:
+    """Every character that the pre-filter cannot fold as Python does, 325 of them.
+
+    That is every character whose ``casefold()`` differs from its ``lower()`` (297), plus
+    `_POSTGRES_LOWER_DIVERGENCES` (28).
+    """
+    return _POSTGRES_LOWER_DIVERGENCES | frozenset(
+        char for char in map(chr, range(sys.maxunicode + 1)) if char.casefold() != char.lower()
+    )
+
+
+@cache
+def _python_whitespace() -> str:
+    """Every character for which ``str.isspace()`` is true, so SQL trims what ``strip()`` trims."""
+    return "".join(char for char in map(chr, range(sys.maxunicode + 1)) if char.isspace())
+
+
+def _text_key(text: str | None) -> str:
+    """The exact-text dedup key of *text*."""
+    return (text or "").casefold().strip()
+
+
+def _latest_semantic_text_digest() -> ColumnElement[str]:
+    """The SQL expression of ``ix_session_memory_latest_semantic_text_md5``.
+
+    The md5 keeps every index entry at 32 bytes, so a long ``content`` never breaks the btree
+    row-size limit. The migration ``c9e4a7b2d158`` writes the same expression for the index.
+    """
+    return func.md5(func.lower(func.btrim(SessionMemory.content, _python_whitespace())))
+
+
+@asynccontextmanager
+async def _custom_plan(session: AsyncSession) -> AsyncIterator[None]:
+    """Plan the statements in the body with their bound values on PostgreSQL, a no-op elsewhere.
+
+    PgBouncer reuses one server-side prepared statement per query text. From its sixth execution
+    ``plan_cache_mode = auto`` can run a generic plan. A generic plan cannot match the partial
+    index ``ix_session_memory_latest_semantic_text_md5``, because ``tier`` and the trim characters
+    are parameters then. ``SET LOCAL`` lasts to the end of the transaction, and the session of the
+    caller keeps working after the body, so the default returns after the body. A server error
+    aborts the transaction. A restore statement would then fail and hide the original error.
+    """
+    if session.bind.dialect.name != "postgresql":
+        yield
+        return
+    await session.execute(text("SET LOCAL plan_cache_mode = force_custom_plan"))
+    yield
+    await session.execute(text("SET LOCAL plan_cache_mode = DEFAULT"))
+
+
+def _text_candidate_filter(texts: Collection[str], dialect_name: str) -> ColumnElement[bool] | None:
+    """The SQL pre-filter for the rows that can restate one of *texts*, or None to read in full.
+
+    None when a text holds a character of `_casefold_special_chars`, or when the key set is above
+    `_TEXT_PREFILTER_MAX_KEYS`.
+
+    PostgreSQL compares ``md5(lower(btrim(content, <ws>)))`` with the same expression on each
+    claim text, bound as one text array. Both sides run the database ``lower``, so a claim
+    without a special character reaches every stored row with the same database key. The
+    expression is the one the partial index ``ix_session_memory_latest_semantic_text_md5`` holds.
+    The ``ARRAY`` cast keeps the claim digests an array, one statement shape for every batch
+    size. SQLite (tests only) compares ``lower(trim(content, <ws>))`` with the keys, and only
+    when every key is ASCII, because its ``lower`` folds only ASCII.
+    """
+    if len(keys := {_text_key(text) for text in texts}) > _TEXT_PREFILTER_MAX_KEYS:
+        return None
+    if not _casefold_special_chars().isdisjoint("".join(texts)):
+        return None
+    whitespace = _python_whitespace()
+    if dialect_name == "postgresql":
+        claims = func.unnest(
+            bindparam("claims", sorted(set(texts)), type_=ARRAY(Text))
+        ).column_valued("claim")
+        digests = select(func.array_agg(func.md5(func.lower(func.btrim(claims, whitespace)))))
+        return _latest_semantic_text_digest() == any_(
+            sql_cast(digests.scalar_subquery(), ARRAY(Text))
+        )
+    if all(key.isascii() for key in keys):
+        return func.lower(func.trim(SessionMemory.content, whitespace)).in_(sorted(keys))
+    return None
+
+
+async def _latest_semantic_rows(
+    session: AsyncSession,
+    columns: Sequence[Any],
+    user_id: str,
+    project: str | list[str] | None,
+    texts: Collection[str] | None,
+) -> Sequence[Any]:
+    """The user's LATEST semantic rows in *project*'s scope, selecting *columns* (with ``content``).
+
+    With *texts* given, only the rows whose `_text_key` equals the key of one of *texts*. An empty
+    *texts* returns no rows and runs no query. `_text_candidate_filter` pre-filters in SQL, and the
+    Python `_text_key` re-check decides every candidate, so a false positive never reaches the
+    caller. A text with a character of `_casefold_special_chars` takes the full read plus the
+    Python check instead. Examples are ``ß``, which casefolds to ``ss``, and ``İ``, which
+    PostgreSQL lowers to ``i``. So does a key set above `_TEXT_PREFILTER_MAX_KEYS`, which keeps
+    the bound-parameter count small.
+
+    Guarantee: a claim without a special character finds every stored row whose Python key equals
+    the claim key, unless that row holds a special character itself.
+
+    Residual: only the claim is checked for a special character, so a stored row that holds one
+    is missed when the claim is spelled without it. Examples are a stored ``ß`` against the claim
+    ``strasse`` and a stored ``İstanbul`` against the claim ``i̇stanbul``. The miss is accepted. The
+    batch then adds one extra row where a reinforce was due, and the dedup sweep can merge it.
+
+    The pre-filter also assumes that the database ``lower`` folds the letters of a claim as Python
+    does. A ``C`` locale folds only ASCII, so it breaks that assumption. Two further assumptions
+    have no test: that the database applies the word-final sigma rule as Python does, and that the
+    server tables hold every letter outside `_casefold_special_chars`. A live test compares
+    ``lower`` for every other code point.
+    """
+    stmt = select(*columns).where(
         SessionMemory.userId == user_id,
         SessionMemory.tier == "semantic",
         SessionMemory.isLatest.is_(True),
     )
     if (proj := _project_orm(project)) is not None:
         stmt = stmt.where(proj)
-    if session is not None:
+    if texts is None:
+        return (await session.execute(stmt)).all()
+    if not texts:
+        return []
+    if (candidate_filter := _text_candidate_filter(texts, session.bind.dialect.name)) is not None:
+        stmt = stmt.where(candidate_filter)
+    keys = {_text_key(text) for text in texts}
+    async with _custom_plan(session):
         rows = (await session.execute(stmt)).all()
-    else:
-        async with sm() as owned:
-            rows = (await owned.execute(stmt)).all()
-    return [dict(row._mapping) for row in rows]
+    return [row for row in rows if _text_key(row.content) in keys]
 
 
 def _build_nearest_semantic_facts_sql(
