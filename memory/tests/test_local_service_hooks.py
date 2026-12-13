@@ -274,6 +274,26 @@ def test_status_shows_a_running_service_and_the_off_switch(
     assert "service: off, MEMORY_LOCAL_SERVICE_IDLE_MINUTES is 0" in capsys.readouterr().out
 
 
+def test_a_database_variable_of_the_test_process_does_not_move_the_database_of_the_service(
+    data_dir: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    leaked = tmp_path / "leaked.db"
+    for name in ("MEMORY_DATABASE_URL", "MEMORY_DATABASE_DIRECT_URL"):
+        monkeypatch.setenv(name, f"sqlite+aiosqlite:///{leaked}")
+    running = start_service(data_dir)
+    for name in ("MEMORY_DATABASE_URL", "MEMORY_DATABASE_DIRECT_URL", "MEMTRUNK_MEMORY_URL"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv(SETTING, "30")
+    reset_settings_caches()
+    assert running.process is not None and running.process.poll() is None
+    assert (data_dir / "memtrunk.db").exists() and not leaked.exists()
+    assert _run("status", "--data-dir", str(data_dir)) == 0
+    assert "service: running" in capsys.readouterr().out
+
+
 def test_status_without_a_service_says_so_and_creates_nothing(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
