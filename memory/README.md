@@ -63,6 +63,13 @@ PostgreSQL-only. `tests/test_package_self_contained.py` is the self-containment 
 when a file under this directory imports the host, reaches a path outside this directory, or
 drifts from `pyproject.toml`, `.env.example` or `alembic.ini`.
 
+A statement with bound parameters that relies on a partial or expression index needs a check
+through a pooler. PgBouncer reuses one prepared statement for each query text. From the sixth
+execution, PostgreSQL can switch to a generic plan, and a generic plan cannot match such an index.
+Run the statement at least 40 times through PgBouncer and confirm that the plan keeps the index.
+`_custom_plan` in `memtrunk_memory/repositories/session_memory.py` pins a custom plan for the
+read of the latest semantic text. `tests/test_memory_custom_plan_pg.py` proves the pin.
+
 ## Run the service
 
 ```bash

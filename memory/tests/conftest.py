@@ -185,6 +185,19 @@ async def _no_reranker_push_outlives_the_test() -> AsyncIterator[None]:
     settings_admin._reranker_push_lock = asyncio.Lock()
 
 
+@pytest_asyncio.fixture(autouse=True)
+async def _no_spend_buffering_outlives_the_test() -> AsyncIterator[None]:
+    """Turn the digest spend buffer off after every test and drop what it still holds.
+
+    The buffer is process-wide state. A test that left it on would make the next test's charges
+    stay in memory, and the flush loop of an earlier event loop would outlive it."""
+    from memtrunk_memory.repositories import digest_spend
+
+    yield
+    digest_spend._pending.clear()
+    await digest_spend.stop_buffering()
+
+
 @pytest.fixture
 def drain_reranker_pushes():
     """Wait for the background reranker pushes that the settings saves of a test scheduled."""

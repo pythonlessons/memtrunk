@@ -11,10 +11,20 @@ never prompt/credential content.
 durable attempt fence: the reserve is ONE guarded upsert, so the cap check and
 the increment cannot be separated by a concurrent writer, and both run on the caller's
 session so they commit or roll back with the fence row they belong to.
+
+By default every ``add_daily_cost`` writes through. A worker process calls ``start_buffering``.
+Then a charge only adds to an in-process total, and a background loop upserts each
+(userId, bucketDay) row once per interval. A charge made inside a long caller transaction no
+longer holds the shared row lock until that transaction commits. The reads
+(``get_daily_cost`` and the guard of ``reserve_daily_cost``) count the buffered total, so a cap
+check sees every charge of this process. All buffer state is touched from one event loop, with
+no ``await`` between a read and its write, so it needs no lock.
 """
 
 from __future__ import annotations
 
+import asyncio
+from contextlib import suppress
 from typing import Any
 
 from sqlalchemy import case, select, update
@@ -24,6 +34,19 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..shared.platform import clock
 from ..shared.models import DigestSpendDaily
+from ..shared.platform.logs import logger
+
+_FLUSH_INTERVAL_SEC = 5.0
+
+_buffering = False
+_pending: dict[tuple[str, str], tuple[float, int]] = {}
+_flush_sm: async_sessionmaker[AsyncSession] | None = None
+_flush_task: asyncio.Task[None] | None = None
+_flush_stop: asyncio.Event | None = None
+
+
+def _buffered_cost(user_id: str, bucket_day: str) -> float:
+    return _pending.get((user_id, bucket_day), (0.0, 0))[0]
 
 
 class SpendBucketMissingError(LookupError):
@@ -39,6 +62,10 @@ async def get_daily_cost(
 ) -> float:
     """Return *user_id*'s accumulated estimated digest spend for *bucket_day* (0.0 if none).
 
+    Includes spend that this process still buffers, so a cap check sees every charge made here
+    whether or not it has reached the database. The buffer is read before the database. A flush
+    that lands between the two reads can only make the result too high, never too low.
+
     Raises on a DB error — the worker's budget gate treats any lookup failure as
     over-cap (skip, never spend), so this must surface rather than silently return 0.
 
@@ -47,6 +74,7 @@ async def get_daily_cost(
     mid-transaction on a shared session; see `session_memory.get_semantic_facts`'
     docstring for why this is a correctness requirement under the SQLite test engine.
     """
+    buffered = _buffered_cost(user_id, bucket_day)
     stmt = select(DigestSpendDaily.costUsd).where(
         DigestSpendDaily.userId == user_id, DigestSpendDaily.bucketDay == bucket_day
     )
@@ -55,7 +83,29 @@ async def get_daily_cost(
     else:
         async with sm() as owned:
             cost = await owned.scalar(stmt)
-    return float(cost or 0.0)
+    return float(cost or 0.0) + buffered
+
+
+async def _upsert(
+    session: AsyncSession, user_id: str, bucket_day: str, cost_usd: float, digest_count: int
+) -> None:
+    insert = pg_insert if session.bind.dialect.name == "postgresql" else sqlite_insert
+    stmt = insert(DigestSpendDaily).values(
+        userId=user_id,
+        bucketDay=bucket_day,
+        costUsd=cost_usd,
+        digestCount=digest_count,
+        updatedAt=clock.now_iso(),
+    )
+    stmt = stmt.on_conflict_do_update(
+        index_elements=[DigestSpendDaily.userId, DigestSpendDaily.bucketDay],
+        set_={
+            "costUsd": DigestSpendDaily.costUsd + stmt.excluded["costUsd"],
+            "digestCount": DigestSpendDaily.digestCount + stmt.excluded["digestCount"],
+            "updatedAt": stmt.excluded["updatedAt"],
+        },
+    )
+    await session.execute(stmt)
 
 
 async def add_daily_cost(
@@ -69,36 +119,104 @@ async def add_daily_cost(
     """Upsert-increment one successful digest's estimated cost into its (userId, bucketDay)
     bucket (costUsd += cost, digestCount += 1), mirroring compression_estimate.record_estimate.
 
-    *session*: when given, the upsert flushes onto it and the CALLER commits,
-    joining the caller's shared transaction (see `get_daily_cost`'s docstring for why).
+    While buffering is on (`start_buffering`) the charge only joins the in-process total. The
+    call returns at once and touches neither the database nor *session*. `flush_pending` writes it.
+
+    *session*: when given (and buffering is off), the upsert flushes onto it and the CALLER
+    commits, joining the caller's shared transaction (see `get_daily_cost`'s docstring for why).
     When omitted (default), unchanged: its own session + commit.
     """
-
-    async def _write(s: AsyncSession) -> None:
-        insert = pg_insert if s.bind.dialect.name == "postgresql" else sqlite_insert
-        stmt = insert(DigestSpendDaily).values(
-            userId=user_id,
-            bucketDay=bucket_day,
-            costUsd=cost_usd,
-            digestCount=1,
-            updatedAt=clock.now_iso(),
-        )
-        stmt = stmt.on_conflict_do_update(
-            index_elements=[DigestSpendDaily.userId, DigestSpendDaily.bucketDay],
-            set_={
-                "costUsd": DigestSpendDaily.costUsd + stmt.excluded["costUsd"],
-                "digestCount": DigestSpendDaily.digestCount + stmt.excluded["digestCount"],
-                "updatedAt": stmt.excluded["updatedAt"],
-            },
-        )
-        await s.execute(stmt)
-
+    if _buffering:
+        key = (user_id, bucket_day)
+        cost, count = _pending.get(key, (0.0, 0))
+        _pending[key] = (cost + cost_usd, count + 1)
+        return
     if session is not None:
-        await _write(session)
+        await _upsert(session, user_id, bucket_day, cost_usd, 1)
         return
     async with sm() as owned:
-        await _write(owned)
+        await _upsert(owned, user_id, bucket_day, cost_usd, 1)
         await owned.commit()
+
+
+async def flush_pending(sm: async_sessionmaker[AsyncSession]) -> None:
+    """Upsert every buffered (userId, bucketDay) total on its own session, in sorted key order.
+
+    A key whose write fails stays buffered and the next flush retries it, so spend is not dropped.
+    A charge that lands while a key is being written stays buffered for the next flush. Only one
+    flush may run at a time. The background loop is the only caller, and `stop_buffering` waits for
+    it to finish first.
+    """
+    failed = 0
+    for key in sorted(_pending):
+        cost, count = _pending[key]
+        try:
+            async with sm() as session:
+                await _upsert(session, *key, cost, count)
+                await session.commit()
+        except Exception:  # noqa: BLE001 - keep the spend buffered and retry on the next flush
+            failed += 1
+            continue
+        if (left := _pending[key][1] - count) > 0:
+            _pending[key] = (_pending[key][0] - cost, left)
+        else:
+            del _pending[key]
+    if failed:
+        logger.warn(f"[DigestSpend] flush failed for {failed} bucket(s), will retry")
+
+
+async def _flush_loop(sm: async_sessionmaker[AsyncSession], stop: asyncio.Event) -> None:
+    while True:
+        with suppress(TimeoutError):
+            await asyncio.wait_for(stop.wait(), _FLUSH_INTERVAL_SEC)
+            return
+        await flush_pending(sm)
+
+
+def start_buffering(sm: async_sessionmaker[AsyncSession]) -> None:
+    """Buffer charges in this process and flush them through *sm* every `_FLUSH_INTERVAL_SEC`.
+
+    Call from the running event loop. A second call while buffering is a no-op.
+    """
+    global _buffering, _flush_sm, _flush_task, _flush_stop
+    if _flush_task is not None:
+        return
+    _buffering, _flush_sm, _flush_stop = True, sm, asyncio.Event()
+    _flush_task = asyncio.create_task(_flush_loop(sm, _flush_stop))
+
+
+async def stop_buffering() -> None:
+    """Stop the flush loop, return to write-through and flush what is still buffered.
+
+    Call after every worker that charges has stopped. The loop is never cancelled. A flush that
+    already runs finishes first, so a committed batch is never written twice. A charge made after
+    the loop has ended writes through. Spend that the final flush cannot write is logged and
+    discarded. A process that never started buffering makes this call a no-op. A cancelled stop
+    skips the final flush and loses the buffered spend.
+
+    The references stay set until the final flush ends. So `start_buffering` is a no-op while a
+    stop runs, and a second concurrent stop returns at once.
+    """
+    global _buffering, _flush_sm, _flush_task, _flush_stop
+    task, stop, sm = _flush_task, _flush_stop, _flush_sm
+    if task is None or stop is None or sm is None:
+        _buffering = False
+        return
+    if stop.is_set():
+        return
+    stop.set()
+    try:
+        await asyncio.wait({task})
+        if not task.cancelled():
+            task.exception()
+        _buffering = False
+        await flush_pending(sm)
+        if _pending:
+            logger.warn(f"[DigestSpend] discarded unwritten spend for {len(_pending)} bucket(s)")
+            _pending.clear()
+    finally:
+        _buffering = False
+        _flush_sm, _flush_task, _flush_stop = None, None, None
 
 
 def reserve_statement(
@@ -133,12 +251,22 @@ async def reserve_daily_cost(
     both pass on a stale read. The insert (no existing row) path has no WHERE, so it is
     guarded here by ``amount_usd <= limit_usd``. Returns False, writing nothing, when the
     cap would be exceeded; the caller owns the transaction and rolls back around a refusal.
+
+    Spend that this process still buffers counts against the cap, and the statement guard is
+    ``committed + amount <= limit - buffered``. The buffer is read before the statement runs. A
+    flush that lands in between counts that spend twice, so the guard can only be too strict.
+    A charge that joins the buffer while the statement runs is not seen by this reserve.
     """
-    if amount_usd > limit_usd:
+    available_usd = limit_usd - _buffered_cost(user_id, bucket_day)
+    if amount_usd > available_usd:
         return False
     insert = pg_insert if session.get_bind().dialect.name == "postgresql" else sqlite_insert
     stmt = reserve_statement(
-        insert, user_id=user_id, bucket_day=bucket_day, amount_usd=amount_usd, limit_usd=limit_usd
+        insert,
+        user_id=user_id,
+        bucket_day=bucket_day,
+        amount_usd=amount_usd,
+        limit_usd=available_usd,
     )
     return (await session.execute(stmt)).first() is not None
 
@@ -166,7 +294,10 @@ __all__ = [
     "SpendBucketMissingError",
     "adjust_daily_cost",
     "add_daily_cost",
+    "flush_pending",
     "get_daily_cost",
     "reserve_daily_cost",
     "reserve_statement",
+    "start_buffering",
+    "stop_buffering",
 ]

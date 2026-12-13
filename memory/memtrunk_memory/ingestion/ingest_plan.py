@@ -257,8 +257,14 @@ async def plan_ingest(
     floor = effective_dedup_candidate_floor()
     per_claim = effective_dedup_candidates_per_fact()
     changed = 0
-    existing = await get_semantic_facts(sm, user_id=user_id, project=project, session=session)
     texts = [(claim, text) for claim in facts if (text := str(claim.get("text") or "").strip())]
+    existing = await get_semantic_facts(
+        sm,
+        user_id=user_id,
+        project=project,
+        session=session,
+        texts=[text for _claim, text in texts],
+    )
     vecs = await hooks.embed(
         hooks.get_embedder(),
         [text for _claim, text in texts],

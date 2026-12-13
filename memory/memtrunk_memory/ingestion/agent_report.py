@@ -37,6 +37,7 @@ from .agent_report_prompt import (
     parse_reply,
 )
 from .attempt_guard import MIN_COST_USD, guarded_attempt
+from .consolidation import _apply_worker_statement_timeout, _queue_settings
 from .consolidation_throttle import RateLimiter
 from .spend_meter import spend_meter_scope
 from .subagent_turn_facts import TurnFactsJob, run_subagent_turn_facts
@@ -163,6 +164,7 @@ async def _process(
             logger.debug("[MemoryAgentReport] deferred: incomplete_run")
             return DEFERRED
         if not (prompt := build_prompt(turns)):
+            await _apply_stamp_timeout(session)
             if (
                 await repository.enrollment(
                     session, user_id=user_id, project=run.project, lock=True
@@ -375,6 +377,18 @@ async def _mine_turn_facts(
         logger.warn(f"[{_LABEL}] subagent turn facts stage failed: {type(exc).__name__}")
 
 
+async def _apply_stamp_timeout(session: AsyncSession) -> None:
+    """Run the rest of this stamp transaction at the worker statement timeout.
+
+    The memory pool default of 5 s is too short for a stamp that waits on a row lock held by
+    a concurrent stamper. Call it only on a session that stays outside the attempt fence
+    settle transaction: that transaction keeps the pool default, because its lease can be
+    only 60 s longer than a call that ran to its own timeout."""
+    await _apply_worker_statement_timeout(
+        session, int(_queue_settings()["consolidationStatementTimeoutMs"])
+    )
+
+
 async def _skip(
     session: AsyncSession,
     user_id: str,
@@ -385,6 +399,7 @@ async def _skip(
     *,
     project_scoped: bool = True,
 ) -> None:
+    await _apply_stamp_timeout(session)
     stamped = await repository.skip_run(
         session,
         user_id=user_id,
@@ -468,6 +483,7 @@ async def run_agent_report_tick(
             )
         if orphan_ids:
             async with sm() as session, session.begin():
+                await _apply_stamp_timeout(session)
                 for memory_id in orphan_ids:
                     if triage >= MAX_TRIAGE_PER_TICK:
                         break
