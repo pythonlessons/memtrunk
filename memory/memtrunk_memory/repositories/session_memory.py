@@ -559,7 +559,8 @@ def _build_dense_search_sql(
         f"FROM session_memory WHERE {_ownership_clause(user_id)} AND embedding IS NOT NULL "
         f'AND "embeddingModel" = :emb_model'
         f"{_tier_sql(tier_filter)}{_project_sql(project)}{_role_sql(role_filter)}"
-        f"{_age_exclusion_sql(subagent_working_before, digested_raw_before)} "
+        f"{_age_exclusion_sql(subagent_working_before, digested_raw_before)}"
+        f"{_and_not_hidden_sql()} "
         f"ORDER BY {half_col} <=> {half_qvec} ASC LIMIT :limit) "
         f"SELECT id, 1 - (embedding <=> {qvec_cast}) AS similarity FROM ann "
         f"ORDER BY embedding <=> {qvec_cast} ASC"
@@ -881,18 +882,24 @@ _TERM_COUNTS_PER_STATEMENT: Final = 500
 
 
 _HIDDEN_MARKER_SQL: Final = (
-    "{a}\"isLatest\" = 0 AND {a}\"originClass\" = 'agent' AND {a}\"sessionKind\" = 'subagent' "
+    "{a}\"isLatest\" IS FALSE AND {a}\"originClass\" = 'agent' AND {a}\"sessionKind\" = 'subagent' "
     "AND {a}\"supersededBy\" IS NULL AND {a}tier IN ('semantic', 'procedural')"
 )
 
 
 def _not_hidden_sql(alias: str = "") -> str:
-    """Raw-SQL twin of `not_subagent_hidden` for the SQLite full-text path, for any owner list.
+    """Raw-SQL twin of `not_subagent_hidden`, for any owner list and for both dialects.
 
     It repeats the terms of `subagent_hidden_clause` and a test pins the two together. The
     ``coalesce`` keeps a closed row whose marker columns are NULL, as `not_subagent_hidden` does.
+    ``IS FALSE`` and ``FALSE`` are valid in PostgreSQL and in the SQLite of the test engine.
     """
-    return f"NOT coalesce({_HIDDEN_MARKER_SQL.format(a=alias)}, 0)"
+    return f"NOT coalesce({_HIDDEN_MARKER_SQL.format(a=alias)}, FALSE)"
+
+
+def _and_not_hidden_sql(alias: str = "") -> str:
+    """`` AND NOT (...)`` fragment of the recall legs, which scan rows before the isLatest gate."""
+    return f" AND {_not_hidden_sql(alias)}"
 
 
 async def _term_stats(
@@ -1047,7 +1054,8 @@ async def lexical_search(
                 f"FROM session_memory WHERE {_ownership_clause(user_id)} "
                 "AND content_tsv @@ websearch_to_tsquery('english', :q)"
                 f"{_tier_sql(tier_filter)}{_project_sql(project)}{_role_sql(role_filter)}"
-                f"{_age_exclusion_sql(subagent_working_before, digested_raw_before)} "
+                f"{_age_exclusion_sql(subagent_working_before, digested_raw_before)}"
+                f"{_and_not_hidden_sql()} "
                 "ORDER BY rank DESC LIMIT :limit"
             )
             params: dict[str, Any] = {"q": query, "limit": limit}
@@ -1098,7 +1106,7 @@ async def lexical_search(
         # then score in Python by matched-word count (higher is better).
         like_conditions = [func.lower(SessionMemory.content).contains(w) for w in words]
         like_stmt = select(SessionMemory.id, SessionMemory.content, SessionMemory.ts).where(
-            _ownership_orm(user_id), or_(*like_conditions)
+            _ownership_orm(user_id), or_(*like_conditions), _not_hidden_marker_orm()
         )
         if tier_filter is not None:
             like_stmt = like_stmt.where(SessionMemory.tier.in_(tier_filter))
@@ -1186,6 +1194,7 @@ async def dense_search(
             _ownership_orm(user_id),
             SessionMemory.embedding.is_not(None),
             SessionMemory.embeddingModel == embedding_model,
+            _not_hidden_marker_orm(),
         )
         if tier_filter is not None:
             dense_stmt = dense_stmt.where(SessionMemory.tier.in_(tier_filter))
@@ -1455,6 +1464,9 @@ async def fetch_chunk_stale(
     backfill candidate set for the reembed sweep's additive chunk
     pass.
 
+    A hidden row of the subagent turn-facts stage never gets chunks. The chunk leg of recall has
+    no marker column to test, so a row without chunks is how that leg stays free of hidden rows.
+
     Oldest-first unconditionally (drain-ordering convention): unlike
     ``fetch_embedding_stale`` this has no newest-first mode — chunk backfill is
     a one-shot convergent sweep over the existing corpus, not an ongoing
@@ -1475,6 +1487,7 @@ async def fetch_chunk_stale(
             SessionMemory.embeddingModel == embedding_model,
             SessionMemory.embedding.is_not(None),
             ~has_current_chunk,
+            _not_hidden_marker_orm(),
         )
         .order_by(SessionMemory.id.asc())
         .limit(limit)
@@ -3687,14 +3700,22 @@ def subagent_hidden_clause(user_id: str) -> ColumnElement[bool]:
     ``0023_hidden_row_marker_index`` has the same predicate on its first four terms, and a
     guard test pins the two together.
     """
-    return and_(
-        SessionMemory.userId == user_id,
+    return and_(SessionMemory.userId == user_id, *_hidden_marker_terms())
+
+
+def _hidden_marker_terms() -> tuple[ColumnElement[bool], ...]:
+    return (
         SessionMemory.originClass == literal_column("'agent'"),
         SessionMemory.sessionKind == literal_column("'subagent'"),
         SessionMemory.isLatest.is_(False),
         SessionMemory.supersededBy.is_(None),
         SessionMemory.tier.in_(("semantic", "procedural")),
     )
+
+
+def _not_hidden_marker_orm() -> ColumnElement[bool]:
+    """`not_subagent_hidden` for any owner list: the marker has no term about the owner."""
+    return not_(func.coalesce(and_(*_hidden_marker_terms()), false()))
 
 
 def not_subagent_hidden(user_id: str) -> ColumnElement[bool]:

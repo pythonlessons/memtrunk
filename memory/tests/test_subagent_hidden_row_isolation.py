@@ -109,14 +109,12 @@ async def test_the_clause_separates_the_three_rows(ids):
     assert shown == {ids["live"], ids["closed"], ids["superseded"]}
 
 
-async def test_recall_never_returns_the_hidden_row_though_the_legs_find_it(ids):
+async def test_recall_never_returns_the_hidden_row_and_its_legs_never_find_it(ids):
     pool: list[int] = []
     rows = await recall(
         get_memory_sessionmaker(), user_id=USER, query=HIDDEN_TEXT, project=PROJECT, pool_out=pool
     )
-    assert ids["hidden"] in pool, (
-        "the candidate legs must find the hidden row, so the gate is tested"
-    )
+    assert ids["hidden"] not in pool
     assert ids["hidden"] not in {row["id"] for row in rows}
 
 

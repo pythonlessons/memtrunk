@@ -227,3 +227,18 @@ async def test_the_safe_negation_keeps_a_closed_row_whose_marker_columns_are_nul
             )
         )
     assert naive < await _shown(), "the plain negation loses the rows whose marker columns are NULL"
+
+
+async def test_a_long_hidden_row_never_gets_chunks_so_the_chunk_leg_cannot_find_it(db_engine):
+    """The chunk table has no marker column. A row without chunks cannot reach the chunk leg."""
+    model = "fake-model"
+    long_text = "word " * 600
+    live, hidden = await _store(
+        _row(content=long_text, tier="semantic", embedding=[0.1] * 4, embeddingModel=model),
+        _hidden(content=long_text, embedding=[0.1] * 4, embeddingModel=model),
+    )
+    stale = await repo.fetch_chunk_stale(
+        get_memory_sessionmaker(), embedding_model=model, min_content_chars=100
+    )
+    assert [row["id"] for row in stale] == [live]
+    assert hidden not in {row["id"] for row in stale}

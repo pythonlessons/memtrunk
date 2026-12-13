@@ -85,6 +85,7 @@ TEXT_ALLOWED_WITH_EXCLUSION = frozenset(
 )
 HIDDEN_EXCLUSIONS = (
     "not_subagent_hidden(",
+    "_not_hidden_marker_orm(",
     "_not_hidden_sql(",
     "grouped_counts_without_hidden(",
     "subagent_hidden_clause(",
@@ -537,8 +538,15 @@ def test_the_class_of_a_reader_matches_its_source(
             f"token {entry[2]!r} is in no predicate of the function"
         )
     elif kind == "hidden-marker":
-        code = _code_of(source)
-        assert "isLatest.is_(False)" in code and "supersededBy.is_(None)" in code
+        assert "_hidden_marker_terms(" in _code_of(source)
+        terms = ast.unparse(
+            next(
+                node
+                for node in ast.walk(ast.parse((REPO / SM).read_text()))
+                if isinstance(node, ast.FunctionDef) and node.name == "_hidden_marker_terms"
+            )
+        )
+        assert "isLatest.is_(False)" in terms and "supersededBy.is_(None)" in terms
     elif kind == "ids-or-vectors-only":
         assert not selects_text(source), "selects text"
     elif kind in TEXT_ALLOWED_WITH_EXCLUSION:

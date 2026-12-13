@@ -37,7 +37,9 @@ from memtrunk_memory.shared.models import (
     DigestSpendDaily,
     MemoryAttemptFence,
     MemoryConcept,
+    MemoryEntityMention,
     SessionMemory,
+    SessionMemoryChunk,
     SubagentTurnFactRun,
 )
 from memtrunk_memory.shared.platform.engine import get_memory_sessionmaker
@@ -487,6 +489,8 @@ async def test_the_shadow_arm_writes_only_hidden_rows_and_one_counts_only_ledger
         assert (row.sessionId, row.sourceIds, row.project) == (None, [REPORT_ID], PROJECT)
         assert row.embedding is not None
     assert await _all(MemoryConcept) == []
+    assert await _all(SessionMemoryChunk) == []
+    assert await _all(MemoryEntityMention) == []
     async with get_memory_sessionmaker()() as session:
         hidden = set(
             await session.scalars(select(SessionMemory.id).where(subagent_hidden_clause(USER)))
