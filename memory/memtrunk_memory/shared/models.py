@@ -758,6 +758,43 @@ class MemoryDedupLabel(MemoryBase):
     promptHash: Mapped[str] = mapped_column(String, nullable=False)
 
 
+class SubagentTurnFactRun(MemoryBase):
+    """One counts-only ledger row for each run of the subagent turn-facts stage, per mode.
+
+    The row is also the done marker of the stage. A run that has a row for its
+    ``(reportId, mode)`` is never processed again for that mode. ``reportId`` is the id of the
+    run's ``agent_reported`` row in ``session_memory``. ``arm`` is ``shadow``, ``on`` or
+    ``holdout``. ``status`` is ``ok``, ``no_items`` or ``skipped``. A failed run writes no row.
+    The row holds counts, a model name, a prompt hash and a cost, and never any text, project
+    or session. No foreign keys (schema-wide convention), so a row outlives the memories it names.
+    """
+
+    __tablename__ = "subagent_turn_fact_run"
+    __table_args__ = (
+        UniqueConstraint("reportId", "mode", name="uq_subagent_turn_fact_run_reportId_mode"),
+        Index("ix_subagent_turn_fact_run_userId_createdAt", "userId", "createdAt"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    userId: Mapped[str] = mapped_column(String, nullable=False)
+    reportId: Mapped[int] = mapped_column(Integer, nullable=False)
+    mode: Mapped[str] = mapped_column(String, nullable=False)
+    arm: Mapped[str] = mapped_column(String, nullable=False)
+    model: Mapped[str | None] = mapped_column(String, nullable=True)
+    promptHash: Mapped[str | None] = mapped_column(String, nullable=True)
+    inputChars: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    windows: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    truncatedWindows: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    status: Mapped[str] = mapped_column(String, nullable=False)
+    items: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    rejects: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    folded: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    newRows: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    wouldSupersede: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    costUsd: Mapped[float] = mapped_column(Float, nullable=False, server_default="0")
+    createdAt: Mapped[str] = mapped_column(String, nullable=False)  # ISO (now_iso())
+
+
 class MemoryUsefulnessCrosscheck(MemoryBase):
     """Content-free paired model agreement, never causal utility or arbitration."""
 

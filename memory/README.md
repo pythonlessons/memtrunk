@@ -16,6 +16,7 @@ number lives in `pyproject.toml`.
 - [Run the service](#run-the-service)
 - [Lock files](#lock-files)
 - [Configuration](#configuration)
+  - [Subagent turn facts](#subagent-turn-facts)
 - [The local engine](#the-local-engine)
   - [The embedding provider](#the-embedding-provider)
   - [The warm local service](#the-warm-local-service)
@@ -35,7 +36,7 @@ number lives in `pyproject.toml`.
 | `memtrunk_memory/` | The package. `api.py` is its single public surface. `_facade/` holds the per-domain exports |
 | `memtrunk_memory/app.py`, `auth.py`, `roles.py`, `__main__.py` | The standalone service: FastAPI app, credentials, `MEMORY_ROLE`, the `memtrunk-memory` command |
 | `memtrunk_memory/shared/models.py` | `MemoryBase` and every ORM model |
-| `memtrunk_memory/migrations/` | Memory's own Alembic history. The head is `c9e4a7b2d158` |
+| `memtrunk_memory/migrations/` | Memory's own Alembic history. The head is `0023_hidden_row_marker_index` |
 | `Dockerfile` | The service image (hash-locked install, uid 10001, `/healthz` probe) |
 | `alembic.ini` | Alembic config. Run it from this directory |
 | `tests/` | The package's own suite and its `conftest.py` |
@@ -50,7 +51,7 @@ uv pip install -c requirements-dev.lock -e ".[dev]"
 uv pip install -e "$(git rev-parse --show-toplevel)/embedder" --no-deps
 uv pip install -e "$(git rev-parse --show-toplevel)" --no-deps
 python -m pytest -n auto --dist=worksteal -q
-python -m alembic heads        # exactly one head: c9e4a7b2d158
+python -m alembic heads        # exactly one head: 0023_hidden_row_marker_index
 ```
 
 The two extra install lines add the sibling packages `embedder_service` and `memtrunk_benchmarks`
@@ -188,6 +189,62 @@ recall hook stops its work three seconds after Python starts, and the consolidat
 The MCP tool runs its enrichment in the background, so most tool calls do not wait for it. A recall
 call waits for it for at most two seconds.
 A hook with `--url` does not enrich, because the service has its own worker.
+
+### Subagent turn facts
+
+The subagent turn-facts stage is a pilot and it is off. It mines the raw assistant text of a
+finished subagent run for typed facts and procedures. It runs once for each run, right after the
+worker commits the run's report row. Four admin settings control it. The service stores them in
+the settings table, so they have no environment key.
+
+| Setting | Default | Range |
+|---------|---------|-------|
+| `memorySubagentTurnFactsMode` | `off` | `off`, `shadow` or `on` |
+| `memorySubagentTurnFactsUserIds` | `[]` | At most 100 unique user ids. An empty list means nobody |
+| `memorySubagentTurnFactsSpendSharePct` | `20` | 0 to 40. This is the percent of the daily digest spend cap. 0 stops the stage |
+| `memorySubagentTurnFactsOnSharePct` | `100` | 0 to 100. This is the percent of runs that write live rows in mode `on` |
+
+A run needs the mode, a place on the user list and the enrollment consent of its project. The user
+list never replaces the consent. A bad stored value reads as the default, and the settings PUT
+refuses it with a 422. A user list with one invalid entry reads as empty.
+The audit event of a change to the user list records the number of entries and no user id.
+
+Mode `shadow` writes every result as hidden rows. A hidden row has `isLatest = false`, and no
+recall, overview, export or count shows it. Mode `on` writes live rows for the share of runs in
+`memorySubagentTurnFactsOnSharePct`, chosen by a stable hash of the report id. The other runs are
+the holdout, and they write hidden rows.
+
+Each run leaves one row in `subagent_turn_fact_run`. That row holds counts, a model name, a prompt
+hash and a cost, and no text. The cost is the reservation of the run. The user purge, the session
+erasure and the project delete remove hidden rows and run rows with the other rows of their owner.
+
+Each run sends at most 6 requests, one for each window of up to 60 turns or 100,000 characters.
+One fence claim reserves the price of every request, and the run keeps at most 60 claims. The
+spend share limits that claim. The run starts no new window after 240 seconds.
+
+The stage keeps the first 65,536 characters of a turn and drops a turn with more than 50 opening
+grammar tags. A window closes at 200 tags, and before a turn that would push its tags times its
+characters over 20 million. At these bounds the slowest window in the timing tests blocks the
+service for about 0.1 s.
+
+The share covers only these requests. The embedder and the dedup adjudicator are outside it. A
+shadow or holdout run still pays the adjudicator, because it plans the same dedup as a live run.
+
+Injection exposure. The stage reads raw assistant text. That text can repeat text from a web page
+or a tool result. In mode `on` a claim of the model becomes a live row, and a later recall can show
+it as memory. That includes the procedural tier.
+
+These limits apply to the claims:
+
+- The mode is `off` by default.
+- A run needs a place on the user list and the consent.
+- Mode `shadow` writes hidden rows only.
+- The holdout share writes hidden rows in mode `on`.
+- A run keeps at most 60 claims.
+- The secret scrub and the structural claim gate apply.
+
+No screen for directives or injected instructions applies. Run mode `shadow` first. Read the
+hidden rows before you set mode `on`.
 
 ## The local engine
 

@@ -29,7 +29,6 @@ from ..ingestion.consolidation import (
     effective_consolidation_window_chars,
     effective_decay_access_grace_days,
     effective_decay_every_n_ticks,
-    effective_dedup_candidates_per_fact,
     effective_known_facts_k,
     fact_quality_gate_enabled,
     known_facts_enabled,
@@ -47,6 +46,7 @@ from ..ingestion.enrichment import (
     effective_reembed_stall_warn_ticks,
     effective_throttle_ms,
 )
+from ..ingestion.ingest_plan import effective_dedup_candidates_per_fact
 from ..ingestion.summarizer import (
     effective_digest_chunk_chars,
     effective_digest_pitfall_enabled,
@@ -119,6 +119,10 @@ from ..shared.runtime_config import (
     inactive_retention_days,
     inblock_dedup_threshold,
     retention_action,
+    subagent_turn_facts_mode,
+    subagent_turn_facts_on_share_pct,
+    subagent_turn_facts_spend_share_pct,
+    subagent_turn_facts_user_ids,
 )
 
 
@@ -184,6 +188,11 @@ RESIDUAL_SETTING_KEYS = (
     "memoryInactiveRetentionDays",
     "memoryArchiveExportEnabled",
     "memoryAgentReportFactsEnabled",
+    # The subagent turn-facts stage: four pure DB keys with no Settings field.
+    "memorySubagentTurnFactsMode",
+    "memorySubagentTurnFactsUserIds",
+    "memorySubagentTurnFactsSpendSharePct",
+    "memorySubagentTurnFactsOnSharePct",
     # Memory-injection-quality instrument: retention window for the
     # append-only per-injection event record. Pure DB switch like memoryRetentionDays
     # above (no Settings field of its own — only the sweeper's INTERVAL,
@@ -790,6 +799,11 @@ def memory_settings_view(server: dict[str, Any]) -> dict[str, Any]:
     view["memoryInactiveRetentionDays"] = inactive_retention_days()
     view["memoryArchiveExportEnabled"] = archive_export_enabled()
     view["memoryAgentReportFactsEnabled"] = agent_report_facts_enabled()
+    # A stored value the stage cannot read leaves it off, so report what the stage uses.
+    view["memorySubagentTurnFactsMode"] = subagent_turn_facts_mode()
+    view["memorySubagentTurnFactsUserIds"] = sorted(subagent_turn_facts_user_ids())
+    view["memorySubagentTurnFactsSpendSharePct"] = subagent_turn_facts_spend_share_pct()
+    view["memorySubagentTurnFactsOnSharePct"] = subagent_turn_facts_on_share_pct()
     view["memoryInjectionSignalBatchSize"] = effective_injection_signal_batch_size()
     # The retrieval pool/budget knobs, same overwrite for the same reason. Note
     # five of them CAN legitimately hold a stored 0/0.0, unlike the three above — the

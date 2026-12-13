@@ -29,6 +29,7 @@ from sqlalchemy import (
     bindparam,
     case,
     delete,
+    false,
     func,
     insert,
     literal,
@@ -74,6 +75,7 @@ from ..shared.runtime_config import get_settings, int_setting, str_setting
 from ..shared.vector_scan import scan_top_k
 from .principals import hard_off_exists
 from .session_memory_archive import consenting_owners
+from .subagent_turn_fact_run import delete_runs_of_reports
 
 
 def _tier_list(tiers: Sequence[str] | None) -> list[str] | None:
@@ -557,7 +559,8 @@ def _build_dense_search_sql(
         f"FROM session_memory WHERE {_ownership_clause(user_id)} AND embedding IS NOT NULL "
         f'AND "embeddingModel" = :emb_model'
         f"{_tier_sql(tier_filter)}{_project_sql(project)}{_role_sql(role_filter)}"
-        f"{_age_exclusion_sql(subagent_working_before, digested_raw_before)} "
+        f"{_age_exclusion_sql(subagent_working_before, digested_raw_before)}"
+        f"{_and_not_hidden_sql()} "
         f"ORDER BY {half_col} <=> {half_qvec} ASC LIMIT :limit) "
         f"SELECT id, 1 - (embedding <=> {qvec_cast}) AS similarity FROM ann "
         f"ORDER BY embedding <=> {qvec_cast} ASC"
@@ -878,10 +881,35 @@ async def get_unenriched_for_sessions(
 _TERM_COUNTS_PER_STATEMENT: Final = 500
 
 
+_HIDDEN_MARKER_SQL: Final = (
+    "{a}\"isLatest\" IS FALSE AND {a}\"originClass\" = 'agent' AND {a}\"sessionKind\" = 'subagent' "
+    "AND {a}\"supersededBy\" IS NULL AND {a}tier IN ('semantic', 'procedural')"
+)
+
+
+def _not_hidden_sql(alias: str = "") -> str:
+    """Raw-SQL twin of `not_subagent_hidden`, for any owner list and for both dialects.
+
+    It repeats the terms of `subagent_hidden_clause` and a test pins the two together. The
+    ``coalesce`` keeps a closed row whose marker columns are NULL, as `not_subagent_hidden` does.
+    ``IS FALSE`` and ``FALSE`` are valid in PostgreSQL and in the SQLite of the test engine.
+    """
+    return f"NOT coalesce({_HIDDEN_MARKER_SQL.format(a=alias)}, FALSE)"
+
+
+def _and_not_hidden_sql(alias: str = "") -> str:
+    """`` AND NOT (...)`` fragment of the recall legs, which scan rows before the isLatest gate."""
+    return f" AND {_not_hidden_sql(alias)}"
+
+
 async def _term_stats(
     session: AsyncSession, fts_query: FtsQuery, user_id: str | list[str]
 ) -> TermStats:
     """The stats of each term of *fts_query*, counted over the rows of the owners in *user_id*.
+
+    The counts leave out the hidden rows of the subagent turn-facts stage. A hidden row would
+    otherwise change the weight of a term and so change which live rows a search keeps. Only the
+    SQLite full-text path has term statistics. PostgreSQL ranks with ``ts_rank_cd``, which has none.
 
     A file with no row of another owner counts through the full-text index alone. Otherwise each
     count joins the table with the ownership clause of the search, so a user never learns the
@@ -893,7 +921,8 @@ async def _term_stats(
     rows, everyone = (
         await session.execute(
             text(
-                f"SELECT (SELECT count(*) FROM session_memory WHERE {owned}), "
+                "SELECT (SELECT count(*) FROM session_memory "
+                f"WHERE {owned} AND {_not_hidden_sql()}), "
                 "(SELECT count(*) FROM session_memory)"
             ),
             params,
@@ -905,7 +934,8 @@ async def _term_stats(
         count = (
             "(SELECT count(*) FROM session_memory_fts JOIN session_memory sm "
             "ON sm.id = session_memory_fts.rowid "
-            f"WHERE session_memory_fts MATCH :t{{i}} AND {_ownership_clause(user_id, alias='sm.')})"
+            f"WHERE session_memory_fts MATCH :t{{i}} AND {_ownership_clause(user_id, alias='sm.')} "
+            f"AND {_not_hidden_sql('sm.')})"
         )
     document_counts: list[int] = []
     for batch in batched(fts_query.phrases, _TERM_COUNTS_PER_STATEMENT):
@@ -1024,7 +1054,8 @@ async def lexical_search(
                 f"FROM session_memory WHERE {_ownership_clause(user_id)} "
                 "AND content_tsv @@ websearch_to_tsquery('english', :q)"
                 f"{_tier_sql(tier_filter)}{_project_sql(project)}{_role_sql(role_filter)}"
-                f"{_age_exclusion_sql(subagent_working_before, digested_raw_before)} "
+                f"{_age_exclusion_sql(subagent_working_before, digested_raw_before)}"
+                f"{_and_not_hidden_sql()} "
                 "ORDER BY rank DESC LIMIT :limit"
             )
             params: dict[str, Any] = {"q": query, "limit": limit}
@@ -1053,7 +1084,7 @@ async def lexical_search(
                 "FROM session_memory_fts "
                 "JOIN session_memory sm ON sm.id = session_memory_fts.rowid "
                 "WHERE session_memory_fts MATCH :q AND "
-                f"{_ownership_clause(user_id, alias='sm.')}"
+                f"{_ownership_clause(user_id, alias='sm.')} AND {_not_hidden_sql('sm.')}"
                 f"{_tier_sql(tier_filter, column='sm.tier')}{_project_sql(project, alias='sm.')}"
                 f"{_role_sql(role_filter, alias='sm.')}"
                 f"{_age_exclusion_sql(subagent_working_before, digested_raw_before, alias='sm.')} "
@@ -1075,7 +1106,7 @@ async def lexical_search(
         # then score in Python by matched-word count (higher is better).
         like_conditions = [func.lower(SessionMemory.content).contains(w) for w in words]
         like_stmt = select(SessionMemory.id, SessionMemory.content, SessionMemory.ts).where(
-            _ownership_orm(user_id), or_(*like_conditions)
+            _ownership_orm(user_id), or_(*like_conditions), _not_hidden_marker_orm()
         )
         if tier_filter is not None:
             like_stmt = like_stmt.where(SessionMemory.tier.in_(tier_filter))
@@ -1163,6 +1194,7 @@ async def dense_search(
             _ownership_orm(user_id),
             SessionMemory.embedding.is_not(None),
             SessionMemory.embeddingModel == embedding_model,
+            _not_hidden_marker_orm(),
         )
         if tier_filter is not None:
             dense_stmt = dense_stmt.where(SessionMemory.tier.in_(tier_filter))
@@ -1432,6 +1464,9 @@ async def fetch_chunk_stale(
     backfill candidate set for the reembed sweep's additive chunk
     pass.
 
+    A hidden row of the subagent turn-facts stage never gets chunks. The chunk leg of recall has
+    no marker column to test, so a row without chunks is how that leg stays free of hidden rows.
+
     Oldest-first unconditionally (drain-ordering convention): unlike
     ``fetch_embedding_stale`` this has no newest-first mode — chunk backfill is
     a one-shot convergent sweep over the existing corpus, not an ongoing
@@ -1452,6 +1487,7 @@ async def fetch_chunk_stale(
             SessionMemory.embeddingModel == embedding_model,
             SessionMemory.embedding.is_not(None),
             ~has_current_chunk,
+            _not_hidden_marker_orm(),
         )
         .order_by(SessionMemory.id.asc())
         .limit(limit)
@@ -3316,6 +3352,7 @@ async def delete_by_project(session: AsyncSession, *, user_id: str, project: str
     """
     clause = and_(SessionMemory.userId == user_id, SessionMemory.project == project)
     doomed_ids = select(SessionMemory.id).where(clause)
+    await delete_runs_of_reports(session, user_id, doomed_ids)
     await session.execute(
         delete(MemoryEntityMention).where(MemoryEntityMention.memoryId.in_(doomed_ids))
     )
@@ -3342,6 +3379,7 @@ async def delete_null_project(session: AsyncSession, *, user_id: str) -> int:
     """
     clause = and_(SessionMemory.userId == user_id, SessionMemory.project.is_(None))
     doomed_ids = select(SessionMemory.id).where(clause)
+    await delete_runs_of_reports(session, user_id, doomed_ids)
     await session.execute(
         delete(MemoryEntityMention).where(MemoryEntityMention.memoryId.in_(doomed_ids))
     )
@@ -3616,6 +3654,125 @@ async def agent_run_turns(
         .limit(limit)
     )
     return [dict(row._mapping) for row in (await session.execute(stmt)).all()]
+
+
+def _assistant_turns_where(user_id: str, ids: Sequence[int]) -> ColumnElement[bool]:
+    return and_(
+        SessionMemory.userId == user_id,
+        SessionMemory.id.in_(ids),
+        SessionMemory.tier == literal_column("'working'"),
+        SessionMemory.role == literal_column("'assistant'"),
+    )
+
+
+async def fetch_assistant_turns_by_ids(
+    session: AsyncSession, *, user_id: str, ids: Sequence[int]
+) -> list[dict[str, Any]]:
+    """The user's working assistant turns among *ids*, with their full content, oldest first.
+
+    An id that retention removed, that belongs to another user or that is not an assistant turn
+    is absent from the result. The ids are bound `_ID_CHUNK` at a time.
+    """
+    columns = (
+        SessionMemory.id,
+        SessionMemory.ts,
+        SessionMemory.role,
+        SessionMemory.content,
+        SessionMemory.project,
+    )
+    rows: list[dict[str, Any]] = []
+    for chunk in batched(sorted(set(ids)), _ID_CHUNK):
+        stmt = select(*columns).where(_assistant_turns_where(user_id, chunk))
+        rows += [dict(row._mapping) for row in (await session.execute(stmt)).all()]
+    return sorted(rows, key=lambda row: (row["ts"], row["id"]))
+
+
+def subagent_hidden_clause(user_id: str) -> ColumnElement[bool]:
+    """The marker of a hidden row of the subagent turn-facts stage, for one user.
+
+    A shadow or holdout run writes rows that carry this marker and that no reader may show.
+    One predicate serves the page read and the delete check, so a count and a delete agree.
+    A live row of the stage has ``isLatest = true`` and never matches. A live row that a later
+    supersession closed has a ``supersededBy`` and never matches, so it stays visible like any
+    other closed row. Nothing supersedes a hidden row, so ``supersededBy`` is NULL for every one of
+    them. A live row that a retirement closed with no recorded successor does match, and a reader
+    that applies this clause skips it. The partial index of revision
+    ``0023_hidden_row_marker_index`` has the same predicate on its first four terms, and a
+    guard test pins the two together.
+    """
+    return and_(SessionMemory.userId == user_id, *_hidden_marker_terms())
+
+
+def _hidden_marker_terms() -> tuple[ColumnElement[bool], ...]:
+    return (
+        SessionMemory.originClass == literal_column("'agent'"),
+        SessionMemory.sessionKind == literal_column("'subagent'"),
+        SessionMemory.isLatest.is_(False),
+        SessionMemory.supersededBy.is_(None),
+        SessionMemory.tier.in_(("semantic", "procedural")),
+    )
+
+
+def _not_hidden_marker_orm() -> ColumnElement[bool]:
+    """`not_subagent_hidden` for any owner list: the marker has no term about the owner."""
+    return not_(func.coalesce(and_(*_hidden_marker_terms()), false()))
+
+
+def not_subagent_hidden(user_id: str) -> ColumnElement[bool]:
+    """The rows of *user_id* that a reader may show: every row that `subagent_hidden_clause` misses.
+
+    A plain negation drops rows by mistake. ``originClass`` and ``sessionKind`` are nullable, and
+    for a closed row with both NULL the marker evaluates to NULL, so ``NOT marker`` is NULL and
+    the row would vanish. Every reader that shows rows without an ``isLatest`` filter must use
+    this function and never ``~subagent_hidden_clause(...)``.
+    """
+    return not_(func.coalesce(subagent_hidden_clause(user_id), false()))
+
+
+async def max_memory_id(session: AsyncSession) -> int:
+    return (await session.scalar(select(func.max(SessionMemory.id)))) or 0
+
+
+async def subagent_hidden_rows(
+    session: AsyncSession, *, user_id: str, after_id: int, upto_id: int
+) -> list[tuple[int, Any]]:
+    """``(id, sourceIds)`` of the user's hidden rows with ``after_id < id <= upto_id``."""
+    stmt = (
+        select(SessionMemory.id, SessionMemory.sourceIds)
+        .where(
+            subagent_hidden_clause(user_id),
+            SessionMemory.id > after_id,
+            SessionMemory.id <= upto_id,
+        )
+        .order_by(SessionMemory.id)
+    )
+    return [(row[0], row[1]) for row in (await session.execute(stmt)).all()]
+
+
+async def delete_subagent_hidden_rows(
+    session: AsyncSession, *, user_id: str, ids: Sequence[int]
+) -> int:
+    """Delete the rows among *ids* that still carry the hidden marker, with their child rows.
+
+    The marker is checked again inside the transaction, so an id that turned live is never
+    deleted. Returns the row count. The caller commits.
+    """
+    deleted = 0
+    for chunk in batched(ids, _ID_CHUNK):
+        stmt = select(SessionMemory.id).where(
+            SessionMemory.id.in_(chunk), subagent_hidden_clause(user_id)
+        )
+        if not (marked := list((await session.scalars(stmt)).all())):
+            continue
+        for child in (MemoryEntityMention, MemoryConcept, SessionMemoryChunk):
+            await session.execute(delete(child).where(child.memoryId.in_(marked)))
+        result = await session.execute(
+            delete(SessionMemory).where(
+                SessionMemory.id.in_(marked), subagent_hidden_clause(user_id)
+            )
+        )
+        deleted += cast(CursorResult[Any], result).rowcount or 0
+    return deleted
 
 
 async def unreconstructable_pending_ids(

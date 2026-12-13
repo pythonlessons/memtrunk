@@ -80,16 +80,11 @@ class ReportFactsJob:
     source_origins: frozenset[str | None]
 
 
-def parse_claims(reply: str, *, prompt: str) -> Claims:
-    """Decisions, facts and procedures of one digest reply, after the structural quality gate.
+def digest_claims(digest: dict[str, Any]) -> Claims:
+    """Decisions, facts and procedures of one parsed digest, after the quality gate and the scrub.
 
-    A reply that is too long, has too many tags or has no valid block yields no claims. The
-    parser never raises.
+    No count cap applies here. The caller bounds the number of claims.
     """
-    if len(reply) > MAX_REPLY_CHARS or reply.count("<") > MAX_REPLY_TAGS:
-        logger.debug(f"[{_LABEL}] reply refused before parsing: chars={len(reply)}")
-        return [], []
-    digest = parse_digest_xml(reply, prompt=prompt)
     gate_on = fact_quality_gate_enabled()
     facts = [
         {**fact, "text": text}
@@ -107,6 +102,19 @@ def parse_claims(reply: str, *, prompt: str) -> Claims:
         for procedure in digest.get("procedures") or []
         if _keep_claim(text := scrub_secrets_text(str(procedure or "")), gate_on=gate_on)
     ]
+    return facts, procedures
+
+
+def parse_claims(reply: str, *, prompt: str) -> Claims:
+    """Decisions, facts and procedures of one digest reply, after the structural quality gate.
+
+    A reply that is too long, has too many tags or has no valid block yields no claims. The
+    parser never raises.
+    """
+    if len(reply) > MAX_REPLY_CHARS or reply.count("<") > MAX_REPLY_TAGS:
+        logger.debug(f"[{_LABEL}] reply refused before parsing: chars={len(reply)}")
+        return [], []
+    facts, procedures = digest_claims(parse_digest_xml(reply, prompt=prompt))
     return facts[:MAX_FACTS], procedures[:MAX_PROCEDURES]
 
 

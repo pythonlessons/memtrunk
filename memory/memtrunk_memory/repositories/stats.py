@@ -10,7 +10,17 @@ from collections.abc import AsyncIterator, Collection
 from contextlib import asynccontextmanager
 from typing import Any
 
-from sqlalchemy import Select, String, func, literal_column, or_, select
+from sqlalchemy import (
+    ColumnElement,
+    ScalarSelect,
+    Select,
+    String,
+    and_,
+    func,
+    literal_column,
+    or_,
+    select,
+)
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..shared.platform import clock
@@ -27,6 +37,8 @@ from .session_memory import (
     _content_floor,
     _enrichable_turn_conditions,
     _ownership_orm,
+    not_subagent_hidden,
+    subagent_hidden_clause,
 )
 from ..shared.entities import normalize_entity
 from ..shared.project_scope import _NO_PROJECT, ProjectInjectScope
@@ -63,6 +75,26 @@ async def _session_or(
         yield owned
 
 
+async def grouped_counts_without_hidden(
+    session: AsyncSession, stmt: Select[Any], user_id: str
+) -> dict[tuple[Any, ...], int]:
+    """The groups of *stmt* (the group columns, then a count) minus the user's hidden rows.
+
+    The statement keeps its own predicate, so a covering index still serves it. The hidden rows
+    come from a second statement, which the partial index of revision 0023 serves. A plain
+    ``NOT`` on the marker would force a scan of every row of the user. A group that only hidden
+    rows filled drops out of the result.
+    """
+    total = {tuple(row[:-1]): row[-1] for row in (await session.execute(stmt)).all()}
+    hidden_stmt = stmt.where(subagent_hidden_clause(user_id))
+    hidden = {tuple(row[:-1]): row[-1] for row in (await session.execute(hidden_stmt)).all()}
+    return {
+        key: count - hidden.get(key, 0)
+        for key, count in total.items()
+        if count > hidden.get(key, 0)
+    }
+
+
 async def tier_counts(
     sm: async_sessionmaker[AsyncSession], *, user_id: str, session: AsyncSession | None = None
 ) -> dict[str, int]:
@@ -72,7 +104,8 @@ async def tier_counts(
         .group_by(SessionMemory.tier)
     )
     async with _session_or(sm, session) as session:
-        return {row[0]: row[1] for row in (await session.execute(stmt)).all()}
+        counts = await grouped_counts_without_hidden(session, stmt, user_id)
+    return {key[0]: count for key, count in counts.items()}
 
 
 async def embedding_counts(
@@ -81,19 +114,28 @@ async def embedding_counts(
     """How many rows of *user_id* hold a vector and how many still lack one. A row with no content
     counts as neither, because it never gets a vector."""
     owner = _ownership_orm(user_id)
+    hidden = subagent_hidden_clause(user_id)
+    has_vector = SessionMemory.embedding.is_not(None)
+    wants_vector = and_(SessionMemory.embedding.is_(None), func.length(SessionMemory.content) > 0)
+
+    def count(*conditions: ColumnElement[bool]) -> ScalarSelect[int]:
+        stmt = select(func.count()).select_from(SessionMemory).where(owner, *conditions)
+        return stmt.scalar_subquery()
+
     stmt = select(
-        select(func.count())
-        .select_from(SessionMemory)
-        .where(owner, SessionMemory.embedding.is_not(None))
-        .scalar_subquery(),
-        select(func.count())
-        .select_from(SessionMemory)
-        .where(owner, SessionMemory.embedding.is_(None), func.length(SessionMemory.content) > 0)
-        .scalar_subquery(),
+        count(has_vector),
+        count(has_vector, hidden),
+        count(wants_vector),
+        count(wants_vector, hidden),
     )
     async with _session_or(sm, session) as session:
-        embedded, unembedded = (await session.execute(stmt)).one()
-    return {"embedded": embedded or 0, "unembedded": unembedded or 0}
+        embedded, hidden_embedded, unembedded, hidden_unembedded = (
+            await session.execute(stmt)
+        ).one()
+    return {
+        "embedded": (embedded or 0) - (hidden_embedded or 0),
+        "unembedded": (unembedded or 0) - (hidden_unembedded or 0),
+    }
 
 
 async def knowledge_type_counts(
@@ -106,7 +148,8 @@ async def knowledge_type_counts(
         .group_by(SessionMemory.knowledgeType)
     )
     async with _session_or(sm, session) as session:
-        return {row[0]: row[1] for row in (await session.execute(stmt)).all()}
+        counts = await grouped_counts_without_hidden(session, stmt, user_id)
+    return {key[0]: count for key, count in counts.items()}
 
 
 async def project_counts(
@@ -118,7 +161,8 @@ async def project_counts(
         .group_by(SessionMemory.project)
     )
     async with _session_or(sm, session) as session:
-        return {(row[0] or _NO_PROJECT): row[1] for row in (await session.execute(stmt)).all()}
+        counts = await grouped_counts_without_hidden(session, stmt, user_id)
+    return {(key[0] or _NO_PROJECT): count for key, count in counts.items()}
 
 
 async def graph_counts(
@@ -292,7 +336,7 @@ async def browse_memories(
     offset: int = 0,
 ) -> dict[str, Any]:
     """Paged browse of the caller's own memories."""
-    where = [_ownership_orm(user_id)]
+    where = [_ownership_orm(user_id), not_subagent_hidden(user_id)]
     if tier:
         where.append(SessionMemory.tier == tier)
     if knowledge_type:

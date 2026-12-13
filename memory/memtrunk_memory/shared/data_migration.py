@@ -46,6 +46,7 @@ from .models import (
     MemoryInjectionQuery,
     MemoryServiceApiKey,
     SessionMemoryArchive,
+    SubagentTurnFactRun,
     UsefulnessToolExcerpt,
 )
 from .platform.logs import logger
@@ -61,9 +62,9 @@ from .vector_codec import decode_json_vector, pack_vector
 MARKER_TABLE = MemoryDataMigration.__tablename__
 
 # Tables only the target holds: the marker, the standalone service's own API keys, the instance
-# fallback summarizer, the judge tool-excerpt store, the recall-query store, the dedup-label store
-# and the session-memory archive. None ever existed in a gateway database, so none has a source to
-# copy from or to erase.
+# fallback summarizer, the judge tool-excerpt store, the recall-query store, the dedup-label store,
+# the session-memory archive and the subagent turn-facts ledger. None ever existed in a gateway
+# database, so none has a source to copy from or to erase.
 TARGET_ONLY_TABLES = frozenset(
     {
         MARKER_TABLE,
@@ -73,6 +74,7 @@ TARGET_ONLY_TABLES = frozenset(
         MemoryInjectionQuery.__tablename__,
         MemoryDedupLabel.__tablename__,
         SessionMemoryArchive.__tablename__,
+        SubagentTurnFactRun.__tablename__,
     }
 )
 

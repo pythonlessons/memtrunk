@@ -238,8 +238,12 @@ def _squash(text: str) -> str:
     return re.sub(r"\s+", "", text.replace("session_memory.", "")).upper()
 
 
-async def _statement_of(read, db_engine) -> tuple[str, dict]:  # noqa: ANN001
-    """The PostgreSQL text and the bound parameters of the one statement that a read runs."""
+async def _statement_of(read, db_engine, *, statements: int = 1) -> tuple[str, dict]:  # noqa: ANN001
+    """The PostgreSQL text and the bound parameters of the first statement that a read runs.
+
+    A count that excludes the hidden rows of the subagent turn-facts stage runs a second statement
+    for the hidden rows. The first statement is the one that the partial index of this revision serves.
+    """
     seen: list = []
     engine = db_engine.sync_engine
 
@@ -251,7 +255,7 @@ async def _statement_of(read, db_engine) -> tuple[str, dict]:  # noqa: ANN001
         await read(get_memory_sessionmaker(), user_id="u1")
     finally:
         event.remove(engine, "before_execute", _on)
-    assert len(seen) == 1
+    assert len(seen) == statements
     compiled = seen[0].compile(dialect=postgresql.dialect())
     return _squash(str(compiled)), compiled.params
 
@@ -261,7 +265,7 @@ async def test_the_knowledge_type_count_keeps_the_predicate_of_its_partial_index
         _KNOWLEDGE_TYPE
     ]
 
-    sql, _ = await _statement_of(stats.knowledge_type_counts, db_engine)
+    sql, _ = await _statement_of(stats.knowledge_type_counts, db_engine, statements=2)
 
     assert _squash(predicate) in sql
 

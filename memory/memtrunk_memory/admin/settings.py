@@ -21,6 +21,13 @@ from ..clients.embedder_client import (
 )
 from ..shared.knob_store import knob_snapshot, set_knobs
 from ..shared.platform.logs import logger
+from ..shared.runtime_config import (
+    SUBAGENT_TURN_FACTS_MODES,
+    SUBAGENT_TURN_FACTS_SPEND_SHARE_MAX,
+    SUBAGENT_TURN_FACTS_USER_ID_CHARS_MAX,
+    SUBAGENT_TURN_FACTS_USER_IDS_MAX,
+    is_valid_turn_facts_user_id,
+)
 from ..shared.text_scrub import REDACTED
 from .envelope import AdminCall, AdminResult, AuditEvent, MemoryActor, MemoryAdminError
 from .settings_view import (
@@ -48,6 +55,42 @@ SIDECAR_CONNECTION_KEYS = frozenset(
 # The embedder alert throttle divides by the first key, so a stored 0 or None would raise. A stored 0
 # in the second key would alert on the first failed probe, before the transient-failure guard applies.
 ALERT_COUNT_KEYS = ("embedderHealthThrottleHours", "embedderHealthMinConsecutiveFailures")
+
+
+def _validate_subagent_turn_facts(updates: dict[str, Any]) -> None:
+    """Refuse a bad value of the four turn-facts keys before it is stored.
+
+    The readers in ``runtime_config`` also fall back on a bad stored value, but a save that the
+    reader would ignore would only hide the mistake from the admin.
+    """
+    if "memorySubagentTurnFactsMode" in updates and (
+        updates["memorySubagentTurnFactsMode"] not in SUBAGENT_TURN_FACTS_MODES
+    ):
+        raise MemoryAdminError(
+            422, f"memorySubagentTurnFactsMode must be one of {', '.join(SUBAGENT_TURN_FACTS_MODES)}"
+        )
+    if "memorySubagentTurnFactsUserIds" in updates:
+        ids = updates["memorySubagentTurnFactsUserIds"]
+        if not isinstance(ids, list) or len(ids) > SUBAGENT_TURN_FACTS_USER_IDS_MAX:
+            raise MemoryAdminError(
+                422,
+                "memorySubagentTurnFactsUserIds must be a list of at most "
+                f"{SUBAGENT_TURN_FACTS_USER_IDS_MAX} user ids",
+            )
+        if not all(is_valid_turn_facts_user_id(entry) for entry in ids):
+            raise MemoryAdminError(
+                422,
+                "memorySubagentTurnFactsUserIds entries must be non-blank strings of at most "
+                f"{SUBAGENT_TURN_FACTS_USER_ID_CHARS_MAX} characters, with no outer whitespace",
+            )
+        if len(set(ids)) != len(ids):
+            raise MemoryAdminError(422, "memorySubagentTurnFactsUserIds entries must be unique")
+    for key, hi in (
+        ("memorySubagentTurnFactsSpendSharePct", SUBAGENT_TURN_FACTS_SPEND_SHARE_MAX),
+        ("memorySubagentTurnFactsOnSharePct", 100),
+    ):
+        if key in updates and not (type(value := updates[key]) is int and 0 <= value <= hi):
+            raise MemoryAdminError(422, f"{key} must be an integer from 0 to {hi}")
 
 
 async def get_settings(actor: MemoryActor, call: AdminCall) -> AdminResult:
@@ -150,10 +193,25 @@ async def _apply_side_effects(
         _schedule_reranker_push(cleared)
 
 
+USER_IDS_KEY = "memorySubagentTurnFactsUserIds"
+
+
+def audited_user_ids(raw: Any) -> dict[str, int]:
+    """The audit projection of the turn-facts user list: how many entries, never which ones.
+
+    The list names the users that take part in the pilot, and the audit log is readable by roles
+    below the master admin. ``redact_secrets`` does not recurse into lists, so the raw list would
+    reach the log. The count keeps the trail useful: it shows that the list grew or shrank.
+    """
+    return {"count": len(raw) if isinstance(raw, list) else 0}
+
+
 def _audit_event(before: dict[str, Any], updates: dict[str, Any]) -> AuditEvent:
     server = knob_snapshot()
     audit_keys = sorted(before.keys() & updates.keys())
     after = {key: server.get(key) for key in audit_keys}
+    if USER_IDS_KEY in after:
+        after[USER_IDS_KEY] = audited_user_ids(server.get(USER_IDS_KEY))
     if "memoryEmbedderAuthToken" in after:
         after["memoryEmbedderAuthToken"] = REDACTED
     if "memoryEmbedderEndpoints" in after:
@@ -177,15 +235,18 @@ async def put_settings(actor: MemoryActor, call: AdminCall) -> AdminResult:
     for key in ALERT_COUNT_KEYS:
         if key in updates and not (type(value := updates[key]) is int and value >= 1):
             raise MemoryAdminError(422, f"{key} must be an integer of at least 1")
-    # before/after are built from MEMORY_SETTING_KEYS (construct-safe) plus the two secret-bearing
-    # keys, recorded as a redacted sentinel / the masked endpoint projection and never the raw
-    # value: redact_secrets only recurses into nested DICTS, never lists, so a raw endpoint list
+    _validate_subagent_turn_facts(updates)
+    # before/after are built from MEMORY_SETTING_KEYS (construct-safe) plus the secret-bearing
+    # keys, recorded as a redacted sentinel / the masked endpoint projection / a count of the
+    # turn-facts user list and never the raw value: redact_secrets only recurses into nested DICTS, never lists, so a raw endpoint list
     # would reach the audit log unredacted.
     before_server = knob_snapshot()
     known = memory_setting_keys()
     before = {k: before_server.get(k) for k in sorted(updates) if k in known}
     if "memoryEmbedderAuthToken" in updates:
         before["memoryEmbedderAuthToken"] = REDACTED
+    if USER_IDS_KEY in updates:
+        before[USER_IDS_KEY] = audited_user_ids(before_server.get(USER_IDS_KEY))
     if "memoryEmbedderEndpoints" in updates:
         before["memoryEmbedderEndpoints"] = masked_embedder_endpoints(
             before_server.get("memoryEmbedderEndpoints")

@@ -75,11 +75,7 @@ from ..shared.runtime_config import (
 from ..shared.text_scrub import scrub_secrets_text
 from .adjudicator import (
     DAILY_LLM_SPEND_CAP_USD,
-    ClaimPair,
-    StoredClaim,
     adjudicate,
-    effective_dedup_candidate_floor,
-    effective_semantic_duplicate_ceiling,
 )
 from .concepts import extract_concepts
 from .consolidation_memory_gate import (
@@ -95,6 +91,15 @@ from .consolidation_throttle import RateLimiter, limiter_for
 from .contamination import ALGORITHM_VERSION, score_contamination
 from .dedup_label_hook import emit_ingest_labels
 from .fact_quality import claim_reject_reason
+from .ingest_plan import (
+    FACT_BASE_CONFIDENCE,
+    PROCEDURE_BASE_IMPORTANCE,
+    IngestPlan,
+    PlanHooks,
+    plan_ingest,
+    procedure_ingest_kwargs,
+)
+from .ingest_plan import verbatim_match as _verbatim_match
 from .spend_meter import SpendMeter, current_spend_meter, spend_meter_scope
 from .summarizer import (
     ProgressCallback,
@@ -262,8 +267,8 @@ _KNOWN_FACTS_QUERY_CHARS = 4000
 _DIGEST_BATCH = 32  # unconsumed digests mined for facts/procedures per tick
 _REINFORCE_IMPORTANCE_STEP = 0.1
 _FACT_BASE_IMPORTANCE = 0.6
-_PROCEDURE_BASE_IMPORTANCE = 0.6
-_FACT_BASE_CONFIDENCE = 0.6
+_PROCEDURE_BASE_IMPORTANCE = PROCEDURE_BASE_IMPORTANCE
+_FACT_BASE_CONFIDENCE = FACT_BASE_CONFIDENCE
 _DECISION_CONFIDENCE = 0.7
 # Lifecycle math (agentmemory's anchored variant): weekly linear decay
 # with a floor; soft-retire only decayed-to-floor rows that were never reinforced.
@@ -313,16 +318,6 @@ async def deep_memory_enabled_for(
     if forbidden:
         return False
     return deep_state_for_project(project, enabled, disabled, root_default=root_default)
-
-
-def _cosine(a: list[float], b: list[float]) -> float:
-    """Cosine similarity (mirrors repositories.session_memory's private helper)."""
-    dot = sum(x * y for x, y in zip(a, b))
-    norm_a = math.sqrt(sum(x * x for x in a))
-    norm_b = math.sqrt(sum(y * y for y in b))
-    if norm_a == 0.0 or norm_b == 0.0:
-        return 0.0
-    return dot / (norm_a * norm_b)
 
 
 async def _insert_derived_row(
@@ -897,16 +892,6 @@ def digest_input_is_session_local() -> bool:
     call is a pure function of its own session's turns. ``_known_facts_for_digest`` reads the
     same count, so this answer and the prompt cannot drift apart."""
     return _digest_known_facts_k() <= 0
-
-
-def effective_dedup_candidates_per_fact() -> int:
-    """Stored candidates offered to the adjudicator per incoming claim."""
-    return optional_int_setting(
-        "memoryDedupCandidatesPerFact",
-        env_default=get_settings().memory_dedup_candidates_per_fact,
-        lo=1,
-        hi=25,
-    )
 
 
 async def _known_facts_for_digest(
@@ -2306,42 +2291,114 @@ async def _fold_tracked(
         reinforced[row_id] = {key: match[key] for key in ("confidence", "importance", "sourceIds")}
 
 
-def _verbatim_match(
-    text: str,
-    vec: list[float] | None,
-    candidates: list[dict[str, Any]],
-    existing: list[dict[str, Any]],
-    ceiling: float,
-) -> dict[str, Any] | None:
-    """The stored row *text* merely RESTATES, or None — the one fold that needs no LLM.
+async def _apply_ingest_plan(
+    sm: async_sessionmaker[AsyncSession],
+    plan: IngestPlan,
+    *,
+    session: AsyncSession | None = None,
+) -> int:
+    """Write what *plan* decided and return ``plan.changed``. A plan can be applied once.
 
-    Three legs, most deterministic signal first. (1) EXACT casefolded text identity against
-    the indexed candidates and every committed-or-pending row: the embedder is not
-    batch-reproducible (byte-identical text re-embeds anywhere across ~0.7-1.0
-    cosine), so a verbatim repeat routinely lands under *ceiling* and would double-insert,
-    while identity is a signal that nondeterminism cannot perturb. (2) the best indexed
-    candidate at or above *ceiling*. (3) a same-batch pending row at or above *ceiling* —
-    those are invisible to the indexed query, which reads committed state only.
-
-    *existing* carries this batch's pending rows too (they are appended as they are staged),
-    so leg 1 covers them, and leg 3 cosine-scans them for a non-identical restatement.
+    Verbatim folds reinforce their matches first. Each adjudicated DUPLICATE folds its claim
+    away. Every other claim keeps its row, and a REFINEMENT or CORRECTION also retires one
+    committed row, at most once per batch. The surviving rows, their concepts and the
+    retirements are written together, so a crash never retires a row whose successor is
+    missing. *session* has the meaning that it has for `ingest_facts`.
     """
-    key = text.casefold().strip()
-    exact = next(
-        (
-            row
-            for row in (*candidates, *existing)
-            if str(row.get("content") or "").casefold().strip() == key
-        ),
-        None,
+    from ..repositories.session_memory import (  # noqa: PLC0415
+        insert_concepts,
+        insert_memories,
+        supersede_memory,
     )
-    if exact is not None:
-        return exact
-    if candidates and float(candidates[0].get("similarity") or 0.0) >= ceiling:
-        return candidates[0]
-    return _find_duplicate(text, vec, [row for row in existing if row.get("id") is None], ceiling)[
-        0
-    ]
+
+    user_id, event_ts, source_ids = plan.user_id, plan.event_ts, plan.source_ids
+    reinforced: dict[int, dict[str, Any]] = {}
+    for verbatim in plan.verbatim_folds:
+        await _fold_tracked(sm, verbatim, reinforced, source_ids=source_ids, session=session)
+        metrics.record_fact_ingest_outcome("band1_reinforce")
+    # (stale row, its successor's row dict) — resolved to ids and written only once the
+    # successor exists, inside the same transaction (see below).
+    supersede_intents: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    # Staged rows an adjudicated DUPLICATE folded away, keyed by identity: two claims in
+    # one batch can carry equal dicts, so `list.remove` could drop the wrong one.
+    folded: set[int] = set()
+    # Committed ids already retired by this batch. A stored row offered as a candidate to
+    # two claims must not be retired twice — the second write would overwrite the first
+    # successor pointer and leave two latest rows contradicting each other.
+    retired_ids: set[int] = set()
+    # Every outcome below describes a row the end-of-batch insert has yet to write, so it
+    # is only true once that insert commits — a failed batch must credit nothing it rolled
+    # back. A fold commits on its own and is counted immediately.
+    deferred_outcomes = list(plan.deferred_outcomes)
+    for (new_row, by_ref), verdict in zip(plan.staged, plan.verdicts):
+        target = by_ref.get(verdict.ref) if verdict.ref is not None else None
+        if target is None:
+            deferred_outcomes.append(verdict.outcome)
+            continue
+        if verdict.decision == "DUPLICATE":
+            folded.add(id(new_row))
+            await _fold_tracked(sm, target, reinforced, source_ids=source_ids, session=session)
+            metrics.record_fact_ingest_outcome(verdict.outcome)
+            continue
+        target_id = target.get("id")
+        if target_id is None or target_id in retired_ids:
+            deferred_outcomes.append("adjudicated_distinct")
+            continue
+        retired_ids.add(target_id)
+        supersede_intents.append((target, new_row))
+        deferred_outcomes.append(verdict.outcome)
+    new_rows = [row for row in plan.new_rows if id(row) not in folded]
+
+    if new_rows:
+
+        async def _write_new_rows(s: AsyncSession) -> None:
+            ids = await insert_memories(s, new_rows, current_model=plan.model)
+            for row_id, row in zip(ids, new_rows):
+                row["id"] = row_id
+            concept_rows = [
+                {"memoryId": row["id"], "userId": user_id, "concept": concept}
+                for row in new_rows
+                for concept in (row.get("concepts") or [])
+            ]
+            if concept_rows:
+                await insert_concepts(s, concept_rows)
+            # Retirements ride the SAME transaction as the successors they point at:
+            # committing them first would leave a crash window where the old claim is
+            # retired and its replacement was never written, and the user loses the
+            # knowledge outright. tvalidEnd is the successor's validity start —
+            # COALESCE(tvalid, ts), and nothing writes tvalid, so event_ts (every new
+            # row's ts) is exactly that.
+            for stale_row, successor in supersede_intents:
+                await supersede_memory(
+                    s,
+                    memory_id=stale_row["id"],
+                    new_id=successor["id"],
+                    tvalid_end=event_ts,
+                    user_id=user_id,
+                )
+
+        if session is not None:
+            await _write_new_rows(session)
+        else:
+            async with sm() as owned:
+                await _write_new_rows(owned)
+                await owned.commit()
+    if session is not None:
+        await emit_ingest_labels(
+            session,
+            user_id=user_id,
+            project=plan.project,
+            source_session_id=plan.source_session_id,
+            role=plan.role,
+            claim_pairs=plan.claim_pairs,
+            staged=plan.staged,
+            verdicts=plan.verdicts,
+            folded=folded,
+            supersede_intents=supersede_intents,
+        )
+    for outcome in deferred_outcomes:
+        metrics.record_fact_ingest_outcome(outcome)
+    return plan.changed
 
 
 async def ingest_facts(
@@ -2358,6 +2415,7 @@ async def ingest_facts(
     session: AsyncSession | None = None,
     source_session_id: str | None = None,
     origin_class: str | None = None,
+    row_extra: dict[str, Any] | None = None,
 ) -> int:
     """Fold-or-store typed durable claims; return rows changed.
 
@@ -2419,197 +2477,42 @@ async def ingest_facts(
     `resolve_summarizer_for_user` — so every DB touch this function reaches, including the
     adjudicator's own spend-cap/resolver calls, is part of the one shared transaction.
     When *session* is omitted (default), unchanged: every write commits on its own, and a
-    failure is logged and swallowed (fail-open per user batch, returning whatever
-    `changed` had already reached).
+    failure is logged and swallowed (fail-open per user batch). A failure while planning
+    writes nothing and returns 0. A failure while applying returns the planned count.
 
     *source_session_id* names the session the claims were distilled from, or None when they
     come from several. It only labels the batch that a registered ``dedup_labels`` hook
     receives. That hook runs only with a shared *session*, after the new rows are written.
-    """
-    from ..repositories.session_memory import (  # noqa: PLC0415
-        get_semantic_facts,
-        insert_concepts,
-        insert_memories,
-        nearest_semantic_facts,
-        supersede_memory,
-    )
 
-    ceiling = effective_semantic_duplicate_ceiling()
-    floor = effective_dedup_candidate_floor()
-    per_claim = effective_dedup_candidates_per_fact()
-    changed = 0
+    The call is `plan_ingest` (every read and the adjudicator call, no write) followed by
+    `_apply_ingest_plan` (every write). *row_extra* adds columns to each NEW row only.
+    """
+    plan: IngestPlan | None = None
     try:
-        texts = [(claim, text) for claim in facts if (text := str(claim.get("text") or "").strip())]
-        existing = await get_semantic_facts(
+        plan = await plan_ingest(
             sm,
             user_id=user_id,
+            facts=facts,
+            source_ids=source_ids,
+            event_ts=event_ts,
             project=project,
+            tier=tier,
+            role=role,
+            importance=importance,
             session=session,
-            texts=[text for _claim, text in texts],
+            source_session_id=source_session_id,
+            origin_class=origin_class,
+            row_extra=row_extra,
+            hooks=PlanHooks(
+                embed=embed_documents_off_loop,
+                get_embedder=get_embedder,
+                current_model=current_embedder_model,
+                verbatim_match=_verbatim_match,
+                adjudicate=adjudicate,
+                now_iso=now_iso,
+            ),
         )
-        vecs = await embed_documents_off_loop(
-            get_embedder(),
-            [text for _claim, text in texts],
-            log_prefix=f"consolidation:{role}s",
-        )
-        model = current_embedder_model()
-        new_rows: list[dict[str, Any]] = []
-        # (stale row, its successor's row dict) — resolved to ids and written only once the
-        # successor exists, inside the same transaction (see below).
-        supersede_intents: list[tuple[dict[str, Any], dict[str, Any]]] = []
-        # Staged rows an adjudicated DUPLICATE folded away, keyed by identity: two claims in
-        # one batch can carry equal dicts, so `list.remove` could drop the wrong one.
-        folded: set[int] = set()
-        # Committed ids already retired by this batch. A stored row offered as a candidate to
-        # two claims must not be retired twice — the second write would overwrite the first
-        # successor pointer and leave two latest rows contradicting each other.
-        retired_ids: set[int] = set()
-        reinforced: dict[int, dict[str, Any]] = {}
-        # Every outcome below describes a row the end-of-batch insert has yet to write, so it
-        # is only true once that insert commits — a failed batch must credit nothing it rolled
-        # back. A fold commits on its own and is counted immediately.
-        deferred_outcomes: list[str] = []
-        # Per adjudicated claim: its staged row, and its candidate rows keyed by the
-        # batch-local reference the prompt showed them under (never a database id — see
-        # adjudicator.StoredClaim).
-        staged: list[tuple[dict[str, Any], dict[int, dict[str, Any]]]] = []
-        claim_pairs: list[ClaimPair] = []
-        next_ref = 1
-        for (claim, text), vec in zip(texts, vecs):
-            knowledge_type = claim.get("type") or "fact"
-            candidates: list[dict[str, Any]] = []
-            if model is not None and vec is not None:
-                candidates = await nearest_semantic_facts(
-                    sm,
-                    user_id=user_id,
-                    query_vector=vec,
-                    embedding_model=model,
-                    project=project,
-                    limit=per_claim,
-                    min_similarity=floor,
-                    session=session,
-                )
-            if (verbatim := _verbatim_match(text, vec, candidates, existing, ceiling)) is not None:
-                await _fold_tracked(
-                    sm, verbatim, reinforced, source_ids=source_ids, session=session
-                )
-                changed += 1
-                metrics.record_fact_ingest_outcome("band1_reinforce")
-                continue
-            new_row = {
-                "sessionContentId": None,
-                "userId": user_id,
-                "sessionId": None,  # cross-session by construction
-                "ts": event_ts,
-                "role": role,
-                "content": text,
-                "embedding": vec,
-                "importance": importance,
-                "concepts": extract_concepts(text),
-                "enrichedAt": now_iso(),
-                "tier": tier,
-                "sourceIds": list(source_ids),
-                "knowledgeType": knowledge_type,
-                "confidence": float(claim.get("confidence") or _FACT_BASE_CONFIDENCE),
-                "isLatest": True,
-                "project": project,
-                "originClass": origin_class,
-            }
-            new_rows.append(new_row)
-            existing.append(new_row)
-            changed += 1
-            if not candidates:
-                deferred_outcomes.append("insert_only")
-                continue
-            by_ref = dict(enumerate(candidates, start=next_ref))
-            next_ref += len(candidates)
-            claim_pairs.append(
-                ClaimPair(
-                    text=text,
-                    knowledge_type=knowledge_type,
-                    stored=[
-                        StoredClaim(
-                            ref=ref,
-                            content=str(row.get("content") or ""),
-                            tier=str(row.get("tier") or ""),
-                            knowledge_type=str(row.get("knowledgeType") or ""),
-                            similarity=float(row.get("similarity") or 0.0),
-                        )
-                        for ref, row in by_ref.items()
-                    ],
-                )
-            )
-            staged.append((new_row, by_ref))
-
-        verdicts = await adjudicate(sm, user_id=user_id, pairs=claim_pairs, session=session)
-        for (new_row, by_ref), verdict in zip(staged, verdicts):
-            target = by_ref.get(verdict.ref) if verdict.ref is not None else None
-            if target is None:
-                deferred_outcomes.append(verdict.outcome)
-                continue
-            if verdict.decision == "DUPLICATE":
-                folded.add(id(new_row))
-                await _fold_tracked(sm, target, reinforced, source_ids=source_ids, session=session)
-                metrics.record_fact_ingest_outcome(verdict.outcome)
-                continue
-            target_id = target.get("id")
-            if target_id is None or target_id in retired_ids:
-                deferred_outcomes.append("adjudicated_distinct")
-                continue
-            retired_ids.add(target_id)
-            supersede_intents.append((target, new_row))
-            deferred_outcomes.append(verdict.outcome)
-        new_rows = [row for row in new_rows if id(row) not in folded]
-
-        if new_rows:
-
-            async def _write_new_rows(s: AsyncSession) -> None:
-                ids = await insert_memories(s, new_rows, current_model=model)
-                for row_id, row in zip(ids, new_rows):
-                    row["id"] = row_id
-                concept_rows = [
-                    {"memoryId": row["id"], "userId": user_id, "concept": concept}
-                    for row in new_rows
-                    for concept in (row.get("concepts") or [])
-                ]
-                if concept_rows:
-                    await insert_concepts(s, concept_rows)
-                # Retirements ride the SAME transaction as the successors they point at:
-                # committing them first would leave a crash window where the old claim is
-                # retired and its replacement was never written, and the user loses the
-                # knowledge outright. tvalidEnd is the successor's validity start —
-                # COALESCE(tvalid, ts), and nothing writes tvalid, so event_ts (every new
-                # row's ts) is exactly that.
-                for stale_row, successor in supersede_intents:
-                    await supersede_memory(
-                        s,
-                        memory_id=stale_row["id"],
-                        new_id=successor["id"],
-                        tvalid_end=event_ts,
-                        user_id=user_id,
-                    )
-
-            if session is not None:
-                await _write_new_rows(session)
-            else:
-                async with sm() as owned:
-                    await _write_new_rows(owned)
-                    await owned.commit()
-        if session is not None:
-            await emit_ingest_labels(
-                session,
-                user_id=user_id,
-                project=project,
-                source_session_id=source_session_id,
-                role=role,
-                claim_pairs=claim_pairs,
-                staged=staged,
-                verdicts=verdicts,
-                folded=folded,
-                supersede_intents=supersede_intents,
-            )
-        for outcome in deferred_outcomes:
-            metrics.record_fact_ingest_outcome(outcome)
+        return await _apply_ingest_plan(sm, plan, session=session)
     except Exception as exc:  # noqa: BLE001
         if session is not None:
             # Propagate so the caller's shared transaction rolls back the
@@ -2619,7 +2522,7 @@ async def ingest_facts(
             f"[MemoryConsolidation] fact ingestion failed: {scrub_secrets_text(str(exc))}",
             exc_info=True,
         )
-    return changed
+    return plan.changed if plan is not None else 0
 
 
 async def _ingest_procedures(
@@ -2633,6 +2536,7 @@ async def _ingest_procedures(
     session: AsyncSession | None = None,
     source_session_id: str | None = None,
     origin_class: str | None = None,
+    row_extra: dict[str, Any] | None = None,
 ) -> int:
     """Fold-or-store procedural how-to rows; return rows changed.
 
@@ -2651,16 +2555,14 @@ async def _ingest_procedures(
     return await ingest_facts(
         sm,
         user_id=user_id,
-        facts=[{"text": text, "type": "workflow"} for text in procedures],
+        **procedure_ingest_kwargs(procedures),
         source_ids=source_ids,
         event_ts=event_ts,
         project=project,
-        tier="procedural",
-        role="procedure",
-        importance=_PROCEDURE_BASE_IMPORTANCE,
         session=session,
         source_session_id=source_session_id,
         origin_class=origin_class,
+        row_extra=row_extra,
     )
 
 
@@ -2892,35 +2794,6 @@ async def consolidate_episodic_to_semantic(
                 f"[MemoryConsolidation] semantic stage failed for one user: {type(exc).__name__}"
             )
     return changed
-
-
-def _find_duplicate(
-    fact: str,
-    vec: list[float] | None,
-    existing: list[dict[str, Any]],
-    threshold: float,
-) -> tuple[dict[str, Any] | None, float]:
-    """The BEST existing row *fact* matches and that row's similarity, else (None, 0.0).
-
-    Embedding cosine when both sides have vectors; exact casefolded-text equality
-    (similarity 1.0) as the degraded no-embedder fallback (better than inserting
-    obvious dupes). Best rather than first: `_verbatim_match` bands the returned score
-    against the duplicate ceiling, and a first-match scan could hand back a merely
-    related row and hide a verbatim twin sitting behind it. The score rides alongside
-    rather than being stamped onto the row: rows returned out of the pending in-batch
-    list are handed to `insert_memories` verbatim, where a stray key would reach the
-    ORM constructor.
-    """
-    fact_key = fact.casefold().strip()
-    scored: list[tuple[dict[str, Any], float]] = []
-    for row in existing:
-        other_vec = row.get("embedding")
-        if vec is not None and other_vec is not None:
-            if (score := _cosine(vec, list(other_vec))) >= threshold:
-                scored.append((row, score))
-        elif str(row.get("content") or "").casefold().strip() == fact_key:
-            scored.append((row, 1.0))
-    return max(scored, key=lambda pair: pair[1]) if scored else (None, 0.0)
 
 
 async def consolidate_to_procedural(

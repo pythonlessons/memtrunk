@@ -1,4 +1,4 @@
-"""Tier-2 live-PostgreSQL proof of memory's data-bearing revisions (0004, 0006, 0008, 0009, 0011, 0012, 0013, 0014, 0015, 0016, 0017, 0018, 0019, 0020, 0021) and the chain.
+"""Tier-2 live-PostgreSQL proof of memory's data-bearing revisions (0004, 0006, 0008, 0009, 0011, 0012, 0013, 0014, 0015, 0016, 0017, 0018, 0019, 0020, 0021, 0022) and the chain.
 
 Runs ONLY against a live Postgres bed, skipped unless MEMTRUNK_TEST_PG_DIRECT_URL is set:
 
@@ -34,7 +34,12 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from memtrunk_memory.admin import reads
 from memtrunk_memory.repositories import session_memory, stats
-from memtrunk_memory.shared.models import MemoryBase, MemoryDedupLabel, SessionMemoryArchive
+from memtrunk_memory.shared.models import (
+    MemoryBase,
+    MemoryDedupLabel,
+    SessionMemoryArchive,
+    SubagentTurnFactRun,
+)
 from memtrunk_memory.shared.platform.migrations import make_memory_alembic_config
 from memtrunk_memory.shared.settings import get_memory_settings
 from tests.overview_counts_support import (
@@ -1468,7 +1473,9 @@ def _overview_read_plan(url: str, read: Callable[..., Coroutine], keep: str) -> 
             await read(async_sessionmaker(engine, expire_on_commit=False), user_id="u0")
         finally:
             await engine.dispose()
-        ((statement, parameters),) = sent
+        # A count that leaves out hidden rows sends the hidden-row read second. The partial
+        # index of the revision under test serves the first read.
+        (statement, parameters), *_hidden_read = sent
         connection = await asyncpg.connect(**_dsn(url))
         try:
             transaction = connection.transaction()
@@ -1778,3 +1785,129 @@ async def test_a_statement_timeout_in_an_overview_facet_leaves_the_shared_transa
                 await fast(session)
     finally:
         await engine.dispose()
+
+
+_LATEST_TEXT_MD5 = "c9e4a7b2d158"
+_RUN_LEDGER = "0022_subagent_turn_fact_run"
+_RUN_INSERT = (
+    'INSERT INTO subagent_turn_fact_run ("userId", "reportId", mode, arm, status, "createdAt") '
+    "VALUES ('u1', $1, $2, 'shadow', 'ok', '2026-01-01T00:00:00Z')"
+)
+
+
+def test_the_run_ledger_revision_creates_the_table_with_its_key_and_index(bed) -> None:
+    _migrate(bed, "upgrade", _LATEST_TEXT_MD5)
+    assert _fetch(bed, "SELECT to_regclass('subagent_turn_fact_run')::text") == [(None,)]
+
+    _migrate(bed, "upgrade", _RUN_LEDGER)
+
+    assert _version(bed) == _RUN_LEDGER
+    assert _fetch(
+        bed,
+        "SELECT count(*) FROM information_schema.columns WHERE table_name = 'subagent_turn_fact_run'",
+    ) == [(len(SubagentTurnFactRun.__table__.c),)]
+    assert _fetch(
+        bed,
+        "SELECT conname FROM pg_constraint "
+        "WHERE conrelid = 'subagent_turn_fact_run'::regclass AND contype IN ('u', 'f') ORDER BY 1",
+    ) == [("uq_subagent_turn_fact_run_reportId_mode",)]
+    assert _fetch(
+        bed,
+        "SELECT indexname FROM pg_indexes WHERE tablename = 'subagent_turn_fact_run' "
+        "AND indexname LIKE 'ix_%'",
+    ) == [("ix_subagent_turn_fact_run_userId_createdAt",)]
+
+
+def test_the_run_ledger_closes_a_report_and_mode_to_one_row_and_defaults_its_counters(bed) -> None:
+    _migrate(bed, "upgrade", _RUN_LEDGER)
+
+    _execute(bed, _RUN_INSERT, 7, "shadow")
+    _execute(bed, _RUN_INSERT, 7, "on")
+
+    with pytest.raises(asyncpg.UniqueViolationError):
+        _execute(bed, _RUN_INSERT, 7, "shadow")
+    assert _fetch(
+        bed,
+        'SELECT items, rejects, folded, "newRows", "wouldSupersede", "inputChars", windows, '
+        '"truncatedWindows", "costUsd", model, "promptHash" FROM subagent_turn_fact_run '
+        "WHERE mode = 'on'",
+    ) == [(0, 0, 0, 0, 0, 0, 0, 0, 0.0, None, None)]
+
+
+def test_the_run_ledger_downgrade_drops_the_table_and_the_upgrade_rebuilds_it(bed) -> None:
+    _migrate(bed, "upgrade", _RUN_LEDGER)
+    _execute(bed, _RUN_INSERT, 7, "shadow")
+
+    _migrate(bed, "downgrade", _LATEST_TEXT_MD5)
+
+    assert _version(bed) == _LATEST_TEXT_MD5
+    assert _fetch(bed, "SELECT to_regclass('subagent_turn_fact_run')::text") == [(None,)]
+    assert _fetch(
+        bed, "SELECT count(*) FROM pg_indexes WHERE indexname LIKE 'ix_subagent_turn_fact_run_%'"
+    ) == [(0,)]
+
+    _migrate(bed, "upgrade", _RUN_LEDGER)
+    assert _fetch(bed, "SELECT count(*) FROM subagent_turn_fact_run") == [(0,)]
+
+
+_HIDDEN_INDEX = "0023_hidden_row_marker_index"
+_HIDDEN_INDEX_NAME = "ix_session_memory_userId_subagent_hidden"
+_HIDDEN_INDEX_DEFINITION = (
+    'session_memory USING btree ("userId") WHERE (("isLatest" IS FALSE) AND '
+    "((\"originClass\")::text = 'agent'::text) AND ((\"sessionKind\")::text = 'subagent'::text) AND "
+    '("supersededBy" IS NULL))'
+)
+_HIDDEN_INDEX_STATE = (
+    "SELECT i.indisvalid, i.indisready, pg_get_indexdef(i.indexrelid) FROM pg_index i "
+    "JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname = $1"
+)
+
+
+def _hidden_index(url: str) -> list[tuple]:
+    return [
+        (valid, ready, definition.split(" ON public.")[1])
+        for valid, ready, definition in _fetch(url, _HIDDEN_INDEX_STATE, _HIDDEN_INDEX_NAME)
+    ]
+
+
+def test_the_hidden_marker_revision_builds_one_valid_partial_index(bed) -> None:
+    _migrate(bed, "upgrade", _RUN_LEDGER)
+    _execute(bed, _SEED_KNOWLEDGE_ROWS)
+    assert _hidden_index(bed) == []
+
+    _migrate(bed, "upgrade", _HIDDEN_INDEX)
+
+    assert _version(bed) == _HIDDEN_INDEX
+    assert _hidden_index(bed) == [(True, True, _HIDDEN_INDEX_DEFINITION)]
+    assert _fetch(bed, "SELECT count(*) FROM session_memory") == [(4000,)]
+
+
+def test_a_second_run_of_the_hidden_marker_revision_changes_nothing(bed) -> None:
+    _migrate(bed, "upgrade", _HIDDEN_INDEX)
+    sql = "SELECT c.oid::int FROM pg_class c WHERE c.relname = $1"
+    before = _fetch(bed, sql, _HIDDEN_INDEX_NAME)
+
+    _migrate(bed, "stamp", _RUN_LEDGER)
+    _migrate(bed, "upgrade", _HIDDEN_INDEX)
+
+    assert _version(bed) == _HIDDEN_INDEX
+    assert len(before) == 1 and _fetch(bed, sql, _HIDDEN_INDEX_NAME) == before
+
+
+def test_the_hidden_marker_downgrade_drops_only_its_index_and_a_second_run_repeats_it(bed) -> None:
+    _migrate(bed, "upgrade", _RUN_LEDGER)
+    _execute(bed, _SEED_KNOWLEDGE_ROWS)
+    others = _fetch(bed, "SELECT count(*) FROM pg_indexes WHERE schemaname = 'public'")
+    _migrate(bed, "upgrade", _HIDDEN_INDEX)
+
+    _migrate(bed, "downgrade", _RUN_LEDGER)
+
+    assert _version(bed) == _RUN_LEDGER
+    assert _hidden_index(bed) == []
+    assert _fetch(bed, "SELECT count(*) FROM pg_indexes WHERE schemaname = 'public'") == others
+    assert _fetch(bed, "SELECT count(*) FROM session_memory") == [(4000,)]
+    _migrate(bed, "stamp", _HIDDEN_INDEX)
+    _migrate(bed, "downgrade", _RUN_LEDGER)
+    assert _hidden_index(bed) == []
+    _migrate(bed, "upgrade", _HIDDEN_INDEX)
+    assert len(_hidden_index(bed)) == 1
