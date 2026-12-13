@@ -69,7 +69,7 @@ INDEXES: tuple[tuple[str, str, str, str | None], ...] = (
         "ix_session_memory_userId_subagent_hidden",
         "session_memory",
         '"userId"',
-        "\"isLatest\" IS FALSE AND \"originClass\" = 'agent' AND \"sessionKind\" = 'subagent' "
+        '"isLatest" IS FALSE AND "originClass" = \'agent\' AND "sessionKind" = \'subagent\' '
         'AND "supersededBy" IS NULL',
     ),
 )
