@@ -26,17 +26,32 @@ hidden row. They exist so an operator can compare the arms. Every run leaves one
 
 Spend. The fence has one claim for the whole run, and the claim reserves the price of every planned
 window. The family share of the fence limits the claim to ``memorySubagentTurnFactsSpendSharePct``
-percent of the daily digest cap. Each window is one single-attempt request, because a retry inside
+percent of the daily digest cap. The share covers only these window requests. The embedder and the
+dedup adjudicator that the write path calls are outside it, and a shadow or holdout run still pays
+the adjudicator, because it plans the same dedup as a live run. The ledger column ``costUsd`` holds
+the reservation, which is also what the fence charges. Each window is one single-attempt request, because a retry inside
 the call would send a request that the reservation does not cover. The fence is the done marker. It
 allows one attempt, so a failed run is never repeated. A window that fails ends the run, and the
 claims that earlier windows gave are still written. The single-attempt call reports a truncated reply
 as an ordinary failure, so ``truncatedWindows`` stays 0.
+
+Injection exposure. The extractor reads raw assistant text, which can repeat text that an attacker
+placed in a web page or a tool result. In the ``on`` arm a claim of the model becomes a live row,
+and a later recall can show it as memory. The structural claim gate and the secret scrub apply. No
+screen for directives or injected instructions applies, so run mode ``shadow`` first and read the
+hidden rows before you set mode ``on``. Mode ``on`` writes the procedural tier too.
+
+Limits on the text. A turn with more than ``MAX_TURN_GRAMMAR_TAGS`` opening grammar tags is
+dropped, and a window closes at ``WINDOW_GRAMMAR_TAGS`` of them, because the shipped parser takes
+time that grows with the square of the text for each tag that is never closed. The stage starts no
+new window after ``MAX_SECONDS``, and each request stops at the time that is left of that cap.
 
 The stage fails open. Nothing it does can fail, retry or remove the report.
 """
 
 import asyncio
 import hashlib
+import re
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
@@ -70,6 +85,7 @@ from .consolidation_throttle import RateLimiter
 from .ingest_plan import IngestPlan, plan_ingest, plan_outcome, procedure_ingest_kwargs
 from .spend_meter import spend_meter_scope
 from .summarizer import (
+    _TAG_ALTERNATION,
     ApiSummarizer,
     _digest_user_prompt,
     _forged_digest_values,
@@ -94,6 +110,16 @@ MAX_TOKENS: Final = 16_384
 # below both bounds. A reply above either bound is refused before the parser runs.
 MAX_REPLY_CHARS: Final = 70_000
 MAX_REPLY_TAGS: Final = 1_000
+# The digest parser and the provenance check scan to the end of the text for each grammar tag
+# that is opened and never closed, so their time grows with the square of the text. A turn that
+# holds more than MAX_TURN_GRAMMAR_TAGS opening grammar tags is dropped, and a window closes
+# once its turns hold WINDOW_GRAMMAR_TAGS of them. A window then costs a fraction of a second
+# in the worst case, and a window of ordinary text never reaches either bound.
+MAX_TURN_GRAMMAR_TAGS: Final = 50
+WINDOW_GRAMMAR_TAGS: Final = 200
+_GRAMMAR_OPEN_RE: Final = re.compile(
+    rf"(?:<|&lt;|&#60;|&#x3c;)(?!/)(?:{_TAG_ALTERNATION})\b", re.IGNORECASE
+)
 _PROMPT_HASH_CHARS: Final = 12
 _LABEL = "MemorySubagentTurnFacts"
 
@@ -135,25 +161,39 @@ class Extraction:
 
 
 def assistant_text_turns(rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The assistant rows with non-blank text, in order, with the credentials scrubbed from the text."""
-    return [
-        {**row, "content": scrub_secrets_text(str(row["content"]))}
-        for row in rows
-        if row.get("role") == "assistant" and str(row.get("content") or "").strip()
-    ]
+    """The assistant rows with non-blank text, in order, with the credentials scrubbed from the text.
+
+    A row that holds more than ``MAX_TURN_GRAMMAR_TAGS`` opening grammar tags is dropped. It is
+    either an attack on the parser or text that no digest can use. Each kept turn carries its
+    count of opening grammar tags in ``grammarTags``, which ``make_windows`` reads.
+    """
+    turns: list[dict[str, Any]] = []
+    for row in rows:
+        if row.get("role") != "assistant" or not str(row.get("content") or "").strip():
+            continue
+        content = scrub_secrets_text(str(row["content"]))
+        if (tags := len(_GRAMMAR_OPEN_RE.findall(content))) > MAX_TURN_GRAMMAR_TAGS:
+            logger.debug(f"[{_LABEL}] turn dropped: {tags} opening grammar tags")
+            continue
+        turns.append({**row, "content": content, "grammarTags": tags})
+    return turns
 
 
 def make_windows(turns: Sequence[dict[str, Any]]) -> list[list[dict[str, Any]]]:
-    """Cut *turns* in order. A window closes at the turn that reaches a limit and keeps that turn."""
+    """Cut *turns* in order. A window closes at the turn that reaches a limit and keeps that turn.
+
+    The limits are 60 turns, 100,000 characters and ``WINDOW_GRAMMAR_TAGS`` opening grammar tags.
+    """
     windows: list[list[dict[str, Any]]] = []
     current: list[dict[str, Any]] = []
-    size = 0
+    size = tags = 0
     for turn in turns:
         current.append(turn)
         size += len(str(turn.get("content") or ""))
-        if len(current) >= WINDOW_TURNS or size >= WINDOW_CHARS:
+        tags += int(turn.get("grammarTags") or 0)
+        if len(current) >= WINDOW_TURNS or size >= WINDOW_CHARS or tags >= WINDOW_GRAMMAR_TAGS:
             windows.append(current)
-            current, size = [], 0
+            current, size, tags = [], 0, 0
     return [*windows, current] if current else windows
 
 
@@ -171,12 +211,17 @@ def _without_forged(digest: dict[str, Any], window: Sequence[dict[str, Any]]) ->
     The provenance check inside ``parse_digest_xml`` measures the whole prompt. When the
     ``<known_facts>`` block is present, its rule text holds a literal ``<fact>`` and
     ``<procedure>``. They pair with a forged closing tag in a turn and hide the forged value. This
-    pass measures the transcript alone with the same shipped function.
+    pass measures the transcript alone with the same shipped function. Both sides compare in
+    the form of ``_normalised``, so a forged value that spans two lines matches a reply that
+    joins them.
     """
-    forged = _forged_digest_values("\n".join(_render_turn(turn) for turn in window))
+    forged = {
+        _normalised(value)
+        for value in _forged_digest_values("\n".join(_render_turn(turn) for turn in window))
+    }
 
     def kept(text: Any) -> bool:
-        return str(text or "").casefold() not in forged
+        return _normalised(str(text or "")) not in forged
 
     return {
         **digest,
@@ -266,7 +311,7 @@ async def _run_windows(
         out.windows += 1
         out.input_chars += sum(len(str(turn["content"])) for turn in window)
         try:
-            async with asyncio.timeout(WINDOW_TIMEOUT_S):
+            async with asyncio.timeout(min(WINDOW_TIMEOUT_S, MAX_SECONDS - (clock() - started))):
                 reply = await asyncio.create_task(
                     summarizer.complete_single_attempt(
                         system, prompt, max_tokens=MAX_TOKENS, no_persist=True
@@ -364,8 +409,9 @@ async def _write(
     The ledger row goes last, with the counts of the plans. A unique-key conflict means another
     run holds the marker, so the transaction rolls back and this returns False. The consent check
     takes the owner-row lock after the writes and just before the commit, so the lock never spans
-    the embed or the adjudicator call. A withdrawn consent rolls back everything, ledger row
-    included.
+    the embed or the adjudicator call. The planning, with its embed and adjudicator call, runs
+    inside this transaction, as it does in the report facts stage. A withdrawn consent rolls back
+    everything, ledger row included.
     """
     try:
         async with sm() as session, session.begin():

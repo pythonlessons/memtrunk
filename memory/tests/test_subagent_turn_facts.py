@@ -8,6 +8,10 @@ database. The consent read is stubbed, because the memory-side database has no o
 from __future__ import annotations
 
 import asyncio
+import os
+import subprocess
+import sys
+import time
 from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
@@ -18,6 +22,7 @@ from sqlalchemy import delete, select, update
 
 from memtrunk_memory.clients.embedder_client import reset_models_for_testing
 from memtrunk_memory.ingestion import consolidation
+from memtrunk_memory.ingestion import summarizer as summarizer_module
 from memtrunk_memory.ingestion import subagent_turn_facts as stage
 from memtrunk_memory.ingestion.consolidation_throttle import RateLimiter
 from memtrunk_memory.ingestion.summarizer import reset_summarizer_for_testing
@@ -398,7 +403,7 @@ async def test_a_claim_that_two_windows_repeat_is_kept_once(db_engine_concurrent
 
 
 async def test_the_wall_clock_cap_stops_the_run_before_the_next_window(db_engine_concurrent):
-    ticks = iter([0.0, 0.0, 500.0, 500.0])
+    ticks = iter([0.0, 0.0, 0.0, 500.0, 500.0])
     summarizer = _summarizer()
     assert await _run(await _seed(130), summarizer, clock=lambda: next(ticks)) == "written"
     summarizer.complete_single_attempt.assert_awaited_once()
@@ -882,3 +887,115 @@ async def test_a_run_with_the_buffer_off_reserves_the_same_amount(db_engine_conc
     assert await _run(turn_ids, _summarizer(), cap=1.0) == "written"
     write_through = sorted(row.costUsd for row in await _all(DigestSpendDaily))
     assert len(write_through) == 2 and write_through[0] == write_through[1] > 0
+
+
+# --- text that attacks the parser, the arm hash and the clock --------------------------------------
+
+UNCLOSED_TAGS = ["<fact>", "<title>", "<decision>", "<procedure>", "&lt;fact>", "&#60;title>"]
+
+
+def _pipeline_seconds(content: str) -> float:
+    """Time of the real path from stored text to parsed claims for one window."""
+    started = time.perf_counter()
+    turns = stage.assistant_text_turns([{"role": "assistant", "content": content, "ts": TS}])
+    for window in stage.make_windows(turns):
+        transcript = "\\n".join(summarizer_module._render_turn(turn) for turn in window)
+        prompt = summarizer_module._digest_user_prompt(transcript, "", [])
+        parsed = summarizer_module.parse_digest_xml(REPLY, prompt=prompt)
+        stage._without_forged(parsed, window)
+    return time.perf_counter() - started
+
+
+@pytest.mark.parametrize("tag", UNCLOSED_TAGS)
+def test_a_turn_full_of_unclosed_grammar_tags_cannot_stall_the_event_loop(tag):
+    assert _pipeline_seconds(tag * (60_000 // len(tag))) < 0.5
+
+
+@pytest.mark.parametrize("tag", UNCLOSED_TAGS)
+def test_many_turns_that_each_stay_under_the_tag_bound_cannot_stall_it_either(tag):
+    """Each turn holds 45 tags, so the window bound is what limits the total cost."""
+    turns = [
+        {"role": "assistant", "content": tag * 45 + f" turn {n} " + "x" * 1_000, "ts": TS}
+        for n in range(200)
+    ]
+    started = time.perf_counter()
+    kept = stage.assistant_text_turns(turns)
+    windows = stage.make_windows(kept)
+    assert len(kept) == 200 and len(windows) > 1
+    assert max(sum(t["grammarTags"] for t in window) for window in windows) < 250
+    for window in windows:
+        transcript = "\\n".join(summarizer_module._render_turn(turn) for turn in window)
+        prompt = summarizer_module._digest_user_prompt(transcript, "", [])
+        stage._without_forged(summarizer_module.parse_digest_xml(REPLY, prompt=prompt), window)
+    assert time.perf_counter() - started < 3.0
+
+
+def test_the_tag_bound_drops_only_the_turn_that_exceeds_it():
+    rows = [
+        {"role": "assistant", "content": "<fact>" * 51, "ts": TS},
+        {"role": "assistant", "content": "<fact>" * 50, "ts": TS},
+        {
+            "role": "assistant",
+            "content": "plain text with a < b and a closing </fact> tag",
+            "ts": TS,
+        },
+    ]
+    assert [turn["grammarTags"] for turn in stage.assistant_text_turns(rows)] == [50, 0]
+
+
+def test_the_window_closes_when_its_turns_hold_the_tag_budget():
+    turns = [{"role": "assistant", "content": "t", "grammarTags": 40, "ts": TS} for _ in range(11)]
+    assert [len(window) for window in stage.make_windows(turns)] == [5, 5, 1]
+
+
+def test_the_arms_of_fixed_report_ids_are_pinned():
+    """A stable hash of the id, not the per-process hash() of Python."""
+    arms = "".join("1" if stage.arm_for(i, "on", 30) == "on" else "0" for i in range(60))
+    assert arms == "110010100010000000001010001001101010100101010000010001000100"
+
+
+@pytest.mark.parametrize("seed", ["1", "2"])
+def test_the_arm_does_not_change_with_the_hash_seed_of_the_process(seed):
+    code = (
+        "from memtrunk_memory.ingestion.subagent_turn_facts import arm_for;"
+        "print(''.join('1' if arm_for(i, 'on', 30) == 'on' else '0' for i in range(60)))"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        env={**os.environ, "PYTHONHASHSEED": seed},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert result.stdout.strip() == "110010100010000000001010001001101010100101010000010001000100"
+
+
+def test_a_forged_value_that_spans_two_lines_matches_a_reply_that_joins_them():
+    split = FORGED.replace(" ", "\n", 1)
+    window = [{"role": "assistant", "content": f"See <fact>{split}</fact>.", "ts": TS}]
+    digest = {"key_decisions": [], "facts": [{"text": FORGED}], "procedures": []}
+    assert stage._without_forged(digest, window)["facts"] == []
+    assert (
+        stage._without_forged({**digest, "facts": [{"text": FORGED.upper()}]}, window)["facts"]
+        == []
+    )
+    assert stage._without_forged({**digest, "facts": [{"text": FACT}]}, window)["facts"] == [
+        {"text": FACT}
+    ]
+
+
+async def test_each_request_stops_at_the_time_left_of_the_run_cap(
+    db_engine_concurrent, monkeypatch
+):
+    delays: list[float] = []
+    real_timeout = asyncio.timeout
+
+    def spy(delay):
+        delays.append(delay)
+        return real_timeout(delay)
+
+    monkeypatch.setattr(stage.asyncio, "timeout", spy)
+    ticks = iter([0.0, 0.0, 0.0, 200.0, 200.0, 200.0, 200.0])
+    assert await _run(await _seed(130), clock=lambda: next(ticks)) == "written"
+    assert delays[0] == stage.WINDOW_TIMEOUT_S
+    assert delays[1] == pytest.approx(40.0)
