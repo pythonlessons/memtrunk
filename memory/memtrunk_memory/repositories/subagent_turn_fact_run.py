@@ -77,9 +77,12 @@ async def delete_runs_of_reports(
 
     ``reportId`` is the id of a ``session_memory`` row, and SQLite hands the highest id out again
     after the row is deleted. A run row that outlived its report would then mark a new row as
-    done. Every delete of report rows calls this first, with the ids of the doomed rows or a
-    subquery that selects them. The caller must call it before the report rows go when it passes
-    a subquery.
+    done. These deletes of ``agent_reported`` rows call this first, with a subquery of the doomed
+    ids, before the rows go: ``session_erasure.remove``, ``delete_by_project`` and
+    ``delete_null_project``. The user purge deletes every run row of the user in its own table
+    loop. The other deletes of ``session_memory`` rows never reach a report row. The retention
+    sweep takes only ``user`` and ``assistant`` rows of the working and episodic tiers, the
+    knowledge path delete takes only documents, and the hidden-row delete takes only derived rows.
     """
     result = await session.execute(
         delete(Row).where(Row.userId == user_id, Row.reportId.in_(report_ids))

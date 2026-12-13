@@ -3366,6 +3366,7 @@ async def delete_null_project(session: AsyncSession, *, user_id: str) -> int:
     """
     clause = and_(SessionMemory.userId == user_id, SessionMemory.project.is_(None))
     doomed_ids = select(SessionMemory.id).where(clause)
+    await delete_runs_of_reports(session, user_id, doomed_ids)
     await session.execute(
         delete(MemoryEntityMention).where(MemoryEntityMention.memoryId.in_(doomed_ids))
     )

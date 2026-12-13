@@ -29,6 +29,7 @@ from memtrunk_memory.ingestion.summarizer import reset_summarizer_for_testing
 from memtrunk_memory.repositories import digest_spend, purge, session_erasure
 from memtrunk_memory.repositories.session_memory import (
     delete_by_project,
+    delete_null_project,
     subagent_hidden_clause,
 )
 from memtrunk_memory.shared import knob_store
@@ -811,11 +812,14 @@ async def test_sqlite_hands_out_the_id_of_the_highest_deleted_row_again(db_engin
     assert again == last
 
 
-@pytest.mark.parametrize("path", ["session-erasure", "project-delete"])
+@pytest.mark.parametrize("path", ["session-erasure", "project-delete", "null-project-delete"])
 async def test_a_reused_report_id_is_never_marked_done_by_a_deleted_report(
     db_engine_concurrent, path
 ):
-    project = PROJECT
+    """The rows of a NULL-project report are stored without a project, and the job still has one."""
+    if db_engine_concurrent.dialect.name != "sqlite":
+        pytest.skip("SQLite hands the id of the highest deleted row out again")
+    project = None if path == "null-project-delete" else PROJECT
     await _store_rows(*(_plain("/other", sessionId="other") for _ in range(4)))
     turn_ids = await _store_rows(_plain(project), _plain(project))
     (report_id,) = await _store_rows(
@@ -830,9 +834,13 @@ async def test_a_reused_report_id_is_never_marked_done_by_a_deleted_report(
             await session_erasure.remove(
                 session, user_id=USER, project=project, session_ids=["session"]
             )
-        else:
+        elif path == "project-delete":
             await delete_by_project(session, user_id=USER, project=PROJECT)
+        else:
+            await delete_null_project(session, user_id=USER)
     assert await _all(SubagentTurnFactRun) == []
+    if path == "null-project-delete":
+        return
 
     new_turns = await _store_rows(_plain(project), _plain(project))
     (new_report,) = await _store_rows(
