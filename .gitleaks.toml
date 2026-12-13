@@ -16,7 +16,7 @@ paths = ['''(^|/)memory/tests/test_tool_excerpt_capture\.py$''']
 description = "A function argument that the generic key rule reads as a key."
 condition = "AND"
 targetRules = ["generic-api-key"]
-paths = ['''(^|/)memory/memtrunk_memory/ingestion/agent_report(_facts)?\.py$''']
+paths = ['''(^|/)memory/memtrunk_memory/ingestion/(agent_report(_facts)?|subagent_turn_facts)\.py$''']
 regexTarget = "line"
 regexes = ['''max_tokens=MAX_TOKENS''']
 
