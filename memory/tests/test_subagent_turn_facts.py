@@ -906,20 +906,27 @@ async def test_a_run_with_the_buffer_off_reserves_the_same_amount(db_engine_conc
 UNCLOSED_TAGS = ["<fact>", "<title>", "<decision>", "<procedure>", "&lt;fact>", "&#60;title>"]
 
 
-def _slowest_window_seconds(*contents: str) -> float:
-    """The longest time that one window blocks the loop on the real path from stored text to claims.
+# The slowest window of the shipped parser needs 0.004 s of CPU time. The previous quadratic parser
+# needed 0.14 s. The limit is 25 times the first value and stays below the second.
+WINDOW_CPU_LIMIT_S = 0.1
+
+
+def _slowest_window_cpu_seconds(*contents: str) -> float:
+    """The most CPU time that one window needs on the loop thread, from stored text to claims.
 
     The path is the turn filter, the windows, the rendering of each prompt and the claim parse
-    with both provenance checks, as the stage runs them for a window.
+    with both provenance checks, as the stage runs them for a window. The clock counts the CPU time
+    of this thread only. It does not grow when other processes share the CPU, so a busy runner
+    cannot fail a test that checks the cost of the work.
     """
     rows = [{"role": "assistant", "content": text, "ts": TS} for text in contents]
     slowest = 0.0
     for window in stage.make_windows(stage.assistant_text_turns(rows)):
-        started = time.perf_counter()
+        started = time.thread_time()
         transcript = "\n".join(summarizer_module._render_turn(turn) for turn in window)
         prompt = summarizer_module._digest_user_prompt(transcript, "", [])
         stage._window_claims(REPLY, window, prompt)
-        slowest = max(slowest, time.perf_counter() - started)
+        slowest = max(slowest, time.thread_time() - started)
     return slowest
 
 
@@ -929,7 +936,7 @@ def _open_tags(chars: int, tags: int = 49, tag: str = "<fact>") -> str:
 
 @pytest.mark.parametrize("tag", UNCLOSED_TAGS)
 def test_a_turn_full_of_unclosed_grammar_tags_cannot_stall_the_event_loop(tag):
-    assert _slowest_window_seconds(tag * (60_000 // len(tag))) < 0.5
+    assert _slowest_window_cpu_seconds(tag * (60_000 // len(tag))) < WINDOW_CPU_LIMIT_S
 
 
 @pytest.mark.parametrize("tag", UNCLOSED_TAGS)
@@ -941,7 +948,7 @@ def test_many_turns_that_each_stay_under_the_tag_bound_cannot_stall_it_either(ta
     windows = stage.make_windows(kept)
     assert len(kept) == 200 and len(windows) > 1
     assert max(sum(t["grammarTags"] for t in window) for window in windows) < 250
-    assert _slowest_window_seconds(*contents) < 0.5
+    assert _slowest_window_cpu_seconds(*contents) < WINDOW_CPU_LIMIT_S
 
 
 @pytest.mark.parametrize(
@@ -956,7 +963,7 @@ def test_many_turns_that_each_stay_under_the_tag_bound_cannot_stall_it_either(ta
     ],
 )
 def test_a_large_turn_with_tags_cannot_stall_the_event_loop(contents):
-    assert _slowest_window_seconds(*contents) < 0.5
+    assert _slowest_window_cpu_seconds(*contents) < WINDOW_CPU_LIMIT_S
 
 
 def test_a_stored_turn_keeps_only_its_first_characters():
