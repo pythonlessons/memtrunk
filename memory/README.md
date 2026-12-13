@@ -206,20 +206,40 @@ the settings table, so they have no environment key.
 
 A run needs the mode, a place on the user list and the enrollment consent of its project. The user
 list never replaces the consent. A bad stored value reads as the default, and the settings PUT
-refuses it with a 422.
+refuses it with a 422. A user list with one invalid entry reads as empty.
 
 Mode `shadow` writes every result as hidden rows. A hidden row has `isLatest = false`, and no
 recall, overview, export or count shows it. Mode `on` writes live rows for the share of runs in
 `memorySubagentTurnFactsOnSharePct`, chosen by a stable hash of the report id. The other runs are
 the holdout, and they write hidden rows.
 
-Each run leaves one row in `subagent_turn_fact_run`. That
-row holds counts, a model name, a prompt hash and a cost, and no text. The user purge and the
-session erasure delete hidden rows with the other rows of their owner.
+Each run leaves one row in `subagent_turn_fact_run`. That row holds counts, a model name, a prompt
+hash and a cost, and no text. The cost is the reservation of the run. The user purge, the session
+erasure and the project delete remove hidden rows and run rows with the other rows of their owner.
 
 Each run sends at most 6 requests, one for each window of up to 60 turns or 100,000 characters.
 One fence claim reserves the price of every request, and the run keeps at most 60 claims. The
-spend share limits that claim.
+spend share limits that claim. The run starts no new window after 240 seconds. The stage drops a
+turn with more than 50 opening grammar tags, and a window closes at 200 of them.
+
+The share covers only these requests. The embedder and the dedup adjudicator are outside it. A
+shadow or holdout run still pays the adjudicator, because it plans the same dedup as a live run.
+
+Injection exposure. The stage reads raw assistant text. That text can repeat text from a web page
+or a tool result. In mode `on` a claim of the model becomes a live row, and a later recall can show
+it as memory. That includes the procedural tier.
+
+These limits apply to the claims:
+
+- The mode is `off` by default.
+- A run needs a place on the user list and the consent.
+- Mode `shadow` writes hidden rows only.
+- The holdout share writes hidden rows in mode `on`.
+- A run keeps at most 60 claims.
+- The secret scrub and the structural claim gate apply.
+
+No screen for directives or injected instructions applies. Run mode `shadow` first. Read the
+hidden rows before you set mode `on`.
 
 ## The local engine
 
