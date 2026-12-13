@@ -77,6 +77,7 @@ python -m memtrunk_memory db upgrade                      # create memory's data
 MEMORY_SERVICE_AUTH_TOKEN=... python -m memtrunk_memory   # serve on :8084 (MEMORY_SERVICE_PORT or PORT)
 python -m memtrunk_memory keys create --user-id U         # mint a service API key (printed once)
 python -m memtrunk_memory subagent-turn-facts purge       # dry run: plan to delete hidden turn-fact rows
+python -m memtrunk_memory subagent-turn-facts backfill    # dry run: plan to mine turn facts of old runs
 docker build -t memtrunk-memory .                         # the image runs the same command
 ```
 
@@ -239,6 +240,40 @@ of 500, and then the run rows. An interrupted purge finishes when you run it aga
 output line is `purged hidden_rows=N ledger_rows=M`.
 The hash covers the counts of each user, not the row ids. Set the mode to off or stop the stage
 before you purge, so that no run writes rows for a planned report during the purge.
+
+A run that was reported before the stage existed, or while the stage was off, has no run row. To
+mine the turn facts of those runs, use the backfill. It spends real money on each run, so set the
+daily digest spend cap first and set the mode to `shadow` or `on`. Run the dry run first, then
+apply the plan:
+
+```bash
+python -m memtrunk_memory subagent-turn-facts backfill [--user-id U ...] [--max-runs N]
+python -m memtrunk_memory subagent-turn-facts backfill [--user-id U ...] [--max-runs N] --approve HASH
+```
+
+The dry run is the default. It makes no model call and writes nothing. It covers the users on
+`memorySubagentTurnFactsUserIds`, or the `--user-id` users that are also on that list. For each
+user it prints the reports, the reports that already have a run row for the current mode, the runs
+to mine, the runs it skips with the reason, and an estimate in USD. A run is skipped when it has no
+project, no consent, no summarizer candidate, no remaining source turn or an untrusted source, or
+when the gates or the cap are closed. The estimate is 0.0048 USD for each run until the user has 20
+paid run rows. After that it is the average cost of those rows. The plan shows `basis=pilot` or
+`basis=ledger` for each user. The last lines hold the totals and `backfill_hash`. The output holds user ids, report ids and counts, never row text.
+
+`--approve` mines the planned runs one at a time when its hash equals the hash of the live plan.
+Otherwise the command exits with code 2 and calls no model. `--max-runs` limits the plan, so the
+estimate and the hash describe the runs that the approval mines. The command shares one rate
+limiter of 5 requests a minute, and it repeats the consent check before each model call. It stops
+a user when the fence refuses the spend, and it stops all work after 3 failed runs in a row. The
+last output line is `mined=N failed=N skipped=N spent_estimate_usd=X`. A second apply mines
+nothing for the runs that already have a run row. A failed run has no run row, so later dry runs
+still count it as eligible. The apply counts it as skipped, because the fence reports
+`already_settled`.
+
+The apply calls the summarizer through the instance gateway. That address is `MEMORY_GATEWAY_URL`.
+When you leave it unset, it is the loopback address of the memory port. Set `MEMORY_GATEWAY_URL` in
+the environment of the command. The command loads the knobs once, so a knob change takes effect on
+the next run of the command. Ctrl-C stops the run.
 
 Each run sends at most 6 requests, one for each window of up to 60 turns or 100,000 characters.
 One fence claim reserves the price of every request, and the run keeps at most 60 claims. The
