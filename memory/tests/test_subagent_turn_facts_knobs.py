@@ -50,7 +50,7 @@ def test_the_shipped_defaults_keep_the_stage_off_for_everyone() -> None:
     assert set(KEYS) <= set(MEMORY_SETTING_KEYS)
     assert runtime_config.subagent_turn_facts_mode() == "off"
     assert runtime_config.subagent_turn_facts_user_ids() == frozenset()
-    assert not runtime_config.subagent_turn_facts_enabled_for("u1")
+    assert "u1" not in runtime_config.subagent_turn_facts_user_ids()
 
 
 @pytest.mark.parametrize("mode", ["off", "shadow", "on"])
@@ -65,24 +65,33 @@ def test_a_bad_stored_mode_reads_as_off(bad: Any) -> None:
     assert runtime_config.subagent_turn_facts_mode() == "off"
 
 
-def test_the_user_list_reads_the_string_entries_and_drops_the_rest() -> None:
-    _store(**{IDS: ["u1", "u2", "u1", "", "  ", 7, None, True, "x" * 201]})
+def test_a_valid_user_list_reads_as_a_set_and_ignores_a_repeat() -> None:
+    _store(**{IDS: ["u1", "u2", "u1"]})
     assert runtime_config.subagent_turn_facts_user_ids() == {"u1", "u2"}
 
 
-@pytest.mark.parametrize("bad", [None, "u1", {"u1": 1}, 5, True, ["u"] * 101, []])
-def test_a_bad_or_empty_user_list_reads_as_nobody(bad: Any) -> None:
+@pytest.mark.parametrize(
+    "bad",
+    [
+        None,
+        "u1",
+        {"u1": 1},
+        5,
+        True,
+        ["u"] * 101,
+        [],
+        ["owner", 5],
+        ["owner", None],
+        ["owner", True],
+        ["owner", ""],
+        ["owner", "  "],
+        ["owner", " other"],
+        ["owner", "x" * 201],
+    ],
+)
+def test_a_bad_empty_or_partly_invalid_user_list_reads_as_nobody(bad: Any) -> None:
     _store(**{IDS: bad, MODE: "on"})
     assert runtime_config.subagent_turn_facts_user_ids() == frozenset()
-    assert not runtime_config.subagent_turn_facts_enabled_for("u")
-
-
-def test_a_user_needs_both_a_mode_and_a_list_entry() -> None:
-    _store(**{MODE: "shadow", IDS: ["u1"]})
-    assert runtime_config.subagent_turn_facts_enabled_for("u1")
-    assert not runtime_config.subagent_turn_facts_enabled_for("u2")
-    _store(**{MODE: "off", IDS: ["u1"]})
-    assert not runtime_config.subagent_turn_facts_enabled_for("u1")
 
 
 @pytest.mark.parametrize(
@@ -115,16 +124,18 @@ class TestPercentKnobs:
 def test_the_view_reports_what_the_stage_uses() -> None:
     _store(**{MODE: "BOGUS", IDS: ["b", "a", "b", 3], SPEND: 99, ON: "x"})
     view = memory_settings_view(knob_store.knob_snapshot())
-    assert (view[MODE], view[IDS], view[SPEND], view[ON]) == ("off", ["a", "b"], 20, 100)
+    assert (view[MODE], view[IDS], view[SPEND], view[ON]) == ("off", [], 20, 100)
+    _store(**{MODE: "on", IDS: ["b", "a", "b"]})
+    assert memory_settings_view(knob_store.knob_snapshot())[IDS] == ["a", "b"]
 
 
 async def test_a_put_round_trips_through_the_store_and_the_view(db_engine) -> None:
     body = await _put(**{MODE: "shadow", IDS: ["u2", "u1"], SPEND: 0, ON: 25})
     assert (body[MODE], body[IDS], body[SPEND], body[ON]) == ("shadow", ["u1", "u2"], 0, 25)
     assert knob_store.knob_snapshot()[IDS] == ["u2", "u1"]
-    assert runtime_config.subagent_turn_facts_enabled_for("u1")
+    assert "u1" in runtime_config.subagent_turn_facts_user_ids()
     cleared = await _put(**{IDS: []})
-    assert cleared[IDS] == [] and not runtime_config.subagent_turn_facts_enabled_for("u1")
+    assert cleared[IDS] == [] and not runtime_config.subagent_turn_facts_user_ids()
 
 
 @pytest.mark.parametrize(

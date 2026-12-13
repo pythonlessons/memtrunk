@@ -75,8 +75,8 @@ INBLOCK_DEDUP_MAX_THRESHOLD: Final = 1.0
 
 # The subagent turn-facts stage: its mode, the user-id list that gates it, and the bounds of its two
 # percent knobs. The list holds at most this many ids, and an id is a non-blank string of at most
-# this many characters. A stored list over the cap reads as empty, so a partly read list never
-# opens the stage to a subset of users.
+# this many characters, with no outer whitespace. A stored list over the cap, or with one invalid
+# entry, reads as empty, so a partly read list never opens the stage to a subset of users.
 SUBAGENT_TURN_FACTS_MODES: Final = ("off", "shadow", "on")
 DEFAULT_SUBAGENT_TURN_FACTS_MODE: Final = "off"
 SUBAGENT_TURN_FACTS_USER_IDS_MAX: Final = 100
@@ -314,28 +314,32 @@ def subagent_turn_facts_mode() -> Literal["off", "shadow", "on"]:
             return DEFAULT_SUBAGENT_TURN_FACTS_MODE
 
 
-def subagent_turn_facts_user_ids() -> frozenset[str]:
-    """The user ids that the stage may run for (``memorySubagentTurnFactsUserIds``).
-
-    An absent or unreadable value, a value that is not a list and a list over
-    ``SUBAGENT_TURN_FACTS_USER_IDS_MAX`` entries all read as empty, and empty means nobody. An
-    entry that is not a non-blank string of a sane length is dropped.
-    """
-    raw = _server_value("memorySubagentTurnFactsUserIds")
-    if not isinstance(raw, list) or len(raw) > SUBAGENT_TURN_FACTS_USER_IDS_MAX:
-        return frozenset()
-    return frozenset(
-        entry
-        for entry in raw
-        if isinstance(entry, str)
-        and entry.strip()
+def is_valid_turn_facts_user_id(entry: object) -> bool:
+    """True for a non-blank string of at most the allowed length with no outer whitespace."""
+    return (
+        isinstance(entry, str)
+        and entry != ""
+        and entry.strip() == entry
         and len(entry) <= SUBAGENT_TURN_FACTS_USER_ID_CHARS_MAX
     )
 
 
-def subagent_turn_facts_enabled_for(user_id: str) -> bool:
-    """True when the mode is not ``off`` and *user_id* is on the list."""
-    return subagent_turn_facts_mode() != "off" and user_id in subagent_turn_facts_user_ids()
+def subagent_turn_facts_user_ids() -> frozenset[str]:
+    """The user ids that the stage may run for (``memorySubagentTurnFactsUserIds``).
+
+    An absent or unreadable value, a value that is not a list, a list over
+    ``SUBAGENT_TURN_FACTS_USER_IDS_MAX`` entries and a list with any invalid entry all read as
+    empty, and empty means nobody. The settings PUT refuses the same lists, so a list that
+    reaches this reader invalid was stored by another route.
+    """
+    raw = _server_value("memorySubagentTurnFactsUserIds")
+    if (
+        not isinstance(raw, list)
+        or len(raw) > SUBAGENT_TURN_FACTS_USER_IDS_MAX
+        or not all(is_valid_turn_facts_user_id(entry) for entry in raw)
+    ):
+        return frozenset()
+    return frozenset(raw)
 
 
 def _stored_percent(key: str, *, default: int, hi: int) -> int:

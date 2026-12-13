@@ -26,6 +26,7 @@ from ..shared.runtime_config import (
     SUBAGENT_TURN_FACTS_SPEND_SHARE_MAX,
     SUBAGENT_TURN_FACTS_USER_ID_CHARS_MAX,
     SUBAGENT_TURN_FACTS_USER_IDS_MAX,
+    is_valid_turn_facts_user_id,
 )
 from ..shared.text_scrub import REDACTED
 from .envelope import AdminCall, AdminResult, AuditEvent, MemoryActor, MemoryAdminError
@@ -76,12 +77,7 @@ def _validate_subagent_turn_facts(updates: dict[str, Any]) -> None:
                 "memorySubagentTurnFactsUserIds must be a list of at most "
                 f"{SUBAGENT_TURN_FACTS_USER_IDS_MAX} user ids",
             )
-        if not all(
-            isinstance(entry, str)
-            and entry.strip() == entry != ""
-            and len(entry) <= SUBAGENT_TURN_FACTS_USER_ID_CHARS_MAX
-            for entry in ids
-        ):
+        if not all(is_valid_turn_facts_user_id(entry) for entry in ids):
             raise MemoryAdminError(
                 422,
                 "memorySubagentTurnFactsUserIds entries must be non-blank strings of at most "
