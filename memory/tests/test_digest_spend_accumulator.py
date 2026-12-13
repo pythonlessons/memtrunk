@@ -5,9 +5,11 @@ from __future__ import annotations
 
 import asyncio
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 import sqlalchemy as sa
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from memtrunk_memory.repositories import attempt_fence, digest_spend
 from memtrunk_memory.shared.models import DigestSpendDaily
@@ -320,3 +322,217 @@ async def test_concurrent_reserves_with_a_buffered_charge_never_pass_the_limit(
     assert sorted(results) == [False] * 10 + [True] * 2
     await digest_spend.flush_pending(fence_db.sm)
     assert (await _stored(fence_db))[0] == 1.0
+
+
+async def test_a_charge_with_a_session_flushes_onto_it_and_the_caller_commits(fence_db):
+    async with fence_db.sm() as session:
+        await _charge(fence_db, 0.25, session=session)
+        await session.commit()
+    assert await _stored(fence_db) == (0.25, 1)
+
+
+async def test_concurrent_charges_are_summed_exactly_on_flush(fence_db, monkeypatch):
+    _stop_the_loop(monkeypatch)
+    digest_spend.start_buffering(fence_db.sm)
+    costs = [0.005 * (index % 7 + 1) for index in range(210)]
+    await asyncio.gather(
+        *(_charge(fence_db, cost, user_id=f"u{index % 3}") for index, cost in enumerate(costs))
+    )
+    assert await _stored(fence_db, user_id="u0") is None
+    await digest_spend.flush_pending(fence_db.sm)
+    for user in ("u0", "u1", "u2"):
+        mine = [cost for index, cost in enumerate(costs) if f"u{index % 3}" == user]
+        stored = await _stored(fence_db, user_id=user)
+        assert stored is not None
+        assert stored[0] == pytest.approx(sum(mine))
+        assert stored[1] == len(mine)
+
+
+async def test_a_charge_on_a_caller_session_runs_no_statement_on_it(fence_db, monkeypatch):
+    _stop_the_loop(monkeypatch)
+    digest_spend.start_buffering(fence_db.sm)
+    session = AsyncMock()
+    await _charge(fence_db, 0.4, session=session)
+    assert session.mock_calls == []
+    await digest_spend.flush_pending(fence_db.sm)
+    assert await _stored(fence_db) == (0.4, 1)
+
+
+async def test_keys_are_flushed_in_sorted_order(fence_db, monkeypatch):
+    _stop_the_loop(monkeypatch)
+    order: list[tuple[str, str]] = []
+    real = digest_spend._upsert
+
+    async def spy(session: AsyncSession, user_id: str, day: str, cost: float, count: int) -> None:
+        order.append((user_id, day))
+        await real(session, user_id, day, cost, count)
+
+    monkeypatch.setattr(digest_spend, "_upsert", spy)
+    digest_spend.start_buffering(fence_db.sm)
+    for user, day in (("u2", DAY), ("u1", "2026-03-02"), ("u1", DAY), ("u3", DAY)):
+        await _charge(fence_db, 0.1, user_id=user, day=day)
+    await digest_spend.flush_pending(fence_db.sm)
+    assert order == sorted(order) and len(order) == 4
+
+
+async def test_a_second_flush_with_nothing_pending_writes_nothing(fence_db, monkeypatch):
+    _stop_the_loop(monkeypatch)
+    digest_spend.start_buffering(fence_db.sm)
+    await _charge(fence_db, 0.4)
+    await digest_spend.flush_pending(fence_db.sm)
+    await digest_spend.flush_pending(fence_db.sm)
+    assert await _stored(fence_db) == (0.4, 1)
+
+
+async def test_a_read_parked_across_a_flush_never_reads_below_a_charge_made_before_it(
+    fence_db, monkeypatch
+):
+    _stop_the_loop(monkeypatch)
+    parked, release = asyncio.Event(), asyncio.Event()
+
+    class _ParkedAfterSelect:
+        def __init__(self, real: AsyncSession) -> None:
+            self.real = real
+
+        async def scalar(self, stmt: Any) -> Any:
+            value = await self.real.scalar(stmt)
+            parked.set()
+            await release.wait()
+            return value
+
+    digest_spend.start_buffering(fence_db.sm)
+    await _charge(fence_db, 0.4)
+    async with fence_db.sm() as real:
+        reader = asyncio.create_task(
+            digest_spend.get_daily_cost(
+                fence_db.sm,
+                user_id=USER,
+                bucket_day=DAY,
+                session=_ParkedAfterSelect(real),  # type: ignore[arg-type]
+            )
+        )
+        await parked.wait()
+        await digest_spend.flush_pending(fence_db.sm)
+        release.set()
+        spent = await reader
+    assert spent >= 0.4 - 1e-9
+    assert await _stored(fence_db) == (0.4, 1)
+
+
+async def test_one_failing_key_does_not_block_the_others(fence_db, monkeypatch):
+    _stop_the_loop(monkeypatch)
+    real = digest_spend._upsert
+
+    async def flaky(session: AsyncSession, user_id: str, *args: Any) -> None:
+        if user_id == "u1":
+            raise RuntimeError("boom")
+        await real(session, user_id, *args)
+
+    monkeypatch.setattr(digest_spend, "_upsert", flaky)
+    digest_spend.start_buffering(fence_db.sm)
+    await _charge(fence_db, 0.4, user_id="u1")
+    await _charge(fence_db, 0.3, user_id="u2")
+    await digest_spend.flush_pending(fence_db.sm)
+    assert await _stored(fence_db, user_id="u1") is None
+    assert await _stored(fence_db, user_id="u2") == (0.3, 1)
+    assert digest_spend._pending == {("u1", DAY): (0.4, 1)}
+
+
+def _park_the_first_commit(monkeypatch: pytest.MonkeyPatch) -> tuple[asyncio.Event, asyncio.Event]:
+    real_commit = AsyncSession.commit
+    committed, release = asyncio.Event(), asyncio.Event()
+    parked_once: list[bool] = []
+
+    async def parking_commit(self: AsyncSession) -> None:
+        await real_commit(self)
+        if not parked_once:
+            parked_once.append(True)
+            committed.set()
+            await release.wait()
+
+    monkeypatch.setattr(digest_spend, "_FLUSH_INTERVAL_SEC", 0.01)
+    monkeypatch.setattr(AsyncSession, "commit", parking_commit)
+    return committed, release
+
+
+async def test_stop_lets_a_flush_that_already_committed_finish_and_writes_it_once(
+    fence_db, monkeypatch
+):
+    committed, release = _park_the_first_commit(monkeypatch)
+    digest_spend.start_buffering(fence_db.sm)
+    await _charge(fence_db, 0.4)
+    await committed.wait()
+    stopper = asyncio.create_task(digest_spend.stop_buffering())
+    await asyncio.sleep(0.05)
+    assert not stopper.done()
+    release.set()
+    await stopper
+    assert await _stored(fence_db) == (0.4, 1)
+    assert digest_spend._pending == {}
+
+
+async def test_a_cancelled_stop_does_not_cancel_a_flush_parked_after_its_commit(
+    fence_db, monkeypatch
+):
+    committed, release = _park_the_first_commit(monkeypatch)
+    digest_spend.start_buffering(fence_db.sm)
+    loop_task = digest_spend._flush_task
+    assert loop_task is not None
+    await _charge(fence_db, 0.4)
+    await committed.wait()
+    stopper = asyncio.create_task(digest_spend.stop_buffering())
+    await asyncio.sleep(0.05)
+    stopper.cancel()
+    await asyncio.wait({stopper}, timeout=5)
+    assert stopper.cancelled()
+    assert not loop_task.done()
+    release.set()
+    await asyncio.wait({loop_task}, timeout=5)
+    assert loop_task.done() and not loop_task.cancelled()
+    assert await _stored(fence_db) == (0.4, 1)
+    assert digest_spend._pending == {}
+    assert digest_spend._buffering is False
+    await _charge(fence_db, 0.1)
+    assert await _stored(fence_db) == (0.5, 2)
+
+
+async def test_a_start_during_a_stop_does_not_start_a_second_loop(fence_db, monkeypatch):
+    committed, release = _park_the_first_commit(monkeypatch)
+    digest_spend.start_buffering(fence_db.sm)
+    await _charge(fence_db, 0.4)
+    await committed.wait()
+    stopper = asyncio.create_task(digest_spend.stop_buffering())
+    await asyncio.sleep(0.01)
+    digest_spend.start_buffering(fence_db.sm)
+    await asyncio.sleep(0.05)
+    release.set()
+    await stopper
+    assert await _stored(fence_db) == (0.4, 1)
+    assert digest_spend._pending == {}
+    assert digest_spend._flush_task is None
+
+
+async def test_a_second_concurrent_stop_returns_without_a_second_final_flush(fence_db, monkeypatch):
+    _stop_the_loop(monkeypatch)
+    digest_spend.start_buffering(fence_db.sm)
+    await _charge(fence_db, 0.4)
+    await asyncio.gather(digest_spend.stop_buffering(), digest_spend.stop_buffering())
+    assert await _stored(fence_db) == (0.4, 1)
+
+
+async def test_stop_warns_when_the_final_flush_cannot_write_the_spend(fence_db, monkeypatch):
+    _stop_the_loop(monkeypatch)
+    digest_spend.start_buffering(fence_db.sm)
+    await _charge(fence_db, 0.5)
+
+    async def broken(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("database gone")
+
+    warnings: list[str] = []
+    monkeypatch.setattr(digest_spend, "_upsert", broken)
+    monkeypatch.setattr(
+        digest_spend.logger, "warn", lambda message, *a, **k: warnings.append(message)
+    )
+    await digest_spend.stop_buffering()
+    assert any("discarded unwritten spend for 1 bucket" in message for message in warnings)
+    assert await _cost(fence_db) == 0.0
