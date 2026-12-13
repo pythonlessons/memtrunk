@@ -19,6 +19,18 @@ its class:
 - A class with a token needs the token in the code of the function. A docstring does not count.
 - ``worker-only`` and ``tier-limited-sweep`` have their own tests below.
 
+A syntactic check cannot prove what a predicate means. A token in a predicate position passes
+when the predicate has the wrong meaning, for example ``SessionMemory.sessionId != "working"``. The
+check makes a false label costly. It does not make it impossible, so a reviewer still reads each
+new entry.
+
+Reader shapes that the scan finds: ``select``, ``exists``, ``query`` and ``session.get`` on a model
+or on an ``import ... as`` alias of a model, a Core ``table("session_memory")``, a raw select whose
+table name is built from constants, and a predicate helper of a model. Shapes that it misses: a table
+name that a variable, a call or a format field builds, a read through a relationship that loads
+lazily, and a statement that another module builds and passes in. A reader of that kind needs a
+review of its own.
+
 Gap: this test scans only the directories in ``ROOTS``. A reader of ``session_memory`` outside
 them is not checked here, and its owner needs a check of their own that uses ``not_subagent_hidden``.
 The test with data is in test_subagent_hidden_row_isolation.py.
@@ -53,7 +65,8 @@ import memtrunk_memory
 REPO = Path(memtrunk_memory.__file__).resolve().parents[2]
 ROOTS = ("memory/memtrunk_memory", "memtrunk_benchmarks", "memtrunk_launcher", "scripts")
 MODELS = frozenset({"SessionMemory", "SessionMemoryChunk"})
-SELECT_CALLS = frozenset({"select", "select_from", "exists"})
+SELECT_CALLS = frozenset({"select", "select_from", "exists", "query"})
+RAW_TABLE = re.compile(r"session_memory(_chunk)?", re.I)
 RAW_SELECT = re.compile(r"(from|join|into|update)\s+\"?session_memory(_chunk)?\b", re.I)
 PREDICATE_NAME = re.compile(r"(clauses|predicate|conditions|filter|clause)$")
 CLASSES = frozenset(
@@ -294,48 +307,92 @@ def _callee(call: ast.Call) -> str | None:
     return func.id if isinstance(func, ast.Name) else getattr(func, "attr", None)
 
 
-def _is_model(node: ast.AST) -> bool:
-    name = node.id if isinstance(node, ast.Name) else getattr(node, "attr", None)
-    return name in MODELS
+def _static_string(node: ast.AST) -> str | None:
+    """The value of a string that the source builds from constants alone, else None.
+
+    It folds ``"a" + "b"`` and an f-string whose parts are constants. Any other part makes the
+    string dynamic, and the census cannot follow it.
+    """
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left, right = _static_string(node.left), _static_string(node.right)
+        return left + right if left is not None and right is not None else None
+    if isinstance(node, ast.JoinedStr):
+        parts = [_static_string(part) for part in node.values]
+        return "".join(parts) if None not in parts else None
+    return None
 
 
-def _reads_table(function: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+def model_names(tree: ast.AST) -> frozenset[str]:
+    """The names that a module binds to a session_memory model, with ``import ... as`` aliases."""
+    aliases = {
+        alias.asname
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom)
+        for alias in node.names
+        if alias.name in MODELS and alias.asname
+    }
+    return MODELS | frozenset(aliases)
+
+
+def _reads_table(
+    function: ast.FunctionDef | ast.AsyncFunctionDef, models: frozenset[str] = MODELS
+) -> bool:
     docstring = ast.get_docstring(function, clean=False)
     nodes = list(_own_nodes(function))
-    uses_model = any(_is_model(node) for node in nodes)
-    orm_select = uses_model and any(
+
+    def is_model(node: ast.AST) -> bool:
+        name = node.id if isinstance(node, ast.Name) else getattr(node, "attr", None)
+        return name in models
+
+    uses_model = any(is_model(node) for node in nodes)
+    core_table = any(
+        isinstance(node, ast.Call)
+        and _callee(node) in ("table", "Table")
+        and node.args
+        and RAW_TABLE.fullmatch(_static_string(node.args[0]) or "")
+        for node in nodes
+    )
+    selecting = any(
         isinstance(node, ast.Call)
         and (
             _callee(node) in SELECT_CALLS
-            or (_callee(node) == "get" and node.args and _is_model(node.args[0]))
+            or (_callee(node) == "get" and node.args and is_model(node.args[0]))
         )
         for node in nodes
     )
     raw_select = any(
-        isinstance(node, ast.Constant)
-        and isinstance(node.value, str)
-        and node.value != docstring
-        and RAW_SELECT.search(node.value)
-        and re.search(r"\bselect\b", node.value, re.I)
+        isinstance(node, ast.BinOp | ast.JoinedStr | ast.Constant)
+        and (text := _static_string(node)) is not None
+        and text != docstring
+        and RAW_SELECT.search(text)
+        and re.search(r"\bselect\b", text, re.I)
         for node in nodes
     )
-    return orm_select or raw_select or (uses_model and bool(PREDICATE_NAME.search(function.name)))
+    return (
+        ((uses_model or core_table) and selecting)
+        or raw_select
+        or (uses_model and bool(PREDICATE_NAME.search(function.name)))
+    )
 
 
 def scan() -> dict[str, dict[str, str]]:
     """``path -> function -> source`` of every function that reads the table."""
     found: dict[str, dict[str, str]] = {}
 
-    def visit(parent: ast.AST, prefix: str, source: str, into: dict[str, str]) -> None:
+    def visit(
+        parent: ast.AST, prefix: str, source: str, into: dict[str, str], models: frozenset[str]
+    ) -> None:
         for child in ast.iter_child_nodes(parent):
             if isinstance(child, ast.ClassDef):
-                visit(child, f"{prefix}{child.name}.", source, into)
+                visit(child, f"{prefix}{child.name}.", source, into, models)
             elif isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef):
-                if _reads_table(child):
+                if _reads_table(child, models):
                     into[f"{prefix}{child.name}"] = ast.get_source_segment(source, child) or ""
-                visit(child, f"{prefix}{child.name}.", source, into)
+                visit(child, f"{prefix}{child.name}.", source, into, models)
             else:
-                visit(child, prefix, source, into)
+                visit(child, prefix, source, into, models)
 
     for root in ROOTS:
         for path in sorted((REPO / root).rglob("*.py")) if (REPO / root).is_dir() else []:
@@ -343,7 +400,8 @@ def scan() -> dict[str, dict[str, str]]:
                 continue
             source = path.read_text()
             readers: dict[str, str] = {}
-            visit(ast.parse(source), "", source, readers)
+            tree = ast.parse(source)
+            visit(tree, "", source, readers, model_names(tree))
             if readers:
                 found[path.relative_to(REPO).as_posix()] = readers
     return found
@@ -572,17 +630,66 @@ def _worker_only_names() -> list[str]:
     return [name for _path, name, entry in _entries() if entry[0] == "worker-only"]
 
 
+def references_name(source: str, name: str) -> bool:
+    """True when the module uses *name*, under its own name or an ``import ... as`` alias.
+
+    A use is a name or an attribute that is not a definition or an import. A call through an
+    alias, a call from another function of the same module and a reference that is not a call
+    all count.
+    """
+    tree = ast.parse(source)
+    aliases = {name} | {
+        alias.asname
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom)
+        for alias in node.names
+        if alias.name == name and alias.asname
+    }
+    return any(
+        (isinstance(node, ast.Name) and node.id in aliases)
+        or (isinstance(node, ast.Attribute) and node.attr in aliases)
+        for node in ast.walk(tree)
+    )
+
+
 @pytest.mark.parametrize("name", _worker_only_names())
 def test_a_worker_only_reader_has_no_caller_outside_ingestion(name: str) -> None:
     callers = {
         path.relative_to(REPO).as_posix()
         for path in (REPO / "memory/memtrunk_memory").rglob("*.py")
-        if "migrations" not in path.parts
-        and path.relative_to(REPO).as_posix() != SM
-        and re.search(rf"\b{name}\(", path.read_text())
+        if "migrations" not in path.parts and references_name(path.read_text(), name)
     }
-    assert callers, "the reader has no caller outside its module; delete it or relabel it"
+    assert callers, "the reader has no user left; delete it or relabel it"
     assert all(path.startswith(f"{PKG}ingestion/") for path in callers), callers
+
+
+def test_the_caller_check_sees_an_alias_and_a_call_inside_the_module() -> None:
+    aliased = "from x import fetch_chunk_stale as _stale\n\nasync def f(sm):\n    return await _stale(sm)\n"
+    in_module = "async def other(sm):\n    return await fetch_chunk_stale(sm)\n"
+    attribute = "import x\n\nasync def f(sm):\n    return await x.fetch_chunk_stale(sm)\n"
+    unrelated = "async def f(sm):\n    return 1\n"
+    assert references_name(aliased, "fetch_chunk_stale")
+    assert references_name(in_module, "fetch_chunk_stale")
+    assert references_name(attribute, "fetch_chunk_stale")
+    assert not references_name(unrelated, "fetch_chunk_stale")
+
+
+def test_the_scanner_finds_the_reader_shapes_that_a_label_scan_would_miss() -> None:
+    def reads(source: str, models: frozenset[str] = MODELS) -> bool:
+        return _reads_table(_function_of(source), models)
+
+    assert reads("def f(s):\n    return s.query(SessionMemory).all()\n")
+    assert reads(
+        "def f(s):\n    return s.execute(select(SM.id))\n",
+        model_names(ast.parse("from m import SessionMemory as SM")),
+    )
+    assert reads("def f(s):\n    t = sa.table('session_memory')\n    return s.execute(select(t))\n")
+    assert reads(
+        "def f(s):\n    return s.execute(text('SELECT id FROM ' + 'session_' + 'memory'))\n"
+    )
+    # A table name that a format field builds is dynamic. The docstring lists this gap.
+    assert not reads("def f(s):\n    return s.execute(text('SELECT id FROM %s' % TABLE))\n")
+    assert not reads("def f(s):\n    return s.execute(select(Other.id))\n")
 
 
 def test_every_worker_only_reader_is_a_function_of_the_repository_module() -> None:
