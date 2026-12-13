@@ -154,6 +154,11 @@ CLASSIFIED: dict[str, dict[str, tuple[str, ...]]] = {
     f"{REPOS}agent_report.py": {
         "source_turns": _WORKING,
         "persist": _IDS,
+        "reported_runs_page": (
+            "other-tier-only",
+            "reads agent report rows, which a hidden row never is",
+            "agent_reported",
+        ),
     },
     f"{REPOS}export.py": {
         "owned_extent": _HIDDEN,
@@ -253,6 +258,12 @@ CLASSIFIED: dict[str, dict[str, tuple[str, ...]]] = {
             "working assistant turns of the owner",
             "_assistant_turns_where(",
         ),
+        "existing_assistant_turn_ids": (
+            "other-tier-only",
+            "working assistant turn ids of the owner",
+            "_assistant_turns_where(",
+        ),
+        "turn_origin_classes": _WORKING,
         "subagent_hidden_clause": ("hidden-marker", "the marker of a hidden row"),
         "max_memory_id": _COUNTER,
         "subagent_hidden_rows": ("archive-or-purge", "pages hidden rows for the purge"),
