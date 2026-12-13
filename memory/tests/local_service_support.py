@@ -34,6 +34,7 @@ STUB_ENV = {
     "MEMTRUNK_MEMORY_EXTENSIONS": "off",
 }
 SERVICE_PLUGIN = Path(__file__).parent / "service_plugin"
+DATABASE_ENV = frozenset({*wire._DATABASE_NAMES, "MEMTRUNK_MEMORY_URL"})
 USER = "local-user"
 START_WAIT_SEC = 100.0
 REPLY_WAIT_SEC = 30.0
@@ -151,8 +152,17 @@ def attach(data_dir: Path, env: Mapping[str, str]) -> Running:
 
 def service_env(minutes: float | str = 30, **extra: str) -> dict[str, str]:
     """The environment of a test service. ``PYTHONPATH`` holds ``service_plugin``, which gives the
-    service the 30 second time limits of ``service_time_limits``."""
-    env = {key: value for key, value in os.environ.items() if not wire.is_secret_name(key)}
+    service the 30 second time limits of ``service_time_limits``.
+
+    A database variable of the test process never reaches the service. The service lets such a
+    variable win over ``--data-dir``, so a variable that an earlier test left behind would move
+    the database away from ``<data_dir>/memtrunk.db``. A test that wants one passes it in *extra*.
+    """
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not wire.is_secret_name(key) and key.upper() not in DATABASE_ENV
+    }
     path = os.pathsep.join(filter(None, [str(SERVICE_PLUGIN), env.get("PYTHONPATH")]))
     own = {"MEMORY_LOCAL_SERVICE_IDLE_MINUTES": str(minutes), "PYTHONPATH": path}
     return env | STUB_ENV | own | extra

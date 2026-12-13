@@ -829,6 +829,27 @@ def test_the_stub_environment_keeps_the_provider_off_the_local_model() -> None:
     assert services_of("/nonexistent-data-dir") == []
 
 
+@pytest.mark.parametrize(
+    "name",
+    [
+        "MEMORY_DATABASE_URL",
+        "MEMORY_DATABASE_DIRECT_URL",
+        "DATABASE_URL",
+        "DATABASE_DIRECT_URL",
+        "MEMTRUNK_MEMORY_URL",
+        "database_url",
+    ],
+)
+def test_a_database_variable_of_the_test_process_never_reaches_a_test_service(
+    name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(name, "sqlite+aiosqlite:////leaked/benchmark.db")
+    assert name not in service_env()
+    assert service_env(**{name: "sqlite+aiosqlite:////own/memtrunk.db"})[name] == (
+        "sqlite+aiosqlite:////own/memtrunk.db"
+    )
+
+
 _HOLDER = textwrap.dedent(
     """
     import fcntl, os, sys, time
