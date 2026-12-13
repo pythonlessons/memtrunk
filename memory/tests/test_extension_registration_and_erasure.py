@@ -358,6 +358,7 @@ async def test_session_erase_without_extension_runs_the_generic_deletes(
             "memory_injection_event": 1,
             "consolidation_job_progress": 1,
             "consolidation_job": 1,
+            "subagent_turn_fact_run": 0,
             "session_memory": 1,
             "session_memory_archive": 0,
             "memory_capture_turn": 1,

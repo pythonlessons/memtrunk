@@ -1473,7 +1473,9 @@ def _overview_read_plan(url: str, read: Callable[..., Coroutine], keep: str) -> 
             await read(async_sessionmaker(engine, expire_on_commit=False), user_id="u0")
         finally:
             await engine.dispose()
-        ((statement, parameters),) = sent
+        # A count that leaves out hidden rows sends the hidden-row read second. The partial
+        # index of the revision under test serves the first read.
+        (statement, parameters), *_hidden_read = sent
         connection = await asyncpg.connect(**_dsn(url))
         try:
             transaction = connection.transaction()
@@ -1851,7 +1853,7 @@ _HIDDEN_INDEX = "0023_hidden_row_marker_index"
 _HIDDEN_INDEX_NAME = "ix_session_memory_userId_subagent_hidden"
 _HIDDEN_INDEX_DEFINITION = (
     'session_memory USING btree ("userId") WHERE (("isLatest" IS FALSE) AND '
-    "(\"originClass\" = 'agent'::text) AND (\"sessionKind\" = 'subagent'::text) AND "
+    "((\"originClass\")::text = 'agent'::text) AND ((\"sessionKind\")::text = 'subagent'::text) AND "
     '("supersededBy" IS NULL))'
 )
 _HIDDEN_INDEX_STATE = (
