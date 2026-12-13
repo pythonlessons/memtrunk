@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import pytest
@@ -171,3 +172,44 @@ async def test_a_bad_value_is_a_422_and_stores_nothing(db_engine, key: str, bad:
 async def test_the_list_may_hold_the_largest_allowed_size(db_engine) -> None:
     ids = [f"user-{index}" for index in range(100)]
     assert (await _put(**{IDS: ids}))[IDS] == sorted(ids)
+
+
+# --- the audit log is readable below the master admin, so it holds no user id ----------------------
+
+SECRET_IDS = ["secret-user-1", "secret-user-2"]
+
+
+async def _audit(**updates: Any):
+    result = await memory_admin_call(
+        "settings.put", _admin(), body={"updates": updates, "resetKeys": []}
+    )
+    (event,) = result.audit
+    return event, json.dumps({"before": event.before, "after": event.after, "id": event.target_id})
+
+
+async def test_the_audit_of_a_user_list_change_holds_counts_and_no_user_id(db_engine) -> None:
+    event, text = await _audit(**{IDS: SECRET_IDS})
+    assert (event.before, event.after) == ({IDS: {"count": 0}}, {IDS: {"count": 2}})
+    assert not any(user in text for user in SECRET_IDS)
+
+    event, text = await _audit(**{IDS: ["secret-user-3"]})
+    assert (event.before[IDS], event.after[IDS]) == ({"count": 2}, {"count": 1})
+    assert "secret-user" not in text
+
+    event, text = await _audit(**{IDS: []})
+    assert (event.before[IDS], event.after[IDS]) == ({"count": 1}, {"count": 0})
+
+
+async def test_the_audit_of_a_mixed_change_masks_only_the_user_list(db_engine) -> None:
+    event, text = await _audit(**{IDS: SECRET_IDS, MODE: "shadow", SPEND: 10})
+    assert event.after == {IDS: {"count": 2}, MODE: "shadow", SPEND: 10}
+    assert not any(user in text for user in SECRET_IDS)
+
+
+@pytest.mark.parametrize(
+    "bad", [["secret-user-1", "secret-user-1"], ["secret-user-1", ""], ["secret-user-1"] * 101]
+)
+async def test_a_refused_user_list_is_a_422_that_names_no_user_id(db_engine, bad: Any) -> None:
+    with pytest.raises(MemoryAdminError) as raised:
+        await _put(**{IDS: bad})
+    assert raised.value.status_code == 422 and "secret-user" not in raised.value.detail

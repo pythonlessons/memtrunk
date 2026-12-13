@@ -207,6 +207,7 @@ the settings table, so they have no environment key.
 A run needs the mode, a place on the user list and the enrollment consent of its project. The user
 list never replaces the consent. A bad stored value reads as the default, and the settings PUT
 refuses it with a 422. A user list with one invalid entry reads as empty.
+The audit event of a change to the user list records the number of entries and no user id.
 
 Mode `shadow` writes every result as hidden rows. A hidden row has `isLatest = false`, and no
 recall, overview, export or count shows it. Mode `on` writes live rows for the share of runs in
