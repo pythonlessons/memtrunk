@@ -219,10 +219,12 @@ erasure and the project delete remove hidden rows and run rows with the other ro
 
 Each run sends at most 6 requests, one for each window of up to 60 turns or 100,000 characters.
 One fence claim reserves the price of every request, and the run keeps at most 60 claims. The
-spend share limits that claim. The run starts no new window after 240 seconds. The stage keeps the first 65,536
-characters of a turn and drops a turn with more than 50 opening grammar tags. A window closes at
-200 tags, and before a turn that would push its tags times its characters over 20 million. The
-slowest window that I measured at these bounds blocks the service for 0.11 s.
+spend share limits that claim. The run starts no new window after 240 seconds.
+
+The stage keeps the first 65,536 characters of a turn and drops a turn with more than 50 opening
+grammar tags. A window closes at 200 tags, and before a turn that would push its tags times its
+characters over 20 million. At these bounds the slowest window in the timing tests blocks the
+service for about 0.1 s.
 
 The share covers only these requests. The embedder and the dedup adjudicator are outside it. A
 shadow or holdout run still pays the adjudicator, because it plans the same dedup as a live run.

@@ -2,8 +2,12 @@
 
 Runs ONLY against a live Postgres bed, skipped unless MEMTRUNK_TEST_PG_DIRECT_URL is set. A
 migrated database holds 20,000 live rows with random vectors and 300 hidden rows that equal the
-query vector, so every hidden row is nearer than every live row. After ANALYZE the tests prove
-three things:
+query vector, so every hidden row is nearer than every live row. Each live row has its own random
+vector, because the subquery of the seed reads the outer row. The hidden rows repeat the search
+term, so they also rank above every live row in the lexical leg. After ANALYZE the tests prove
+these things:
+
+- The live rows hold distinct vectors, so the HNSW graph is not degenerate.
 
 - The dense and lexical legs return live rows only, and fill their limit with live rows.
 - The planner still orders the dense leg with the half-precision HNSW index, as before.
@@ -43,12 +47,12 @@ INSERT INTO session_memory ("userId", ts, role, content, "enrichedAt", tier, pro
                             embedding, "embeddingModel", "isLatest")
 SELECT 'u1', '2026-01-01T00:00:00Z', 'fact', 'live fact number ' || g || ' about the zorbnix service',
        '2026-01-01T00:00:00Z', 'semantic', '/p',
-       (SELECT array_agg((random() - 0.5)::real) FROM generate_series(1, 384))::vector(384),
+       (SELECT array_agg((random() - 0.5)::real + (k * 0 + g * 0)::real) FROM generate_series(1, 384) k)::vector(384),
        '{MODEL}', true
 FROM generate_series(1, 20000) g;
 INSERT INTO session_memory ("userId", ts, role, content, "enrichedAt", tier, project,
                             embedding, "embeddingModel", "isLatest", "originClass", "sessionKind")
-SELECT 'u1', '2026-01-01T00:00:00Z', 'fact', 'hidden fact number ' || g || ' about the zorbnix service',
+SELECT 'u1', '2026-01-01T00:00:00Z', 'fact', 'hidden fact number ' || g || ' about the zorbnix service ' || repeat('zorbnix ', 20),
        '2026-01-01T00:00:00Z', 'semantic', '/p',
        ('[1' || repeat(',0', 383) || ']')::vector(384),
        '{MODEL}', false, 'agent', 'subagent'
@@ -89,6 +93,18 @@ async def _hidden_ids(sm: Any) -> set[int]:
             text("SELECT id FROM session_memory WHERE content LIKE 'hidden%'")
         )
         return {row[0] for row in rows}
+
+
+async def test_the_seed_gives_each_live_row_its_own_vector(pg_sessionmaker):
+    async with pg_sessionmaker() as session:
+        distinct = (
+            await session.execute(
+                text(
+                    "SELECT count(DISTINCT embedding) FROM session_memory WHERE content LIKE 'live%'"
+                )
+            )
+        ).scalar()
+    assert distinct >= 19_900
 
 
 async def test_the_dense_leg_returns_live_rows_only_and_fills_its_limit(pg_sessionmaker):
