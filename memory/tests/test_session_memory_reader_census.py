@@ -1,25 +1,42 @@
 """Every function that reads ``session_memory`` states how it treats a hidden subagent row.
 
 A shadow or holdout run of the subagent turn-facts stage writes rows with ``isLatest = false``,
-``originClass = 'agent'`` and ``sessionKind = 'subagent'``. No reader may show, count or recall such
-a row. This test scans the source for each function that selects from ``session_memory`` or
-``session_memory_chunk`` (ORM or raw SQL). It fails for a reader that is not in ``CLASSIFIED`` and
-for an entry that no longer matches a reader. A new reader must pick a class before it merges.
+``originClass = 'agent'``, ``sessionKind = 'subagent'`` and no ``supersededBy``. No reader may show,
+count or recall such a row. This test scans the source for each function that selects from
+``session_memory`` or ``session_memory_chunk`` (ORM or raw SQL). It fails for a reader that is not in
+``CLASSIFIED`` and for an entry that no longer matches a reader. A new reader must pick a class
+before it merges.
 
-A class that names a code feature is checked against the source of the function: the entry must
-give a token, and the token must appear in the function. The isolation test with data is in
+A label alone never passes. The test reads the syntax tree of each function and checks the claim of
+its class:
+
+- ``isLatest-gated`` needs a comparison of ``isLatest`` with true inside the arguments of a
+  ``where`` or ``filter`` call, or inside the list that a predicate helper returns. A mention in a
+  select list does not count.
+- A class that does not forbid reading text needs one of two things. The function selects no
+  ``content`` column, or it applies a hidden-row exclusion (``HIDDEN_EXCLUSIONS``).
+- ``ids-or-vectors-only`` forbids selecting ``content``.
+- A class with a token needs the token in the code of the function. A docstring does not count.
+- ``worker-only`` and ``tier-limited-sweep`` have their own tests below.
+
+Gap: ``ROOTS`` leaves out ``backend/``, so the closed reader
+``memtrunk_memory_pro/usefulness_evidence.py::memory_metadata`` is not checked here. The proxy
+repository must apply ``not_subagent_hidden`` there. The test with data is in
 test_subagent_hidden_row_isolation.py.
 
 Classes:
 - ``isLatest-gated``: the function filters ``isLatest`` itself, so a retired row never passes.
 - ``gated-by-helper``: the function takes its ``isLatest`` filter from a helper that is itself gated.
-- ``hidden-excluded``: the function applies ``not_subagent_hidden`` and shows rows that are not latest.
+- ``hidden-excluded``: the function applies a hidden-row exclusion and shows rows that are not latest.
 - ``final-gate-protected``: a candidate leg of recall. ``fetch_memories`` drops the row afterwards.
-- ``id-list-lookup``: reads explicit ids that a gated read produced, or turns of the working tier.
+- ``id-list-lookup``: reads explicit ids. When it selects text, it also applies the exclusion.
+- ``ids-or-vectors-only``: reads ids, vectors or counts and never text, whatever the ids are.
 - ``other-tier-only``: reads rows of another tier or class. A hidden row is never one of those.
-- ``counter-or-admin``: a counter, a maintenance read or a worker read that shows no row to a user.
+- ``counter-or-admin``: a counter or a maintenance read that shows no row to a user.
 - ``writer-only``: writes counters on rows that the caller holds.
 - ``archive-or-purge``: removes, refiles, erases or marks rows by owner and scope.
+- ``worker-only``: a background worker reads text, and only ingestion code calls the function.
+- ``tier-limited-sweep``: retention removes or archives only tiers that no hidden row has.
 - ``hidden-marker``: defines the marker itself.
 """
 
@@ -27,6 +44,7 @@ from __future__ import annotations
 
 import ast
 import re
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -46,14 +64,33 @@ CLASSES = frozenset(
         "hidden-excluded",
         "final-gate-protected",
         "id-list-lookup",
+        "ids-or-vectors-only",
         "other-tier-only",
         "counter-or-admin",
         "writer-only",
         "archive-or-purge",
+        "worker-only",
+        "tier-limited-sweep",
         "hidden-marker",
     }
 )
 TOKEN_CLASSES = frozenset({"gated-by-helper", "other-tier-only"})
+TEXT_ALLOWED_WITH_EXCLUSION = frozenset(
+    {
+        "counter-or-admin",
+        "final-gate-protected",
+        "id-list-lookup",
+        "writer-only",
+        "archive-or-purge",
+    }
+)
+HIDDEN_EXCLUSIONS = (
+    "not_subagent_hidden(",
+    "_not_hidden_sql(",
+    "grouped_counts_without_hidden(",
+    "subagent_hidden_clause(",
+)
+WHERE_CALLS = frozenset({"where", "filter", "filter_by", "and_", "or_", "not_", "having", "join"})
 CANDIDATE_LEGS = ("lexical_search", "dense_search", "dense_search_chunks", "concept_search")
 
 PKG = "memory/memtrunk_memory/"
@@ -64,7 +101,9 @@ _GATED = ("isLatest-gated", "carries the isLatest predicate")
 _LEG = ("final-gate-protected", "candidate leg; fetch_memories gates it")
 _COUNTER = ("counter-or-admin", "maintenance or counter read, no row shown to a user")
 _PURGE = ("archive-or-purge", "removes or refiles rows by owner and scope")
-_IDS = ("id-list-lookup", "explicit ids from a gated read")
+_IDS = ("id-list-lookup", "explicit ids that a gated read produced")
+_VECTORS = ("ids-or-vectors-only", "ids, vectors or counts and never text")
+_WORKER = ("worker-only", "a background worker reads text; only ingestion code calls it")
 _HIDDEN = ("hidden-excluded", "applies not_subagent_hidden")
 _WORKING = ("other-tier-only", "reads working turns, which a hidden row never is", "working")
 _PENDING = (
@@ -89,8 +128,14 @@ CLASSIFIED: dict[str, dict[str, tuple[str, ...]]] = {
         "run_agent_report_tick": _IDS,
     },
     f"{PKG}observability/injection_signal_worker.py": {
-        "_score_rendered_rows": ("id-list-lookup", "renderedIds were rendered after the gate"),
-        "_score_rendered_rows_v2": ("id-list-lookup", "renderedIds were rendered after the gate"),
+        "_score_rendered_rows": (
+            "id-list-lookup",
+            "renderedIds were rendered; text needs the exclusion",
+        ),
+        "_score_rendered_rows_v2": (
+            "id-list-lookup",
+            "renderedIds were rendered; text needs the exclusion",
+        ),
     },
     f"{REPOS}agent_report.py": {
         "source_turns": _WORKING,
@@ -123,11 +168,11 @@ CLASSIFIED: dict[str, dict[str, tuple[str, ...]]] = {
         "dense_search": _LEG,
         "dense_search_chunks": _LEG,
         "concept_search": _LEG,
-        "_term_stats": ("counter-or-admin", "document counts for ranking, no row shown"),
+        "_term_stats": ("hidden-excluded", "term counts that rank live rows skip hidden rows"),
         "get_unenriched_project_pairs": (
             "other-tier-only",
             "capture turns that own no memory row yet",
-            "_unenriched_conditions",
+            "SessionMemory.id.is_(None)",
         ),
         "_unenriched_conditions": (
             "other-tier-only",
@@ -144,12 +189,12 @@ CLASSIFIED: dict[str, dict[str, tuple[str, ...]]] = {
             "capture turns that own no memory row yet",
             "_unenriched_conditions",
         ),
-        "fetch_embedding_stale": _COUNTER,
+        "fetch_embedding_stale": _WORKER,
         "mark_embed_failure": ("writer-only", "writes counters on held rows"),
-        "fetch_chunk_stale": _COUNTER,
+        "fetch_chunk_stale": _WORKER,
         "fetch_memories": _GATED,
-        "fetch_age_excluded_ids": _IDS,
-        "fetch_embeddings_by_ids": _IDS,
+        "fetch_age_excluded_ids": _VECTORS,
+        "fetch_embeddings_by_ids": _VECTORS,
         "fetch_session_turns": _GATED,
         "fetch_in_window": _GATED,
         "get_idle_working_sessions": _WORKING,
@@ -172,7 +217,10 @@ CLASSIFIED: dict[str, dict[str, tuple[str, ...]]] = {
         "get_knowledge_doc_hashes": ("other-tier-only", "reads knowledge documents", "knowledge"),
         "delete_knowledge_path": _PURGE,
         "_expiry_clause": _PURGE,
-        "_delete_doomed_batch": _PURGE,
+        "_delete_doomed_batch": (
+            "tier-limited-sweep",
+            "retention removes or archives verbatim tiers only",
+        ),
         "delete_by_project": _PURGE,
         "delete_null_project": _PURGE,
         "activity_cutoffs": _COUNTER,
@@ -181,8 +229,11 @@ CLASSIFIED: dict[str, dict[str, tuple[str, ...]]] = {
         "agent_run_pending_ids": _PENDING,
         "agent_run_ready": _WORKING,
         "agent_run_turns": _PENDING,
-        "fetch_assistant_turns_by_ids": ("id-list-lookup", "working assistant turns of the owner"),
-        "existing_assistant_turn_ids": ("id-list-lookup", "working assistant turns of the owner"),
+        "fetch_assistant_turns_by_ids": (
+            "other-tier-only",
+            "working assistant turns of the owner",
+            "_assistant_turns_where(",
+        ),
         "subagent_hidden_clause": ("hidden-marker", "the marker of a hidden row"),
         "max_memory_id": _COUNTER,
         "subagent_hidden_rows": ("archive-or-purge", "pages hidden rows for the purge"),
@@ -191,6 +242,7 @@ CLASSIFIED: dict[str, dict[str, tuple[str, ...]]] = {
         "count_pending_agent_turns": _PENDING,
     },
     f"{REPOS}stats.py": {
+        "embedding_counts.count": ("counter-or-admin", "counts the rows of the conditions it gets"),
         "tier_counts": _HIDDEN,
         "embedding_counts": _HIDDEN,
         "knowledge_type_counts": _HIDDEN,
@@ -294,6 +346,123 @@ def scan() -> dict[str, dict[str, str]]:
 SCANNED = scan()
 
 
+def _function_of(source: str) -> ast.FunctionDef | ast.AsyncFunctionDef:
+    function = ast.parse(textwrap.dedent(source)).body[0]
+    assert isinstance(function, ast.FunctionDef | ast.AsyncFunctionDef)
+    return function
+
+
+def _code_of(source: str) -> str:
+    """The function as normalized code, without its docstring. Comments do not survive parsing."""
+    function = _function_of(source)
+    if ast.get_docstring(function, clean=False) is not None:
+        function.body = function.body[1:] or [ast.Pass()]
+    return ast.unparse(function)
+
+
+def _parents(function: ast.AST) -> dict[ast.AST, ast.AST]:
+    return {child: node for node in ast.walk(function) for child in ast.iter_child_nodes(node)}
+
+
+def _is_latest_true(node: ast.AST) -> bool:
+    """``X.isLatest.is_(True)``, ``X.isLatest == True`` or ``X.isLatest.is_not(False)``."""
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+        target = node.func.value
+        if not (isinstance(target, ast.Attribute) and target.attr == "isLatest"):
+            return False
+        if len(node.args) != 1 or not isinstance(node.args[0], ast.Constant):
+            return False
+        value = node.args[0].value
+        return (node.func.attr == "is_" and value is True) or (
+            node.func.attr in ("is_not", "isnot") and value is False
+        )
+    if isinstance(node, ast.Compare) and isinstance(node.left, ast.Attribute):
+        return (
+            node.left.attr == "isLatest"
+            and isinstance(node.ops[0], ast.Eq | ast.Is)
+            and isinstance(node.comparators[0], ast.Constant)
+            and node.comparators[0].value is True
+        )
+    return False
+
+
+def gates_is_latest(source: str) -> bool:
+    """True when the function compares ``isLatest`` with true in a predicate position.
+
+    A predicate position is an argument of ``where``, ``filter``, ``and_``, ``or_``, ``not_``,
+    ``having`` or ``join``. A predicate helper, a function whose name ends in ``clauses``,
+    ``conditions``, ``predicate``, ``filter`` or ``clause``, may return the predicate in a list. A
+    raw SQL string needs ``isLatest = true`` after a ``WHERE`` or ``AND``.
+    """
+    function = _function_of(source)
+    parents = _parents(function)
+    for node in ast.walk(function):
+        if _is_latest_true(node):
+            child, ancestor = node, parents.get(node)
+            while ancestor is not None and ancestor is not function:
+                if isinstance(ancestor, ast.Call) and (
+                    getattr(ancestor.func, "attr", getattr(ancestor.func, "id", None))
+                    in WHERE_CALLS
+                ):
+                    arguments = [*ancestor.args, *(keyword.value for keyword in ancestor.keywords)]
+                    if child in arguments:
+                        return True
+                if isinstance(ancestor, ast.List | ast.Tuple) and PREDICATE_NAME.search(
+                    function.name
+                ):
+                    return True
+                child, ancestor = ancestor, parents.get(ancestor)
+        if (
+            isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and re.search(r"\b(where|and)\s+\"?isLatest\"?\s*=\s*(true|1)\b", node.value, re.I)
+        ):
+            return True
+    return False
+
+
+def selects_text(source: str) -> bool:
+    """True when the function selects or returns the ``content`` column or a whole row.
+
+    ``func.length(SessionMemory.content)`` reads text inside the database and returns a number, so
+    it does not count. A direct column of ``select`` or ``returning`` does, and so does a whole
+    ``SessionMemory`` entity, ``_ARCHIVE_COLUMNS`` and a raw select that names ``content``.
+    """
+    function = _function_of(source)
+    docstring = ast.get_docstring(function, clean=False)
+    for node in ast.walk(function):
+        if isinstance(node, ast.Call):
+            callee = getattr(node.func, "attr", getattr(node.func, "id", None))
+            if callee in ("select", "returning", "load_only", "scalars"):
+                for arg in node.args:
+                    if isinstance(arg, ast.Name) and arg.id in MODELS | {"_ARCHIVE_COLUMNS"}:
+                        return True
+                    if (
+                        isinstance(arg, ast.Attribute)
+                        and arg.attr == "content"
+                        and isinstance(arg.value, ast.Name)
+                        and arg.value.id in MODELS
+                    ):
+                        return True
+                    if isinstance(arg, ast.Starred) and isinstance(arg.value, ast.Name):
+                        if arg.value.id == "returning":
+                            return True
+        if (
+            isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and node.value != docstring
+            and re.search(r"\bselect\b", node.value, re.I)
+            and re.search(r"\bcontent\b|\bselect\s+\*|\b\w+\.\*", node.value, re.I)
+        ):
+            return True
+    return False
+
+
+def applies_exclusion(source: str) -> bool:
+    code = _code_of(source)
+    return any(marker in code for marker in HIDDEN_EXCLUSIONS)
+
+
 def _entries():
     return [
         (path, name, entry)
@@ -323,16 +492,22 @@ def test_every_entry_names_a_known_class_and_gives_a_reason() -> None:
 def test_the_class_of_a_reader_matches_its_source(
     path: str, name: str, entry: tuple[str, ...]
 ) -> None:
-    source = SCANNED[path][name]
-    match entry[0]:
-        case "isLatest-gated":
-            assert re.search(r"isLatest|is_latest", source), "no isLatest predicate"
-        case "hidden-excluded":
-            assert "not_subagent_hidden(" in source, "does not apply the hidden-row exclusion"
-        case "gated-by-helper" | "other-tier-only":
-            assert entry[2] in source, f"token {entry[2]!r} is absent"
-        case "hidden-marker":
-            assert "isLatest.is_(False)" in source
+    source, kind = SCANNED[path][name], entry[0]
+    if kind == "isLatest-gated":
+        assert gates_is_latest(source), "no isLatest comparison in a predicate position"
+    elif kind == "hidden-excluded":
+        assert applies_exclusion(source), "does not apply a hidden-row exclusion"
+    elif kind in TOKEN_CLASSES:
+        assert entry[2] in _code_of(source), f"token {entry[2]!r} is absent from the code"
+    elif kind == "hidden-marker":
+        code = _code_of(source)
+        assert "isLatest.is_(False)" in code and "supersededBy.is_(None)" in code
+    elif kind == "ids-or-vectors-only":
+        assert not selects_text(source), "selects text"
+    elif kind in TEXT_ALLOWED_WITH_EXCLUSION:
+        assert not selects_text(source) or applies_exclusion(source), (
+            "selects text and applies no hidden-row exclusion"
+        )
 
 
 def test_a_helper_that_a_reader_relies_on_is_gated_itself() -> None:
@@ -342,15 +517,101 @@ def test_a_helper_that_a_reader_relies_on_is_gated_itself() -> None:
             assert entry[2].removesuffix("(") in gated
 
 
-def test_a_reader_that_shows_rows_with_no_isLatest_filter_applies_the_hidden_exclusion() -> None:
-    applying = {
-        (path, name)
-        for path, functions in SCANNED.items()
-        for name, source in functions.items()
-        if "not_subagent_hidden(" in source
+def test_the_counting_helper_subtracts_the_marker() -> None:
+    source = (REPO / f"{REPOS}stats.py").read_text()
+    helper = source[source.index("async def grouped_counts_without_hidden") :]
+    assert "subagent_hidden_clause(" in helper.split("\nasync def ")[0]
+
+
+@pytest.mark.parametrize("name", ["fetch_embedding_stale", "fetch_chunk_stale"])
+def test_a_worker_only_reader_has_no_caller_outside_ingestion(name: str) -> None:
+    callers = {
+        path.relative_to(REPO).as_posix()
+        for path in (REPO / "memory/memtrunk_memory").rglob("*.py")
+        if "migrations" not in path.parts
+        and path.relative_to(REPO).as_posix() != SM
+        and re.search(rf"\b{name}\(", path.read_text())
     }
-    declared = {(path, name) for path, name, entry in _entries() if entry[0] == "hidden-excluded"}
-    assert applying == declared
+    assert callers, "the reader has no caller left; delete it and its entry"
+    assert all(path.startswith(f"{PKG}ingestion/") for path in callers), callers
+
+
+def test_the_retention_sweep_touches_no_tier_that_a_hidden_row_has() -> None:
+    from sqlalchemy.dialects import postgresql
+
+    from memtrunk_memory.repositories import session_memory
+
+    sql = str(
+        session_memory._SWEEPABLE.compile(
+            dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}
+        )
+    )
+    assert "semantic" not in sql and "procedural" not in sql
+    module = ast.parse((REPO / SM).read_text())
+    callers = {
+        node.name: ast.unparse(node)
+        for node in ast.walk(module)
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+        and node.name != "_delete_doomed_batch"
+        and "_delete_doomed_batch(" in ast.unparse(node)
+    }
+    assert callers
+    assert all("_SWEEPABLE" in code or "_expiry_clause(" in code for code in callers.values())
+    assert "_SWEEPABLE" in ast.unparse(
+        next(
+            node
+            for node in ast.walk(module)
+            if isinstance(node, ast.FunctionDef) and node.name == "_expiry_clause"
+        )
+    )
+
+
+# --- the checker itself: each shape that once slipped through must fail ---------------------------
+
+_UNFILTERED_TEXT = """
+async def leak(session):
+    return (await session.execute(select(SessionMemory.id, SessionMemory.content))).all()
+"""
+_LATEST_IN_SELECT_LIST = """
+async def leak(session, user_id):
+    stmt = select(SessionMemory.id, SessionMemory.isLatest.is_(True)).where(
+        SessionMemory.userId == user_id
+    )
+    return (await session.execute(stmt)).all()
+"""
+_LATEST_IN_WHERE = """
+async def safe(session, user_id):
+    stmt = select(SessionMemory.id).where(
+        SessionMemory.userId == user_id, SessionMemory.isLatest.is_(True)
+    )
+    return (await session.execute(stmt)).all()
+"""
+_LATEST_ONLY_IN_DOCSTRING = (
+    "async def leak(session):\n"
+    '    """The filter on isLatest = true is described here only."""\n'
+    "    return (await session.execute(select(SessionMemory.id))).all()\n"
+)
+
+
+def test_the_checker_refuses_a_reader_that_returns_text_with_no_exclusion() -> None:
+    """A label such as counter-or-admin must not excuse a reader that returns text."""
+    assert selects_text(_UNFILTERED_TEXT) and not applies_exclusion(_UNFILTERED_TEXT)
+    excluded = _UNFILTERED_TEXT.replace(".all()", ".where(not_subagent_hidden(user_id)).all()")
+    assert applies_exclusion(excluded)
+
+
+def test_the_checker_refuses_an_isLatest_mention_outside_a_predicate() -> None:
+    assert not gates_is_latest(_LATEST_IN_SELECT_LIST)
+    assert not gates_is_latest(_LATEST_ONLY_IN_DOCSTRING)
+    assert gates_is_latest(_LATEST_IN_WHERE)
+
+
+def test_the_checker_counts_a_whole_entity_and_a_raw_select_of_content_as_text() -> None:
+    assert selects_text("async def f(s):\n    return await s.scalars(select(SessionMemory))\n")
+    assert selects_text("def f():\n    return text('SELECT content FROM session_memory')\n")
+    assert not selects_text(
+        "async def f(s):\n    return await s.scalar(select(func.length(SessionMemory.content)))\n"
+    )
 
 
 def test_only_recall_calls_the_candidate_legs() -> None:

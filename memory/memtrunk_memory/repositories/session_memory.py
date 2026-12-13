@@ -3470,17 +3470,6 @@ async def fetch_assistant_turns_by_ids(
     return sorted(rows, key=lambda row: (row["ts"], row["id"]))
 
 
-async def existing_assistant_turn_ids(
-    session: AsyncSession, *, user_id: str, ids: Sequence[int]
-) -> set[int]:
-    """The subset of *ids* that is still a working assistant turn of the user. Reads no text."""
-    found: set[int] = set()
-    for chunk in batched(sorted(set(ids)), _ID_CHUNK):
-        stmt = select(SessionMemory.id).where(_assistant_turns_where(user_id, chunk))
-        found.update((await session.scalars(stmt)).all())
-    return found
-
-
 def subagent_hidden_clause(user_id: str) -> ColumnElement[bool]:
     """The marker of a hidden row of the subagent turn-facts stage, for one user.
 

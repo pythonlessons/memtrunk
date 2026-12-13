@@ -132,7 +132,6 @@ async def test_the_delete_removes_marked_rows_and_their_concepts_only(pg_session
         await session.commit()
         assert set(await session.scalars(select(MemoryConcept.memoryId))) >= {live.id}
         assert hidden.id not in set(await session.scalars(select(MemoryConcept.memoryId)))
-        assert await repo.existing_assistant_turn_ids(session, user_id=owner, ids=ids) == set()
 
 
 async def test_the_ledger_insert_reports_a_duplicate_on_postgresql(pg_sessionmaker, owner):

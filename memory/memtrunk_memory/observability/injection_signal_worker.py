@@ -75,6 +75,7 @@ from ..shared.platform.periodic import (
 )
 from ..shared.platform.clock import now_iso
 from ..repositories.label_stat import PAIRED_TIER_SCOPE, PLACEBO_TIER_SCOPE, record_labels
+from ..repositories.session_memory import not_subagent_hidden
 from ..shared.ledger_gate import memory_ledger_enabled
 from ..shared.render_text import rendered_row_content, unescape_forged_tags
 from ..shared.runtime_config import get_settings, int_setting
@@ -213,6 +214,7 @@ async def _score_rendered_rows(
             ).where(
                 SessionMemory.userId == event.userId,
                 SessionMemory.id.in_(event.renderedIds),
+                not_subagent_hidden(event.userId),
             )
         )
     ).all()
@@ -784,6 +786,7 @@ async def _score_rendered_rows_v2(
             ).where(
                 SessionMemory.userId == event.userId,
                 SessionMemory.id.in_(event.renderedIds),
+                not_subagent_hidden(event.userId),
             )
         )
     ).all()

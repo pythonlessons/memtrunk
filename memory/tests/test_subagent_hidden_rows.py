@@ -130,9 +130,6 @@ async def test_the_turn_read_returns_full_content_of_the_owners_assistant_turns(
         assert [row["id"] for row in rows] == [keep, late]
         assert rows[0]["content"] == long_text
         assert set(rows[0]) == {"id", "ts", "role", "content", "project"}
-        assert await repo.existing_assistant_turn_ids(
-            session, user_id="u1", ids=[late, keep, 9999]
-        ) == {keep, late}
 
 
 async def test_the_turn_read_binds_the_ids_in_chunks(db_engine):
@@ -143,7 +140,6 @@ async def test_the_turn_read_binds_the_ids_in_chunks(db_engine):
     async with get_memory_sessionmaker()() as session:
         rows = await repo.fetch_assistant_turns_by_ids(session, user_id="u1", ids=ids)
         assert [row["id"] for row in rows] == ids
-        assert await repo.existing_assistant_turn_ids(session, user_id="u1", ids=ids) == set(ids)
 
 
 async def _lexical(query: str) -> list[int]:
