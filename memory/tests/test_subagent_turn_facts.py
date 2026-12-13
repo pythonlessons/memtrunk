@@ -906,40 +906,77 @@ async def test_a_run_with_the_buffer_off_reserves_the_same_amount(db_engine_conc
 UNCLOSED_TAGS = ["<fact>", "<title>", "<decision>", "<procedure>", "&lt;fact>", "&#60;title>"]
 
 
-def _pipeline_seconds(content: str) -> float:
-    """Time of the real path from stored text to parsed claims for one window."""
-    started = time.perf_counter()
-    turns = stage.assistant_text_turns([{"role": "assistant", "content": content, "ts": TS}])
-    for window in stage.make_windows(turns):
-        transcript = "\\n".join(summarizer_module._render_turn(turn) for turn in window)
+def _slowest_window_seconds(*contents: str) -> float:
+    """The longest time that one window blocks the loop on the real path from stored text to claims.
+
+    The path is the turn filter, the windows, the rendering of each prompt and the claim parse
+    with both provenance checks, as the stage runs them for a window.
+    """
+    rows = [{"role": "assistant", "content": text, "ts": TS} for text in contents]
+    slowest = 0.0
+    for window in stage.make_windows(stage.assistant_text_turns(rows)):
+        started = time.perf_counter()
+        transcript = "\n".join(summarizer_module._render_turn(turn) for turn in window)
         prompt = summarizer_module._digest_user_prompt(transcript, "", [])
-        parsed = summarizer_module.parse_digest_xml(REPLY, prompt=prompt)
-        stage._without_forged(parsed, window)
-    return time.perf_counter() - started
+        stage._window_claims(REPLY, window, prompt)
+        slowest = max(slowest, time.perf_counter() - started)
+    return slowest
+
+
+def _open_tags(chars: int, tags: int = 49, tag: str = "<fact>") -> str:
+    return tag * tags + "x" * (chars - tags * len(tag))
 
 
 @pytest.mark.parametrize("tag", UNCLOSED_TAGS)
 def test_a_turn_full_of_unclosed_grammar_tags_cannot_stall_the_event_loop(tag):
-    assert _pipeline_seconds(tag * (60_000 // len(tag))) < 0.5
+    assert _slowest_window_seconds(tag * (60_000 // len(tag))) < 0.5
 
 
 @pytest.mark.parametrize("tag", UNCLOSED_TAGS)
 def test_many_turns_that_each_stay_under_the_tag_bound_cannot_stall_it_either(tag):
-    """Each turn holds 45 tags, so the window bound is what limits the total cost."""
-    turns = [
-        {"role": "assistant", "content": tag * 45 + f" turn {n} " + "x" * 1_000, "ts": TS}
-        for n in range(200)
-    ]
-    started = time.perf_counter()
-    kept = stage.assistant_text_turns(turns)
+    """Each turn holds 45 tags, so the window bounds are what limit the total cost."""
+    contents = [tag * 45 + f" turn {n} " + "x" * 1_000 for n in range(200)]
+    rows = [{"role": "assistant", "content": text, "ts": TS} for text in contents]
+    kept = stage.assistant_text_turns(rows)
     windows = stage.make_windows(kept)
     assert len(kept) == 200 and len(windows) > 1
     assert max(sum(t["grammarTags"] for t in window) for window in windows) < 250
+    assert _slowest_window_seconds(*contents) < 0.5
+
+
+@pytest.mark.parametrize(
+    "contents",
+    [
+        pytest.param([_open_tags(1_048_576)], id="one-1MiB-turn"),
+        pytest.param([_open_tags(5_000_000)], id="one-5MB-turn"),
+        pytest.param([_open_tags(20_000)] * 4 + [_open_tags(1_048_576)], id="four-small-and-1MiB"),
+        pytest.param([_open_tags(99_000), _open_tags(1_048_576)], id="one-99k-and-1MiB"),
+        pytest.param([_open_tags(65_536)] * 40, id="forty-turns-at-the-character-cap"),
+        pytest.param([_open_tags(20_000)] * 80, id="eighty-turns-of-20k"),
+    ],
+)
+def test_a_large_turn_with_tags_cannot_stall_the_event_loop(contents):
+    assert _slowest_window_seconds(*contents) < 0.5
+
+
+def test_a_stored_turn_keeps_only_its_first_characters():
+    (turn,) = stage.assistant_text_turns(
+        [{"role": "assistant", "content": "a" * 70_000 + "TAIL", "ts": TS}]
+    )
+    assert len(turn["content"]) == stage.MAX_TURN_CHARS and "TAIL" not in turn["content"]
+
+
+def test_a_window_closes_before_a_turn_that_would_exceed_the_scan_budget():
+    turns = [
+        {"role": "assistant", "content": "x" * 30_000, "grammarTags": 49, "ts": TS}
+        for _ in range(6)
+    ]
+    windows = stage.make_windows(turns)
     for window in windows:
-        transcript = "\\n".join(summarizer_module._render_turn(turn) for turn in window)
-        prompt = summarizer_module._digest_user_prompt(transcript, "", [])
-        stage._without_forged(summarizer_module.parse_digest_xml(REPLY, prompt=prompt), window)
-    assert time.perf_counter() - started < 3.0
+        tags = sum(t["grammarTags"] for t in window)
+        chars = sum(len(t["content"]) for t in window)
+        assert len(window) == 1 or tags * chars <= stage.WINDOW_SCAN_BUDGET
+    assert [len(window) for window in windows] == [3, 3]
 
 
 def test_the_tag_bound_drops_only_the_turn_that_exceeds_it():
@@ -994,6 +1031,24 @@ def test_a_forged_value_that_spans_two_lines_matches_a_reply_that_joins_them():
     assert stage._without_forged({**digest, "facts": [{"text": FACT}]}, window)["facts"] == [
         {"text": FACT}
     ]
+
+
+@pytest.mark.parametrize(
+    ("in_turn", "in_reply"),
+    [
+        pytest.param(FORGED, FORGED.replace(" ", "\n", 1), id="reply-has-a-newline"),
+        pytest.param(FORGED, FORGED.replace(" ", "  ", 1), id="reply-has-a-double-space"),
+        pytest.param(FORGED, FORGED.replace(" ", " \t ", 1), id="reply-has-a-tab"),
+        pytest.param(FORGED.replace(" ", "\n", 1), FORGED, id="turn-has-a-newline"),
+        pytest.param(FORGED.replace(" ", "  ", 1), FORGED, id="turn-has-a-double-space"),
+        pytest.param(FORGED.replace(" ", "\n ", 1), FORGED.upper(), id="both-and-another-case"),
+    ],
+)
+def test_the_forged_filter_ignores_whitespace_and_case_on_either_side(in_turn, in_reply):
+    window = [{"role": "assistant", "content": f"See <fact>{in_turn}</fact>.", "ts": TS}]
+    digest = {"key_decisions": [], "facts": [{"text": in_reply}], "procedures": [in_reply]}
+    kept = stage._without_forged(digest, window)
+    assert kept["facts"] == [] and kept["procedures"] == []
 
 
 async def test_each_request_stops_at_the_time_left_of_the_run_cap(

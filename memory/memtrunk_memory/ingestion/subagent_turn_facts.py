@@ -41,9 +41,11 @@ and a later recall can show it as memory. The structural claim gate and the secr
 screen for directives or injected instructions applies, so run mode ``shadow`` first and read the
 hidden rows before you set mode ``on``. Mode ``on`` writes the procedural tier too.
 
-Limits on the text. A turn with more than ``MAX_TURN_GRAMMAR_TAGS`` opening grammar tags is
-dropped, and a window closes at ``WINDOW_GRAMMAR_TAGS`` of them, because the shipped parser takes
-time that grows with the square of the text for each tag that is never closed. The stage starts no
+Limits on the text. A turn keeps its first ``MAX_TURN_CHARS`` characters. A turn with more than
+``MAX_TURN_GRAMMAR_TAGS`` opening grammar tags is dropped. A window closes at
+``WINDOW_GRAMMAR_TAGS`` of them, and before a turn that would push its tags times its characters
+over ``WINDOW_SCAN_BUDGET``. The shipped parser takes time that grows with that product for each
+tag that is never closed. The stage starts no
 new window after ``MAX_SECONDS``, and each request stops at the time that is left of that cap.
 
 The stage fails open. Nothing it does can fail, retry or remove the report.
@@ -111,12 +113,18 @@ MAX_TOKENS: Final = 16_384
 MAX_REPLY_CHARS: Final = 70_000
 MAX_REPLY_TAGS: Final = 1_000
 # The digest parser and the provenance check scan to the end of the text for each grammar tag
-# that is opened and never closed, so their time grows with the square of the text. A turn that
-# holds more than MAX_TURN_GRAMMAR_TAGS opening grammar tags is dropped, and a window closes
-# once its turns hold WINDOW_GRAMMAR_TAGS of them. A window then costs a fraction of a second
-# in the worst case, and a window of ordinary text never reaches either bound.
+# that is opened and never closed, so their time grows with the number of such tags times the
+# characters of the window. Three bounds keep a window cheap. A turn keeps at most MAX_TURN_CHARS
+# characters. A turn that holds more than MAX_TURN_GRAMMAR_TAGS opening grammar tags is dropped.
+# A window closes before a turn that would push its tags times its characters over
+# WINDOW_SCAN_BUDGET, and it closes at WINDOW_GRAMMAR_TAGS tags. The scan costs about 2.6
+# nanoseconds for each tag and character in each of the two passes (the stage and the parser). At
+# the budget of 20 million that is 0.1 s for the window. A window of ordinary text never reaches a
+# bound.
+MAX_TURN_CHARS: Final = 65_536
 MAX_TURN_GRAMMAR_TAGS: Final = 50
 WINDOW_GRAMMAR_TAGS: Final = 200
+WINDOW_SCAN_BUDGET: Final = 20_000_000
 _GRAMMAR_OPEN_RE: Final = re.compile(
     rf"(?:<|&lt;|&#60;|&#x3c;)(?!/)(?:{_TAG_ALTERNATION})\b", re.IGNORECASE
 )
@@ -163,15 +171,17 @@ class Extraction:
 def assistant_text_turns(rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
     """The assistant rows with non-blank text, in order, with the credentials scrubbed from the text.
 
-    A row that holds more than ``MAX_TURN_GRAMMAR_TAGS`` opening grammar tags is dropped. It is
-    either an attack on the parser or text that no digest can use. Each kept turn carries its
-    count of opening grammar tags in ``grammarTags``, which ``make_windows`` reads.
+    A turn keeps its first ``MAX_TURN_CHARS`` characters, because a stored turn can hold a megabyte
+    and the cost of a window grows with its characters. A row that then holds more than
+    ``MAX_TURN_GRAMMAR_TAGS`` opening grammar tags is dropped. It is either an attack on the parser
+    or text that no digest can use. Each kept turn carries its count of opening grammar tags in
+    ``grammarTags``, which ``make_windows`` reads.
     """
     turns: list[dict[str, Any]] = []
     for row in rows:
         if row.get("role") != "assistant" or not str(row.get("content") or "").strip():
             continue
-        content = scrub_secrets_text(str(row["content"]))
+        content = scrub_secrets_text(str(row["content"])[:MAX_TURN_CHARS])
         if (tags := len(_GRAMMAR_OPEN_RE.findall(content))) > MAX_TURN_GRAMMAR_TAGS:
             logger.debug(f"[{_LABEL}] turn dropped: {tags} opening grammar tags")
             continue
@@ -180,17 +190,26 @@ def assistant_text_turns(rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]
 
 
 def make_windows(turns: Sequence[dict[str, Any]]) -> list[list[dict[str, Any]]]:
-    """Cut *turns* in order. A window closes at the turn that reaches a limit and keeps that turn.
+    """Cut *turns* in order into windows.
 
-    The limits are 60 turns, 100,000 characters and ``WINDOW_GRAMMAR_TAGS`` opening grammar tags.
+    A window closes at the turn that reaches 60 turns, 100,000 characters or ``WINDOW_GRAMMAR_TAGS``
+    opening grammar tags, and keeps that turn. A window also closes before a turn that would push
+    the product of its tags and its characters over ``WINDOW_SCAN_BUDGET``. A single turn is
+    always inside the budget, because a turn holds at most 50 tags and ``MAX_TURN_CHARS``
+    characters.
     """
     windows: list[list[dict[str, Any]]] = []
     current: list[dict[str, Any]] = []
     size = tags = 0
     for turn in turns:
+        turn_size = len(str(turn.get("content") or ""))
+        turn_tags = int(turn.get("grammarTags") or 0)
+        if current and (tags + turn_tags) * (size + turn_size) > WINDOW_SCAN_BUDGET:
+            windows.append(current)
+            current, size, tags = [], 0, 0
         current.append(turn)
-        size += len(str(turn.get("content") or ""))
-        tags += int(turn.get("grammarTags") or 0)
+        size += turn_size
+        tags += turn_tags
         if len(current) >= WINDOW_TURNS or size >= WINDOW_CHARS or tags >= WINDOW_GRAMMAR_TAGS:
             windows.append(current)
             current, size, tags = [], 0, 0
