@@ -220,6 +220,9 @@ Each run leaves one row in `subagent_turn_fact_run`. That row holds counts, a mo
 hash and a cost, and no text. The cost is the reservation of the run. The user purge, the session
 erasure and the project delete remove hidden rows and run rows with the other rows of their owner.
 
+The [subagent turn facts guide](https://github.com/pythonlessons/memtrunk/blob/main/docs/subagent-turn-facts.md)
+explains the rollout, the cost, the roll back and the backfill.
+
 To roll back a shadow or holdout run, purge its hidden rows. The command reads the database and
 prints a plan without changing anything:
 
