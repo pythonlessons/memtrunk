@@ -90,6 +90,7 @@ HIDDEN_EXCLUSIONS = (
     "grouped_counts_without_hidden(",
     "subagent_hidden_clause(",
 )
+PREDICATE_VARIABLE = re.compile(r"(clauses|conditions|predicate|filters?|where|scope)$", re.I)
 WHERE_CALLS = frozenset({"where", "filter", "filter_by", "and_", "or_", "not_", "having", "join"})
 CANDIDATE_LEGS = ("lexical_search", "dense_search", "dense_search_chunks", "concept_search")
 
@@ -463,6 +464,34 @@ def selects_text(source: str) -> bool:
     return False
 
 
+def token_in_predicate(source: str, token: str) -> bool:
+    """True when *token* is in a predicate position of the function, not only somewhere in it.
+
+    A predicate position is an argument of ``where``, ``filter``, ``and_``, ``or_``, ``not_``,
+    ``having`` or ``join``, a list or tuple that a variable named like a predicate holds, or the
+    return value of a predicate helper. A docstring or a string that is only selected does not count.
+    """
+    function = _function_of(source)
+    positions: list[ast.AST] = []
+    for node in ast.walk(function):
+        if isinstance(node, ast.Call) and (
+            getattr(node.func, "attr", getattr(node.func, "id", None)) in WHERE_CALLS
+        ):
+            positions += [*node.args, *(keyword.value for keyword in node.keywords)]
+        if isinstance(node, ast.Assign) and any(
+            isinstance(target, ast.Name) and PREDICATE_VARIABLE.search(target.id)
+            for target in node.targets
+        ):
+            positions.append(node.value)
+        if (
+            isinstance(node, ast.Return)
+            and node.value is not None
+            and PREDICATE_NAME.search(function.name)
+        ):
+            positions.append(node.value)
+    return any(token in ast.unparse(position) for position in positions)
+
+
 def applies_exclusion(source: str) -> bool:
     code = _code_of(source)
     return any(marker in code for marker in HIDDEN_EXCLUSIONS)
@@ -502,8 +531,12 @@ def test_the_class_of_a_reader_matches_its_source(
         assert gates_is_latest(source), "no isLatest comparison in a predicate position"
     elif kind == "hidden-excluded":
         assert applies_exclusion(source), "does not apply a hidden-row exclusion"
-    elif kind in TOKEN_CLASSES:
+    elif kind == "gated-by-helper":
         assert entry[2] in _code_of(source), f"token {entry[2]!r} is absent from the code"
+    elif kind == "other-tier-only":
+        assert token_in_predicate(source, entry[2]), (
+            f"token {entry[2]!r} is in no predicate of the function"
+        )
     elif kind == "hidden-marker":
         code = _code_of(source)
         assert "isLatest.is_(False)" in code and "supersededBy.is_(None)" in code
@@ -528,7 +561,11 @@ def test_the_counting_helper_subtracts_the_marker() -> None:
     assert "subagent_hidden_clause(" in helper.split("\nasync def ")[0]
 
 
-@pytest.mark.parametrize("name", ["fetch_embedding_stale", "fetch_chunk_stale"])
+def _worker_only_names() -> list[str]:
+    return [name for _path, name, entry in _entries() if entry[0] == "worker-only"]
+
+
+@pytest.mark.parametrize("name", _worker_only_names())
 def test_a_worker_only_reader_has_no_caller_outside_ingestion(name: str) -> None:
     callers = {
         path.relative_to(REPO).as_posix()
@@ -537,8 +574,15 @@ def test_a_worker_only_reader_has_no_caller_outside_ingestion(name: str) -> None
         and path.relative_to(REPO).as_posix() != SM
         and re.search(rf"\b{name}\(", path.read_text())
     }
-    assert callers, "the reader has no caller left; delete it and its entry"
+    assert callers, "the reader has no caller outside its module; delete it or relabel it"
     assert all(path.startswith(f"{PKG}ingestion/") for path in callers), callers
+
+
+def test_every_worker_only_reader_is_a_function_of_the_repository_module() -> None:
+    assert _worker_only_names()
+    assert all(name in SCANNED[SM] for name in _worker_only_names()), (
+        "a worker-only reader must live in session_memory.py, where the caller test looks"
+    )
 
 
 def test_the_retention_sweep_touches_no_tier_that_a_hidden_row_has() -> None:
@@ -656,3 +700,14 @@ def test_the_fact_read_of_the_dedup_path_goes_through_the_gated_helper() -> None
     )
     assert "_latest_semantic_rows(" in ast.unparse(function)
     assert CLASSIFIED[SM]["_latest_semantic_rows"][0] == "isLatest-gated"
+
+
+def test_the_checker_wants_a_tier_token_in_a_predicate_and_not_only_in_the_function() -> None:
+    in_where = "async def f(s):\n    return await s.execute(select(SessionMemory.id).where(SessionMemory.tier == 'working'))\n"
+    in_scope = "async def f(s):\n    scope = (SessionMemory.tier == 'working',)\n    return await s.execute(select(SessionMemory.id).where(*scope))\n"
+    in_variable = "async def f(s):\n    tier = 'working'\n    return await s.execute(select(SessionMemory.id, SessionMemory.content))\n"
+    in_docstring = 'async def f(s):\n    """Reads the working tier."""\n    return await s.execute(select(SessionMemory.id))\n'
+    assert token_in_predicate(in_where, "working")
+    assert token_in_predicate(in_scope, "working")
+    assert not token_in_predicate(in_variable, "working")
+    assert not token_in_predicate(in_docstring, "working")

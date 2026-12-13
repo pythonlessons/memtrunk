@@ -191,3 +191,39 @@ def test_the_raw_sql_marker_repeats_every_term_of_the_orm_marker():
     ):
         assert term in raw
     assert all(name in orm for name in ("isLatest", "originClass", "sessionKind", "supersededBy"))
+
+
+async def _shown(user_id: str = "u1") -> set[str]:
+    async with get_memory_sessionmaker()() as session:
+        stmt = select(SessionMemory.content).where(
+            SessionMemory.userId == user_id, repo.not_subagent_hidden(user_id)
+        )
+        return set(await session.scalars(stmt))
+
+
+async def test_the_safe_negation_keeps_a_closed_row_whose_marker_columns_are_null(db_engine):
+    """A closed row with a NULL originClass and sessionKind makes the plain negation NULL, and
+    SQL drops a NULL row. The coalesce in the negation keeps it."""
+    await _store(
+        _hidden(content="hidden"),
+        _row(content="plain closed", tier="semantic", isLatest=False),
+        _row(content="half marked", tier="semantic", isLatest=False, originClass="agent"),
+        _row(
+            content="other kind",
+            tier="semantic",
+            isLatest=False,
+            originClass="agent",
+            sessionKind="main",
+        ),
+        _row(content="live", tier="semantic"),
+    )
+    assert await _shown() == {"plain closed", "half marked", "other kind", "live"}
+    async with get_memory_sessionmaker()() as session:
+        naive = set(
+            await session.scalars(
+                select(SessionMemory.content).where(
+                    SessionMemory.userId == "u1", ~repo.subagent_hidden_clause("u1")
+                )
+            )
+        )
+    assert naive < await _shown(), "the plain negation loses the rows whose marker columns are NULL"

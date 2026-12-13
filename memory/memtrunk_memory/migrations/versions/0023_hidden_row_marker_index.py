@@ -2,7 +2,7 @@
 
 The overview counts read the rows of one user, and they leave out the hidden rows of the subagent
 turn-facts stage. A count that tested the hidden marker on every row of the user could not use the
-covering index of the count,.
+covering index of the count.
 So each count keeps its own predicate and subtracts a second count of the hidden rows. This index
 serves that second read:
 
