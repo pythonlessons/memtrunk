@@ -1557,7 +1557,7 @@ def test_a_hook_that_is_cancelled_prints_one_line_and_exits_zero(
     monkeypatch.setattr(hooks_cli, "_run_hook_within_budget", cancelled)
     monkeypatch.setattr(hooks_cli, "_hook_input", lambda args: {})
     monkeypatch.setattr(hooks_cli, "_leave", lambda code: code)
-    args = Namespace(hook_command="recall")
+    args = Namespace(hook_command="recall", url=None)
     assert hooks_cli.run_hook(args) == 0
     assert capsys.readouterr().err == "memtrunk hook recall: CancelledError\n"
 

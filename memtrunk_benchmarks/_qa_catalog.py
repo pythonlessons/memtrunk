@@ -22,7 +22,7 @@ from . import _qa_store
 
 # An unknown version is never reused. A release that changes what a build stores (the digest
 # prompt, the schema, the stored columns) must get a new epoch here.
-WRITE_PATH_EPOCHS: Final[dict[str, int]] = {"0.28.0": 1, "0.29.0": 1}
+WRITE_PATH_EPOCHS: Final[dict[str, int]] = {"0.28.0": 1, "0.29.0": 1, "0.30.0": 1}
 STORES_ENV: Final = "MEMTRUNK_BENCH_STORES"
 DEFAULT_STORES: Final = "~/memtrunk-bench/stores"
 _LOOKAHEAD: Final = "consolidationLookahead"
