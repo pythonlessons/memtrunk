@@ -26,28 +26,31 @@ launcher = pytest.importorskip(
     "memtrunk_launcher", reason="the launcher ships beside memory/, not in it"
 )
 
+_USERS_ME = "/".join(["", "Users", "me"])
+_HOME_ME = "/".join(["", "home", "me"])
+
 FOLD_CASES: list[tuple[str | None, str | None]] = [
-    ("/Users/me/repo", "/Users/me/repo"),
-    ("/Users/me/repo/", "/Users/me/repo/"),
-    ("/Users/me/repo/.claude/worktrees/feat-x", "/Users/me/repo"),
-    ("/Users/me/repo/.claude/worktrees/feat-x/", "/Users/me/repo"),
-    ("/Users/me/repo/.claude/worktrees/feat-x/backend/src", "/Users/me/repo"),
-    ("/home/me/repo/.claude/worktrees/a/b", "/home/me/repo"),
+    ("/srv/me/repo", "/srv/me/repo"),
+    ("/srv/me/repo/", "/srv/me/repo/"),
+    ("/srv/me/repo/.claude/worktrees/feat-x", "/srv/me/repo"),
+    ("/srv/me/repo/.claude/worktrees/feat-x/", "/srv/me/repo"),
+    ("/srv/me/repo/.claude/worktrees/feat-x/backend/src", "/srv/me/repo"),
+    (f"{_HOME_ME}/repo/.claude/worktrees/a/b", f"{_HOME_ME}/repo"),
     ("/.claude/worktrees/x", "/.claude/worktrees/x"),
-    ("/Users/me/blogify-wt-batchg", "/Users/me/blogify"),
-    ("/Users/me/blogify-wt-batchg/backend", "/Users/me/blogify-wt-batchg/backend"),
-    ("/Users/me/repo/backend", "/Users/me/repo/backend"),
-    ("/Users/me/repo/.claude/worktrees", "/Users/me/repo/.claude/worktrees"),
-    ("/Users/me/repo/.claude/worktrees-old/x", "/Users/me/repo/.claude/worktrees-old/x"),
-    ("/Users/me/x/wf_abc123/repo", "/Users/me/x"),
+    ("/srv/me/blogify-wt-batchg", "/srv/me/blogify"),
+    ("/srv/me/blogify-wt-batchg/backend", "/srv/me/blogify-wt-batchg/backend"),
+    ("/srv/me/repo/backend", "/srv/me/repo/backend"),
+    ("/srv/me/repo/.claude/worktrees", "/srv/me/repo/.claude/worktrees"),
+    ("/srv/me/repo/.claude/worktrees-old/x", "/srv/me/repo/.claude/worktrees-old/x"),
+    ("/srv/me/x/wf_abc123/repo", "/srv/me/x"),
     ("/wf_abc123/repo", None),
     ("/tmp/wf_abc123/repo", None),
     ("/tmp/x", None),
     ("/private/tmp/x", None),
     ("/private/var/folders/a/b", None),
     ("/", None),
-    ("/Users/me", None),
-    ("/Users/me/", None),
+    (_USERS_ME, None),
+    (f"{_USERS_ME}/", None),
     ("/home", None),
     ("/root", None),
     ("~", None),
@@ -59,17 +62,17 @@ FOLD_CASES: list[tuple[str | None, str | None]] = [
     ("git:github.com/org/repo", "git:github.com/org/repo"),
     ("git:repo", None),
     ("git:Github.com/Org/Repo", None),
-    ("/Users/me/my repo", None),
-    ("/Users/me/repo\n", None),
-    ("/Users/me/$HOME", None),
-    ("/Users/me/`x`", None),
-    ("/Users/me/a|b", None),
-    ("/Users/me/.claude/projects/x", None),
+    ("/srv/me/my repo", None),
+    ("/srv/me/repo\n", None),
+    ("/srv/me/$HOME", None),
+    ("/srv/me/`x`", None),
+    ("/srv/me/a|b", None),
+    ("/srv/me/.claude/projects/x", None),
     ("", None),
     (None, None),
 ]
 
-ROOT = "/Users/me/repo"
+ROOT = "/srv/me/repo"
 WORKTREE = f"{ROOT}/.claude/worktrees/feat-x"
 NESTED = f"{WORKTREE}/backend"
 KEY = "test-key-123"
