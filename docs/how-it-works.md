@@ -36,9 +36,20 @@ Codex consolidates only while its `memtrunk mcp` server runs. It consolidates in
 where Codex starts that server. The server consolidates once at start and after each
 `memory_recall` or `memory_capture_turn` call.
 
+A client with no hooks gets a pull-based hint instead. The `initialize` reply of the memory server
+has a short `instructions` text, and the descriptions of `memory_recall` and `memory_remember` say
+when to call them. A client may ignore `instructions`, so a model can still skip the tools. See
+[A connector has no hooks](integrations.md#a-connector-has-no-hooks).
+
 A hook that runs with `--url` calls a memory service and runs no local engine. When the agent
 already sends its model requests through that service, the hook does nothing. See
 [One memory source for each session](integrations.md#one-memory-source-for-each-session).
+
+### The project of a hook
+
+The hooks fold a Claude Code worktree path (`<repository>/.claude/worktrees/<name>`) to the repository root before they send the project. This applies to every hook, in local mode and with `--url`, and to an explicit `--project` value. A path that the rule rejects, for example a temporary directory, stays as it is.
+
+In local mode, new rows use the repository root. Rows stored earlier under a worktree path keep that key and are not rewritten. A recall from the repository root does not see those rows. The hosted gateway applies the same rule to the `project` argument of each MCP tool call, and it rejects a path that the rule refuses. A local MCP tool call that names a worktree path is not folded, so the model can name the repository root itself.
 
 ## The warm service
 
