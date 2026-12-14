@@ -77,7 +77,7 @@ MCP_INSTRUCTIONS = (
     "Call memory_recall at the start of a conversation. "
     "Call it also before you answer anything that may depend on earlier work or preferences. "
     "Call memory_remember when the user states a durable preference, decision, fact or "
-    "procedure. Memory changes only when you call a tool."
+    "procedure. This server saves and recalls memory only when you call a tool."
 )
 
 _PROJECT_PROP = {
