@@ -47,6 +47,29 @@ memtrunk status
 For other clients, install options, offline use and the warm service, read
 [Get started](https://github.com/pythonlessons/memtrunk/blob/main/docs/getting-started.md).
 
+### Hosted memory
+
+To use a memory service that you do not run on your machine, give the install a URL. This example
+uses the hosted service of [MemTrunk Proxy](#memtrunk-proxy). For a service that you run yourself,
+use its URL.
+
+```bash
+memtrunk hooks install --client claude-code --url https://www.memtrunk.com
+export MEMTRUNK_MEMORY_KEY="<your proxy key>"
+```
+
+- Remote mode needs no local database and no embedding model. The install skips the model download.
+- The install never writes the key. The hooks and the MCP entry read it from `MEMTRUNK_MEMORY_KEY`.
+  Export the key in the shell that starts the agent.
+- Remote mode sends your turns to the URL that you give.
+- `--url` and `--data-dir` exclude each other. To return to local mode, run the install again
+  without `--url`.
+- Do not send the model requests of the agent through the same service as well. The hooks then skip.
+  See [Use memory from a hosted service](https://github.com/pythonlessons/memtrunk/blob/main/docs/integrations.md#use-memory-from-a-hosted-service).
+
+This repository ships no hosted service. The tests of the install use a stub service. The steps
+above are not tested against the hosted service.
+
 ## How MemTrunk differs
 
 By default, MemTrunk chooses rows with a relevance gate. It does not re-score them with a second model.
@@ -93,7 +116,7 @@ HTTP transport and the seven tools.
 
 | Command | What it does |
 |---------|--------------|
-| `memtrunk hooks install --client NAME` | Wires the hooks and the MCP server into a client |
+| `memtrunk hooks install --client NAME [--url URL]` | Wires the hooks and the MCP server into a client. With `--url`, they call a memory service |
 | `memtrunk status` | Prints which recall is live and why |
 | `memtrunk mcp` | Serves the seven MCP tools over stdio, or over HTTP with `--http` |
 | `memtrunk model fetch` | Downloads the embedding model into its cache and checks it |

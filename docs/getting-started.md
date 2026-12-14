@@ -11,6 +11,7 @@ is on [PyPI](https://pypi.org/project/memtrunk/).
 - [Install and wire your CLI](#install-and-wire-your-cli)
 - [First use](#first-use)
 - [More install options](#more-install-options)
+- [Hosted memory for Claude Code](#hosted-memory-for-claude-code)
 - [What you get](#what-you-get)
 
 ## Install and wire your CLI
@@ -81,6 +82,64 @@ is on [PyPI](https://pypi.org/project/memtrunk/).
   config file and never overwrites it.
 
 To wire every project at once, run `memtrunk hooks install --client claude-code --scope user`.
+
+## Hosted memory for Claude Code
+
+To keep memory in a service instead of a local database, install in remote mode. Pass the service
+URL with `--url`. The example uses the hosted service of MemTrunk Proxy, a separate closed product.
+For a service that you run yourself, use the URL of your service.
+
+```bash
+cd /path/to/your/project
+memtrunk hooks install --client claude-code --url https://www.memtrunk.com
+export MEMTRUNK_MEMORY_KEY="<your proxy key>"
+```
+
+The install never writes the key. The hooks and the MCP entry read it from the variable
+`MEMTRUNK_MEMORY_KEY` when they run. Export the key in the shell that starts the agent. A key that
+you export in another shell does not reach the agent. `hooks install` refuses `--key` and exits
+with status 2.
+
+What the install does in remote mode:
+
+- Every hook command and the MCP entry get `--url URL`. They get no `--data-dir`.
+- The install needs no local database and no embedding model. It skips the model download and
+  never looks for older local data.
+- A URL must use `https`. A loopback host (`localhost`, `127.0.0.1`, `::1`) can use `http`.
+  The URL holds no user name, password, query or fragment.
+- A second install with the same URL changes nothing. A new URL, or a switch between local and
+  remote mode, replaces only the entries that memtrunk wrote.
+- The environment variable `MEMTRUNK_MEMORY_URL` does not select remote mode for `hooks install`.
+  Pass `--url`.
+
+The install prints one line for each file that it writes, then these lines. The paths depend on
+your project.
+
+```text
+hooks install: remote mode, service https://www.memtrunk.com
+hooks install: wrote <project>/.claude/settings.json
+hooks install: wrote <project>/.mcp.json
+hooks install: Claude Code asks you to approve the project server memtrunk in <project>/.mcp.json at its next start
+hooks install: remote mode needs no local database and no embedding model, so the model download is skipped.
+hooks install: export MEMTRUNK_MEMORY_KEY in the environment where the agent starts. The hooks and the MCP entry read the key from that variable. The key is never written to a file.
+hooks install: MEMTRUNK_MEMORY_KEY is not set in this shell.
+```
+
+The last line appears only when the variable is not set in the shell that runs the install. When one
+of the base URL variables of the agent names the same service, the install adds a warning and still
+finishes. See [One memory source for each session](integrations.md#one-memory-source-for-each-session).
+
+To switch back to local mode, run the install again without `--url`. The install then writes
+`--data-dir` into the commands, replaces the remote entries and fetches the model, unless you pass
+`--no-model-download`. `--url` and
+`--data-dir` exclude each other. The command stops with exit status 2 when you pass both.
+
+Codex CLI has no recall hook. In remote mode it still captures each turn with `notify`, and the
+model can call the MCP tool `memory_recall`. Codex CLI, Gemini CLI and Cursor list the key variable
+by name in their MCP entry. See [Integrations](integrations.md#remote-mode-for-each-client).
+
+The tests of the install use a stub service. We did not test the steps above against the hosted
+service or against a live Claude Code client.
 
 ## What you get
 

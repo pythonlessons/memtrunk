@@ -33,7 +33,8 @@ process. Three things can send data out:
 - A summarizer host, only when you set `MEMORY_SUMMARIZER_API_KEY`. Then the engine sends the text of the turns of each consolidated session to the host that you name.
 - The usage telemetry of ONNX Runtime. MemTrunk sets `ORT_DISABLE_TELEMETRY=1` before the library loads.
 
-See [What leaves your machine](how-it-works.md#what-leaves-your-machine).
+See [What leaves your machine](how-it-works.md#what-leaves-your-machine). In remote mode
+(`hooks install --url`), the hooks and the MCP server send your turns to the URL that you give.
 
 ## Do I need an API key?
 
@@ -72,6 +73,11 @@ magnitude and not as a leaderboard. See
 
 MemTrunk Proxy is a separate closed product at [memtrunk.com](https://www.memtrunk.com). Nothing in
 this repository needs it. See [MemTrunk Proxy](../README.md#memtrunk-proxy).
+
+This repository ships no hosted service. The hooks and the MCP server can still point at a hosted
+service with `--url`, for example `memtrunk hooks install --client claude-code --url URL`. The key
+comes from the variable `MEMTRUNK_MEMORY_KEY`, and the install never writes it. See
+[Use memory from a hosted service](integrations.md#use-memory-from-a-hosted-service).
 
 The Proxy is a unified model proxy and admin console for Claude Code, Codex CLI and Gemini CLI. It
 adds these features to the memory in this repository:

@@ -110,6 +110,19 @@ Export `MEMTRUNK_API_KEY=<key>` in the shell that starts Codex. Client config fo
 releases. If a snippet no longer matches, supply the URL, the `Authorization: Bearer <key>` header
 and the Streamable HTTP transport.
 
+To wire the hooks and the MCP server of a client to your service, use the remote install. The URL
+must use `https`, except for a loopback host. Put a reverse proxy with TLS in front of a service on
+another machine, as in [Reach a service from another machine](#reach-a-service-from-another-machine).
+
+```bash
+memtrunk hooks install --client claude-code --url http://127.0.0.1:8084
+export MEMTRUNK_MEMORY_KEY="<key>"
+```
+
+The install never writes the key. Export it in the shell that starts the agent. See
+[Remote mode for each client](integrations.md#remote-mode-for-each-client). A hosted service has the
+same interface. See [Use memory from a hosted service](integrations.md#use-memory-from-a-hosted-service).
+
 ## Docker Compose
 
 `docker-compose.yml` runs PostgreSQL with pgvector, the embedder and the memory service as one

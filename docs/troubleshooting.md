@@ -15,6 +15,9 @@ recall is live and why. It loads no model, downloads nothing and sends no reques
 - [Recall adds nothing to the prompt](#recall-adds-nothing-to-the-prompt)
 - [Claude Code does not show the MCP server](#claude-code-does-not-show-the-mcp-server)
 - [A hook prints one line on stderr](#a-hook-prints-one-line-on-stderr)
+- [A hook prints "skipped" and recall adds nothing](#a-hook-prints-skipped-and-recall-adds-nothing)
+- [A remote hook or MCP server finds no key](#a-remote-hook-or-mcp-server-finds-no-key)
+- [A remote hook gets status 401](#a-remote-hook-gets-status-401)
 - [Codex CLI keeps its own notify entry](#codex-cli-keeps-its-own-notify-entry)
 - [A request to the MCP server over HTTP gets status 401](#a-request-to-the-mcp-server-over-http-gets-status-401)
 - [A background process holds memory](#a-background-process-holds-memory)
@@ -37,7 +40,8 @@ files, so keep it on your `PATH`. To use another executable, pass `--command EXE
 **Symptom.** `memtrunk status` prints `no database at <path>` and exits with status 1.
 
 **Cause.** The client has not captured a turn yet, or the command reads another data directory than the
-hooks. A bare `memtrunk status` reads `~/.memtrunk`.
+hooks. A bare `memtrunk status` reads `~/.memtrunk`. A remote install (`hooks install --url`) has no
+local database, so `status` has nothing to show for it.
 
 **Fix.** Work in your client until it captures a turn. When the hooks use another directory, pass
 `--data-dir DIR` or set `MEMTRUNK_CONFIG_DIR`. See [Check the state](how-it-works.md#check-the-state).
@@ -117,6 +121,51 @@ with status 0.
 
 **Fix.** Read the line. It names the cause, for example a missing model or a failed summarizer call.
 See [The hooks](how-it-works.md#the-hooks).
+
+## A hook prints "skipped" and recall adds nothing
+
+**Symptom.** A hook that runs with `--url` prints one line on stderr. The line starts with
+`memtrunk hook recall: skipped.` and names a variable such as `ANTHROPIC_BASE_URL`. The hook adds
+no memory and stores no turn.
+
+**Cause.** The variable names the same scheme, host and port as the `--url` of the hook. The agent
+then sends its model requests through that service, and the gateway handles memory for the
+session. The hook skips, so that memory reaches the prompt from one source only.
+
+**Fix.** Choose one path. To use the hooks, remove the base URL variable from the environment of
+the agent. To use the gateway, remove the memtrunk hook entries from the client file. The model can
+still call the MCP tool `memory_recall`. See
+[One memory source for each session](integrations.md#one-memory-source-for-each-session).
+
+If a hook adds nothing and prints no `skipped` line, check the other setups. A base URL that you
+set only in a client config file, or only in the `env` block of the Claude Code `settings.json`,
+can send the model requests through the same service, and the hook cannot see it.
+
+## A remote hook or MCP server finds no key
+
+**Symptom.** After `hooks install --url`, a hook or the MCP server gets no memory. The install
+printed `MEMTRUNK_MEMORY_KEY is not set in this shell.`
+
+**Cause.** The hooks and the MCP entry read the key from the variable `MEMTRUNK_MEMORY_KEY` of the
+agent process. The install never writes it. A variable that you export in another shell does not
+reach the agent.
+
+**Fix.** Export the key in the shell that starts the agent, then start the agent from that shell:
+`export MEMTRUNK_MEMORY_KEY="<your proxy key>"`. If recall stays empty in Gemini CLI, check if
+the variable reaches the hook. Gemini CLI may remove variables with `KEY` in the name from the
+environment of a hook. We did not check this.
+
+## A remote hook gets status 401
+
+**Symptom.** A hook prints a line that holds `HTTP 401 from <URL>/mcp`. The same call from the MCP
+server returns an error.
+
+**Cause.** The service rejects the request. The key is missing, wrong or revoked, or it belongs to
+another service. A request without a key gets no `Authorization` header.
+
+**Fix.** Check that `MEMTRUNK_MEMORY_KEY` holds a valid key for the service in `--url`. Export it
+in the shell that starts the agent. For a service that you run, mint a key as in
+[Mint an API key and connect a client](self-hosting.md#4-mint-an-api-key-and-connect-a-client).
 
 ## Codex CLI keeps its own notify entry
 
