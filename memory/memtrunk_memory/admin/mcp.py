@@ -1,6 +1,8 @@
 """The seven MCP memory tools: recall, remember, capture_turn, consolidate, entities, graph, status.
 
-Every tool is scoped to the caller's own memory and nothing in the arguments can name another user.
+Every tool runs as the caller and nothing in the arguments can name another user. Six tools use only
+the caller's memory. ``recall`` can also return rows of other users when project sharing is on
+(``_expand_share_scope`` in ``injection/recall_injection.py``).
 A tool that ran but was refused for a domain reason (a consent opt-out, an oversize payload) is a
 normal result with ``isError: true`` so the model can read why. The gateway owns the JSON-RPC
 protocol, the caller's authentication and the folding of ``project`` to its canonical form.
