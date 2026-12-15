@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-15
+
 ### Added
 
 - The setting `consolidationLookahead` (default 1, from 1 to 8) overlaps the digest calls of one user in a consolidation batch. The sessions still store in claim order, and the stored result is the same for every value. A batch holds at most that many early digest calls, plus up to `consolidationMaxConcurrency` inline calls. With known facts on, the setting has no effect and the batch runs as it does with a value of 1.
@@ -469,5 +471,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The admin overview of the memory service failed on PostgreSQL with "Object of type Decimal is not JSON serializable". The cause was `health_aggregate`, which feeds the overview key `memoryHealth`. It summed the `BigInteger` column `count` with `SUM`. PostgreSQL returns `numeric` for `SUM` of a `bigint`, and asyncpg returns `Decimal` for it. The JSON encoder of the memory service refuses `Decimal`. The query now casts the sum to `BigInteger` in SQL, so the result holds plain integers. SQLite returned integers before, so only the new PostgreSQL test `tests/test_recall_stat_health_pg.py` shows the fault. The memory package version is now 0.18.2.
 - Known limit: a `memoryRetentionDays` value shorter than `memoryCaptureRetentionDays` can loop re-enrichment. The retention sweep can delete a memory while its capture turn is still in the inbox, and the enrichment worker can then enrich that turn again. The default of `memoryRetentionDays` is 36500 days, so a default install does not meet this. Keep `memoryRetentionDays` at or above `memoryCaptureRetentionDays`.
 
-[Unreleased]: https://github.com/pythonlessons/memtrunk/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/pythonlessons/memtrunk/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/pythonlessons/memtrunk/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/pythonlessons/memtrunk/releases/tag/v0.8.0
