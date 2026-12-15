@@ -12,7 +12,7 @@ the user, the session and the role match, the content matches after whitespace f
 timestamps are at most ``CROSS_PATH_WINDOW_SECONDS`` apart. The first arrival stays and the second
 is dropped before the insert. No stored row is ever changed. A missed match leaves a duplicate,
 and a failed check stores the turn as before. The check does not run inside ``insert_turns``, so
-an import and a backfill keep their keys as they are. Accepted trade-off: when one path missed the
+an import and a backfill keep their keys as they are. The read loads the content of up to 200 rows per user, session and role. Accepted trade-off: when one path missed the
 second copy, one user who says the same sentence twice in one session within 120 seconds can lose
 that second copy.
 """

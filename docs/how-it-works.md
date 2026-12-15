@@ -62,7 +62,7 @@ Memory checks for a twin before it stores a turn from either path. A stored row 
 - The content is the same after memory trims it and folds every run of white space to one space.
 - The timestamps are at most 120 seconds apart.
 
-The first turn to arrive stays, and the second turn is dropped. Memory counts the drop as a duplicate. It never changes or deletes a stored row. A turn without a session id never matches, and neither does a timestamp that memory cannot parse. The check reads the newest 200 rows of the role in the session, so an old replayed transcript finds no twin.
+The first turn to arrive stays, and the second turn is dropped. When the hook turn arrives first, the stored row has no correlation id, so memory loses the usefulness signal of that turn. Memory counts the drop as a duplicate. It never changes or deletes a stored row. A turn without a session id never matches, and neither does a timestamp that memory cannot parse. The check reads the newest 200 rows of the role in the session, so an old replayed transcript finds no twin.
 
 The check fails open. When it fails, memory logs a warning and stores the turn, so a missed match leaves a duplicate and never loses a turn. On PostgreSQL an advisory lock on the session makes two concurrent writers take turns.
 
