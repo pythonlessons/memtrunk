@@ -19,6 +19,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import socket
 import stat
 import sys
@@ -154,10 +155,54 @@ def _session_id(opts: dict[str, Any], data: dict[str, Any], project: str) -> str
     return f"hook-{hashlib.sha256(f'{project}|{day}'.encode()).hexdigest()[:16]}"
 
 
+_WORKTREE_DIR = "/.claude/worktrees/"
+_WORKTREE_SIBLING_RE = re.compile(r"-wt-[^/]+$")
+_WORKFLOW_RUN_RE = re.compile(r"^wf_(?=[0-9a-z-]*\d)[0-9a-z-]{6,}$", re.IGNORECASE)
+_TEMP_ROOT_RE = re.compile(r"^(?:/private)?/tmp(?:/|$)|^(?:/private)?/var/folders(?:/|$)")
+_IMPLAUSIBLE_CHARS_RE = re.compile(r"""[\s"'`$(){}<>|*\\]""")
+_CLAUDE_INTERNAL_RE = re.compile(r"(?:^|/)\.claude/projects(?:/|$)")
+_SHALLOW_ROOT_RE = re.compile(r"^~/?$|^/$|^/(?:Users|home)(?:/[^/]+)?/?$|^/root/?$")
+_GIT_ID_RE = re.compile(r"^git:[a-z0-9._/-]+$")
+
+
+def _plausible_workspace_path(path: str) -> bool:
+    if path.startswith("git:"):
+        return bool(_GIT_ID_RE.match(path)) and "/" in path[4:]
+    if not (path.startswith("/") or path.startswith("~")):
+        return False
+    if _SHALLOW_ROOT_RE.match(path):
+        return False
+    if _IMPLAUSIBLE_CHARS_RE.search(path):
+        return False
+    return not _CLAUDE_INTERNAL_RE.search(path)
+
+
+def _canonical_project(path: str | None) -> str | None:
+    """The repository root of a worktree path. A copy of ``memtrunk_memory.shared.project_paths``:
+    this module must not import the package, and ``tests/test_hook_project_fold.py`` compares both."""
+    if not path:
+        return None
+    p = path
+    if (wt_idx := p.find(_WORKTREE_DIR)) > 0:
+        p = p[:wt_idx]
+    segments = p.split("/")
+    wf_idx = next((i for i, seg in enumerate(segments) if _WORKFLOW_RUN_RE.match(seg)), -1)
+    if wf_idx != -1:
+        root = "/".join(segments[:wf_idx])
+        if not root or _TEMP_ROOT_RE.search(root):
+            return None
+        p = root
+    if _TEMP_ROOT_RE.search(p):
+        return None
+    p = _WORKTREE_SIBLING_RE.sub("", p)
+    return p if _plausible_workspace_path(p) else None
+
+
 def _project(opts: dict[str, Any], data: dict[str, Any]) -> str:
     roots = data.get("workspace_roots")
     root = roots[0] if isinstance(roots, list) and roots and isinstance(roots[0], str) else ""
-    return opts.get("project") or _text(data.get("cwd")) or root or os.getcwd()
+    project = opts.get("project") or _text(data.get("cwd")) or root or os.getcwd()
+    return _canonical_project(project) or project
 
 
 def _transcript_turn(entry: Any) -> dict[str, str] | None:

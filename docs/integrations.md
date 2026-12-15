@@ -327,6 +327,16 @@ A custom connector in claude.ai or Claude Desktop has no hooks. Memory is pull-b
 saves and recalls a memory only when it calls a tool. Hooks give automatic recall and capture in
 Claude Code and Gemini CLI. Codex CLI gets automatic capture only, because it has no recall hook.
 
+The standalone memory server helps a model that has no hooks. Its `initialize` reply has a short
+`instructions` text. The text says to call `memory_recall` at the start of a conversation and before
+an answer that may depend on earlier work or preferences. It also says to call `memory_remember`
+when the user states a durable preference, decision, fact or procedure. The descriptions of those
+two tools say the same. The text is the same for every user.
+
+The MCP specification says that a client MAY use `instructions`. A client may ignore it. We did not
+check which clients use it, so do not rely on it. A model can still skip both tools. Memory stays
+pull-based.
+
 ### One memory source for each session
 
 For one agent session, memory reaches the prompt from one source only. A service that offers a

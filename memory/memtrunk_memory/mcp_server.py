@@ -19,6 +19,7 @@ from typing import Any, Final
 
 from . import __version__
 from .admin.envelope import MemoryActor, MemoryAdminError
+from .admin.mcp import MCP_INSTRUCTIONS
 from .admin.registry import admin_call
 from .admin.wire import K_ABOVE_MAXIMUM
 from .shared.platform.logs import logger
@@ -94,6 +95,7 @@ async def _dispatch(
                 "protocolVersion": version if version in _PROTOCOL_VERSIONS else LATEST_PROTOCOL,
                 "capabilities": {"tools": {"listChanged": False}},
                 "serverInfo": {"name": "memtrunk-memory", "version": __version__},
+                "instructions": MCP_INSTRUCTIONS,
             }
         case "ping":
             return {}

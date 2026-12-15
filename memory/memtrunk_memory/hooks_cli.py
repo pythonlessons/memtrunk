@@ -103,6 +103,7 @@ from .repositories.stats import grouped_counts_without_hidden
 from .shared._recall_executor import recall_threads_still_running, run_on_recall_executor
 from .shared.llm_call_log import collect_calls as collect_summarizer_calls  # noqa: F401
 from .shared.models import MemoryPrincipalProject, SessionMemory
+from .shared.project_paths import canonical_project
 from .shared.recall_timing import collect_stages as collect_recall_stages  # noqa: F401
 from .shared.pricing_catalog import estimate_cost_with_registry
 from .shared.selection_artifact import (
@@ -942,9 +943,11 @@ def _session_id(args: argparse.Namespace, data: Mapping[str, Any], project: str)
 
 
 def _project(args: argparse.Namespace, data: Mapping[str, Any]) -> str:
+    """The project of a hook call: the repository root of a worktree path, else the raw value."""
     roots = data.get("workspace_roots")
     root = roots[0] if isinstance(roots, list) and roots and isinstance(roots[0], str) else ""
-    return args.project or _text(data.get("cwd")) or root or os.getcwd()
+    project = args.project or _text(data.get("cwd")) or root or os.getcwd()
+    return canonical_project(project) or project
 
 
 def _transcript_turn(entry: Any) -> dict[str, str] | None:
