@@ -49,6 +49,9 @@ async def capture_turns(turns: Sequence[CaptureTurn]) -> CaptureResult | None:
     Malformed turns (or an oversized batch) are counted as ``rejected`` and never retried. None
     means the write failed and the caller may retry the same turns, which is safe because a
     turn already held is skipped. Never raises, except for task cancellation.
+
+    A ``rt:`` turn whose twin the hook path already stored counts as a duplicate and is not
+    stored (see ``capture_inbox.drop_cross_path_twins``).
     """
     if len(turns) > CAPTURE_MAX_BATCH:
         return CaptureResult(0, 0, len(turns))
@@ -57,7 +60,8 @@ async def capture_turns(turns: Sequence[CaptureTurn]) -> CaptureResult | None:
         return CaptureResult(0, 0, len(turns))
     try:
         async with get_memory_sessionmaker()() as session, session.begin():
-            inserted = await capture_inbox.insert_turns(session, valid)
+            kept = await capture_inbox.drop_cross_path_twins(session, valid, live=True)
+            inserted = await capture_inbox.insert_turns(session, kept)
     except Exception as exc:  # noqa: BLE001 - fail-open: capture must never break the caller
         logger.warn(f"[Capture] inbox push failed: {type(exc).__name__}", exc_info=True)
         return None
