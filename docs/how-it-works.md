@@ -5,6 +5,7 @@ This page explains how the hooks, the warm service and a recall work, and what l
 ## Contents
 
 - [The hooks](#the-hooks)
+- [One turn from two paths](#one-turn-from-two-paths)
 - [The warm service](#the-warm-service)
 - [How a recall works](#how-a-recall-works)
 - [Where the data lives](#where-the-data-lives)
@@ -50,6 +51,22 @@ already sends its model requests through that service, the hook does nothing. Se
 The hooks fold a Claude Code worktree path (`<repository>/.claude/worktrees/<name>`) to the repository root before they send the project. This applies to every hook, in local mode and with `--url`, and to an explicit `--project` value. A path that the rule rejects, for example a temporary directory, stays as it is.
 
 In local mode, new rows use the repository root. Rows stored earlier under a worktree path keep that key and are not rewritten. A recall from the repository root does not see those rows. The hosted gateway applies the same rule to the `project` argument of each MCP tool call, and it rejects a path that the rule refuses. A local MCP tool call that names a worktree path is not folded, so the model can name the repository root itself.
+
+## One turn from two paths
+
+A session can reach memory by two paths. The gateway captures a turn from the model request, and a hook captures the same turn. The two paths write different keys, so the unique key alone cannot see that both rows hold one turn.
+
+Memory checks for a twin before it stores a turn from either path. A stored row of the other path is a twin when these facts hold:
+
+- The user, the session id and the role are the same.
+- The content is the same after memory trims it and folds every run of white space to one space.
+- The timestamps are at most 120 seconds apart.
+
+The first turn to arrive stays, and the second turn is dropped. Memory counts the drop as a duplicate. It never changes or deletes a stored row. A turn without a session id never matches, and neither does a timestamp that memory cannot parse. The check reads the newest 200 rows of the role in the session, so an old replayed transcript finds no twin.
+
+The check fails open. When it fails, memory logs a warning and stores the turn, so a missed match leaves a duplicate and never loses a turn. On PostgreSQL an advisory lock on the session makes two concurrent writers take turns.
+
+The trade-off: when one path missed the second copy, a user who says the same sentence twice in one session within 120 seconds can lose that second copy.
 
 ## The warm service
 
