@@ -422,7 +422,7 @@ def main(argv: Sequence[str] | None = None) -> None:
                 sys.exit(_turn_facts(args))
             case "migrate-from-gateway":
                 sys.exit(_migrate(args))
-            case "mcp" if problem := hooks_cli.settings_problem():
+            case "mcp" if (args.http or not args.url) and (problem := hooks_cli.settings_problem()):
                 print(f"memtrunk mcp: {problem}", file=sys.stderr)
                 sys.exit(1)
             case "mcp" if args.http:

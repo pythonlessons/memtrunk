@@ -38,6 +38,14 @@ Both services bind to the loopback address `127.0.0.1` by default, so only the l
 | Embedder service (`python -m embedder_service`) | `HOST`, else `127.0.0.1` | `EMBEDDER_SERVICE_PORT`, else 8082 | `embedder/embedder_service/__main__.py` and `config.py` |
 | MCP server over HTTP (`memtrunk mcp --http`) | `--host`, else `HOST`, else `127.0.0.1` | `--port`, else the service port | the output of `memtrunk mcp --help` |
 | MCP server over stdio (`memtrunk mcp`) | no network socket | none | not applicable |
+| Hooks and MCP server in remote mode (`--url`) | no listener. They send requests to the URL that you give | the port of that URL | `memory/memtrunk_memory/hooks_cli.py` |
+
+In remote mode, `memtrunk hook <name> --url URL` and `memtrunk mcp --url URL` send your turns and
+your recall queries to `URL`. They send the key from the variable `MEMTRUNK_MEMORY_KEY` as an
+`Authorization: Bearer` header. `hooks install --url` accepts `https`, or `http` for a loopback host
+only. It rejects a URL with a user name, a password, a query or a fragment. `hooks install` never
+writes the key into a client file and refuses `--key`. It writes the name of the variable only. Give
+a URL only for a service that you trust.
 
 The Docker images and `docker-compose.yml` set `HOST=0.0.0.0` inside the container. A loopback bind inside a
 container cannot receive traffic from the compose network or from the published port.

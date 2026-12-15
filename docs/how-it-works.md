@@ -36,6 +36,10 @@ Codex consolidates only while its `memtrunk mcp` server runs. It consolidates in
 where Codex starts that server. The server consolidates once at start and after each
 `memory_recall` or `memory_capture_turn` call.
 
+A hook that runs with `--url` calls a memory service and runs no local engine. When the agent
+already sends its model requests through that service, the hook does nothing. See
+[One memory source for each session](integrations.md#one-memory-source-for-each-session).
+
 ## The warm service
 
 A hook is a whole process. Each call loads the embedding model again, and this takes most of its time.
@@ -267,6 +271,10 @@ warning: Recall is lexical only: the embedding provider is none. ...
   and UTC day. It resumes on the next UTC day, and `memtrunk status` says so. No setting of the local
   engine raises this cap.
 - `hooks install` never writes a key into a client file.
+- In remote mode (`hooks install --url`), the hooks and the MCP server send your turns to the URL
+  that you give. They read the key from the variable `MEMTRUNK_MEMORY_KEY` and send it as an
+  `Authorization: Bearer` header. See
+  [Use memory from a hosted service](integrations.md#use-memory-from-a-hosted-service).
 
 ## What the hooks cost
 

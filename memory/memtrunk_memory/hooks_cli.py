@@ -17,6 +17,7 @@ import asyncio
 import contextlib
 import hashlib
 import importlib.util
+import ipaddress
 import json
 import os
 import re
@@ -30,6 +31,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Final, TextIO
+from urllib.parse import urlsplit
 
 import httpx
 from pydantic import ValidationError
@@ -125,6 +127,7 @@ CLIENTS: Final = ("claude-code", "cursor", "codex", "gemini")
 DEFAULT_COMMAND: Final = "memtrunk"
 DEFAULT_DATA_DIR: Final = "~/.memtrunk"
 DEFAULT_USER: Final = "local-user"
+KEY_VARIABLE: Final = "MEMTRUNK_MEMORY_KEY"
 
 _HTTP_TIMEOUT_SEC: Final = 30.0
 _DRAIN_TIMEOUT_SEC: Final = 5.0
@@ -1303,7 +1306,67 @@ def _start_warm_service(args: argparse.Namespace) -> None:
             local_service_client.start_in_background(settings.config_dir, args.user_id)
 
 
+AGENT_BASE_URL_VARIABLES: Final = (
+    "ANTHROPIC_BASE_URL",
+    "ANTHROPIC_BEDROCK_BASE_URL",
+    "ANTHROPIC_BEDROCK_MANTLE_BASE_URL",
+    "ANTHROPIC_VERTEX_BASE_URL",
+    "ANTHROPIC_FOUNDRY_BASE_URL",
+    "ANTHROPIC_AWS_BASE_URL",
+    "ANTHROPIC_GOOGLE_CLOUD_BASE_URL",
+    "GOOGLE_GEMINI_BASE_URL",
+    "GOOGLE_VERTEX_BASE_URL",
+    # The current Codex CLI may ignore it, and reading it costs nothing.
+    "OPENAI_BASE_URL",
+)
+_DEFAULT_PORTS: Final = {"http": 80, "https": 443}
+
+
+def _origin(raw: str) -> tuple[str, str, int] | None:
+    """The scheme, host and port of an http or https URL, or None for any other value. The path,
+    the query, the fragment and the user info never take part, because a gateway URL holds a
+    token there."""
+    try:
+        parts = urlsplit(raw)
+        host, port = parts.hostname, parts.port
+    except ValueError:
+        return None
+    scheme = parts.scheme.lower()
+    if scheme not in _DEFAULT_PORTS or not host:
+        return None
+    return scheme, host.removesuffix("."), port or _DEFAULT_PORTS[scheme]
+
+
+def agent_routes_through(service_url: str, environ: Mapping[str, str]) -> str | None:
+    """The name of the first variable of ``AGENT_BASE_URL_VARIABLES`` whose value names the same
+    origin as *service_url*, or None. The agent then sends its model requests through the
+    service, and the gateway handles memory for the session. It never returns or logs a value."""
+    if (service := _origin(service_url)) is None:
+        return None
+    return next(
+        (name for name in AGENT_BASE_URL_VARIABLES if _origin(environ.get(name) or "") == service),
+        None,
+    )
+
+
+def _skip_hook(args: argparse.Namespace, variable: str) -> None:
+    """Drain the event that the agent writes to stdin, so that its write never meets a closed
+    pipe, then print the one line that tells why the hook did nothing."""
+    with contextlib.suppress(Exception):
+        if not (args.payload or sys.stdin.isatty()):
+            sys.stdin.read()
+    print(
+        f"memtrunk hook {args.hook_command}: skipped. The agent already sends its requests "
+        "through this service, so the gateway handles memory for this session. "
+        f"Change {variable} or remove the hooks to choose one path.",
+        file=sys.stderr,
+    )
+
+
 def run_hook(args: argparse.Namespace) -> int:
+    if args.url and (variable := agent_routes_through(args.url, os.environ)):
+        _skip_hook(args, variable)
+        return 0
     _start_warm_service(args)
     try:
         asyncio.run(_run_hook_within_budget(args, _hook_input(args)))
@@ -1312,20 +1375,90 @@ def run_hook(args: argparse.Namespace) -> int:
     return _leave(0)
 
 
+_HOST: Final = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?")
+
+
+class _RefuseKey(argparse.Action):
+    """``hooks install --key`` is refused, with or without a value, and the message never repeats
+    the value. The install writes no key, so the option exists only to explain that."""
+
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: Any,
+        option_string: str | None = None,
+    ) -> None:
+        parser.error(
+            f"hooks install never writes a key. Export {KEY_VARIABLE} in the environment "
+            "where the agent starts."
+        )
+
+
+def _remote_url(raw: str) -> str:
+    """The service URL that ``hooks install --url`` writes. The scheme is ``https``, or ``http`` for
+    a loopback host, and the scheme is stored in lower case. The URL holds a host and no user name,
+    password, query or fragment, and a path prefix stays. Port 0 is not valid. One trailing slash
+    goes. An error never repeats the URL, because a user can paste a credential into it."""
+    if not raw or any(char.isspace() or not char.isprintable() for char in raw):
+        raise argparse.ArgumentTypeError(
+            "the URL must not be empty or hold a space or a control character"
+        )
+    if "?" in raw or "#" in raw:
+        raise argparse.ArgumentTypeError("the URL must not hold a query or a fragment")
+    try:
+        parts = urlsplit(raw)
+        host, port = parts.hostname, parts.port
+    except ValueError:
+        raise argparse.ArgumentTypeError("the URL host or port is not valid") from None
+    if parts.scheme not in ("http", "https"):
+        raise argparse.ArgumentTypeError(
+            "the URL scheme must be https, or http for a loopback host"
+        )
+    if port == 0:
+        raise argparse.ArgumentTypeError("the URL port must not be 0")
+    if "@" in parts.netloc:
+        raise argparse.ArgumentTypeError("the URL must not hold a user name or a password")
+    if not host:
+        raise argparse.ArgumentTypeError("the URL needs a host")
+    address = _ip_address(host)
+    if address is None and not _HOST.fullmatch(host):
+        raise argparse.ArgumentTypeError("the URL host or port is not valid")
+    if (
+        parts.scheme == "http"
+        and host != "localhost"
+        and not (address is not None and address.is_loopback)
+    ):
+        raise argparse.ArgumentTypeError("the URL scheme http is allowed for a loopback host only")
+    return (parts.scheme + raw[len(parts.scheme) :]).removesuffix("/")
+
+
+def _ip_address(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    with contextlib.suppress(ValueError):
+        return ipaddress.ip_address(host)
+    return None
+
+
 @dataclass(frozen=True, slots=True)
 class _Install:
-    """What ``hooks install`` writes: the executable and the one data directory that every hook
-    and the MCP server of this install open."""
+    """What ``hooks install`` writes: the executable, and for every hook and the MCP server of
+    this install either the one data directory they open or, in remote mode, the service *url*
+    they call. A remote install writes no data directory."""
 
     command: str
     data_dir: str
+    url: str | None = None
+
+    @property
+    def target(self) -> list[str]:
+        return ["--url", self.url] if self.url else ["--data-dir", self.data_dir]
 
     def hook(self, name: str) -> str:
-        return f"{shlex.quote(self.command)} hook {name} --data-dir {shlex.quote(self.data_dir)}"
+        return f"{shlex.quote(self.command)} hook {name} {shlex.join(self.target)}"
 
     @property
     def mcp_args(self) -> list[str]:
-        return ["mcp", "--data-dir", self.data_dir]
+        return ["mcp", *self.target]
 
 
 def _with_hook(
@@ -1367,9 +1500,13 @@ def _is_own_server(entry: Any, install: _Install) -> bool:
     )
 
 
-def _with_server(settings: dict[str, Any], install: _Install) -> None:
-    """Add the ``memtrunk`` server, or update ours in place. A ``memtrunk`` server of the user, with
-    another command, stays as it is, and one line says so."""
+def _with_server(
+    settings: dict[str, Any], install: _Install, key_reference: str | None = None
+) -> None:
+    """Add the ``memtrunk`` server, or replace ours. A ``memtrunk`` server of the user, with
+    another command, stays as it is, and one line says so. A remote install of a client that
+    passes only the variables that a server lists names the key variable in *key_reference*, the
+    way that client reads a variable. The reference holds no value."""
     servers = settings.setdefault("mcpServers", {})
     if "memtrunk" in servers and not _is_own_server(servers["memtrunk"], install):
         print(
@@ -1378,7 +1515,9 @@ def _with_server(settings: dict[str, Any], install: _Install) -> None:
             file=sys.stderr,
         )
         return
-    servers["memtrunk"] = {"command": install.command, "args": install.mcp_args}
+    servers["memtrunk"] = {"command": install.command, "args": install.mcp_args} | (
+        {"env": {KEY_VARIABLE: key_reference}} if install.url and key_reference else {}
+    )
 
 
 def _without_own_server(settings: dict[str, Any], install: _Install) -> None:
@@ -1402,7 +1541,7 @@ def _claude_code(settings: dict[str, Any], install: _Install) -> None:
 
 
 def _gemini(settings: dict[str, Any], install: _Install) -> None:
-    _with_server(settings, install)
+    _with_server(settings, install, f"${KEY_VARIABLE}")
     for event, name in (
         ("BeforeAgent", "recall"),
         ("AfterAgent", "capture-turn"),
@@ -1415,7 +1554,7 @@ def _gemini(settings: dict[str, Any], install: _Install) -> None:
 
 
 def _cursor(settings: dict[str, Any], install: _Install) -> None:
-    _with_server(settings, install)
+    _with_server(settings, install, f"${{env:{KEY_VARIABLE}}}")
 
 
 # Claude Code runs an async hook in the background, so a digest never holds the next prompt, and
@@ -1462,31 +1601,65 @@ def _set_array(text: str, key: str, value: list[str]) -> str:
     )
 
 
+def _env_vars(server: Mapping[str, Any], install: _Install) -> list[Any]:
+    """The ``env_vars`` of the ``memtrunk`` server table that Codex passes to the server. A remote
+    install adds the key variable to the names that are there, and a local install removes it."""
+    listed = server.get("env_vars")
+    names = listed if isinstance(listed, list) else []
+    if install.url:
+        return names if KEY_VARIABLE in names else [*names, KEY_VARIABLE]
+    return [name for name in names if name != KEY_VARIABLE]
+
+
+def _own_server_table(body: str, server: Mapping[str, Any], install: _Install) -> str:
+    """*body* of our ``[mcp_servers.memtrunk]`` table with the args and ``env_vars`` of *install*."""
+    body = _set_array(body, "args", install.mcp_args)
+    if (wanted := _env_vars(server, install)) == server.get("env_vars", []):
+        return body
+    body = re.sub(rf"^env_vars\s*=\s*{_TOML_ARRAY}[^\n]*\n?", "", body, count=1, flags=re.MULTILINE)
+    if not wanted:
+        return body
+    return re.sub(
+        r"^(args = .*)$",
+        lambda m: f"{m.group(1)}\nenv_vars = {json.dumps(wanted)}",
+        body,
+        count=1,
+        flags=re.MULTILINE,
+    )
+
+
 def _merge_codex(existing: str, install: _Install) -> str:
     """*existing* config.toml text plus memtrunk's MCP server table and ``notify`` entry. Each is
-    added when absent. An entry from an older memtrunk install, which runs the same command, gets
-    the data directory. A ``notify`` that the user owns stays. ``notify`` is a top-level key, so
-    it goes ahead of every table; the table is appended."""
+    added when absent. An entry from an older memtrunk install, or from one of another mode, runs
+    the same command and gets the data directory or the service URL. A ``notify`` that the user
+    owns stays. ``notify`` is a top-level key, so it goes ahead of every table; the table is
+    appended. A remote install lists the key variable in the ``env_vars`` of the table, by name."""
     parsed = tomllib.loads(existing)
     text = existing
-    notify_command = [install.command, "hook", "capture-turn", "--data-dir", install.data_dir]
+    notify_command = [install.command, "hook", "capture-turn", *install.target]
     if (server := parsed.get("mcp_servers", {}).get("memtrunk")) is None:
         table = (
             f"[mcp_servers.memtrunk]\ncommand = {json.dumps(install.command)}\n"
             f"args = {json.dumps(install.mcp_args)}\n"
+            + (f"env_vars = {json.dumps([KEY_VARIABLE])}\n" if install.url else "")
         )
         text = f"{text.rstrip()}\n\n{table}" if text.strip() else table
     elif server.get("command") == install.command and (server.get("args") or [])[:1] == ["mcp"]:
         text = re.sub(
             r"(?ms)^(\[mcp_servers\.memtrunk\][^\n]*\n)(.*?)(?=^\[|\Z)",
-            lambda m: m.group(1) + _set_array(m.group(2), "args", install.mcp_args),
+            lambda m: m.group(1) + _own_server_table(m.group(2), server, install),
             text,
             count=1,
         )
-        if server.get("args") != install.mcp_args and text == existing:
+        wanted = _env_vars(server, install)
+        if text == existing and (
+            server.get("args") != install.mcp_args or wanted != server.get("env_vars", [])
+        ):
             print(
                 "codex: the memtrunk server is not a [mcp_servers.memtrunk] table, so its args "
-                f"stay as they are. Set them to {json.dumps(install.mcp_args)} by hand",
+                f"stay as they are. Set them to {json.dumps(install.mcp_args)}"
+                + (f" and its env_vars to {json.dumps(wanted)}" if install.url else "")
+                + " by hand",
                 file=sys.stderr,
             )
     if (notify := parsed.get("notify")) is None:
@@ -1597,7 +1770,8 @@ def _require_database() -> None:
         raise _NoDatabase(
             f"no database at {url.database}\n"
             "memtrunk status: pass --data-dir with the directory that hooks install wrote, "
-            "or set MEMTRUNK_CONFIG_DIR"
+            "or set MEMTRUNK_CONFIG_DIR. A remote install (hooks install --url) has no local "
+            "database, so status has nothing to show for it"
         )
 
 
@@ -1754,9 +1928,43 @@ def _claude_server_note(install: _Install, root: Path, args: argparse.Namespace)
     )
 
 
+def _remote_notes(install: _Install) -> None:
+    """The lines that follow a remote install: no local state, where the key comes from, and
+    whether the agent already sends its requests through the service. They never show a key or a
+    base URL."""
+    print(
+        "hooks install: remote mode needs no local database and no embedding model, "
+        "so the model download is skipped.",
+        file=sys.stderr,
+    )
+    print(
+        f"hooks install: export {KEY_VARIABLE} in the environment where the agent starts. "
+        "The hooks and the MCP entry read the key from that variable. "
+        "The key is never written to a file.",
+        file=sys.stderr,
+    )
+    if not os.environ.get(KEY_VARIABLE):
+        print(f"hooks install: {KEY_VARIABLE} is not set in this shell.", file=sys.stderr)
+    if install.url and (variable := agent_routes_through(install.url, os.environ)):
+        print(
+            f"hooks install: {variable} already sends this agent's requests through this "
+            "service, so the hooks will skip and the gateway handles memory. "
+            f"Remove {variable} or the hooks to choose one path.",
+            file=sys.stderr,
+        )
+
+
 def run_hooks_install(args: argparse.Namespace) -> int:
     executable = os.path.expanduser(args.executable)
-    install = _Install(executable, str(Path(args.data_dir).expanduser().absolute()))
+    install = _Install(
+        executable, str(Path(args.data_dir or DEFAULT_DATA_DIR).expanduser().absolute()), args.url
+    )
+    if install.url:
+        service = urlsplit(install.url)
+        print(
+            f"hooks install: remote mode, service {service.scheme}://{service.netloc}",
+            file=sys.stderr,
+        )
     root = (
         Path(args.target_dir).expanduser()
         if args.target_dir
@@ -1785,7 +1993,9 @@ def run_hooks_install(args: argparse.Namespace) -> int:
         return 1
     if claude_server and (args.scope == "user" or outcomes[-1]):
         _claude_server_note(install, root, args)
-    if args.print or args.dry_run:
+    if install.url:
+        _remote_notes(install)
+    if args.print or args.dry_run or install.url:
         return 0
     _warn_about_older_data(install.data_dir)
     if not args.no_model_download:
@@ -1871,12 +2081,20 @@ def add_commands(commands: Any) -> None:
         default=DEFAULT_COMMAND,
         help="the memtrunk executable to run, one path (a leading ~ expands)",
     )
-    install.add_argument(
+    where = install.add_mutually_exclusive_group()
+    where.add_argument(
         "--data-dir",
-        default=DEFAULT_DATA_DIR,
         help="the directory of the local database, written into every command "
         f"(default {DEFAULT_DATA_DIR})",
     )
+    where.add_argument(
+        "--url",
+        type=_remote_url,
+        help="remote mode: the memory service that every hook and the MCP entry call, "
+        f"https, or http for a loopback host. The key comes from {KEY_VARIABLE} at run time "
+        "and is never written",
+    )
+    install.add_argument("--key", action=_RefuseKey, nargs="?", help=argparse.SUPPRESS)
     install.add_argument(
         "--no-model-download",
         action="store_true",

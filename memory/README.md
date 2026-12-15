@@ -651,10 +651,48 @@ those files with it. No key file belongs to the database.
 A memtrunk process that opens the database also makes the empty file `memtrunk.db.create.lock` next
 to it. The file holds no data. Leave it out when you copy.
 
+### Install in remote mode
+
+`memtrunk hooks install --client NAME --url URL` selects remote mode. Every hook command becomes
+`memtrunk hook <recall|capture-turn|consolidate> --url URL`, and the MCP entry runs
+`memtrunk mcp --url URL` over stdio. The install writes no `--data-dir`. It needs no local database
+and no embedding model, so it skips the model download and does not look for older data in `./data`.
+
+- `--url` and `--data-dir` exclude each other. The command exits with status 2 when you pass both.
+  `MEMTRUNK_MEMORY_URL` does not select remote mode for the install.
+- The URL uses `https`. A loopback host (`localhost`, an IPv4 loopback address or `::1`) can use
+  `http`. The URL holds no user name, password, query or fragment. A path prefix stays, and one
+  trailing slash goes.
+- The install never writes the key. `hooks install` refuses `--key`, with or without a value, and
+  exits with status 2. The hooks and the MCP entry read the key from the variable
+  `MEMTRUNK_MEMORY_KEY` of the agent process and send it as `Authorization: Bearer <key>`. Export
+  the key in the environment where the agent starts.
+- The install writes the variable name only. Codex CLI gets `env_vars = ["MEMTRUNK_MEMORY_KEY"]` in
+  `[mcp_servers.memtrunk]`. Gemini CLI gets `"env": { "MEMTRUNK_MEMORY_KEY": "$MEMTRUNK_MEMORY_KEY" }`.
+  Cursor gets `"env": { "MEMTRUNK_MEMORY_KEY": "${env:MEMTRUNK_MEMORY_KEY}" }`. Claude Code gets no
+  variable and, we assume, passes its own environment on. We did not check that.
+- A second install with the same URL changes nothing. A new URL, or a switch between local and
+  remote mode, replaces only the entries that memtrunk wrote. A `memtrunk` server or a `notify`
+  entry that you own stays.
+- The hooks forward each call to `<URL>/mcp` as a JSON-RPC `tools/call` of `memory_recall`,
+  `memory_capture_turn` or `memory_consolidate`. The recall hook prints the result as
+  `hookSpecificOutput.additionalContext`. A failure is one line on stderr and exit status 0.
+- `memtrunk mcp --url` does not check the local `MEMORY_*` settings.
+- A hook with `--url` does nothing when a base URL variable of the agent names the same scheme, host
+  and port as the URL. It prints one line on stderr and exits with status 0, so memory reaches the
+  prompt from one source only. The variables are `ANTHROPIC_BASE_URL`, `ANTHROPIC_BEDROCK_BASE_URL`,
+  `ANTHROPIC_BEDROCK_MANTLE_BASE_URL`, `ANTHROPIC_VERTEX_BASE_URL`, `ANTHROPIC_FOUNDRY_BASE_URL`,
+  `ANTHROPIC_AWS_BASE_URL`, `ANTHROPIC_GOOGLE_CLOUD_BASE_URL`, `GOOGLE_GEMINI_BASE_URL`,
+  `GOOGLE_VERTEX_BASE_URL` and `OPENAI_BASE_URL`. `hooks install --url` prints a warning when one
+  of them matches. A base URL that you set only in a client config file is not visible to the hook.
+  The MCP tools that the model calls stay available.
+
+The tests of the install use a stub service. We did not run remote mode against a live client.
+
 ### Which commands download the model
 
 Only `memtrunk hooks install`, `memtrunk model fetch` and the long-lived `memtrunk mcp` server
-download the model. A hook never downloads. When the model files are not in the cache, each hook
+download the model. `hooks install --url` skips the download. A hook never downloads. When the model files are not in the cache, each hook
 that can embed prints one line on stderr and runs lexical. These hooks are `recall`,
 `capture-turn` and `consolidate`, with or without `--wait`. The line is:
 
@@ -718,7 +756,8 @@ directory of one project.
 in the environment of the process, and `MEMORY_SUMMARIZER_PROVIDER` is not `extractive` or `fake`.
 The memory package reads no settings file. A hook runs in the environment of the client that
 starts it, so export the key in the shell that starts the client. `hooks install` never writes a
-key into a client file. The engine opens the Deep gate for the user and the project of the hook
+key into a client file. This holds for `MEMTRUNK_MEMORY_KEY` of remote mode too. See
+[Install in remote mode](#install-in-remote-mode). The engine opens the Deep gate for the user and the project of the hook
 only when this rule holds, and it never overrides a project that the user turned off.
 
 Set the variables below. Use the values of your provider.
@@ -774,6 +813,9 @@ install writes limits that sit above 30 seconds, so the hook ends itself first.
 | Claude Code | `"async": true` and `"timeout": 60` (seconds) on the `consolidate` hook | The hooks guide of Claude Code: a command hook runs for 10 minutes by default, and `async` runs it in the background. |
 | Gemini CLI | `"timeout": 45000` (milliseconds) on the `consolidate` hook | The hooks reference of Gemini CLI: the default is 60000 ms, and every hook runs inside the agent loop. |
 | Codex CLI | No `consolidate` hook. `notify` starts `capture-turn` and does not wait for it. | The `notify` program of Codex runs detached. The server `memtrunk mcp` does the consolidation. |
+
+With `--url`, the install writes the same limits on the same hooks. The `consolidate` hook then
+sends its `memory_consolidate` call to the service.
 
 A hook needs the model for the vectors of new facts. It gives the model the same deadline as
 `capture-turn`, four seconds, and runs with no vector when the model is late.
@@ -896,7 +938,8 @@ The first run in a new uv environment compiles the Python files, about 3.5 to 4 
 `memtrunk hooks install` does this compile, so install first. A check on the wheel showed that
 `uv pip install` writes no compiled files, and that `memtrunk hooks install --no-model-download`
 compiles the files that every hook imports, including the package, SQLAlchemy and pydantic. It does
-not compile `fastembed`, so the first hook that loads the model compiles that. Under a load
+not compile `fastembed`, so the first hook that loads the model compiles that. The check ran a
+local install. We did not measure `hooks install --url`. Under a load
 average of 10 or more, the median of `hook recall` rose to about 3.2 s, because the model then
 misses its deadline in some runs. A hook process with the model uses up to 860 MB of memory.
 
