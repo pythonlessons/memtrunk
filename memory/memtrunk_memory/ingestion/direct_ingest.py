@@ -8,7 +8,8 @@ Two writes share one validated request (``IngestServiceRequest``):
   consolidation pipeline picks them up with no new code. It obeys the same consent gates:
   the caller's flags (``session_content_opt_in``, ``check_capture_consent``) can only NARROW what
   memory's own mirror of the principal allows, never widen it, and a user with no mirror row is
-  refused.
+  refused. A turn whose twin the proxy path already stored counts as a skipped duplicate and is not
+  stored (see ``capture_inbox.drop_cross_path_twins``).
 * **Remember** (``remember=True``) is an explicit user statement of a durable fact, so it skips
   the transcript table and writes finished ``session_memory`` rows (+ concepts, entity graph)
   directly. It needs no capture consent -- nothing conversational is retained -- but it does
@@ -245,7 +246,8 @@ async def _capture(req: IngestServiceRequest, turns: list[_Turn]) -> IngestServi
         for idx, turn in enumerate(turns)
     ]
     async with get_memory_sessionmaker()() as session, session.begin():
-        inserted = await capture_inbox.insert_turns(session, captured)
+        kept = await capture_inbox.drop_cross_path_twins(session, captured, live=False)
+        inserted = await capture_inbox.insert_turns(session, kept)
     if inserted:
         await announce_new_turns()
     return IngestServiceResponse(
