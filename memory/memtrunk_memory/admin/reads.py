@@ -31,7 +31,7 @@ from ..ingestion.summarizer_resolution import (
 )
 from ..injection.injection import effective_injection_max_chars
 from ..observability.recall_metrics import recall_metrics_snapshot
-from ..repositories import principals
+from ..repositories import principals, recall_total
 from ..repositories.embed_worker_state import (
     ENRICHMENT_WORKER_NAME,
 )
@@ -90,6 +90,7 @@ from ..retrieval.recall import (
 )
 from ..retrieval.rerank import effective_rerank_max_chars
 from ..shared.knob_store import knob_snapshot
+from ..shared.models import MemoryRecallTotal
 from ..shared.runtime_config import low_confidence_floor_default
 from ..shared.platform.logs import logger
 from ..shared.memory_state import FeatureState, blocks_consolidation, deep_root_default, deep_state
@@ -251,6 +252,15 @@ async def _label_health_view(sm: async_sessionmaker[AsyncSession], user_id: str)
         if (v2 := await label_aggregate_v2(session, user_id)) is not None:
             rollup["v2"] = v2
         return rollup
+
+
+async def _recall_totals_view(
+    sm: async_sessionmaker[AsyncSession], user_id: str
+) -> tuple[MemoryRecallTotal | None]:
+    """The subject's stored recall totals, wrapped so a missing row differs from a failed read.
+    Own checkout, for the same reason as ``_embed_metrics_view``."""
+    async with sm() as session:
+        return (await recall_total.get_totals(session, user_id),)
 
 
 def _linked_memory_sources(rows: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
@@ -423,6 +433,7 @@ async def overview(actor: MemoryActor, call: AdminCall) -> AdminResult:
     enrichment_backlog = await _fail_open("enrichment backlog", get_enrichment_backlog, sm)
     embed_metrics = await _fail_open("embed metrics", _embed_metrics_view, sm)
     label_health = await _fail_open("outcome labels", _label_health_view, sm, subject_id)
+    recall_totals_read = await _fail_open("recall totals", _recall_totals_view, sm, subject_id)
     degraded = any(
         facet is None
         for facet in (
@@ -437,6 +448,7 @@ async def overview(actor: MemoryActor, call: AdminCall) -> AdminResult:
             enrichment_backlog,
             embed_metrics,
             label_health,
+            recall_totals_read,
         )
     )
     eligible = gated = None
@@ -476,7 +488,9 @@ async def overview(actor: MemoryActor, call: AdminCall) -> AdminResult:
         # resolved by the same evaluator the worker and the backlog split above use.
         "deepMemoryAdmin": _deep_admin_view(deep),
         "awaitingConsolidationGated": gated,
-        "recallMetrics": recall_metrics_snapshot(user_id=subject_id),
+        "recallMetrics": recall_metrics_snapshot(
+            user_id=subject_id, persisted=recall_totals_read[0] if recall_totals_read else None
+        ),
         "pipeline": {
             "embeddingModel": current_embedder_model(),
             "embeddingDim": VECTOR_DIM,

@@ -20,6 +20,7 @@ from __future__ import annotations
 from collections import deque
 from typing import Any
 
+from ..shared.models import MemoryRecallTotal
 from ..shared.request_context import is_no_persist, persistence_guard
 from ..shared.platform.clock import now_iso
 from ..shared.recall_timing import STAGES, RecallStageTimings
@@ -251,12 +252,18 @@ def _percentile(values: list[float], pct: float) -> float:
     return ordered[index]
 
 
-def recall_metrics_snapshot(*, user_id: str) -> dict[str, Any]:
+def recall_metrics_snapshot(
+    *, user_id: str, persisted: MemoryRecallTotal | None = None
+) -> dict[str, Any]:
     """Aggregate view of *user_id*'s own ring buffers for the Memory page.
 
     Keyword-only and required so no call site can accidentally reacquire a
     process-wide view. A tenant with nothing recorded gets the same well-formed
     all-zeros shape an empty buffer yields.
+
+    *persisted* is the stored totals row, read from the database by the caller just before this
+    call. The totals fields add the unflushed counts of this process to it. Without *persisted*
+    they cover this process only.
     """
     samples = _tenant_rows(_recalls, user_id)
     durations = [s["durationMs"] for s in samples]
@@ -271,7 +278,7 @@ def recall_metrics_snapshot(*, user_id: str) -> dict[str, Any]:
         ),
         "recent": samples[-20:][::-1],  # newest first
         "probableMisses": _miss_snapshot(user_id),
-        **recall_totals.totals(user_id),
+        **recall_totals.totals(user_id, persisted),
         "denseLeg": _dense_leg_snapshot(user_id),
         "recallPool": _pool_fetch_snapshot(user_id),
         "recallStages": _stage_split_snapshot(user_id),

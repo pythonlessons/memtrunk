@@ -110,6 +110,7 @@ from .api import (
     upsert_project_source_declaration,
 )
 from .auth import USER_HEADER, Caller, ingest_caller, mcp_caller, require_service_token
+from .observability import recall_totals
 from .roles import runs_workers, serves_api
 from .service_wire import (
     AckBody,
@@ -177,6 +178,10 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
         stack.push_async_callback(stop_memory_invalidation_listener)
         service_workers.start_embedder_dim_probe()
         stack.push_async_callback(service_workers.stop_embedder_dim_probe)
+        # Every role that serves a recall counts it, so every role flushes. The stop runs before
+        # the engine disposal above, because the final flush needs the engine.
+        recall_totals.start_flush(get_memory_sessionmaker())
+        stack.push_async_callback(recall_totals.stop_flush)
         if runs_workers(role):
             await acquire_memory_worker_lock()
             stack.push_async_callback(release_memory_worker_lock)

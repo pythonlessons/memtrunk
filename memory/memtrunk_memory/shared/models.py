@@ -115,6 +115,30 @@ class MemoryRecallStat(MemoryBase):
     count: Mapped[int] = mapped_column(BigInteger, default=0)
 
 
+class MemoryRecallTotal(MemoryBase):
+    """The monotonic recall totals of one user: the denominator behind the probable-miss count.
+
+    One row for each user. ``totalRecalls`` counts every recall that ran the recall pipeline.
+    ``totalProbableMisses`` counts every probable retrieval miss. ``since`` is the time when the
+    first process wrote a count for the user, and no later write moves it. Each service process
+    adds its counts with one ``INSERT ... ON CONFLICT DO UPDATE`` upsert at a fixed interval, so
+    concurrent processes never lose a count. The row holds only counts and a timestamp, never a
+    query, a project or a memory id. Additive and expand-safe for blue-green.
+    """
+
+    __tablename__ = "memory_recall_total"
+
+    userId: Mapped[str] = mapped_column(String, primary_key=True)
+    totalRecalls: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, default=0, server_default="0"
+    )
+    totalProbableMisses: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, default=0, server_default="0"
+    )
+    since: Mapped[str] = mapped_column(String, nullable=False)  # ISO (clock.now_iso())
+    updatedAt: Mapped[str] = mapped_column(String, nullable=False)  # ISO (clock.now_iso())
+
+
 class MemoryLabelStat(MemoryBase):
     """CUMULATIVE per-(scope, recalling user, label) memory outcome-label aggregate.
 
