@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from memtrunk_memory.admin import reads
 from memtrunk_memory.api import MemoryActor, memory_admin_call
@@ -253,6 +254,74 @@ async def test_a_flush_that_starts_during_another_flush_does_nothing(
     row = await _stored()
     assert row is not None
     assert (row.totalRecalls, inner) == (5, [None])
+
+
+async def test_the_in_flight_delta_is_forgotten_before_the_session_closes(
+    db_engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[tuple[bool, int]] = []
+    real_close = AsyncSession.close
+    committed = MemoryRecallTotal(
+        userId="u1", totalRecalls=5, totalProbableMisses=0, since="s", updatedAt="n"
+    )
+
+    async def close_and_record(self: AsyncSession) -> None:
+        if not seen:
+            seen.append(
+                (
+                    bool(recall_totals._in_flight),
+                    recall_totals.totals("u1", committed)["totalRecalls"],
+                )
+            )
+        await real_close(self)
+
+    _count(recalls=5)
+    monkeypatch.setattr(AsyncSession, "close", close_and_record)
+    await recall_totals.flush_totals(get_memory_sessionmaker())
+
+    assert seen == [(False, 5)]
+
+
+async def test_a_failure_after_the_commit_does_not_return_the_written_counts(
+    db_engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_close = AsyncSession.close
+
+    async def close_then_fail(self: AsyncSession) -> None:
+        await real_close(self)
+        raise RuntimeError("close failed")
+
+    _count(recalls=5)
+    monkeypatch.setattr(AsyncSession, "close", close_then_fail)
+    await recall_totals.flush_totals(get_memory_sessionmaker())
+    monkeypatch.setattr(AsyncSession, "close", real_close)
+
+    row = await _stored()
+    assert row is not None
+    assert row.totalRecalls == 5
+    assert not recall_totals._pending
+    assert not recall_totals._in_flight
+
+
+async def test_reset_for_testing_cancels_a_leaked_loop_so_a_later_start_works(db_engine) -> None:
+    sm = get_memory_sessionmaker()
+    recall_totals.start_flush(sm)
+    leaked = recall_totals._flush_task
+    assert leaked is not None
+
+    recall_totals.reset_for_testing()
+    await asyncio.sleep(0)
+
+    assert leaked.cancelled()
+    assert (recall_totals._flush_task, recall_totals._flush_stop, recall_totals._flush_sm) == (
+        None,
+        None,
+        None,
+    )
+    recall_totals.start_flush(sm)
+    assert recall_totals._flush_task is not None
+    assert recall_totals._flush_task is not leaked
+    await recall_totals.stop_flush()
 
 
 async def test_the_loop_flushes_on_its_interval_and_stop_writes_the_rest(

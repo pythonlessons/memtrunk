@@ -18,7 +18,8 @@ What still resets or lags:
 * A flush that fails keeps its delta and joins the next flush. A flush that dies after the commit
   and before the reply can count that delta twice. The window is one round trip.
 * The caller reads the stored value first and the local delta second. A flush that lands between
-  the two reads makes the total too low for one read, never too high.
+  the two reads makes the total too low for one read. The total is too high only if a read sees
+  the committed row before the flush task handles the commit reply. That window is one round trip.
 * The ring of the last 50 probable misses stays in memory. It resets on restart.
 """
 
@@ -108,29 +109,27 @@ def _requeue() -> None:
 async def flush_totals(sm: async_sessionmaker[AsyncSession]) -> None:
     """Write every unflushed delta to the database in one transaction, then forget it.
 
-    A count that arrives while the write runs stays pending for the next flush. A write that fails
-    returns its deltas to the pending set, so the next flush retries them. A flush that starts
-    while another one runs does nothing. The background loop is the only caller in production.
+    The in-flight deltas are forgotten right after the commit returns, before the session closes.
+    A read in the close gap therefore never counts a committed delta twice. A count that arrives
+    while the write runs stays pending for the next flush. A write that fails returns its deltas
+    to the pending set, so the next flush retries them. A flush that starts while another one runs
+    does nothing. The background loop is the only caller in production.
     """
     if _in_flight or not _pending:
         return
     _in_flight.update(_pending)
     _pending.clear()
-    written = False
     try:
         async with sm() as session:
             await recall_total.add_totals(
                 session, [(uid, d.recalls, d.misses, d.since) for uid, d in _in_flight.items()]
             )
             await session.commit()
-        written = True
+            _in_flight.clear()
     except Exception as exc:  # noqa: BLE001 - the deltas return to pending and the next flush retries
         logger.warn(f"[RecallTotals] flush failed ({type(exc).__name__}), will retry")
     finally:
-        if written:
-            _in_flight.clear()
-        else:
-            _requeue()
+        _requeue()
 
 
 async def _flush_loop(sm: async_sessionmaker[AsyncSession], stop: asyncio.Event) -> None:
@@ -175,5 +174,10 @@ async def stop_flush() -> None:
 
 
 def reset_for_testing() -> None:
+    global _flush_task, _flush_stop, _flush_sm
+    if _flush_task is not None and not _flush_task.done():
+        with suppress(RuntimeError):  # the loop of the task is already closed
+            _flush_task.cancel()
+    _flush_task, _flush_stop, _flush_sm = None, None, None
     _pending.clear()
     _in_flight.clear()
