@@ -44,6 +44,7 @@ from .models import (
     MemoryDedupLabel,
     MemoryFallbackSummarizer,
     MemoryInjectionQuery,
+    MemoryRecallTotal,
     MemoryServiceApiKey,
     SessionMemoryArchive,
     SubagentTurnFactRun,
@@ -63,8 +64,8 @@ MARKER_TABLE = MemoryDataMigration.__tablename__
 
 # Tables only the target holds: the marker, the standalone service's own API keys, the instance
 # fallback summarizer, the judge tool-excerpt store, the recall-query store, the dedup-label store,
-# the session-memory archive and the subagent turn-facts ledger. None ever existed in a gateway
-# database, so none has a source to copy from or to erase.
+# the session-memory archive, the subagent turn-facts ledger and the recall totals. None ever
+# existed in a gateway database, so none has a source to copy from or to erase.
 TARGET_ONLY_TABLES = frozenset(
     {
         MARKER_TABLE,
@@ -75,6 +76,7 @@ TARGET_ONLY_TABLES = frozenset(
         MemoryDedupLabel.__tablename__,
         SessionMemoryArchive.__tablename__,
         SubagentTurnFactRun.__tablename__,
+        MemoryRecallTotal.__tablename__,
     }
 )
 

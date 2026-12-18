@@ -33,7 +33,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from memtrunk_memory.admin import reads
-from memtrunk_memory.repositories import session_memory, stats
+from memtrunk_memory.repositories import recall_total, session_memory, stats
 from memtrunk_memory.shared.models import (
     MemoryBase,
     MemoryDedupLabel,
@@ -1911,3 +1911,73 @@ def test_the_hidden_marker_downgrade_drops_only_its_index_and_a_second_run_repea
     assert _hidden_index(bed) == []
     _migrate(bed, "upgrade", _HIDDEN_INDEX)
     assert len(_hidden_index(bed)) == 1
+
+
+_RECALL_TOTAL = "0024_recall_total"
+
+
+def _recall_total_tables(url: str) -> list[tuple]:
+    return _fetch(
+        url,
+        "SELECT column_name, is_nullable FROM information_schema.columns "
+        "WHERE table_name = 'memory_recall_total' ORDER BY column_name",
+    )
+
+
+def test_the_recall_total_revision_creates_the_table_and_the_downgrade_drops_it(bed) -> None:
+    _migrate(bed, "upgrade", _HIDDEN_INDEX)
+    assert _recall_total_tables(bed) == []
+
+    _migrate(bed, "upgrade", _RECALL_TOTAL)
+
+    assert _version(bed) == _RECALL_TOTAL
+    assert _recall_total_tables(bed) == [
+        ("since", "NO"),
+        ("totalProbableMisses", "NO"),
+        ("totalRecalls", "NO"),
+        ("updatedAt", "NO"),
+        ("userId", "NO"),
+    ]
+    _execute(
+        bed,
+        "INSERT INTO memory_recall_total (\"userId\", since, \"updatedAt\") VALUES ('u', 's', 'n')",
+    )
+    assert _fetch(bed, 'SELECT "totalRecalls", "totalProbableMisses" FROM memory_recall_total') == [
+        (0, 0)
+    ]
+
+    _migrate(bed, "downgrade", _HIDDEN_INDEX)
+
+    assert _version(bed) == _HIDDEN_INDEX
+    assert _recall_total_tables(bed) == []
+    _migrate(bed, "upgrade", _RECALL_TOTAL)
+    assert _fetch(bed, "SELECT count(*) FROM memory_recall_total") == [(0,)]
+
+
+def test_concurrent_writers_of_the_recall_totals_lose_no_count_on_postgresql(bed) -> None:
+    _migrate(bed, "upgrade", _RECALL_TOTAL)
+    writers, users, per_writer = 24, ("u1", "u2", "u3"), 5
+
+    async def write(sm: async_sessionmaker, writer: int) -> None:
+        async with sm() as session:
+            deltas = [
+                (user, per_writer, writer % 2, f"2026-01-01T00:00:{writer:02d}Z") for user in users
+            ]
+            await recall_total.add_totals(session, deltas[::-1] if writer % 2 else deltas)
+            await session.commit()
+
+    async def run() -> None:
+        engine = create_async_engine(bed, pool_size=writers)
+        try:
+            sm = async_sessionmaker(engine, expire_on_commit=False)
+            await asyncio.gather(*(write(sm, writer) for writer in range(writers)))
+        finally:
+            await engine.dispose()
+
+    _run(run)
+
+    assert _fetch(
+        bed,
+        'SELECT "userId", "totalRecalls", "totalProbableMisses" FROM memory_recall_total '
+        'ORDER BY "userId"',
+    ) == [(user, writers * per_writer, writers // 2) for user in users]

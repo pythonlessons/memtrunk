@@ -9,6 +9,10 @@ tenant-local: every buffer is keyed by user id and every read takes the subject'
 id, because the samples carry raw query heads and project paths — one tenant's
 snapshot must never surface another's. Durable latency history is the eval
 harness's job, not the proxy's.
+
+The ring buffers stay in memory and reset when the service restarts. That includes the last 50
+probable misses. The monotonic totals (``totalRecalls``, ``totalProbableMisses``) are the one
+exception. ``recall_totals`` keeps them and writes them to the database in batches.
 """
 
 from __future__ import annotations
@@ -16,9 +20,11 @@ from __future__ import annotations
 from collections import deque
 from typing import Any
 
+from ..shared.models import MemoryRecallTotal
 from ..shared.request_context import is_no_persist, persistence_guard
 from ..shared.platform.clock import now_iso
 from ..shared.recall_timing import STAGES, RecallStageTimings
+from . import recall_totals
 
 _MAX_SAMPLES = 100
 _MAX_MISSES = 50
@@ -89,8 +95,9 @@ def _tenant_rows(buffers: dict[str, deque[dict[str, Any]]], user_id: str) -> lis
 def record_recall(
     *, user_id: str, duration_ms: float, rows: int, injected_chars: int, project: str | None
 ) -> None:
-    """Record one hot-path recall+build timing for *user_id*. Never raises."""
+    """Record one recall timing for *user_id* and count it in the totals. Never raises."""
     try:
+        recall_totals.count_recall(user_id)
         _tenant_buffer(_recalls, user_id, _MAX_SAMPLES).append(
             {
                 "ts": now_iso(),
@@ -223,6 +230,7 @@ def note_recall_for_miss_detection(
             (now_mono - prev_mono) <= _MISS_WINDOW_S and head != prev_head and not (ids & prev_ids)
         )
         if is_miss:
+            recall_totals.count_probable_miss(user_id)
             _tenant_buffer(_misses, user_id, _MAX_MISSES).append(
                 {
                     "ts": now_iso(),
@@ -244,12 +252,18 @@ def _percentile(values: list[float], pct: float) -> float:
     return ordered[index]
 
 
-def recall_metrics_snapshot(*, user_id: str) -> dict[str, Any]:
+def recall_metrics_snapshot(
+    *, user_id: str, persisted: MemoryRecallTotal | None = None
+) -> dict[str, Any]:
     """Aggregate view of *user_id*'s own ring buffers for the Memory page.
 
     Keyword-only and required so no call site can accidentally reacquire a
     process-wide view. A tenant with nothing recorded gets the same well-formed
     all-zeros shape an empty buffer yields.
+
+    *persisted* is the stored totals row, read from the database by the caller just before this
+    call. The totals fields add the unflushed counts of this process to it. Without *persisted*
+    they cover this process only.
     """
     samples = _tenant_rows(_recalls, user_id)
     durations = [s["durationMs"] for s in samples]
@@ -264,6 +278,7 @@ def recall_metrics_snapshot(*, user_id: str) -> dict[str, Any]:
         ),
         "recent": samples[-20:][::-1],  # newest first
         "probableMisses": _miss_snapshot(user_id),
+        **recall_totals.totals(user_id, persisted),
         "denseLeg": _dense_leg_snapshot(user_id),
         "recallPool": _pool_fetch_snapshot(user_id),
         "recallStages": _stage_split_snapshot(user_id),
@@ -351,6 +366,7 @@ def reset_for_testing() -> None:
     _stage_splits.clear()
     _empty_recall_latches.clear()
     _last_recall.clear()
+    recall_totals.reset_for_testing()
 
 
 __all__ = [

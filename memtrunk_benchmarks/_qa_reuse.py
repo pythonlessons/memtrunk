@@ -137,6 +137,7 @@ _EMPTY_SCOPES: Final = (
             "memory_injection_event",
             "memory_injection_query",
             "memory_label_stat",
+            "memory_recall_total",
             "usefulness_settlement",
             "memory_usefulness_label",
             "memory_usefulness_judgement",

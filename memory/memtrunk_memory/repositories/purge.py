@@ -104,6 +104,7 @@ from ..shared.models import (
     MemoryLabelStat,
     MemoryProjectShare,
     MemoryRecallStat,
+    MemoryRecallTotal,
     MemoryRelation,
     MemoryServiceApiKey,
     MemoryUsefulnessBackfillItem,
@@ -150,6 +151,8 @@ _PURGE_MODELS: Final[tuple[Any, ...]] = (
     SubagentTurnFactRun,
     # Independent per-user memory-domain tables — no parent/child relationship.
     MemoryRecallStat,
+    # The recall totals of the user: two counts and a start time, no text. Keyed on userId alone.
+    MemoryRecallTotal,
     ConsolidationJob,
     ProjectMemorySource,
     MemoryProjectShare,

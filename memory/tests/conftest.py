@@ -105,6 +105,7 @@ def _isolate_settings_cache() -> Iterator[None]:
     - the local selection provider cache and its once-only log notes
     - the once-only log note of the selection health block
     - the injection-signal scorer's adaptive batch size and quarantine tracking
+    - the unflushed recall totals
     - the standalone-service flag and the service's last embedder-dimension verdict
     - the enrichment worker's adaptive batch size, so no test starts at a size that an earlier
       test shrank
@@ -118,7 +119,7 @@ def _isolate_settings_cache() -> Iterator[None]:
         enrichment_backlog_cache,
     )
     from memtrunk_memory.injection import live_sessions, local_selection
-    from memtrunk_memory.observability import injection_signal_worker
+    from memtrunk_memory.observability import injection_signal_worker, recall_totals
     from memtrunk_memory.repositories.session_memory import reset_hnsw_capability_for_testing
     from memtrunk_memory import service_workers
     from memtrunk_memory.shared import gateway_policy, knob_store, selection_health
@@ -141,6 +142,7 @@ def _isolate_settings_cache() -> Iterator[None]:
         local_selection.reset_for_testing()
         selection_health.reset_for_testing()
         injection_signal_worker._reset_state()
+        recall_totals.reset_for_testing()
         reset_recall_executor_for_testing()
 
     reset()
