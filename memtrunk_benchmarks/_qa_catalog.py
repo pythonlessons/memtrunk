@@ -28,6 +28,7 @@ WRITE_PATH_EPOCHS: Final[dict[str, int]] = {
     "0.30.0": 1,
     "0.31.0": 1,
     "0.32.0": 1,
+    "0.33.0": 1,
 }
 STORES_ENV: Final = "MEMTRUNK_BENCH_STORES"
 DEFAULT_STORES: Final = "~/memtrunk-bench/stores"
