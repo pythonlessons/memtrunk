@@ -190,14 +190,15 @@ async def browse_memories(actor: MemoryActor, call: AdminCall) -> AdminResult:
 async def browse_entities(actor: MemoryActor, call: AdminCall) -> AdminResult:
     query = call.query
     subject_id = resolve_subject(actor, query["userId"])
-    rows = await stats_browse_entities(
+    body = await stats_browse_entities(
         get_memory_sessionmaker(),
         user_id=subject_id,
         entity_type=query["type"],
         q=query["q"],
         limit=query["limit"],
+        offset=query["offset"],
     )
-    return AdminResult({"rows": rows})
+    return AdminResult(body)
 
 
 async def entity_graph(actor: MemoryActor, call: AdminCall) -> AdminResult:

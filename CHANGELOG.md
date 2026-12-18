@@ -6,6 +6,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- The admin read `GET /v1/admin/entities` (operation `reads.entities`) takes the query parameter `offset` (default 0, at least 0). The response has the new field `total`, next to `rows`. `total` counts every entity that matches `type`, `q` and the subject, and it ignores `limit` and `offset`. A caller that sends no `offset` gets the first page as before, and the row fields do not change. An `offset` past the last match returns no rows and the real `total`.
+
+### Changed
+
+- The entity browser orders rows by `mentionCount` descending and then by entity id descending. Before, rows with equal `mentionCount` had no fixed order, so a page boundary could repeat or skip a row. The MCP tool `memory_entities` uses the same order and its output shape does not change.
+
 ## [0.9.0] - 2026-12-15
 
 ### Added

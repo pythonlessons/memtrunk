@@ -450,7 +450,7 @@ async def entities_tool(actor: MemoryActor, call: AdminCall) -> AdminResult:
                 {"entities": [], "project": project, "scopeBlocked": True},
             )
         )
-    rows = await stats_browse_entities(
+    page = await stats_browse_entities(
         get_memory_sessionmaker(),
         user_id=actor.user_id,
         entity_type=args["entity_type"],
@@ -458,6 +458,7 @@ async def entities_tool(actor: MemoryActor, call: AdminCall) -> AdminResult:
         limit=args["limit"],
         project=project,
     )
+    rows = page["rows"]
     text = "\n".join(
         f"- {row['name']} ({row['entityType']}, {row['mentionCount']} mentions)" for row in rows
     )

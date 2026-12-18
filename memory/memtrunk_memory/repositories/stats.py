@@ -400,8 +400,13 @@ async def browse_entities(
     entity_type: str | None = None,
     q: str | None = None,
     limit: int = 50,
+    offset: int = 0,
     project: str | None = None,
-) -> list[dict[str, Any]]:
+) -> dict[str, Any]:
+    """Paged browse of the caller's entities, most mentioned first.
+
+    ``total`` counts every entity that matches the filters, ignoring *limit* and *offset*.
+    """
     where = [MemoryEntity.userId == user_id]
     if project is not None:
         where.append(MemoryEntity.id.in_(_entity_ids_in_project(user_id, project)))
@@ -410,25 +415,30 @@ async def browse_entities(
     if q:
         where.append(MemoryEntity.normalizedName.contains(q.lower()))
     async with sm() as session:
+        total = await session.scalar(select(func.count()).select_from(MemoryEntity).where(*where))
         rows = (
             await session.scalars(
                 select(MemoryEntity)
                 .where(*where)
-                .order_by(MemoryEntity.mentionCount.desc())
+                .order_by(MemoryEntity.mentionCount.desc(), MemoryEntity.id.desc())
                 .limit(min(limit, 200))
+                .offset(offset)
             )
         ).all()
-    return [
-        {
-            "id": r.id,
-            "name": r.name,
-            "entityType": r.entityType,
-            "mentionCount": r.mentionCount,
-            "firstSeenTs": r.firstSeenTs,
-            "lastSeenTs": r.lastSeenTs,
-        }
-        for r in rows
-    ]
+    return {
+        "total": total or 0,
+        "rows": [
+            {
+                "id": r.id,
+                "name": r.name,
+                "entityType": r.entityType,
+                "mentionCount": r.mentionCount,
+                "firstSeenTs": r.firstSeenTs,
+                "lastSeenTs": r.lastSeenTs,
+            }
+            for r in rows
+        ],
+    }
 
 
 async def entity_subgraph(
