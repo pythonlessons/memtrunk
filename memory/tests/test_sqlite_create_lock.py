@@ -115,15 +115,23 @@ def _hold_in_thread(
 
 
 class _PollSignal:
-    """Stands in for the ``time`` module of ``migrations`` and tells when a waiter polls."""
+    """Stands in for the ``time`` module of ``migrations`` and tells when a waiter keeps polling.
 
+    ``polled`` is set from poll number ``POLLS_BEFORE_SIGNAL`` on. A lock that gives up after
+    fewer polls never sets it, so the test that waits for it fails.
+    """
+
+    POLLS_BEFORE_SIGNAL = 5
     monotonic = staticmethod(time.monotonic)
 
     def __init__(self) -> None:
         self.polled = threading.Event()
+        self.polls = 0
 
     def sleep(self, seconds: float) -> None:
-        self.polled.set()
+        self.polls += 1
+        if self.polls >= self.POLLS_BEFORE_SIGNAL:
+            self.polled.set()
         time.sleep(seconds)
 
 
