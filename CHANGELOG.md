@@ -17,7 +17,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
-- `docs/upgrading.md` now has a note for the LoCoMo preset rename `d2v3` to `d2v3-llm` and a note for the benchmark package rename `benchmarks` to `memtrunk_benchmarks`. Each note names the old name, the new name and the action. The rename of `refuse_reserved_database` has no note, because it is an internal function that no documented surface calls.
+- `docs/upgrading.md` now has two new notes. One covers the LoCoMo preset rename `d2v3` to `d2v3-llm`. The other covers the benchmark package rename `benchmarks` to `memtrunk_benchmarks`. Each note names the old name, the new name and the action. The rename of `refuse_reserved_database` has no note, because it is an internal function that no documented surface calls.
 - `docs/self-hosting.md` now names `MEMORY_EMBEDDING_CACHE_PATH` and `consolidationLookahead`. Each entry gives the default and links to `memory/README.md`.
 - `docs/benchmarks.md` now describes the `qa_bench` options `--reuse` and `--embedding-cache` in the QA section. The text names the modes and the defaults, and links to `memtrunk_benchmarks/README.md`.
 - The entity browser orders rows by `mentionCount` descending and then by entity id descending. Before, rows with equal `mentionCount` had no fixed order, so a page boundary could repeat or skip a row. The MCP tool `memory_entities` uses the same order and its output shape does not change.

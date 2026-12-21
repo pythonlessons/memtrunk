@@ -12,11 +12,11 @@ alias and no note on that page. Add a note for each rename that needs user actio
 
 ## Decision per rename
 
-| Rename | CHANGELOG line | Action needed | Result |
-|---|---|---|---|
-| LoCoMo preset `d2v3` to `d2v3-llm` | 331 | Yes. `--preset d2v3` fails now. | Note added |
-| Package `benchmarks` to `memtrunk_benchmarks` | 359 | Yes. `python -m benchmarks.<module>` fails now. | Note added |
-| `refuse_reserved_database` | 372 | No. It is an internal function in `memtrunk_memory/shared/settings.py`. No page documents it. | Left out |
+| Rename | Action needed | Result |
+|---|---|---|
+| LoCoMo preset `d2v3` to `d2v3-llm` | Yes. `--preset d2v3` fails now. | Note added |
+| Package `benchmarks` to `memtrunk_benchmarks` | Yes. `python -m benchmarks.<module>` fails now. | Note added |
+| `refuse_reserved_database` | No. It is an internal function in `memtrunk_memory/shared/settings.py`. No page documents it. | Left out |
 
 ## Phase 1: add the notes
 
