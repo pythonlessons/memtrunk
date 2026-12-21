@@ -3,6 +3,7 @@
 Atlas finished two doc issues on one branch. `docs/self-hosting.md` now names `MEMORY_EMBEDDING_CACHE_PATH` and `consolidationLookahead`. The QA section of `docs/benchmarks.md` now describes `--reuse` and `--embedding-cache`. Each entry copies facts from the README that the issue names, and links to it.
 
 Issues: https://github.com/pythonlessons/memtrunk/issues/44 and https://github.com/pythonlessons/memtrunk/issues/45
+Pull request: https://github.com/pythonlessons/memtrunk/pull/52
 
 **Phases Completed:** 2 of 2
 1. Phase 1: Document the two memory settings (issue 44). Reviewer verdict APPROVED.
