@@ -14,8 +14,8 @@ Pull request: https://github.com/pythonlessons/memtrunk/pull/52
 - docs/self-hosting.md
 - docs/benchmarks.md (one paragraph outside every `results:begin` and `results:end` block)
 - CHANGELOG.md (two bullets under `## [Unreleased]`, `### Changed`)
-- plans/20261221-165529-docs-settings-and-qa-flags-plan.md
-- plans/20261221-165529-docs-settings-and-qa-flags-complete.md
+- The task plan file in the `plans` folder
+- This completion report in the `plans` folder
 
 **Key Functions/Classes Added:** none. The change is docs only.
 
@@ -24,12 +24,13 @@ Pull request: https://github.com/pythonlessons/memtrunk/pull/52
 - `tests/test_docs_contents.py` and `tests/test_gate_default_numbers.py` pass (45 tests).
 - Both `render_results.py --check` runs exit 0.
 
-Test gate: targeted (0 tests), full suite left to the MR pipeline. The selector found no test that covers a docs-only diff. The run still ran the two docs test files and both render checks as extra gates. Python code did not change, so ruff and mypy did not apply.
+Test gate: targeted (0 tests), full suite left to the MR pipeline. The selector found no test that covers a docs-only diff. The first CI run then failed one hygiene test on the report text. Atlas fixed the text and ran that test locally. The run also ran the two docs test files and both render checks as extra gates. Python code did not change, so ruff and mypy did not apply.
 
 **Notes**
 - The repository has no link checker. Reviewers opened each added link and anchor by hand.
 - Changelog mode is `file`, so the change edits `CHANGELOG.md` and adds no fragment.
-- `kb-maintain.sh` did not run. The project has no `.project/` folder.
-- Skill candidate: none. Lessons candidate: none.
+- `kb-maintain.sh` did not run. The project has no internal knowledge-base folder.
+- Skill candidate: none.
+- Lessons candidate: the targeted selector picked no test, but `tests/test_public_surface_hygiene.py` scans every tracked file. It failed on the first CI run because the report named internal folder paths. A task that commits plan files must run that test locally. The report now avoids those names.
 
 **Follow-ups:** none
