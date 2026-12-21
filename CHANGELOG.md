@@ -21,6 +21,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `docs/benchmarks.md` now describes the `qa_bench` options `--reuse` and `--embedding-cache` in the QA section. The text names the modes and the defaults, and links to `memtrunk_benchmarks/README.md`.
 - The entity browser orders rows by `mentionCount` descending and then by entity id descending. Before, rows with equal `mentionCount` had no fixed order, so a page boundary could repeat or skip a row. The MCP tool `memory_entities` uses the same order and its output shape does not change.
 - The memory `ruff`, `mypy` and `pytest` commands in `CONTRIBUTING.md` now match the CI commands. The embedder section now lists the `mypy` step and `python scripts/audit_gate.py`, as CI runs them.
+- The embedder install step in `CONTRIBUTING.md` now pins `ruff==0.17.5`, the same version that CI installs. A contributor no longer gets a newer `ruff` than CI.
 
 ## [0.9.0] - 2026-12-15
 

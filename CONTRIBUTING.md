@@ -61,10 +61,10 @@ Run these commands in `embedder/`:
 uv venv --python 3.14 .venv
 source .venv/bin/activate
 uv pip install -c requirements-dev.lock -e ".[dev]"
-uv pip install ruff
+uv pip install ruff==0.17.5
 ```
 
-The `dev` extra of the embedder does not include `ruff`, so the last command installs it.
+The `dev` extra of the embedder does not include `ruff`, so the last command installs it. The version matches the one in `.github/workflows/ci.yml`. Change both places together.
 
 Run the checks in `embedder/`:
 
