@@ -4,7 +4,7 @@ Two doc issues, one branch, one PR. Phase 1 adds `MEMORY_EMBEDDING_CACHE_PATH` a
 
 **Issue:** https://github.com/pythonlessons/memtrunk/issues/44
 **Batch:** https://github.com/pythonlessons/memtrunk/issues/44, https://github.com/pythonlessons/memtrunk/issues/45
-**Worktree:** /home/rokas/Projects/memtrunk/.claude/worktrees/docs-settings-and-qa-flags
+**Worktree:** .claude/worktrees/docs-settings-and-qa-flags (task worktree, path relative to the primary checkout)
 **Branch:** docs/settings-and-qa-flags
 
 **Autonomy:** L3 (unattended policy on, CLAUDE.md "Unattended policy")
@@ -17,8 +17,8 @@ Batch risk is LOW. Both issues carry `autonomy:agent-ok` and `risk:LOW`. No prot
     - **Objective:** `docs/self-hosting.md` names `MEMORY_EMBEDDING_CACHE_PATH` and `consolidationLookahead` with defaults and one sentence of purpose each, and links to `memory/README.md`.
     - **Risk:** LOW
     - **Files-touched:**
-        - /home/rokas/Projects/memtrunk/.claude/worktrees/docs-settings-and-qa-flags/docs/self-hosting.md (163 lines)
-        - /home/rokas/Projects/memtrunk/.claude/worktrees/docs-settings-and-qa-flags/CHANGELOG.md
+        - docs/self-hosting.md (163 lines)
+        - CHANGELOG.md
     - **Parallel-safe:** yes (no file overlap with phase 2, but both edit `CHANGELOG.md`, so run in order)
     - **Leaves system working:** YES
     - **Acceptance criteria:**
@@ -36,8 +36,8 @@ Batch risk is LOW. Both issues carry `autonomy:agent-ok` and `risk:LOW`. No prot
     - **Objective:** The section "End-to-end QA with `qa_bench`" of `docs/benchmarks.md` describes `--reuse` (modes and default) and `--embedding-cache`, and links to `memtrunk_benchmarks/README.md`.
     - **Risk:** LOW
     - **Files-touched:**
-        - /home/rokas/Projects/memtrunk/.claude/worktrees/docs-settings-and-qa-flags/docs/benchmarks.md (1127 lines, markdown, outside the file-size rule)
-        - /home/rokas/Projects/memtrunk/.claude/worktrees/docs-settings-and-qa-flags/CHANGELOG.md
+        - docs/benchmarks.md (1127 lines, markdown, outside the file-size rule)
+        - CHANGELOG.md
     - **Parallel-safe:** no (depends on phase 1 because both edit `CHANGELOG.md`)
     - **Leaves system working:** YES
     - **Acceptance criteria:**
@@ -54,3 +54,8 @@ Batch risk is LOW. Both issues carry `autonomy:agent-ok` and `risk:LOW`. No prot
 
 **Risks/Followups**
 - The repository has no link checker (`CONTRIBUTING.md:104`). Reviewers open each added link by hand.
+
+**Phase outcomes**
+- Phase 1: APPROVED. Files: `docs/self-hosting.md`, `CHANGELOG.md`. The reviewer gave two MINOR wording notes. Atlas applied both.
+- Phase 2: APPROVED. Files: `docs/benchmarks.md`, `CHANGELOG.md`. The reviewer gave two MINOR style notes. Atlas applied the link-text note.
+- Final whole-task review: APPROVED. One MINOR note about an absolute path in this plan file. Atlas replaced the path with a relative one.
