@@ -63,6 +63,15 @@ curl http://127.0.0.1:8084/healthz
 [memory/.env.example](../memory/.env.example) lists the memory settings. The file
 [.env.example](../.env.example) holds the Docker Compose keys.
 
+Two settings have a full rule in [memory/README.md](../memory/README.md):
+
+- `MEMORY_EMBEDDING_CACHE_PATH` is empty by default, which leaves the cache off. It names one SQLite
+  file that caches vectors of the `local` provider. The file keeps vectors that derive from text.
+  The user purge does not delete it. See [Configuration](../memory/README.md#configuration).
+- `consolidationLookahead` is 1 by default. It lets the digest calls of one user overlap during
+  consolidation. The host accepts values from 1 to 8. See
+  [Local consolidation](../memory/README.md#local-consolidation).
+
 ## 4. Mint an API key and connect a client
 
 Each MCP client of a running service needs a per-user API key. The command prints the key once.

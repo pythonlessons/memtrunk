@@ -160,6 +160,8 @@ Every result in this section follows the same method:
   `MEMORY_INJECTION_MAX_CHARS`), the session cap `MEMORY_MAX_PER_SESSION`, the selection mode,
   `--speakers`, `--ingest`, `--reader-prompt` and the fusion constant `MEMORY_FUSION_RRF_K`.
 
+Two options of `qa_bench` save work on a repeat run. The option `--reuse` loads a case from a finished store instead of building it again. It has the modes `auto`, `partial` and `never`. The default is `auto`. It loads each case that a compatible store holds, builds the other cases, and refuses to start on a near match. The option `--embedding-cache PATH` sets the SQLite file that holds the vectors of the local embedder. A repeat run then embeds only new texts. The cache is on by default for the local embedder. When you set no path, the runner takes the file from `MEMORY_EMBEDDING_CACHE_PATH`, or else uses `embeddings.sqlite3` in the bench cache directory. The value `off` turns the cache off for the run. The section [Reusing finished cases](../memtrunk_benchmarks/README.md#reusing-finished-cases) has the full rules for `--reuse`. The section [The embedding cache](../memtrunk_benchmarks/README.md#the-embedding-cache) has the full rules for the cache.
+
 | Arm | Questions | Where the result is |
 |-----|-----------|---------------------|
 | LoCoMo, raw turns | 1,540 | The `grid-raw` rows in [the gate grid](#what-the-gate-grid-measured) and the cell A4 <!-- QA-RESULTS: locomo-raw --> |
