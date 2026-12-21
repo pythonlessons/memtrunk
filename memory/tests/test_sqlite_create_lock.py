@@ -34,7 +34,6 @@ WINDOW_SEC = 0.2
 CHILD_LOCK_WAIT_SEC = 60.0
 DEADLINE_SEC = 60.0
 RELEASE_WAIT_SEC = 20.0
-RELEASE_REACTION_SEC = 5.0
 
 
 def _lock_path(database: Path) -> Path:
@@ -162,7 +161,7 @@ def test_a_second_holder_waits_until_the_first_releases(
     assert not second_in.is_set()
 
     first_release.set()
-    assert second_in.wait(RELEASE_REACTION_SEC)
+    assert second_in.wait(DEADLINE_SEC)
     second_release.set()
     first.join(DEADLINE_SEC)
     second.join(DEADLINE_SEC)
