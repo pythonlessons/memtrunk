@@ -35,3 +35,13 @@ This page lists the changes that need action when you upgrade.
 - **Local consolidation is new.** With `MEMORY_SUMMARIZER_API_KEY`, the local engine writes LLM
   digests only, and only for a project directory. Without it, memory keeps raw turns and writes no digest. The full rule is in
   [memory/README.md](../memory/README.md).
+- **The LoCoMo preset `d2v3` is now `d2v3-llm`.** The old name has no alias. A run with
+  `--preset d2v3` fails.
+  - Pass `--preset d2v3-llm` instead.
+  - Use `d2v3-raw` for a run with no LLM call in the write path.
+  - `benchmarks/locomo/run.sh` uses `d2v3-llm` when you pass no preset.
+- **The benchmark package `benchmarks` is now `memtrunk_benchmarks`.** The wheel no longer ships a
+  top-level package named `benchmarks`, and the old name has no alias.
+  - Change each `python -m benchmarks.<module>` call to `python -m memtrunk_benchmarks.<module>`.
+    For example, run `python -m memtrunk_benchmarks.locomo_bench`.
+  - Change each `import benchmarks` in your own code to `import memtrunk_benchmarks`.
