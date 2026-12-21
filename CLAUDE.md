@@ -15,9 +15,10 @@ Self-hosted long-term memory for coding agents. Two services: `memory/` (package
 
 - **Integration branch (PR base):** `develop`. Branch off `origin/develop`. Never open a PR against `main`.
 - **Release / production branch:** `main`. A pushed tag `v*` publishes the package to PyPI. Agents never tag.
-- **Merge policy:** `manual`
-- **Unattended policy:** `mr-only`
-  The owner granted it on 2026-12-18. An unattended agent run may start on an issue in this repo. A run opens a PR and stops.
+- **Merge policy:** `auto`
+  A session merges its own PR into `develop` after CI passes and the host reports the PR mergeable. It never merges into `main` and never tags.
+- **Unattended policy:** `on`
+  An unattended agent run may start on an issue in this repo. The run may merge its own PR when the risk is LOW or MEDIUM, no protected path changed, CI passes and the final review approves. Otherwise the run opens a PR and stops.
 - **Unattended protected paths:** `+.github/**`, `+.gitleaks.toml`, `+SECURITY.md`, `+LICENSE`, `+NOTICE`, `+scripts/wheel_smoke.sh`, `+**/alembic/**`, `+alembic.ini`
 - **Test gate:** `targeted`
   CI runs the full suite on every PR. A local run covers only the tests that cover the diff. Test paths are relative to `memory/` or `embedder/`.
