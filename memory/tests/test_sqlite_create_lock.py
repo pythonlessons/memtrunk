@@ -34,8 +34,6 @@ WINDOW_SEC = 0.2
 CHILD_LOCK_WAIT_SEC = 60.0
 DEADLINE_SEC = 60.0
 RELEASE_WAIT_SEC = 20.0
-RELEASE_REACTION_SEC = 5.0
-STUCK_BOUND_SEC = 3.0
 
 
 def _lock_path(database: Path) -> Path:
@@ -116,7 +114,37 @@ def _hold_in_thread(
     return thread
 
 
-def test_a_second_holder_waits_until_the_first_releases(tmp_path: Path) -> None:
+class _PollSignal:
+    """Stands in for the ``time`` module of ``migrations`` and tells when a waiter polls."""
+
+    monotonic = staticmethod(time.monotonic)
+
+    def __init__(self) -> None:
+        self.polled = threading.Event()
+
+    def sleep(self, seconds: float) -> None:
+        self.polled.set()
+        time.sleep(seconds)
+
+
+class _FakeClock:
+    """Stands in for the ``time`` module of ``migrations``. Only ``sleep`` moves the clock."""
+
+    def __init__(self, poll_limit: int) -> None:
+        self.now, self.polls, self.poll_limit = 0.0, 0, poll_limit
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.polls += 1
+        assert self.polls <= self.poll_limit, "the wait never ends"
+        self.now += seconds
+
+
+def test_a_second_holder_waits_until_the_first_releases(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     database = tmp_path / "store" / "memtrunk.db"
     database.parent.mkdir()
     first_in, first_release = threading.Event(), threading.Event()
@@ -124,20 +152,25 @@ def test_a_second_holder_waits_until_the_first_releases(tmp_path: Path) -> None:
     first = _hold_in_thread(database, wait_sec=30, entered=first_in, release=first_release)
     assert first_in.wait(DEADLINE_SEC)
 
+    signal = _PollSignal()
+    monkeypatch.setattr(migrations, "time", signal)
     second = _hold_in_thread(
         database, wait_sec=RELEASE_WAIT_SEC, entered=second_in, release=second_release
     )
-    assert not second_in.wait(0.3)
+    assert signal.polled.wait(DEADLINE_SEC)
+    assert not second_in.is_set()
 
     first_release.set()
-    assert second_in.wait(RELEASE_REACTION_SEC)
+    assert second_in.wait(DEADLINE_SEC)
     second_release.set()
     first.join(DEADLINE_SEC)
     second.join(DEADLINE_SEC)
     assert _lock_path(database).is_file()
 
 
-def test_a_holder_that_dies_releases_the_lock(tmp_path: Path) -> None:
+def test_a_holder_that_dies_releases_the_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     database = tmp_path / "memtrunk.db"
     holder_code = (
         "import sys, pathlib\n"
@@ -157,8 +190,11 @@ def test_a_holder_that_dies_releases_the_lock(tmp_path: Path) -> None:
         assert holder.stdout is not None
         assert holder.stdout.readline().strip() == "held"
         entered, release = threading.Event(), threading.Event()
+        signal = _PollSignal()
+        monkeypatch.setattr(migrations, "time", signal)
         waiter = _hold_in_thread(database, wait_sec=30, entered=entered, release=release)
-        assert not entered.wait(0.3)
+        assert signal.polled.wait(DEADLINE_SEC)
+        assert not entered.is_set()
         holder.kill()
         assert entered.wait(DEADLINE_SEC)
     finally:
@@ -168,17 +204,23 @@ def test_a_holder_that_dies_releases_the_lock(tmp_path: Path) -> None:
         waiter.join(DEADLINE_SEC)
 
 
-def test_a_stuck_holder_ends_the_wait_after_the_bound(tmp_path: Path) -> None:
+def test_a_stuck_holder_ends_the_wait_after_the_bound(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     database = tmp_path / "memtrunk.db"
     held, release = threading.Event(), threading.Event()
     holder = _hold_in_thread(database, wait_sec=30, entered=held, release=release)
     assert held.wait(DEADLINE_SEC)
 
-    started = time.monotonic()
+    clock = _FakeClock(poll_limit=1_000)
+    monkeypatch.setattr(migrations, "time", clock)
+    ran = False
     with migrations._sqlite_create_lock(database, wait_sec=0.2):
-        waited = time.monotonic() - started
+        ran = True
 
-    assert 0.2 <= waited < STUCK_BOUND_SEC
+    assert ran
+    assert clock.now >= 0.2
+    assert clock.polls <= 0.2 / migrations._SQLITE_CREATE_LOCK_POLL_SEC + 1
     release.set()
     holder.join(DEADLINE_SEC)
 
