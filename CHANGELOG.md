@@ -18,6 +18,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 
 - The entity browser orders rows by `mentionCount` descending and then by entity id descending. Before, rows with equal `mentionCount` had no fixed order, so a page boundary could repeat or skip a row. The MCP tool `memory_entities` uses the same order and its output shape does not change.
+- The memory `ruff`, `mypy` and `pytest` commands in `CONTRIBUTING.md` now match the CI commands. The embedder section now lists the `mypy` step and `python scripts/audit_gate.py`, as CI runs them.
 
 ## [0.9.0] - 2026-12-15
 

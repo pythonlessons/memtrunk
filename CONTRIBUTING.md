@@ -46,10 +46,12 @@ The last command installs the repository root. It provides the `memtrunk_benchma
 Run the checks in `memory/`:
 
 ```bash
-ruff check memtrunk_memory
-python -m mypy memtrunk_memory
-MEMTRUNK_MEMORY_EXTENSIONS=off python -m pytest -q
+ruff check --config pyproject.toml memtrunk_memory ../memtrunk_launcher
+python -m mypy memtrunk_memory ../memtrunk_launcher
+MEMTRUNK_MEMORY_EXTENSIONS=off python -m pytest -n auto --dist=worksteal -p no:cacheprovider -q
 ```
+
+CI sets `MEMTRUNK_MEMORY_EXTENSIONS=off` and uses all workers by default (`-n auto`).
 
 ### Embedder service
 
@@ -68,7 +70,9 @@ Run the checks in `embedder/`:
 
 ```bash
 ruff check embedder_service
+python -m mypy --python-version 3.14 --ignore-missing-imports --check-untyped-defs --warn-unused-ignores --warn-redundant-casts embedder_service
 python -m pytest -q
+python scripts/audit_gate.py
 ```
 
 The embedder tests use fake models. They download nothing.
