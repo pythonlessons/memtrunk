@@ -18,6 +18,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 
 - `docs/self-hosting.md` now names `MEMORY_EMBEDDING_CACHE_PATH` and `consolidationLookahead`. Each entry gives the default and links to `memory/README.md`.
+- `docs/benchmarks.md` now describes the `qa_bench` options `--reuse` and `--embedding-cache` in the QA section. The text names the modes and the defaults, and links to `memtrunk_benchmarks/README.md`.
 - The entity browser orders rows by `mentionCount` descending and then by entity id descending. Before, rows with equal `mentionCount` had no fixed order, so a page boundary could repeat or skip a row. The MCP tool `memory_entities` uses the same order and its output shape does not change.
 
 ## [0.9.0] - 2026-12-15
