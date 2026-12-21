@@ -17,7 +17,6 @@ The rule from `CONTRIBUTING.md` is simple. A Docker Compose variable goes in the
 - The `memtrunk-embedder` service sets `HOST`, `MEMORY_ALLOW_UNLISTED_MODELS` and `MEMORY_RERANKER_PROVIDER` (lines 24 to 27).
 - The `memtrunk-memory` service sets `HOST`, `MEMORY_DATABASE_URL`, `MEMORY_DATABASE_DIRECT_URL`, `MEMORY_EMBEDDER_URL`, `MEMORY_SERVICE_AUTH_TOKEN` and `MEMORY_ENDPOINT_ENCRYPTION_KEY` (lines 51 to 57).
 - The file has no `env_file` key and no `${MEMORY_EMBEDDING_CACHE_PATH}` reference.
-- The memory service in Compose uses the embedder service, so the `local` provider cache does not apply there.
 
 ## Decision
 
