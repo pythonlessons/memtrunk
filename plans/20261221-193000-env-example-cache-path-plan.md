@@ -25,7 +25,7 @@ Change no file outside `plans/`. The current state is right. The variable stays 
 ## Phase 1: verify and report
 
 - **Risk:** LOW
-- **Files-touched:** `plans/20261221-193000-env-example-cache-path-plan.md`, `plans/20261221-193000-env-example-cache-path-complete.md`
+- **Files-touched:** the files `20261221-193000-env-example-cache-path-plan.md` and `20261221-193000-env-example-cache-path-complete.md` in the plan folder
 - **Parallel-safe:** no (single phase)
 - **Leaves system working:** YES
 - **Acceptance criteria:**
