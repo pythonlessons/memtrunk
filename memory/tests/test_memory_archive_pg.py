@@ -164,18 +164,14 @@ async def test_the_stored_frame_round_trips_through_bytea_on_postgresql(pg_sessi
     assert decompress_text(row.contentZ, row.codec, row.rawBytes) == text
 
 
-async def _until_a_statement_waits_on_a_lock(sm) -> None:
-    async with sm() as session:
-        for _ in range(200):
-            waiting = await session.scalar(
-                text(
-                    "SELECT count(*) FROM pg_stat_activity "
-                    "WHERE datname = current_database() AND wait_event_type = 'Lock'"
-                )
-            )
-            if waiting:
+async def _until_a_statement_waits_on_a_lock(sm, blocker_pid: int) -> None:
+    blocked = text("SELECT count(*) FROM pg_stat_activity WHERE :pid = ANY(pg_blocking_pids(pid))")
+    for _ in range(200):
+        # A transaction shows its first pg_stat_activity snapshot until it ends.
+        async with sm() as session:
+            if await session.scalar(blocked, {"pid": blocker_pid}):
                 return
-            await asyncio.sleep(0.05)
+        await asyncio.sleep(0.05)
     raise AssertionError("no statement waited on a row lock")
 
 
@@ -205,8 +201,9 @@ async def test_an_erase_that_waits_on_an_uncommitted_archiving_batch_leaves_no_a
             )
             == 1
         )
+        sweep_pid = await sweep.scalar(text("SELECT pg_backend_pid()"))
         erasing = asyncio.create_task(erase())
-        await _until_a_statement_waits_on_a_lock(pg_sessionmaker)
+        await _until_a_statement_waits_on_a_lock(pg_sessionmaker, sweep_pid)
         assert not erasing.done()
         await sweep.commit()
     assert await asyncio.wait_for(erasing, timeout=10) == 0
