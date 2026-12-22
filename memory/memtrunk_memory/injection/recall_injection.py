@@ -72,6 +72,7 @@ from ..shared.runtime_config import (
 )
 from ..shared.selection import RecallContext, Selection, SelectionProvider
 from ..shared.selection_scoring import SelectionError
+from . import ledger_erase
 from .inblock_dedup_step import InblockDedupResult, apply_inblock_dedup
 from .injection import (
     RenderedRecallBlock,
@@ -93,6 +94,7 @@ from .ledger import (
     seed_from_parent,
     validate_ledger,
 )
+from .ledger_erase import RowSources
 from .local_selection import LocalSelectionProvider, local_selection_provider
 from .loop_reading import (
     arm_mechanism_note,
@@ -569,6 +571,7 @@ class _LedgerContext:
     turn_index: int
     ledger: SessionLedger | None
     seeded: bool = False
+    since: int = 0
 
 
 def _ledger_context(
@@ -606,6 +609,7 @@ def _ledger_context(
             return None
         if not isinstance(messages, list) or (turn := tail_user_index(messages)) is None:
             return None
+        since = ledger_erase.erase_number()
         ledger = get_ledger(user_id=user_id, pin_key=pin_key)
         if ledger is not None and not validate_ledger(ledger, messages):
             reset_ledger(user_id=user_id, pin_key=pin_key)
@@ -627,6 +631,7 @@ def _ledger_context(
             turn_index=turn,
             ledger=ledger,
             seeded=seeded,
+            since=since,
         )
     except Exception as exc:  # noqa: BLE001 — the ledger degrades to today's path, never raises
         logger.warn(f"[memory] ledger lookup failed for user_id={user_id}: {type(exc).__name__}")
@@ -728,7 +733,9 @@ def _side_request_replay(
         return ()
 
 
-def _ledger_append(ctx: _LedgerContext, text: str, directive: str = "") -> SessionLedger | None:
+def _ledger_append(
+    ctx: _LedgerContext, text: str, directive: str = "", sources: RowSources | None = None
+) -> SessionLedger | None:
     """Freeze *text* (plus *directive* as its own segment) as a new entry pinned at this
     request's tail user turn.
 
@@ -754,6 +761,8 @@ def _ledger_append(ctx: _LedgerContext, text: str, directive: str = "") -> Sessi
         entry=entry,
         messages_len=len(messages),
         anchor_hash=canonical_turn_hash(messages[0]),
+        # Without *sources* the entry is the directive alone, which holds no rows.
+        sources=sources or RowSources((), ledger_erase.erase_number()),
     )
     return ensure_ledger(user_id=ctx.user_id, pin_key=ctx.pin_key) if appended else None
 
@@ -770,6 +779,7 @@ def _ledger_memory(
     requester_agent_id: str | None,
     agent_scoped_readmit: bool,
     recall_completed: bool,
+    sources: RowSources | None = None,
 ) -> RecalledMemory | None:
     """Fold this request into the ledger and return what goes upstream.
 
@@ -802,7 +812,7 @@ def _ledger_memory(
     # the fresh read alone, where a mid-request flip stays self-consistent: loop_ctx None drops the
     # directive too (the host's replay arming).
     loop_on = loop_reading_enabled() or mechanism_note_armed()
-    ledger = ctx.ledger
+    ledger = ledger_erase.current(ctx.ledger, (ctx.user_id, ctx.pin_key), ctx.since)
     # The directive is frozen ONCE, into the ledger's FIRST entry, and rides
     # the cached prefix at 0.1x from then on instead of being re-appended uncached every
     # turn. A second copy would duplicate the instruction and — at the live-block seam,
@@ -818,7 +828,7 @@ def _ledger_memory(
     ephemeral: str | None = None
     seen_ids: set[Any] | None = None
     if block:
-        if (written := _ledger_append(ctx, block, directive)) is None:
+        if (written := _ledger_append(ctx, block, directive, sources)) is None:
             ephemeral, seen_ids = block, set(result_ids)
         else:
             ledger = written
@@ -1089,6 +1099,7 @@ class _ScopedRecallOutcome:
     top_relevance: float | None
     low_confidence_floor: float
     abstain: bool
+    read: dict[Any, tuple[Any, Any]]
 
 
 async def _execute_scoped_recall(
@@ -1141,6 +1152,7 @@ async def _execute_scoped_recall(
         top_relevance=top_relevance,
         low_confidence_floor=low_confidence_floor,
         abstain=abstain,
+        read=ledger_erase.read_keys(rows),
     )
 
 
@@ -1257,6 +1269,7 @@ async def _notify_inblock_dropped(
         logger.debug(f"[memory] in-block drop hook failed: {type(exc).__name__}")
 
 
+@ledger_erase.locked  # the erase check and the ledger write happen together
 def _record_and_schedule_recall_persistence(
     *,
     request: RequestStateCarrier,
@@ -1275,6 +1288,7 @@ def _record_and_schedule_recall_persistence(
     elapsed_seconds: float,
     ledger_ctx: _LedgerContext | None,
     subagent_recall: SubagentRecall,
+    since: int,
 ) -> RecalledMemory | None:
     """Record recall metrics, schedule summary/event/access persistence, and wrap final memory."""
     from ..observability.recall_metrics import (  # noqa: PLC0415
@@ -1283,6 +1297,18 @@ def _record_and_schedule_recall_persistence(
     )
 
     rows = recall_result.rows
+    owners = ledger_erase.block_owners(
+        delivered=selection.delivery_rows,
+        read=recall_result.read,
+        rendered_ids=selection.rendered_ids,
+        scope_user_id=scope.scoped_user_id,
+    )
+    sources = RowSources(owners, since)
+    # The one gate for the ledger path and the path without a ledger.
+    if refused := ledger_erase.is_stale(user_id, sources):
+        no_drops = replace(selection.inblock, drops=())
+        selection = replace(selection, block=None, rendered_ids=[], rendered_chars=[])
+        selection = replace(selection, experiment=None, snapshot=None, inblock=no_drops)
     block = selection.block
     record_recall(
         user_id=user_id,
@@ -1315,19 +1341,21 @@ def _record_and_schedule_recall_persistence(
 
     if not rows:
         outcome = "empty"
-    elif recall_result.abstain or selection.gate_empty:
+    elif refused or recall_result.abstain or selection.gate_empty:
         outcome = "abstained"
     elif top_relevance is None:
         outcome = "unscored"
     else:
         outcome = "injected"
 
-    capture_query = capture_requested(request, has_selector_experiment=experiment is not None)
+    capture_query = not refused and capture_requested(
+        request, has_selector_experiment=experiment is not None
+    )
 
     async def _persist_recall_summary() -> None:
         candidate_features = None
         try:
-            candidate_features = provider.snapshot(ctx)
+            candidate_features = None if refused else provider.snapshot(ctx)
         except Exception as exc:  # noqa: BLE001 — snapshot failure cannot lose the event
             logger.warn(
                 f"[memory] candidate snapshot failed: {type(exc).__name__}; rows={len(rows)}"
@@ -1415,7 +1443,7 @@ def _record_and_schedule_recall_persistence(
             logger.debug(f"[memory] injection-event persist failed: {type(exc).__name__}")
 
     _schedule(_persist_recall_summary)
-    if result_ids and not recall_result.abstain:
+    if result_ids and not recall_result.abstain and not refused:
         from ..repositories.session_memory import (  # noqa: PLC0415 — resolve at call time so session_memory.record_access patches reach _bump
             record_access,
         )
@@ -1444,14 +1472,15 @@ def _record_and_schedule_recall_persistence(
         return _ledger_memory(
             ledger_ctx,
             block=block,
-            result_ids=result_ids,
+            result_ids=[] if refused else result_ids,
             scope=scope,
             now=request_now,
             question_type=question_type,
             exclude_session_id=attribution_session_id,
             requester_agent_id=requester_agent_id,
             agent_scoped_readmit=agent_scoped_readmit,
-            recall_completed=True,
+            recall_completed=not refused,
+            sources=sources,
         )
     if not block and not mechanism_note_armed():
         return None
@@ -1459,7 +1488,7 @@ def _record_and_schedule_recall_persistence(
         build_loop_context(
             scope,
             now=request_now,
-            seen_ids=set(result_ids),
+            seen_ids=set() if refused else set(result_ids),
             max_hops=loop_reading_max_hops(),
             question_type=question_type,
             exclude_session_id=attribution_session_id,
@@ -1490,6 +1519,7 @@ async def _build_recalled_memory(
     is_side_request: bool = False,
 ) -> RecalledMemory | None:
     """Gated, fail-open ``<recalled_memory>`` block for this request, or None."""
+    since = ledger_erase.erase_number()
     proceed, short_circuit = await _check_recall_gates_and_fork_replay(
         request,
         user_id,
@@ -1611,6 +1641,7 @@ async def _build_recalled_memory(
             elapsed_seconds=time.perf_counter() - start,
             ledger_ctx=ledger_ctx,
             subagent_recall=subagent_recall,
+            since=since,
         )
     except Exception as exc:  # noqa: BLE001 — memory injection must never break the proxy
         arm_mechanism_note(eligible=False)
@@ -2055,6 +2086,7 @@ async def execute_mcp_recall(
     original path alike, and it can only lower the product budget. When it is set, ``items`` hold
     the rows that the block shows. When it is not set, nothing changes.
     """
+    since = ledger_erase.erase_number()
     carrier = SimpleNamespace(state=SimpleNamespace(proxy_user_id=user_id))
     empty: dict[str, Any] = {
         "items": [],
@@ -2107,6 +2139,9 @@ async def execute_mcp_recall(
     if kept is not None or max_chars is not None:
         shown = set(rendered.rendered_ids)
         rows = [row for row in rows if row.get("id") in shown]
+    owners = ledger_erase.row_owners(rows, scope.scoped_user_id)
+    if ledger_erase.is_stale(user_id, RowSources(owners, since)):
+        return empty if selection is None else empty | {"selection": selection | {"kept": 0}}
     _schedule(
         lambda: _persist_mcp_recall(
             user_id=user_id,

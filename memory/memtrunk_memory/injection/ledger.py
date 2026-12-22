@@ -23,7 +23,6 @@ from __future__ import annotations
 import hashlib
 import json
 import time
-from collections import OrderedDict
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
@@ -33,6 +32,8 @@ from typing import Any
 from ..shared.platform import metrics
 
 from ..shared.runtime_config import get_settings, int_setting
+from . import ledger_erase
+from .ledger_erase import RowSources
 from .placement import place_block
 
 # Sessions: a hard cap on how many (user_id, pin_key) ledgers may be held at
@@ -81,6 +82,9 @@ class SessionLedger:
     anchor_hash: str = ""
     eager_recall_done: bool = False
     seen_ids: set[Any] = field(default_factory=set)
+    # The users whose rows the entries hold, beside the user of the ledger key.
+    owners: set[str] = field(default_factory=set)
+    unknown_owners: bool = False
     updated_at: float = field(default_factory=time.monotonic)
 
 
@@ -219,7 +223,7 @@ def _idle_seconds() -> float:
 # recall_metrics.py's per-tenant ring buffers of many samples. An OrderedDict, not a
 # plain dict: iteration order IS the LRU order (least-recently-used first), maintained
 # by move_to_end() on every get_ledger/ensure_ledger hit — see _MAX_LEDGERS above.
-_ledgers: OrderedDict[tuple[str, str], SessionLedger] = OrderedDict()
+_ledgers = ledger_erase.STORE
 
 
 def get_ledger(*, user_id: str, pin_key: str) -> SessionLedger | None:
@@ -290,7 +294,13 @@ def ensure_ledger(*, user_id: str, pin_key: str) -> SessionLedger:
 
 
 def append_entry(
-    *, user_id: str, pin_key: str, entry: LedgerEntry, messages_len: int, anchor_hash: str
+    *,
+    user_id: str,
+    pin_key: str,
+    entry: LedgerEntry,
+    messages_len: int,
+    anchor_hash: str,
+    sources: RowSources | None = None,
 ) -> bool:
     """Append *entry* to the (*user_id*, *pin_key*) ledger, creating it if absent.
 
@@ -299,17 +309,28 @@ def append_entry(
     the prefix and busts the cache, which is worse than simply not persisting
     the new one (the recall still runs; its block is just injected ephemerally
     for that one request, exactly today's behavior).
+
+    Also refuses when an erase ran after *sources* (ledger_erase.is_stale). Without
+    *sources*, the owners are unknown, so each later erase of any user drops the ledger.
     """
-    existing = _ledgers.get((user_id, pin_key))
-    if existing is not None and len(existing.entries) >= _max_entries():
-        metrics.record_memory_ledger_outcome("overflow")
-        return False
-    ledger = ensure_ledger(user_id=user_id, pin_key=pin_key)
-    ledger.entries.append(entry)
-    ledger.messages_len_at_write = messages_len
-    ledger.anchor_hash = anchor_hash
-    ledger.updated_at = time.monotonic()
-    return True
+    sources = sources or RowSources()
+    with ledger_erase.LOCK:
+        if ledger_erase.is_stale(user_id, sources):
+            return False
+        existing = _ledgers.get((user_id, pin_key))
+        if existing is not None and len(existing.entries) >= _max_entries():
+            metrics.record_memory_ledger_outcome("overflow")
+            return False
+        ledger = ensure_ledger(user_id=user_id, pin_key=pin_key)
+        ledger.entries.append(entry)
+        if sources.owners is None:
+            ledger.unknown_owners = True
+        else:
+            ledger.owners.update(sources.owners)
+        ledger.messages_len_at_write = messages_len
+        ledger.anchor_hash = anchor_hash
+        ledger.updated_at = time.monotonic()
+        return True
 
 
 def latch_eager_recall(*, user_id: str, pin_key: str, messages: list[Any]) -> SessionLedger:
@@ -343,7 +364,13 @@ def latch_eager_recall(*, user_id: str, pin_key: str, messages: list[Any]) -> Se
 
 
 def append_hop_entry(
-    *, user_id: str, pin_key: str, turn_index: int, messages: list[Any], text: str
+    *,
+    user_id: str,
+    pin_key: str,
+    turn_index: int,
+    messages: list[Any],
+    text: str,
+    sources: RowSources | None = None,
 ) -> bool:
     """Freeze one evidence-loop hop's rendered block as its OWN new entry, pinned at
     *turn_index* (hop x memory ledger).
@@ -356,6 +383,10 @@ def append_hop_entry(
     ``append_entry``: past ``memoryLedgerMaxEntries`` this refuses and the caller
     still injects *text* into the current request's live reissue regardless — only
     whether a LATER request replays it depends on the return value.
+
+    Pass the *sources* object that ``run_hop`` filled for *text*. Without it, the save is
+    refused when any erase ran in the last 10 minutes, and each later erase of any user drops
+    the ledger.
     """
     entry = LedgerEntry(
         turn_index=turn_index,
@@ -369,6 +400,7 @@ def append_hop_entry(
         entry=entry,
         messages_len=len(messages),
         anchor_hash=canonical_turn_hash(messages[0]),
+        sources=sources,
     )
 
 
@@ -382,6 +414,7 @@ def append_remote_hop_entry(
     messages_len: int,
     text: str,
     new_ids: Collection[Any],
+    sources: RowSources | None = None,
 ) -> bool:
     """``append_hop_entry`` for a caller that hashed its own messages (the Memory Service).
 
@@ -390,15 +423,20 @@ def append_remote_hop_entry(
     refused, because the in-process hop grows the ledger's own set by reference the same
     way: those rows reached the model on this request's live reissue either way.
     """
-    appended = append_entry(
-        user_id=user_id,
-        pin_key=pin_key,
-        entry=LedgerEntry(turn_index=turn_index, role="user", turn_hash=turn_hash, text=text),
-        messages_len=messages_len,
-        anchor_hash=anchor_hash,
-    )
-    ensure_ledger(user_id=user_id, pin_key=pin_key).seen_ids.update(new_ids)
-    return appended
+    sources = sources or RowSources()
+    with ledger_erase.LOCK:
+        if ledger_erase.is_stale(user_id, sources):
+            return False
+        appended = append_entry(
+            user_id=user_id,
+            pin_key=pin_key,
+            entry=LedgerEntry(turn_index=turn_index, role="user", turn_hash=turn_hash, text=text),
+            messages_len=messages_len,
+            anchor_hash=anchor_hash,
+            sources=sources,
+        )
+        ensure_ledger(user_id=user_id, pin_key=pin_key).seen_ids.update(new_ids)
+        return appended
 
 
 def seed_from_parent(
@@ -419,6 +457,7 @@ def seed_from_parent(
     was refused past memoryLedgerMaxEntries — the caller then proceeds exactly as
     it would on any other ledger miss (its own eager recall runs instead).
     """
+    since = ledger_erase.erase_number()
     parent = get_ledger(user_id=user_id, pin_key=parent_pin_key)
     if parent is None or not parent.entries:
         return None
@@ -437,6 +476,7 @@ def seed_from_parent(
         entry=entry,
         messages_len=len(messages),
         anchor_hash=canonical_turn_hash(messages[0]),
+        sources=RowSources(None if parent.unknown_owners else parent.owners, since),
     ):
         return None
     seeded = ensure_ledger(user_id=user_id, pin_key=pin_key)
@@ -454,14 +494,12 @@ def reset_ledger(*, user_id: str, pin_key: str) -> None:
 
 
 def reset_owner(*, user_id: str) -> None:
-    """Invalidate this owner's frozen blocks in this process only."""
-    for owner, pin_key in list(_ledgers):
-        if owner == user_id:
-            reset_ledger(user_id=user_id, pin_key=pin_key)
+    """Drop each ledger of this process that holds rows of *user_id* or has unknown owners."""
+    ledger_erase.clear_erased((user_id,))
 
 
 def reset_for_testing() -> None:
-    _ledgers.clear()
+    ledger_erase.reset_for_testing()
 
 
 __all__ = [

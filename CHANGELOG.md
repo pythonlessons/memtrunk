@@ -6,6 +6,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- A session removal, a project delete, a user purge and a principal delete or prune now clear the saved recall blocks that hold data of the erased user.
+  - `run_hop` and `append_hop_entry` take the new optional `sources`. See [Saved recall blocks and erases](memory/README.md#saved-recall-blocks-and-erases).
+
 ## [0.9.0] - 2026-12-22
 
 ### Added
