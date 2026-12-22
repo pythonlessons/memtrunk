@@ -28,6 +28,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The PostgreSQL test of an erase during an archiving batch no longer reads a stale lock state, which could fail it with `no statement waited on a row lock`. It now accepts only a wait that the batch causes. No production code changed.
 - The tests in `test_healthz_selection.py` no longer need a fast health status thread. A slow call or a late thread start of 250 ms no longer makes a test fail. No production code changed.
 
+### Security
+
+- The embedder advisory gate now has one expiring exception, for `CVE-2026-137940` in `pillow` 13.0.0 (review by 2027-01-22). The flaw needs `ImageMath` divide or modulo on a crafted TIFF. The embedder takes text only and never calls `ImageMath`. No fixed `pillow` release exists yet. Remove the entry when `requirements.lock` can move to a fixed release.
+
 ## [0.9.0] - 2026-12-15
 
 ### Added
