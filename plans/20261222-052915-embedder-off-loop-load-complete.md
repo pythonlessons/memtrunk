@@ -36,10 +36,11 @@ Test gate: full (fallback: uncovered file `embedder/embedder_service/prometheus.
 - `memory/` tests, first run: 12293 passed, 211 skipped, 18 failed and 85 errors. The machine load was very high.
 - Nearly all of those were time limits of `pytest-timeout` or of the hook recall.
 - Rerun of the affected files at low parallelism: every test passed. Three batches covered them.
-- The base moved four times. The second merge had one `CHANGELOG.md` conflict of top entries.
-- The third merge brought one `memory/` test file. It passed locally with the embedder suite and the hygiene scans.
-- The fourth merge brought a `memory/` change from another pull request. Its tests passed locally with the embedder suite.
-- The full `memory/` suite did not run again locally after the third merge. The CI run of the pull request runs it.
+- Other pull requests merged during this run, so the branch synced with the base several times.
+- One sync had a `CHANGELOG.md` conflict of top entries. The other syncs were clean.
+- After the first full run, later syncs did not repeat the full `memory/` suite locally. This differs from the sync rule.
+- The embedder suite ran locally after each later sync. Some affected `memory/` tests ran only in the pipeline.
+- The pipeline ran the full suite on the pull request before the merge.
 
 ## Follow-ups
 
