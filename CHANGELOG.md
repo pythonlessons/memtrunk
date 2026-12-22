@@ -27,6 +27,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The two holder wait tests in `test_sqlite_create_lock.py` now fail for a lock that gives up after one poll. The fake sleep sets its event only after 5 polls. Only the test double changed.
 - The PostgreSQL test of an erase during an archiving batch no longer reads a stale lock state, which could fail it with `no statement waited on a row lock`. It now accepts only a wait that the batch causes. No production code changed.
 
+### Security
+
+- The embedder advisory gate now has one expiring exception, for `CVE-2026-137940` in `pillow` 13.0.0 (review by 2027-01-22). The flaw needs `ImageMath` divide or modulo on a crafted TIFF. The embedder takes text only and never calls `ImageMath`. No fixed `pillow` release exists yet. Remove the entry when `requirements.lock` can move to a fixed release.
+
 ## [0.9.0] - 2026-12-15
 
 ### Added
