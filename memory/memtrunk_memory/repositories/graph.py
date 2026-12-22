@@ -15,6 +15,12 @@ holds it until it ends. Two rules prevent a deadlock, and the caller must obey b
 * A delete transaction deletes and updates all its other rows first. It calls
   ``delete_relations`` and ``reconcile_entities`` as its last steps.
 
+Two exceptions exist. ``ingestion/doc_sync.py`` inserts rows after ``delete_knowledge_path``. That
+call takes no lock, because no writer links mentions to a row with a ``docPath``.
+``admin/projects.py`` ``delete_project`` deletes capture turns, recall queries and the share
+membership after the memory delete. No graph writer writes those tables, and the order keeps
+memory rows before capture turns, as the session erase does.
+
 The graph is NOT a retrieval stream: the ``graph_search`` RRF leg was cut after a
 paired LoCoMo full-1,540 reverse ablation measured it non-positive on every
 metric (recall_all@5 −0.0084, McNemar p=0.019) with the multi-hop category it

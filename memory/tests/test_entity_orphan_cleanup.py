@@ -182,6 +182,15 @@ async def test_the_session_erase_removes_the_endpoints_of_the_relations_it_delet
     assert await _entities() == {("a", "shared"): 1}
 
 
+async def test_the_session_erase_unites_the_entities_of_each_batch(db_engine, monkeypatch):
+    monkeypatch.setattr(session_erasure, "BATCH", 1)
+    doomed = await _store(_memory(), _memory(content="more"))
+    one, two = await _store(_entity("one"), _entity("two"))
+    await _store(_mention(one, doomed[0]), _mention(two, doomed[1]))
+    await _run(_erase)
+    assert await _entities() == {}
+
+
 async def test_reconcile_never_changes_the_entity_of_another_user(db_engine):
     (other,) = await _store(_entity("theirs", user_id="b", count=7))
 
