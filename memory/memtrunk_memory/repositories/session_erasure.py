@@ -1,7 +1,7 @@
 """Bounded owner/project erasure; the caller owns the single transaction."""
 
 from collections import deque
-from itertools import islice
+from itertools import batched, islice
 from typing import Any, cast
 
 from sqlalchemy import JSON, CursorResult, Select, String, case, delete, false, func, or_, select
@@ -29,7 +29,10 @@ from .label_stat import MEMORY_SCOPE_KINDS
 
 MAX_LINEAGE_ROWS = 5000
 MAX_LINEAGE_EDGES = 20000
-MAX_LINEAGE_BYTES = 8192
+# The text budget of one lineage query. It cannot refuse a closure that MAX_LINEAGE_EDGES accepts: the
+# service writes each id once in a list, so an edge takes 12 characters at most. The spare 4 for each
+# edge cover the NULL values of MAX_LINEAGE_ROWS rows.
+MAX_LINEAGE_BYTES = 16 * MAX_LINEAGE_EDGES
 BATCH = 200
 
 
@@ -96,14 +99,16 @@ async def inventory(session: AsyncSession, *, user_id: str, project: str | None)
     return {"sessions": sessions, "nullSessionRows": null_rows, "truncated": len(totals) > 200}
 
 
-def _bounded_sources(column: Any) -> Any:
-    return case((func.length(sql_cast(column, String)) <= MAX_LINEAGE_BYTES, column), else_=None)
+def _bounded_sources(row_id: Any, column: Any) -> tuple[Any, Any]:
+    """Each row's lineage and the query's running text size. Past the budget the lineage is NULL."""
+    size = func.sum(func.length(sql_cast(column, String))).over(order_by=row_id)
+    return case((size <= MAX_LINEAGE_BYTES, column), else_=None), size
 
 
 def _sources(value: Any) -> set[int]:
     if value is None:
         return set()
-    if not isinstance(value, list) or any(type(item) is not int for item in value):
+    if not isinstance(value, list) or any(type(i) is not int or not 0 < i < 2**31 for i in value):
         raise SessionErasureConflict()
     return set(value)
 
@@ -126,9 +131,7 @@ async def _closure(
     session: AsyncSession, *, user_id: str, project: str | None, session_ids: list[str]
 ) -> tuple[set[int], set[int]]:
     metadata = select(
-        SessionMemory.id,
-        _bounded_sources(SessionMemory.sourceIds),
-        func.length(sql_cast(SessionMemory.sourceIds, String)),
+        SessionMemory.id, *_bounded_sources(SessionMemory.id, SessionMemory.sourceIds)
     )
     roots = (
         await session.execute(
@@ -161,7 +164,8 @@ async def _closure(
             added.append(id)
         return added
 
-    pending = deque(remember(roots, sources))
+    own = remember(roots, sources)
+    pending = deque(own)
     while pending:
         frontier = list(islice(pending, 0, BATCH))
         for _ in frontier:
@@ -195,8 +199,7 @@ async def _closure(
             await session.execute(
                 select(
                     MemoryRelation.id,
-                    _bounded_sources(MemoryRelation.sourceMemoryIds),
-                    func.length(sql_cast(MemoryRelation.sourceMemoryIds, String)),
+                    *_bounded_sources(MemoryRelation.id, MemoryRelation.sourceMemoryIds),
                 )
                 .where(
                     MemoryRelation.userId == user_id,
@@ -207,8 +210,17 @@ async def _closure(
         ).all()
         remember(relations, relation_sources)
     doomed = set(sources)
-    conflicts = sum(bool(parents - doomed) for parents in sources.values())
-    conflicts += sum(bool(parents - doomed) for parents in relation_sources.values())
+    # Retention deletes old turns, so a row of these sessions can name a parent that is gone. A row
+    # that only the lineage reaches, and each relation, must keep all parents in the delete set.
+    # SQLite reuses a deleted id, so a missing parent can show that another id there is stale too.
+    own_lineages = [sources[id] for id in own]
+    existing: set[int] = set()
+    for batch in batched(set().union(*own_lineages) - doomed, BATCH):
+        query = select(SessionMemory.id).where(SessionMemory.id.in_(batch))
+        existing.update(await session.scalars(query))
+    strict = (*(sources[id] for id in doomed.difference(own)), *relation_sources.values())
+    conflicts = sum(bool(parents & existing) for parents in own_lineages)
+    conflicts += sum(bool(parents - doomed) for parents in strict)
     if conflicts:
         raise SessionErasureConflict(count=conflicts)
     return doomed, set(relation_sources)
