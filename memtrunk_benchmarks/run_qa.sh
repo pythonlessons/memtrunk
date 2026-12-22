@@ -60,8 +60,8 @@ owns_lock() {
 }
 
 take_lock() {
-  local attempt holder claim claimer
-  for attempt in 1 2 3; do
+  local holder claim claimer
+  for _ in 1 2 3; do
     if ln -sn "$$" "${lock}" 2>/dev/null && owns_lock; then
       return 0
     fi
