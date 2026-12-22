@@ -33,6 +33,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The two holder wait tests in `test_sqlite_create_lock.py` now fail for a lock that gives up after one poll. The fake sleep sets its event only after 5 polls. Only the test double changed.
 - The PostgreSQL test of an erase during an archiving batch no longer reads a stale lock state, which could fail it with `no statement waited on a row lock`. It now accepts only a wait that the batch causes. No production code changed.
 - The tests in `test_healthz_selection.py` no longer need a fast health status thread. A slow call or a late thread start of 250 ms no longer makes a test fail. No production code changed.
+- `shellcheck` now reports no finding for the eight benchmark shell scripts. The lock loop in `run_qa.sh` names its unused counter `_`. The scripts behave as before.
+- `scripts/wheel_smoke.sh` no longer pipes output into `grep -q`. Under `pipefail`, an early match could make a passing check fail.
+
+### Fixed
+
+- The embedder service now answers a bearer value with non-ASCII characters with `401`. Before, the request returned `500` and the service logged a traceback.
+- The embedder service no longer loads or retries the embedding model on the event loop. Before, a probe after a failed load built the model on the loop, and no route answered during that time. Now one shared load runs in the background. `/healthz` and `/metrics` do not wait for it, so they can report the embedder as not loaded while it runs. `/embed` waits for it.
 
 ### Security
 

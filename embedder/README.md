@@ -20,7 +20,7 @@ stable HTTP contract that the memory service's remote embedder and reranker clie
 |--------|------|---------|
 | POST | `/embed` | `{texts}` → `{embeddings, model, dim}` |
 | POST | `/rerank` | `{query, documents}` → `{scores}` |
-| GET | `/healthz` | `{status, embedder, reranker, rerankerEnabled, model, dim, rerankerModel, version}` (open, for container probes, never loads a model) |
+| GET | `/healthz` | `{status, embedder, reranker, rerankerEnabled, model, dim, rerankerModel, version}` (open, for container probes, never waits for a model load) |
 | GET | `/logs` | `{logs: [...]}` — ring-buffer history (bearer-gated) |
 | GET | `/logs/stream` | SSE of live log entries (bearer-gated) |
 | GET | `/stats` | Process, cgroup, worker and inference self-report (bearer-gated) |
@@ -30,6 +30,16 @@ stable HTTP contract that the memory service's remote embedder and reranker clie
 `/embed`, `/rerank`, `/logs*`, `/stats`, `/metrics` and `/config` require `Authorization: Bearer <MEMORY_EMBEDDER_AUTH_TOKEN>`
 when that env var is set (constant-time compare); unset means an open
 compose-internal service. `/healthz` is always open.
+
+The embedder model never loads on the event loop. Startup loads it before the service accepts
+requests. A failed load can be tried again after a cooldown of 5 seconds. The next request to
+`/healthz`, `/metrics` or `/embed` then starts one shared load in the background.
+
+- `/healthz` and `/metrics` do not wait. While the model is not loaded, `/healthz` answers `200`
+  with `status: "degraded"` and `embedder: false`. `/metrics` reports the embedder as not ready.
+  A later probe reports the loaded model.
+- `/embed` waits for the shared load. It answers `503` if the model is still unavailable. A client
+  that disconnects does not stop the load.
 
 ## Run & test
 
@@ -148,8 +158,8 @@ the reranker:
 | `rerankerOverride` | `true`, `false`, or `null` when no override is set. |
 | `rerankerLoaded` | The model is in memory now. |
 
-`/healthz` reads state only. `reranker` is true while the model is loaded. `rerankerEnabled` is
-true while the effective provider is not `none`.
+`/healthz` never loads the reranker. `reranker` is true while the model is loaded.
+`rerankerEnabled` is true while the effective provider is not `none`.
 
 `MEMORY_RERANKER_MODEL` is the **only** reranker model knob. Its default is
 `cross-encoder/ms-marco-TinyBERT-L2-v2`, loaded from a pinned revision of its upstream

@@ -21,8 +21,14 @@ Model inference runs on the bounded WorkerPool (N threads sharing one ONNX model
 that used to need an SSH + container recreate to move: it installs a process-local,
 unpersisted override (`runtime_overrides.py`) that the inference read sites resolve
 per call, bounded by this service's own hard ceiling. The `rerankerEnabled` override
-loads the reranker model or releases it with no restart. `/healthz` reads state only and
-never loads a model. Auth mirrors the client seam — when
+loads the reranker model or releases it with no restart.
+
+The embedder never loads on the event loop. Startup loads it before the service accepts
+requests. If that load fails, one shared background load retries it after the cooldown.
+`/healthz` and `/metrics` report the current state, start that load and do not wait for it.
+`/embed` waits for it. Neither probe loads the reranker.
+
+Auth mirrors the client seam — when
 MEMORY_EMBEDDER_AUTH_TOKEN is set every non-healthz request must carry it as a
 bearer token; unset means an open compose-internal service. `/stats` reports
 cumulative counters and current gauges only — no derived rates; a later gateway
@@ -37,7 +43,6 @@ import hmac
 import json
 import re
 import secrets
-import threading
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -53,14 +58,17 @@ from . import EMBEDDER_SERVICE_VERSION, sysinfo
 from .config import ONNX_BATCH_SIZE_MAX, ONNX_BATCH_SIZE_MIN, get_settings
 from .logging_ import bind_request_id, get_request_id, logger, reset_request_id
 from .models import (
+    Embedder,
     ModelConfigError,
     apply_reranker_override,
     get_embedder,
     get_reranker,
+    is_embedder_loaded,
     is_reranker_loaded,
     loaded_reranker_model,
     reconcile_reranker,
 )
+from .prometheus import _PROM_CONTENT_TYPE, _MetricsRegistry
 from .runtime_overrides import (
     onnx_batch_size,
     onnx_batch_size_override,
@@ -77,105 +85,11 @@ _MAX_TEXTS_PER_REQUEST = 256
 _MAX_DOCS_PER_RERANK = 256
 _SSE_KEEPALIVE_SEC = 15.0
 _REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
-_DURATION_BUCKETS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0)
-_PROM_CONTENT_TYPE = "text/plain; version=0.0.4; charset=utf-8"
 
 
 def _resolve_request_id(raw: str | None) -> str:
     candidate = raw.strip() if raw else ""
     return candidate if _REQUEST_ID_RE.match(candidate) else secrets.token_hex(8)
-
-
-def _prom_escape(value: str) -> str:
-    return value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
-
-
-class _MetricsRegistry:
-    """Thread-safe Prometheus 0.0.4 exposition collector scoped per app instance."""
-
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._requests: dict[tuple[str, str, str], int] = {}
-        self._duration_buckets: dict[tuple[str, str], list[int]] = {}
-        self._duration_counts: dict[tuple[str, str], int] = {}
-        self._duration_sums: dict[tuple[str, str], float] = {}
-        self._queue_full: dict[str, int] = {}
-
-    def observe_http(self, method: str, route: str, status: int, duration_sec: float) -> None:
-        req_key = (method, route, str(status))
-        hist_key = (method, route)
-        with self._lock:
-            self._requests[req_key] = self._requests.get(req_key, 0) + 1
-            buckets = self._duration_buckets.setdefault(hist_key, [0] * len(_DURATION_BUCKETS))
-            for idx, bound in enumerate(_DURATION_BUCKETS):
-                if duration_sec <= bound:
-                    buckets[idx] += 1
-            self._duration_counts[hist_key] = self._duration_counts.get(hist_key, 0) + 1
-            self._duration_sums[hist_key] = self._duration_sums.get(hist_key, 0.0) + duration_sec
-
-    def inc_queue_full(self, op: str) -> None:
-        with self._lock:
-            self._queue_full[op] = self._queue_full.get(op, 0) + 1
-
-    def render(self, *, embedder_ready: bool, reranker_ready: bool) -> str:
-        with self._lock:
-            requests = dict(self._requests)
-            buckets = {k: list(v) for k, v in self._duration_buckets.items()}
-            counts = dict(self._duration_counts)
-            sums = dict(self._duration_sums)
-            queue_full = dict(self._queue_full)
-
-        lines = [
-            "# HELP memtrunk_embedder_http_requests_total Total HTTP requests handled by the embedder service.",
-            "# TYPE memtrunk_embedder_http_requests_total counter",
-        ]
-        for (method, route, status), count in sorted(requests.items()):
-            lines.append(
-                f'memtrunk_embedder_http_requests_total{{method="{_prom_escape(method)}",'
-                f'route="{_prom_escape(route)}",status="{_prom_escape(status)}"}} {count}'
-            )
-
-        lines.extend([
-            "# HELP memtrunk_embedder_http_request_duration_seconds HTTP request latency in seconds.",
-            "# TYPE memtrunk_embedder_http_request_duration_seconds histogram",
-        ])
-        for (method, route), counts_by_bound in sorted(buckets.items()):
-            m_esc, r_esc = _prom_escape(method), _prom_escape(route)
-            total = counts[(method, route)]
-            for bound, bucket_count in zip(_DURATION_BUCKETS, counts_by_bound, strict=True):
-                lines.append(
-                    f'memtrunk_embedder_http_request_duration_seconds_bucket{{method="{m_esc}",'
-                    f'route="{r_esc}",le="{bound}"}} {bucket_count}'
-                )
-            lines.append(
-                f'memtrunk_embedder_http_request_duration_seconds_bucket{{method="{m_esc}",'
-                f'route="{r_esc}",le="+Inf"}} {total}'
-            )
-            lines.append(
-                f'memtrunk_embedder_http_request_duration_seconds_count{{method="{m_esc}",'
-                f'route="{r_esc}"}} {total}'
-            )
-            lines.append(
-                f'memtrunk_embedder_http_request_duration_seconds_sum{{method="{m_esc}",'
-                f'route="{r_esc}"}} {sums[(method, route)]:.6f}'
-            )
-
-        lines.extend([
-            "# HELP memtrunk_embedder_queue_full_total Requests rejected because the worker queue was full.",
-            "# TYPE memtrunk_embedder_queue_full_total counter",
-        ])
-        for op in sorted({"embed", "rerank", *queue_full}):
-            lines.append(
-                f'memtrunk_embedder_queue_full_total{{op="{_prom_escape(op)}"}} {queue_full.get(op, 0)}'
-            )
-
-        lines.extend([
-            "# HELP memtrunk_embedder_model_ready Whether each model role is currently ready (1=ready, 0=unavailable).",
-            "# TYPE memtrunk_embedder_model_ready gauge",
-            f'memtrunk_embedder_model_ready{{role="embedder"}} {1 if embedder_ready else 0}',
-            f'memtrunk_embedder_model_ready{{role="reranker"}} {1 if reranker_ready else 0}',
-        ])
-        return "\n".join(lines) + "\n"
 
 
 # /stats fill-in for an op that hasn't completed a run yet (still always reported).
@@ -233,7 +147,13 @@ def _require_token(authorization: str | None = Header(default=None)) -> None:
     provided = ""
     if authorization and authorization.startswith("Bearer "):
         provided = authorization.removeprefix("Bearer ")
-    if not hmac.compare_digest(provided, expected):
+    # compare_digest raises TypeError for non-ASCII str, so compare bytes. surrogateescape covers
+    # an env value that is not UTF-8. The ASCII test stays: Starlette reads headers as latin-1, so
+    # non-ASCII header bytes could otherwise match a non-ASCII configured value.
+    matches = hmac.compare_digest(
+        provided.encode("utf-8"), expected.encode("utf-8", "surrogateescape")
+    )
+    if not (provided.isascii() and matches):
         raise HTTPException(status_code=401, detail="invalid or missing bearer token")
 
 
@@ -249,6 +169,41 @@ def _config_payload() -> dict[str, Any]:
         "rerankerOverride": reranker_override(),
         "rerankerLoaded": is_reranker_loaded(),
     }
+
+
+def _log_load_error(task: asyncio.Task[Embedder | None]) -> None:
+    """Log an error that `get_embedder` raised. A probe starts the load and reads no result."""
+    if not task.cancelled() and (exc := task.exception()):
+        logger.error(f"[embedder] embedder load failed: {type(exc).__name__}: {exc}")
+
+
+class _EmbedderLoad:
+    """The one shared load of the embedder, off the event loop.
+
+    A task belongs to one event loop, so each app holds its own instance."""
+
+    def __init__(self) -> None:
+        self._task: asyncio.Task[Embedder | None] | None = None
+
+    def _start(self) -> asyncio.Task[Embedder | None]:
+        if self._task is None or self._task.done():
+            self._task = asyncio.create_task(asyncio.to_thread(get_embedder))
+            self._task.add_done_callback(_log_load_error)
+        return self._task
+
+    def ready(self) -> bool:
+        """For a probe: True when the model is loaded. Else start the load and do not wait."""
+        if is_embedder_loaded():
+            return True
+        self._start()
+        return False
+
+    async def wait(self) -> Embedder | None:
+        """The embedder, or None when it is unavailable. Waits for the shared load."""
+        if is_embedder_loaded():
+            return get_embedder()  # returns at once, without the model lock
+        # A cancelled request must not cancel the load that other requests wait for.
+        return await asyncio.shield(self._start())
 
 
 @asynccontextmanager
@@ -332,11 +287,12 @@ def create_app() -> FastAPI:
     metrics = _MetricsRegistry()
     app.state.metrics = metrics
     app.add_middleware(_RequestTelemetryMiddleware, metrics=metrics)
+    embedder_load = _EmbedderLoad()
 
     @app.get("/healthz")
     async def healthz() -> dict[str, Any]:
         settings = get_settings()
-        embedder_ok = get_embedder() is not None
+        embedder_ok = embedder_load.ready()
         return {
             "status": "ok" if embedder_ok else "degraded",
             "embedder": embedder_ok,
@@ -350,7 +306,7 @@ def create_app() -> FastAPI:
 
     @app.post("/embed", dependencies=[Depends(_require_token)])
     async def embed(body: EmbedRequest, request: Request) -> dict[str, Any]:
-        embedder = get_embedder()
+        embedder = await embedder_load.wait()
         if embedder is None:
             raise HTTPException(status_code=503, detail="embedder unavailable")
         try:
@@ -506,7 +462,7 @@ def create_app() -> FastAPI:
     @app.get("/metrics", dependencies=[Depends(_require_token)])
     async def metrics_endpoint() -> PlainTextResponse:
         body = metrics.render(
-            embedder_ready=get_embedder() is not None,
+            embedder_ready=embedder_load.ready(),
             reranker_ready=is_reranker_loaded(),
         )
         return PlainTextResponse(body, media_type=_PROM_CONTENT_TYPE)
