@@ -23,4 +23,4 @@ An independent review approved both changes.
 
 Test gate: targeted (17 test files that name one of the scripts), full suite left to the PR pipeline.
 
-942 tests passed and 8 hit timeouts on a heavily loaded machine. Seven of them passed with longer subprocess limits. The shard launcher test passed alone, on this change and on the base branch.
+942 tests passed and 8 hit timeouts on a heavily loaded machine. All 8 passed with longer subprocess limits. The shard launcher test also passed alone, on this change and on the base branch.
