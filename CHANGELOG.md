@@ -25,6 +25,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The embedder install step in `CONTRIBUTING.md` now pins `ruff==0.17.5`, the same version that CI installs. A contributor no longer gets a newer `ruff` than CI.
 - Two tests no longer assert on elapsed time, so a slow or busy host cannot fail them. The reserved-name scan test counts `hashlib.sha256` calls and checks that the count stays at or below the input length. The lock tests use a fake clock for the wait bound, and a poll signal in place of a fixed 0.3 second wait. No production code changed.
 - The two holder wait tests in `test_sqlite_create_lock.py` now fail for a lock that gives up after one poll. The fake sleep sets its event only after 5 polls. Only the test double changed.
+- `shellcheck` now reports no finding for the eight benchmark shell scripts. The lock loop in `run_qa.sh` names its unused counter `_`. The scripts behave as before.
 
 ## [0.9.0] - 2026-12-15
 
