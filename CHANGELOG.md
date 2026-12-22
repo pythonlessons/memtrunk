@@ -32,6 +32,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The embedder service now answers a bearer value with non-ASCII characters with `401`. Before, the request returned `500` and the service logged a traceback.
 - The embedder service no longer loads or retries the embedding model on the event loop. Before, a probe after a failed load built the model on the loop, and no route answered during that time. Now one shared load runs in the background. `/healthz` and `/metrics` do not wait for it, so they can report the embedder as not loaded while it runs. `/embed` waits for it.
 
+### Security
+
+- The embedder advisory gate now has one expiring exception, for `CVE-2026-137940` in `pillow` 13.0.0 (review by 2027-01-22). The flaw needs `ImageMath` divide or modulo on a crafted TIFF. The embedder takes text only and never calls `ImageMath`. No fixed `pillow` release exists yet. Remove the entry when `requirements.lock` can move to a fixed release.
+
 ## [0.9.0] - 2026-12-15
 
 ### Added

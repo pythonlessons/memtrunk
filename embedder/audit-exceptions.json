@@ -1,1 +1,10 @@
-[]
+[
+  {
+    "id": "CVE-2026-137940",
+    "package": "pillow",
+    "reason": "GHSA-rr9w-vmjp-9cg9: only ImageMath divide or modulo on a crafted TIFF. The embedder takes text only and never calls ImageMath. pillow comes from fastembed. No fixed release on 2026-12-22. Remove this entry when a fixed pillow release exists.",
+    "upstream": "https://github.com/python-pillow/Pillow/security/advisories/GHSA-rr9w-vmjp-9cg9",
+    "addedOn": "2026-12-22",
+    "reviewBy": "2027-01-22"
+  }
+]
