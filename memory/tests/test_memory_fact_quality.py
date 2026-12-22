@@ -161,6 +161,8 @@ class TestDigestPathAppliesTheGate:
         monkeypatch.setattr(consolidation, "_ingest_graph", _noop_graph)
         monkeypatch.setattr(consolidation, "_insert_derived_row", _insert_ok)
         monkeypatch.setattr(consolidation, "_known_facts_for_digest", _no_known_facts)
+        # The turns have no stored row, so the source check is stubbed.
+        monkeypatch.setattr(consolidation, "require_sources", _sources_hold)
         return captured
 
     async def test_debris_never_reaches_ingest(self, _captured, monkeypatch, db_engine):
@@ -207,6 +209,10 @@ async def _insert_ok(sm, row, **_kw):
 
 async def _no_known_facts(sm, **kw):
     return []
+
+
+async def _sources_hold(*_args):
+    return None
 
 
 async def _run_digest_and_store(digest: dict[str, Any]) -> None:

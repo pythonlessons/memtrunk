@@ -30,6 +30,7 @@ from pydantic import ValidationError
 from memtrunk_memory import __main__ as cli
 from memtrunk_memory import hooks_cli
 from memtrunk_memory.ingestion import enrichment
+from memtrunk_memory.repositories import erase_guard
 from memtrunk_memory.shared._recall_executor import get_recall_executor
 from memtrunk_memory.shared.platform.engine import get_memory_engine, get_memory_sessionmaker
 from tests.capture_support import capture_turn
@@ -339,7 +340,7 @@ def test_concurrent_capture_hooks_enrich_every_turn_and_keep_every_graph_link(
 
 async def test_the_entity_pass_takes_the_write_lock_before_it_reads(db_file) -> None:
     async with get_memory_sessionmaker()() as session:
-        await enrichment._begin_write_transaction(session)
+        await erase_guard.begin_write(session)
         raw = await (await session.connection()).get_raw_connection()
         assert raw.driver_connection.in_transaction
         await session.rollback()

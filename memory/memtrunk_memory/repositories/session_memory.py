@@ -1395,9 +1395,17 @@ async def fetch_embedding_stale(
 
 
 async def update_embedding(
-    session: AsyncSession, *, memory_id: int, embedding: list[float], embedding_model: str
+    session: AsyncSession,
+    *,
+    memory_id: int,
+    content: str,
+    embedding: list[float],
+    embedding_model: str,
 ) -> None:
     """Replace one row's vector + model stamp (re-embed sweep; caller commits).
+
+    The write matches *content*, the text that was embedded. An erase can free the id while the
+    embedder runs, and SQLite gives it to a new row, which keeps its own vector.
 
     A successful embed is the self-healing reset — clears any prior
     embed-failure quarantine state (embedAttempts/embedNextAttemptAt/embedLastError)
@@ -1406,7 +1414,7 @@ async def update_embedding(
     """
     await session.execute(
         update(SessionMemory)
-        .where(SessionMemory.id == memory_id)
+        .where(SessionMemory.id == memory_id, SessionMemory.content == content)
         .values(
             embedding=embedding,
             embeddingModel=embedding_model,
@@ -1421,6 +1429,7 @@ async def mark_embed_failure(
     session: AsyncSession,
     *,
     memory_id: int,
+    content: str,
     error_type: str,
     backoff_base: float,
     backoff_max: float,
@@ -1441,7 +1450,7 @@ async def mark_embed_failure(
     attempts = (current or 0) + 1
     await session.execute(
         update(SessionMemory)
-        .where(SessionMemory.id == memory_id)
+        .where(SessionMemory.id == memory_id, SessionMemory.content == content)
         .values(
             embedAttempts=attempts,
             embedNextAttemptAt=clock.iso_after_seconds(

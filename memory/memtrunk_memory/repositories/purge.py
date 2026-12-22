@@ -11,12 +11,18 @@ resyncs the principal mirror that reflected the links it just deleted, and only 
 memory's purge, merging the counts into one response.
 
 Every in-scope table denormalizes the owning user (``userId``; ``memory_event`` names it
-``subjectUserId``), so each is purged by one flat predicate — no join back to a parent, hence no
-ordering dependency for correctness and no orphan risk from ordering. One table is the exception:
-``memory_injection_signal`` has no owner column, so ``_scope`` reaches it through the user's
+``subjectUserId``), so each is purged by one flat predicate, with no join back to a parent. One table
+is the exception: ``memory_injection_signal`` has no owner column, so ``_scope`` reaches it through the user's
 injection events, and the drain must delete the signals BEFORE the events, because an
 event that is gone leaves its signals with no handle. That predicate appears exactly ONCE in this
 module (in ``_scope``); every table and both the count and the delete path go through it.
+
+The drain deletes the source rows first: the capture turns, then the memories and their archive
+copies, then the rows that derive from them. A worker can wait for a model call while the purge
+runs. It checks its sources before it writes (see repositories/erase_guard.py). Each batch takes
+the erase lock of the user first. So a writer that committed before the lock of a later batch is in
+reach of that batch, and a writer after it finds no source. A drain that stops part-way can leave
+child rows without their parent. The re-run removes them by ``userId``.
 
 Deletes drain in bounded batches with a commit per batch: a single
 unbounded DELETE across memory_capture_turn/session_memory holds one long snapshot
@@ -24,10 +30,8 @@ and can exceed the memory-pool statement_timeout, which rolls the whole
 statement back so it never converges. A partial drain is safe to resume — the
 predicate carries no cursor state, so re-running finishes the job.
 
-Completion is MEASURED, never assumed. The drain walks tables sequentially, so
-against a live writer the enrichment/consolidation workers can re-materialize
-chunks/concepts/mentions from session_memory rows the drain has not reached yet,
-and the capture seams keep writing into already-drained tables. Callers therefore
+Completion is MEASURED, never assumed. The drain walks tables sequentially, and the capture
+seams keep writing into already-drained tables. Callers therefore
 re-run ``count_by_user`` afterwards and report what is left, rather than letting
 the response attest a completeness the drain cannot observe.
 
@@ -89,6 +93,7 @@ from sqlalchemy import CursorResult, delete, func, inspect, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..shared import extensions
+from .erase_guard import lock_for_erase
 from ..shared.models import (
     ConsolidationJob,
     MemoryAgentReport,
@@ -125,10 +130,15 @@ from ..shared.models import (
 # class carrying a userId column", and a Protocol cannot also satisfy delete()/
 # inspect(). The tuple's literal membership is what a reviewer audits.
 _PURGE_MODELS: Final[tuple[Any, ...]] = (
-    # Children first, then their parents. Ordering is NOT needed for correctness —
-    # every row here is reachable by its own userId — but a drain that dies part-way
-    # then leaves parents without children (a normal state) rather than orphans
-    # pointing at deleted parents. Mirrors session_memory.delete_by_project.
+    # Sources first, then the rows that derive from them. A worker that waits for a model call
+    # checks these sources before it writes, so this order is what stops it from writing into a
+    # table that the drain already passed. The capture turns are the source of the memories, and
+    # the memories are the source of the rest.
+    MemoryCaptureTurn,
+    SessionMemory,
+    # Inactive copies of expired memories: verbatim text of the owner, so the purge reaches them.
+    # After the memories, because the retention sweep moves a memory here in one transaction.
+    SessionMemoryArchive,
     MemoryAgentReport,
     MemoryUsefulnessCrosscheck,
     MemoryUsefulnessBackfillItem,
@@ -137,10 +147,6 @@ _PURGE_MODELS: Final[tuple[Any, ...]] = (
     MemoryConcept,
     SessionMemoryChunk,
     MemoryEntity,
-    SessionMemory,
-    # Inactive copies of expired memories: verbatim text of the owner, so the purge reaches them.
-    SessionMemoryArchive,
-    MemoryCaptureTurn,
     # Judge-only scrubbed tool_result excerpts: user content, keyed on userId alone.
     UsefulnessToolExcerpt,
     # Dedup adjudication labels: ids, hashes and enums, plus claim text only when an add-on stores
@@ -237,6 +243,7 @@ async def _drain(sm: async_sessionmaker[AsyncSession], model: Any, user_id: str,
     total = 0
     while True:
         async with sm() as session, session.begin():
+            await lock_for_erase(session, user_id)
             doomed = select(*pk).where(_scope(model, user_id)).limit(batch)
             result = await session.execute(delete(model).where(tuple_(*pk).in_(doomed)))
             deleted = cast(CursorResult[Any], result).rowcount or 0

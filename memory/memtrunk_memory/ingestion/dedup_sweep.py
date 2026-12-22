@@ -60,6 +60,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from ..repositories.erase_guard import SourceErasedError, require_sources, surviving
 from ..shared import extensions
 from ..shared.dedup_label_batch import LabelClaim
 from ..shared.platform.logs import logger
@@ -314,6 +315,10 @@ async def _apply_merge(
 ) -> None:
     """Fold *losers* into *survivor* and stamp the cluster, all in ONE transaction.
 
+    Raises ``SourceErasedError`` and writes nothing when a member was erased during the
+    adjudicator call. The merge would otherwise put erased ids into the lineage of the survivor,
+    or hide a live row behind an erased one.
+
     *write_labels* hands the cluster's labels to the registered hook in a savepoint of that
     transaction, so a hook failure leaves the fold and the stamp intact.
 
@@ -336,6 +341,7 @@ async def _apply_merge(
     members = [survivor, *losers]
     lineage = sorted({int(sid) for row in members for sid in (row.get("sourceIds") or [])})
     async with sm() as session:
+        await require_sources(session, user_id, members)
         await reinforce_fact(
             session,
             fact_id=survivor["id"],
@@ -363,16 +369,21 @@ async def _stamp_only(
     sm: async_sessionmaker[AsyncSession],
     *,
     user_id: str,
-    stamp_ids: list[int],
+    rows: list[dict[str, Any]],
     checked_iso: str,
     write_labels: _LabelWrite,
 ) -> None:
-    """Mark a cluster swept without touching it — every non-merging verdict's write."""
+    """Mark a cluster swept without touching it — every non-merging verdict's write. Raises
+    ``SourceErasedError`` when a row of *rows* was erased during the adjudicator call."""
     from ..repositories.session_memory import stamp_dedup_checked  # noqa: PLC0415
 
     async with sm() as session:
+        await require_sources(session, user_id, rows)
         await stamp_dedup_checked(
-            session, memory_ids=stamp_ids, user_id=user_id, checked_iso=checked_iso
+            session,
+            memory_ids=[row["id"] for row in rows],
+            user_id=user_id,
+            checked_iso=checked_iso,
         )
         await write_labels(session)
         await session.commit()
@@ -548,7 +559,7 @@ def _report(
         "adjudicated": len(views),
         "clusters": views,
         "merged": merged,
-        "reported": len(views) - merged,
+        "reported": sum(view["action"] == "reported" for view in views),
         "retired": retired,
         "stamped": stamped,
         "remaining": remaining,
@@ -709,6 +720,10 @@ async def _apply_verdicts(
     With a registered ``dedup_labels`` hook, each adjudicated cluster's label goes to it in the
     transaction of the cluster's write. A dry run collects them and hands them over once, in a
     transaction of its own that touches no memory row.
+
+    A cluster whose seed or named neighbour was erased during the adjudicator call gets no write
+    and no label. Its view reads ``skipped``. In a dry run only an erased seed drops the label,
+    because a label holds the text of its seed and only the ids of the neighbours.
     """
     bar = effective_adjudicator_confidence_bar()
     checked_iso = now_iso()
@@ -718,6 +733,7 @@ async def _apply_verdicts(
     labels_on = extensions.get_dedup_labels() is not None
     run = LabelRun.new()
     dry_claims: list[LabelClaim] = []
+    dry_seeds: list[dict[str, Any]] = []
     for cluster in clusters:
         target: dict[str, Any] | None = None
         survivor: dict[str, Any] | None = None
@@ -758,7 +774,6 @@ async def _apply_verdicts(
             else:
                 ranked = sorted([cluster.seed, target], key=_specificity_key, reverse=True)
                 survivor, losers = ranked[0], ranked[1:]
-                merged += 1
                 views.append(
                     _cluster_view(
                         cluster,
@@ -777,7 +792,9 @@ async def _apply_verdicts(
             ):
                 label_claims.append(claim)
         if dry_run:
+            merged += survivor is not None
             dry_claims += label_claims
+            dry_seeds += [cluster.seed] if label_claims else []
             continue
         write_labels = partial(
             emit_dedup_labels,
@@ -787,28 +804,38 @@ async def _apply_verdicts(
             source_path="retro-sweep",
             claims=label_claims,
         )
-        stamp_ids = [cluster.seed["id"]] if target is None else [cluster.seed["id"], target["id"]]
-        if survivor is not None and losers:
-            await _apply_merge(
-                sm,
-                user_id=user_id,
-                survivor=survivor,
-                losers=losers,
-                stamp_ids=stamp_ids,
-                checked_iso=checked_iso,
-                write_labels=write_labels,
-            )
-            retired += len(losers)
-        else:
-            await _stamp_only(
-                sm,
-                user_id=user_id,
-                stamp_ids=stamp_ids,
-                checked_iso=checked_iso,
-                write_labels=write_labels,
-            )
+        stamp_rows = [cluster.seed] if target is None else [cluster.seed, target]
+        stamp_ids = [row["id"] for row in stamp_rows]
+        try:
+            if survivor is not None and losers:
+                await _apply_merge(
+                    sm,
+                    user_id=user_id,
+                    survivor=survivor,
+                    losers=losers,
+                    stamp_ids=stamp_ids,
+                    checked_iso=checked_iso,
+                    write_labels=write_labels,
+                )
+                merged += 1
+                retired += len(losers)
+            else:
+                await _stamp_only(
+                    sm,
+                    user_id=user_id,
+                    rows=stamp_rows,
+                    checked_iso=checked_iso,
+                    write_labels=write_labels,
+                )
+        except SourceErasedError:
+            logger.info(f"[MemoryDedupSweep] cluster of seed {cluster.seed['id']} skipped")
+            if cluster.neighbours:
+                views[-1].update(
+                    action="skipped", survivorId=None, loserIds=[], reason="a row was erased"
+                )
+            continue
         stamped += len(stamp_ids)
-    await _emit_dry_labels(sm, run=run, user_id=user_id, claims=dry_claims)
+    await _emit_dry_labels(sm, run=run, user_id=user_id, claims=dry_claims, seeds=dry_seeds)
     return views, singletons, merged, retired, stamped
 
 
@@ -837,13 +864,21 @@ def _cluster_label_claim(
 
 
 async def _emit_dry_labels(
-    sm: async_sessionmaker[AsyncSession], *, run: LabelRun, user_id: str, claims: list[LabelClaim]
+    sm: async_sessionmaker[AsyncSession],
+    *,
+    run: LabelRun,
+    user_id: str,
+    claims: list[LabelClaim],
+    seeds: list[dict[str, Any]],
 ) -> None:
-    """Hand a dry run's claims to the hook in one short transaction that touches no memory row."""
+    """Hand a dry run's claims to the hook in one short transaction that touches no memory row.
+    A claim holds the text of its seed, so only a seed of *seeds* that survives keeps its claim."""
     if not claims:
         return
     try:
         async with sm() as session:
+            alive = await surviving(session, user_id, seeds)
+            claims = [claim for claim in claims if claim.incoming_memory_id in alive]
             await emit_dedup_labels(
                 session,
                 run=run,

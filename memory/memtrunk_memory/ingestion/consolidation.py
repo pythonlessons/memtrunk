@@ -44,6 +44,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession, async_sessionmaker
 
 from ..clients.embedder_client import current_embedder_model, embed_documents_off_loop, get_embedder
+from ..repositories.erase_guard import SourceErasedError, require_sources
 from ..repositories.events import emit_memory_event
 from ..repositories.session_memory import is_statement_timeout
 from ..shared import extensions
@@ -1454,6 +1455,10 @@ async def _digest_and_store(
                 + ([digest_id] if digest_id is not None else []),
             )
             await _step("synthesis")
+        # An erase can commit during the calls above. No slow call follows this check, and an
+        # erase then waits for the commit.
+        sources = [*turns, *(prior if rollup_text else ())]
+        await require_sources(session, user_id, [{**r, "sessionId": session_id} for r in sources])
         # Promote the source turns even for an empty digest (nothing worth summarizing is
         # still a closed episode).
         await promote_and_stamp(
@@ -1869,7 +1874,7 @@ async def _process_claimed_job(
         ceiling_cm = asyncio.timeout(float(cfg["consolidationItemDeadlineMaxSec"]))
         stall_cm = asyncio.timeout(stall_sec)
         progress = _ItemProgress(sm, job_id=job["id"], stall_sec=stall_sec, deadline=stall_cm)
-        discarded: MemoryGateDiscard | None = None
+        discarded: MemoryGateDiscard | SourceErasedError | None = None
         try:
             try:
                 async with ceiling_cm, stall_cm:
@@ -1889,7 +1894,7 @@ async def _process_claimed_job(
                             limiter=limiter,
                             prefetched=prefetched,
                         )
-            except MemoryGateDiscard as exc:
+            except (MemoryGateDiscard, SourceErasedError) as exc:
                 discarded = exc
             except TimeoutError as exc:
                 if stall_cm.expired():
@@ -2003,6 +2008,13 @@ async def _process_claimed_job(
                 logger.warn(
                     f"[MemoryConsolidation] spend accounting failed: {type(exc).__name__}"
                 )
+        if isinstance(discarded, SourceErasedError):
+            logger.info(
+                f"[MemoryConsolidation] digest discarded, a source was erased "
+                f"(session_id={job['sessionId']})"
+            )
+            await consolidation_jobs.release(sm, job["id"], reason="cancelled")
+            return False
         if discarded is not None:
             await _release_memory_gate_job(
                 sm,
@@ -2785,6 +2797,7 @@ async def consolidate_episodic_to_semantic(
                     project=project,
                     session=session,
                 )
+                await require_sources(session, user_id, scope_digests)
                 await session.commit()
             changed += group_changed
         except Exception as exc:  # noqa: BLE001
@@ -2867,6 +2880,7 @@ async def consolidate_to_procedural(
                     )
                     if row_id is not None:
                         group_inserted += 1
+                await require_sources(session, user_id, user_digests)
                 await session.commit()
             inserted += group_inserted
         except Exception as exc:  # noqa: BLE001

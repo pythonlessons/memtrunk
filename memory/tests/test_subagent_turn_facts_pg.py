@@ -119,6 +119,21 @@ async def owner(sm):
             project=PROJECT,
         )
         session.add(turn)
+        # The stage checks that the report row of its job still exists before it writes.
+        session.add_all(
+            SessionMemory(
+                id=report_id,
+                userId=name,
+                ts=TS,
+                enrichedAt=TS,
+                role="agent_reported",
+                tier="agent_reported",
+                content="The report of the run.",
+                sessionId="s",
+                project=PROJECT,
+            )
+            for report_id in (920_001, 920_002, 920_003)
+        )
     knob_store._cache = {
         "memorySubagentTurnFactsMode": "shadow",
         "memorySubagentTurnFactsUserIds": [name],

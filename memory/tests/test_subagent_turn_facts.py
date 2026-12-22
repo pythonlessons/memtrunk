@@ -179,6 +179,8 @@ def owner_consent(monkeypatch):
     """The memory-side database has no owner rows, so the lock-and-compare read is stubbed."""
     enrollment = AsyncMock(return_value=CONSENT)
     monkeypatch.setattr(stage.report_repository, "enrollment", enrollment)
+    # The job names a report row that no test stores, so the source check is stubbed.
+    monkeypatch.setattr(stage, "require_sources", AsyncMock())
     return enrollment
 
 

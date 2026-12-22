@@ -61,6 +61,12 @@ def store_events(monkeypatch):
     monkeypatch.setattr(facts_stage, "_ingest_procedures", read_procedures)
     monkeypatch.setattr(facts_stage.report_repository, "enrollment", enrollment)
 
+    async def sources_hold(*_):
+        return None
+
+    # The recording session holds no row. The source check runs after the consent lock.
+    monkeypatch.setattr(facts_stage, "require_sources", sources_hold)
+
     async def run(budget: object) -> list[str]:
         monkeypatch.setattr(facts_stage, "_queue_settings", lambda: {BUDGET_KEY: budget})
         job = ReportFactsJob(

@@ -25,6 +25,7 @@ from ..shared.models import (
     UsefulnessToolExcerpt,
 )
 from . import agent_report, memory_injection_query, subagent_turn_fact_run
+from .erase_guard import lock_for_erase
 from .graph import delete_mentions, delete_relations, reconcile_entities
 from .label_stat import MEMORY_SCOPE_KINDS
 
@@ -306,6 +307,7 @@ def _add(counts: dict[str, int], more: dict[str, int]) -> None:
 async def remove(
     session: AsyncSession, *, user_id: str, project: str | None, session_ids: list[str]
 ) -> dict[str, int]:
+    await lock_for_erase(session, user_id)
     doomed, relations = await _closure(
         session, user_id=user_id, project=project, session_ids=session_ids
     )

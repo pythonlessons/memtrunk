@@ -17,6 +17,7 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..repositories import agent_report as report_repository
+from ..repositories.erase_guard import SourceErasedError, require_sources
 from ..shared.models import MEMORY_NON_PROMOTABLE_ORIGIN_CLASSES
 from ..shared.platform.logs import logger
 from ..shared.runtime_config import agent_report_facts_enabled
@@ -192,7 +193,7 @@ async def extract_report_facts(
         return "ineligible"
     try:
         changed = await _store(sm, job, facts=facts, procedures=procedures)
-    except report_repository.RunChangedError:
+    except (report_repository.RunChangedError, SourceErasedError):
         return "ineligible"
     logger.info(f"[{_LABEL}] report mined: kept={len(facts) + len(procedures)} changed={changed}")
     return "written"
@@ -208,7 +209,8 @@ async def _store(
     """Write both tiers in one transaction that opens after the paid call.
 
     The consent check takes the owner-row lock after both writes and just before the commit, so
-    the lock never spans the embed or the adjudicator call. A withdrawn consent rolls back.
+    the lock never spans the embed or the adjudicator call. A withdrawn consent rolls back. So
+    does an erased report row, which raises ``SourceErasedError``.
     """
     async with sm() as session, session.begin():
         await _apply_worker_statement_timeout(
@@ -239,4 +241,13 @@ async def _store(
         )
         if current != job.consent:
             raise report_repository.RunChangedError()
+        report = {
+            "id": job.report_id,
+            "ts": job.ts,
+            "role": "agent_reported",
+            "content": job.content,
+            "project": job.project,
+            "sessionId": job.session_id,
+        }
+        await require_sources(session, job.user_id, [report])
         return changed

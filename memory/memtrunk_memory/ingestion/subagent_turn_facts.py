@@ -63,6 +63,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..repositories import agent_report as report_repository
 from ..repositories import attempt_fence, subagent_turn_fact_run
+from ..repositories.erase_guard import SourceErasedError, require_sources
 from ..repositories.session_memory import fetch_assistant_turns_by_ids, insert_memories
 from ..shared.models import MEMORY_NON_PROMOTABLE_ORIGIN_CLASSES
 from ..shared.platform.logs import logger
@@ -430,7 +431,7 @@ async def _write(
     takes the owner-row lock after the writes and just before the commit, so the lock never spans
     the embed or the adjudicator call. The planning, with its embed and adjudicator call, runs
     inside this transaction, as it does in the report facts stage. A withdrawn consent rolls back
-    everything, ledger row included.
+    everything, ledger row included. So does an erased report row.
     """
     try:
         async with sm() as session, session.begin():
@@ -469,6 +470,14 @@ async def _write(
             )
             if current != job.consent:
                 raise report_repository.RunChangedError()
+            report = {
+                "id": job.report_id,
+                "ts": job.ts,
+                "role": "agent_reported",
+                "project": job.project,
+                "sessionId": job.session_id,
+            }
+            await require_sources(session, job.user_id, [report])
     except _MarkerTaken:
         return False
     return True
@@ -579,7 +588,7 @@ async def run_subagent_turn_facts(
             prompt_hash=prompt_hash,
             cost_usd=sum(prices),
         )
-    except report_repository.RunChangedError:
+    except (report_repository.RunChangedError, SourceErasedError):
         return "ineligible"
     if not written:
         return "done"
