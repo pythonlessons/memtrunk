@@ -39,7 +39,11 @@
 ## Merge
 
 - One `CHANGELOG.md` conflict came from another merged PR. Both entries stay.
-- The merge happens only after CI passes. The issue comment records the result.
+- The PR is open and is not merged.
+- The CI job `embedder` failed at its audit step. It reports `pillow 13.0.0 CVE-2026-137940 (fix: none)`.
+- This change touches no file in `embedder/`. All other CI checks passed.
+- Issue https://github.com/pythonlessons/memtrunk/issues/71 already records the failure. It needs an owner decision.
+- After that fix reaches `develop`, merge `develop` into the branch. Then CI must pass before a merge.
 
 ## Follow-ups
 
