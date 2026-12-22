@@ -164,7 +164,8 @@ async def _closure(
             added.append(id)
         return added
 
-    pending = deque(remember(roots, sources))
+    own = remember(roots, sources)
+    pending = deque(own)
     while pending:
         frontier = list(islice(pending, 0, BATCH))
         for _ in frontier:
@@ -209,13 +210,18 @@ async def _closure(
         ).all()
         remember(relations, relation_sources)
     doomed = set(sources)
-    lineages = (*sources.values(), *relation_sources.values())
-    # Retention deletes old parents. Only a parent that still exists, of any owner, is a conflict.
+    # Retention deletes old turns, so a row of these sessions can name a parent that is gone. A row
+    # that only the lineage reaches, and each relation, must keep all parents in the delete set.
+    # SQLite reuses a deleted id, so a missing parent can show that another id there is stale too.
+    own_lineages = [sources[id] for id in own]
     existing: set[int] = set()
-    for batch in batched(set().union(*lineages) - doomed, BATCH):
+    for batch in batched(set().union(*own_lineages) - doomed, BATCH):
         query = select(SessionMemory.id).where(SessionMemory.id.in_(batch))
         existing.update(await session.scalars(query))
-    if conflicts := sum(bool(parents & existing) for parents in lineages):
+    strict = (*(sources[id] for id in doomed.difference(own)), *relation_sources.values())
+    conflicts = sum(bool(parents & existing) for parents in own_lineages)
+    conflicts += sum(bool(parents - doomed) for parents in strict)
+    if conflicts:
         raise SessionErasureConflict(count=conflicts)
     return doomed, set(relation_sources)
 

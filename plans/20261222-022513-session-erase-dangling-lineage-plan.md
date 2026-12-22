@@ -33,14 +33,14 @@ Both refusals are in `_closure` in `memory/memtrunk_memory/repositories/session_
 
 ### Design
 
-1. After the walk, collect the parent ids that are outside the delete set. Select which of them exist in `session_memory`, in `BATCH` chunks. Apply no user, project, session or state filter. Only an existing outside parent is a conflict. Keep the query inline in `_closure`.
+1. After the walk, collect the parent ids that are outside the delete set. Select which of them exist in `session_memory`, in `BATCH` chunks. Apply no user, project, session or state filter. Keep the query inline in `_closure`. The repair after review limits this step to the rows of the erased sessions.
 2. In `_sources`, refuse an id outside `1` to `2**31 - 1`. Such a value is malformed, and the new query cannot bind a very large integer.
 3. Replace the per-row byte limit with one size budget for each lineage query. Set `MAX_LINEAGE_BYTES = 16 * MAX_LINEAGE_EDGES`. Use a SQL window sum of the text length, ordered by id. Return `NULL` for a value past the budget, and refuse that row. This bounds the memory that one query loads. It does not refuse a closure that the edge cap accepts.
 4. Keep the row cap, the edge cap and the cross-project descendant check. No migration.
 
 ### Acceptance criteria
 
-- A parent id that no longer exists does not block the erase (memory row and relation).
+- A parent id that no longer exists does not block the erase of a row of the erased sessions. It blocks a row that only the lineage reaches, and a relation.
 - An existing parent outside the delete set blocks the erase. Cover another session, another project and another user.
 - A session with one digest over 1500 turns erases. The turn ids start high enough that the source list is over 8192 characters.
 - `delete_old(..., require_digest=True)` followed by the session erase succeeds.
@@ -52,9 +52,9 @@ Both refusals are in `_closure` in `memory/memtrunk_memory/repositories/session_
 
 ## Risks and follow-ups
 
-- A derived row whose other sources no longer exist is now erased with the session. The issue asks for this.
+- A fact or a relation with a deleted parent still blocks the erase. The review showed that the first design could delete an older row through a reused id.
 - SQLite can reuse the highest deleted id, so a stale source id can point to an unrelated row. This needs a migration. File it.
-- A session with 5000 or more rows, or 20000 or more source ids, is still refused. File it.
+- A session with more than 5000 rows, or more than 20000 source ids, is still refused. File it.
 
 ## Phase outcome
 

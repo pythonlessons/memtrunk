@@ -1,12 +1,13 @@
-"""Session erasure and lineage: a deleted parent is no conflict, and an existing outside parent is."""
+"""Session erasure and lineage: only a row of the erased session may name a deleted parent."""
 
 from __future__ import annotations
 
 import json
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select, update
 
 from memtrunk_memory.repositories import session_erasure
 from memtrunk_memory.repositories.session_erasure import SessionErasureConflict
@@ -19,7 +20,12 @@ _MISSING = 999_999
 
 
 def _row(
-    session_id: str = "s1", *, user: str = "a", project: str = "/p", days_ago: float = 0, **extra
+    session_id: str | None = "s1",
+    *,
+    user: str = "a",
+    project: str = "/p",
+    days_ago: float = 0,
+    **extra,
 ) -> SessionMemory:
     row = _turn("text", days_ago=days_ago, project=project, **extra)
     row.userId, row.sessionId = user, session_id
@@ -59,13 +65,62 @@ async def _rows() -> tuple[int, int]:
         return memories or 0, relations or 0
 
 
-async def test_a_digest_and_a_relation_that_name_a_deleted_parent_erase(db_engine: Any) -> None:
+async def test_a_row_of_the_session_that_names_a_deleted_parent_erases(db_engine: Any) -> None:
     (turn,) = await _seed(_row())
-    await _seed(_digest([turn, 1_000, _MISSING, 2**31 - 1]))
-    await _relate([turn, _MISSING])
+    harvested = _row(None, sourceIds=[_MISSING])
+    harvested.sourceSession = "s1"
+    await _seed(_digest([turn, 1_000, _MISSING, 2**31 - 1]), harvested)
+    await _relate([turn])
     counts = await _erase()
-    assert (counts["session_memory"], counts["memory_relation"]) == (2, 1)
+    assert (counts["session_memory"], counts["memory_relation"]) == (3, 1)
     assert await _rows() == (0, 0)
+
+
+async def _reuse_a_deleted_id(
+    name_parents: Callable[[list[int]], Awaitable[None]], *, project: str = "/p"
+) -> None:
+    """Name two rows of s2 as parents, delete them and write one row of s1.
+
+    session_memory has no AUTOINCREMENT on SQLite, so the new row takes the first deleted id."""
+    parents = await _seed(_row("s2", project=project), _row("s2", project=project))
+    await name_parents(parents)
+    async with get_memory_sessionmaker()() as session, session.begin():
+        await session.execute(delete(SessionMemory).where(SessionMemory.id.in_(parents)))
+    assert await _seed(_row()) == parents[:1]
+
+
+async def _assert_refused(*, rows: tuple[int, int]) -> None:
+    with pytest.raises(SessionErasureConflict) as refused:
+        await _erase()
+    assert refused.value.count == 1
+    assert await _rows() == rows
+
+
+async def test_a_fact_that_names_a_reused_id_refuses(db_engine_concurrent: Any) -> None:
+    (fact,) = await _seed(_row(None))
+
+    async def name_parents(parents: list[int]) -> None:
+        async with get_memory_sessionmaker()() as session, session.begin():
+            query = update(SessionMemory).where(SessionMemory.id == fact)
+            await session.execute(query.values(sourceIds=parents))
+
+    await _reuse_a_deleted_id(name_parents)
+    await _assert_refused(rows=(2, 0))
+
+
+@pytest.mark.parametrize("project", ["/p", "/q"], ids=["same-project", "other-project"])
+async def test_a_relation_that_names_a_reused_id_refuses(
+    db_engine_concurrent: Any, project: str
+) -> None:
+    await _reuse_a_deleted_id(_relate, project=project)
+    await _assert_refused(rows=(1, 1))
+
+
+async def test_a_relation_that_names_a_deleted_parent_refuses(db_engine: Any) -> None:
+    (turn,) = await _seed(_row())
+    await _seed(_digest([turn, _MISSING]))
+    await _relate([turn, _MISSING])
+    await _assert_refused(rows=(2, 1))
 
 
 @pytest.mark.parametrize(
@@ -86,7 +141,7 @@ async def test_an_existing_parent_outside_the_delete_set_refuses(
     await _relate([turn, outside], [turn, _MISSING])
     with pytest.raises(SessionErasureConflict) as refused:
         await _erase()
-    assert refused.value.count == 2
+    assert refused.value.count == 3
     assert await _rows() == (3, 2)
 
 
@@ -94,7 +149,7 @@ async def test_the_existence_check_reads_every_batch(
     db_engine: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     *outside, turn = await _seed(*(_row("s2") for _ in range(3)), _row())
-    await _relate(*([turn, parent, _MISSING] for parent in outside))
+    await _seed(*(_digest([turn, parent, _MISSING]) for parent in outside))
     monkeypatch.setattr(session_erasure, "BATCH", 1)
     with pytest.raises(SessionErasureConflict) as refused:
         await _erase()

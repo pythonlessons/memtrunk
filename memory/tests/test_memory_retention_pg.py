@@ -9,7 +9,8 @@ statements compile and run on asyncpg:
 * the retention hold predicate joins the expiry clause in both retention modes;
 * the parent delete applies the expiry clause again, so a memory that a recall or a hold
   protected after the id read survives;
-* the session erase succeeds after retention, with a source list over 8192 characters;
+* the session erase succeeds after retention, with a source list over 8192 characters, and
+  refuses a relation that names a deleted turn;
 * the pair scan floor counts characters, not bytes, at the multibyte boundaries.
 """
 
@@ -229,10 +230,20 @@ async def test_a_session_erasure_succeeds_after_retention_on_postgresql(pg_sessi
         )
     async with pg_sessionmaker() as session, session.begin():
         assert await delete_old(session, _stamp(5), limit=2000, require_digest=True) == 1500
+
+    async def erase() -> dict[str, int]:
+        async with pg_sessionmaker() as session, session.begin():
+            return await session_erasure.remove(
+                session, user_id="a", project="/p", session_ids=["s1"]
+            )
+
+    with pytest.raises(session_erasure.SessionErasureConflict):
+        await erase()
+    for model in (SessionMemory, MemoryRelation):
+        assert await _count(pg_sessionmaker, model) == 1
     async with pg_sessionmaker() as session, session.begin():
-        counts = await session_erasure.remove(
-            session, user_id="a", project="/p", session_ids=["s1"]
-        )
+        await session.execute(update(MemoryRelation).values(sourceMemoryIds=[digest.id]))
+    counts = await erase()
     assert (counts["session_memory"], counts["memory_relation"]) == (1, 1)
     for model in (SessionMemory, MemoryRelation):
         assert await _count(pg_sessionmaker, model) == 0

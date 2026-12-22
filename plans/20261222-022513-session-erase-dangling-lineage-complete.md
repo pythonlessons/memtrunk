@@ -6,10 +6,10 @@ The fix is complete and in PR https://github.com/pythonlessons/memtrunk/pull/68.
 
 ## Change
 
-- Only a parent that still exists outside the delete set now refuses the erase.
+- A row of the erased sessions can now name a deleted parent. An existing parent outside the delete set still refuses the erase.
+- A row that only the lineage reaches, and each relation, must name only rows in the delete set.
 - One size budget for each lineage query replaces the limit of 8192 characters for each row.
 - A source id outside 1 to 2147483647 now refuses the erase.
-- A derived row whose other sources no longer exist is now erased with the session.
 - No migration and no version bump.
 
 ## Files
@@ -46,6 +46,15 @@ I also ran three guard tests: the reader census, the injection query isolation a
 - Result on the merged tree: 3057 passed, 31 skipped.
 - `tests/test_memory_retention_pg.py` on a temporary PostgreSQL container: 14 passed.
 - `ruff check` and `mypy`: passed.
+
+## Repair after review
+
+An independent review returned CHANGES REQUIRED. The first design ignored a missing parent for every row. SQLite can reuse a deleted id, so the erase could delete an older fact or relation that does not belong to the session.
+
+- Three tests with real id reuse on a SQLite file fail on `5207b614a` and pass now.
+- The session erase still succeeds after retention and for a digest over 1500 turns.
+- A session with a linked fact or relation that names a deleted parent still refuses. This limit stays until issue 70 is fixed.
+- The test results below describe the first design.
 
 ## CI
 
