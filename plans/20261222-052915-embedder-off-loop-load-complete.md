@@ -55,4 +55,5 @@ Test gate: full (fallback: uncovered file `embedder/embedder_service/prometheus.
 
 - Lesson candidate (not written, unattended run): a stub call signal does not show that a background task ended. Run new concurrency tests under CPU load.
 - Skill candidate: none.
-- Knowledge base: nothing to update. The project has no `.project/` folder.
+- The first CI run failed the embedder hygiene test on two path names in these plan files. This commit rewords them.
+- Knowledge base: nothing to update. The project has no project knowledge folder.

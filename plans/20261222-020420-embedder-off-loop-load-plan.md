@@ -93,4 +93,4 @@ The bearer check answers 401 for a non-ASCII value. The embedder model never loa
 - Cross-phase note: `/healthz` now answers `degraded` with `embedder: false` while a load runs. No consumer breaks.
 - Follow-up candidates from phase 3: the gateway sampler alert after a failed startup load, the single `/healthz` read in `memtrunk_benchmarks/scale_bench.py`, the shared default executor and the log calls from worker threads in `embedder/embedder_service/logging_.py`.
 - Final review of the integrated diff: APPROVED. One MINOR test gap went to the follow-up issues.
-- Completion report: `plans/20261222-052915-embedder-off-loop-load-complete.md`.
+- Completion report: written next to this plan.
