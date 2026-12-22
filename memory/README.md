@@ -829,7 +829,13 @@ A hook needs the model for the vectors of new facts. It gives the model the same
 - When the cap is reached, the local engine writes no extractive digest. The jobs stay queued
   until the next UTC day, and `memory_status` says that consolidation is paused, gives the cap and
   gives the time of the resume. The HTTP service keeps its old rule and writes extractive digests
-  past the cap.
+  past the cap for a user with no stored digest summarizer.
+- A user with a stored digest summarizer, or one that the fallback summarizer serves, gets no
+  extractive digest. This holds also when no stored candidate can be built. When no summarizer of
+  the chain can serve, the job waits or counts a failure, and its turns stay unread for a later
+  run. After repeated failures the job goes to the dead-letter queue. Two faults are exceptions
+  on the HTTP service. When the chain lookup fails, an extractive digest can still serve. When
+  the spend read of the fallback fails, it can serve a user with no stored digest summarizer.
 - A spend read that fails keeps the job queued too. The job tries again after a short delay.
 - A second cap, `dailyDigestSpendCapUsd` (default 100 USD), stops the queue for the day when the
   estimated spend of the digests reaches it. The jobs stay queued.

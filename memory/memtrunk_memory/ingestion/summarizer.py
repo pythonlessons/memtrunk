@@ -86,6 +86,7 @@ from ..shared.runtime_config import (
     server_settings,
 )
 from .concepts import extract_concepts
+from .digest_coverage import name_uncovered
 from .spend_meter import (
     SpendBasis,
     SpendMeter,
@@ -144,7 +145,7 @@ _MERGED_RELATIONS_CAP = 100
 _DIGEST_MIN_MAX_TOKENS = 4096
 _TRUNCATION_RETRY_MAX_TOKENS = 16384
 
-# Progress channel. The caller (consolidation.py's _ItemProgress) hands one of
+# Progress channel. The caller (item_progress.py's _ItemProgress) hands one of
 # these to digest_session and is called back once per COMPLETED unit of work — a
 # map-phase chunk digest returning, or the single-call fast path returning — so its
 # liveness watchdog can cancel an item for making no progress instead of for taking a
@@ -1468,13 +1469,12 @@ class ApiSummarizer:
         so an oversized session consolidates via chunking instead
         of dead-lettering on an oversized-context 400. The split is by
         rendered CHARACTERS rather than by a fixed turn count, so every turn reaches the
-        model whole and the per-call cost is what is held fixed. A chunk that fails its
-        quality gate is skipped; only an
-        all-chunks-failed session raises (transient) for the failover/retry path. Chunks
-        digest concurrently, bounded by _DIGEST_CHUNK_CONCURRENCY, so wall-clock is ~the
-        slowest chunk instead of the serial sum; the per-user daily spend budget stays
-        correct either way because the caller (consolidation.py) enforces it around the
-        whole call, not per chunk here. The Observation
+        model whole and the per-call cost is what is held fixed. A failed chunk is skipped, and
+        the result names its turns (``digest_coverage``). Only an all-chunks-failed session
+        raises (transient) for the failover/retry path. Chunks digest concurrently, bounded by
+        _DIGEST_CHUNK_CONCURRENCY, so wall-clock is ~the slowest chunk instead of the serial
+        sum. The per-user daily spend budget stays correct either way, because the caller
+        (consolidation.py) enforces it around the whole call. The Observation
         Date is computed ONCE from the full, pre-chunking *turns* -- every
         chunk grounds its fact dates against the same episode-level anchor rather
         than its own last turn. *known_facts* reach EVERY chunk: it is
@@ -1555,7 +1555,7 @@ class ApiSummarizer:
             raise SummarizerTransientError(
                 "summarizer api digest failed for every chunk", status=None
             )
-        return _merge_digests(digests)
+        return name_uncovered(_merge_digests(digests), chunks, [d for d, _ in results])
 
     async def summarize_session(self, turns: list[dict[str, Any]]) -> str:
         with llm_call_log.role("synthesis"):
