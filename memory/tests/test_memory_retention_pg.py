@@ -11,28 +11,36 @@ statements compile and run on asyncpg:
   protected after the id read survives;
 * the session erase succeeds after retention, with a source list over 8192 characters, and
   refuses a relation that names a deleted turn;
-* the pair scan floor counts characters, not bytes, at the multibyte boundaries.
+* the pair scan floor counts characters, not bytes, at the multibyte boundaries;
+* the entity cleanup removes unused entities, and the advisory lock of the graph orders it
+  against writers and other cleanups without a deadlock.
 """
 
 # ruff: noqa: F811 -- the imported fixtures are requested by name
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select, text, update
 
 from memtrunk_memory.ingestion import enrichment
-from memtrunk_memory.repositories import purge, session_erasure
-from memtrunk_memory.repositories.session_memory import delete_old, get_unenriched_project_pairs
+from memtrunk_memory.repositories import graph, purge, session_erasure
+from memtrunk_memory.repositories.session_memory import (
+    delete_by_project,
+    delete_old,
+    get_unenriched_project_pairs,
+)
 from memtrunk_memory.shared import extensions
 from memtrunk_memory.shared.extensions import MemoryExtension
 from memtrunk_memory.shared.models import (
     MemoryCaptureTurn,
     MemoryConcept,
+    MemoryEntity,
     MemoryEntityMention,
     MemoryInjectionEvent,
     MemoryInjectionSignal,
@@ -68,8 +76,9 @@ async def _empty_tables(pg_sessionmaker):
         for model in (
             MemoryCaptureTurn,
             MemoryEntityMention,
-            MemoryConcept,
             MemoryRelation,
+            MemoryEntity,
+            MemoryConcept,
             SessionMemoryChunk,
             SessionMemory,
             MemoryInjectionSignal,
@@ -206,6 +215,184 @@ async def test_a_memory_protected_after_the_read_survives_on_postgresql(
     assert deleted == 1
     for model in (SessionMemory, MemoryConcept, SessionMemoryChunk, MemoryEntityMention):
         assert await _count(pg_sessionmaker, model) == 1
+
+
+_TS = "2026-01-01T00:00:00.000Z"
+_WAITING_FOR_A_LOCK = text(
+    "SELECT count(*) FROM pg_stat_activity "
+    "WHERE datname = current_database() AND wait_event_type = 'Lock'"
+)
+
+
+async def _upsert(session, name: str = "one") -> int:
+    ids = await graph.upsert_entities(session, user_id="a", names=[name], ts_iso=_TS)
+    return ids[name]
+
+
+async def _link(session, entity_id: int, memory_id: int) -> None:
+    await graph.link_mentions(session, user_id="a", entity_ids=[entity_id], memory_id=memory_id)
+
+
+async def _seed_mentioned_entity(sm) -> tuple[int, int, int]:
+    """Return ``(entity, doomed memory, new memory)``. Only the doomed memory mentions it."""
+    doomed, new = await _seed(_turn("doomed", days_ago=1), _turn("new", days_ago=0))
+    async with sm() as session:
+        entity = await _upsert(session)
+        await _link(session, entity, doomed)
+        await session.commit()
+    return entity, doomed, new
+
+
+async def _clean(session, memory_id: int) -> None:
+    touched = await graph.delete_memory_mentions(session, [memory_id])
+    await graph.reconcile_entities(session, touched)
+
+
+async def _until_blocked(sm, task: asyncio.Task) -> None:
+    """Return when a backend of this database waits for a lock, or when *task* ends."""
+    async with asyncio.timeout(10):
+        while not task.done():
+            async with sm() as session:
+                if await session.scalar(_WAITING_FOR_A_LOCK):
+                    return
+            await asyncio.sleep(0.02)
+
+
+async def _graph_state(sm) -> tuple[dict[int, int], set[tuple[int, int]]]:
+    async with sm() as session:
+        entities = await session.scalars(select(MemoryEntity))
+        mentions = await session.execute(
+            select(MemoryEntityMention.entityId, MemoryEntityMention.memoryId)
+        )
+        return (
+            {row.id: row.mentionCount for row in entities},
+            {(entity, memory) for entity, memory in mentions},
+        )
+
+
+async def test_the_cleanup_waits_for_a_writer_of_the_entity_on_postgresql(pg_sessionmaker) -> None:
+    entity, doomed, new = await _seed_mentioned_entity(pg_sessionmaker)
+
+    async def clean() -> None:
+        async with pg_sessionmaker() as session:
+            await _clean(session, doomed)
+            await session.commit()
+
+    async with pg_sessionmaker() as writer:
+        assert await _upsert(writer) == entity
+        cleanup = asyncio.create_task(clean())
+        await _until_blocked(pg_sessionmaker, cleanup)
+        await _link(writer, entity, new)
+        await writer.commit()
+    await cleanup
+
+    assert await _graph_state(pg_sessionmaker) == ({entity: 1}, {(entity, new)})
+
+
+async def test_a_writer_that_waits_for_the_cleanup_creates_the_entity_again_on_postgresql(
+    pg_sessionmaker,
+) -> None:
+    entity, doomed, new = await _seed_mentioned_entity(pg_sessionmaker)
+
+    async def write() -> int:
+        async with pg_sessionmaker() as session:
+            created = await _upsert(session)
+            await _link(session, created, new)
+            await session.commit()
+            return created
+
+    async with pg_sessionmaker() as cleaner:
+        await _clean(cleaner, doomed)
+        writer = asyncio.create_task(write())
+        await _until_blocked(pg_sessionmaker, writer)
+        assert not writer.done()
+        await cleaner.commit()
+    created = await writer
+
+    assert created != entity
+    assert await _graph_state(pg_sessionmaker) == ({created: 1}, {(created, new)})
+
+
+async def test_two_cleanups_of_one_entity_leave_no_entity_on_postgresql(pg_sessionmaker) -> None:
+    first, second = await _seed(_turn("first", days_ago=1), _turn("second", days_ago=1))
+    async with pg_sessionmaker() as session:
+        entity = await _upsert(session)
+        for memory_id in (first, second):
+            await _link(session, entity, memory_id)
+        await session.commit()
+
+    async def clean_second() -> None:
+        async with pg_sessionmaker() as session:
+            await _clean(session, second)
+            await session.commit()
+
+    async with pg_sessionmaker() as cleaner:
+        await _clean(cleaner, first)
+        other = asyncio.create_task(clean_second())
+        await _until_blocked(pg_sessionmaker, other)
+        await cleaner.commit()
+    await other
+
+    assert await _graph_state(pg_sessionmaker) == ({}, set())
+
+
+async def test_the_session_erase_reconciles_the_entities_on_postgresql(pg_sessionmaker) -> None:
+    turns = _turn("doomed", days_ago=1), _turn("kept", days_ago=0)
+    turns[0].sessionId, turns[1].sessionId = "s1", "s2"
+    doomed, kept = await _seed(*turns)
+    async with pg_sessionmaker() as session:
+        gone, shared, end = [await _upsert(session, name) for name in ("gone", "shared", "end")]
+        for entity, memory in ((gone, doomed), (shared, doomed), (shared, kept)):
+            await _link(session, entity, memory)
+        await graph.upsert_relation(
+            session,
+            user_id="a",
+            source_entity_id=gone,
+            target_entity_id=end,
+            relation_type="uses",
+            weight=1.0,
+            source_memory_ids=[doomed],
+            ts_iso=_TS,
+        )
+        await session.commit()
+
+    async with pg_sessionmaker() as session:
+        await session_erasure.remove(session, user_id="a", project="/p", session_ids=["s1"])
+        await session.commit()
+
+    assert await _graph_state(pg_sessionmaker) == ({shared: 1}, {(shared, kept)})
+
+
+async def test_a_writer_in_reverse_id_order_and_a_cleanup_do_not_deadlock_on_postgresql(
+    pg_sessionmaker,
+) -> None:
+    doomed, new = await _seed(_turn("doomed", days_ago=1), _turn("new", days_ago=0, project="/q"))
+    async with pg_sessionmaker() as session:
+        first, second = [await _upsert(session, name) for name in ("first", "second")]
+        for entity in (first, second):
+            await _link(session, entity, doomed)
+        await session.commit()
+
+    async def clean() -> None:
+        async with pg_sessionmaker() as session:
+            await delete_by_project(session, user_id="a", project="/p")
+            await session.commit()
+
+    async with pg_sessionmaker() as writer:
+        await _upsert(writer, "second")
+        cleanup = asyncio.create_task(clean())
+        await _until_blocked(pg_sessionmaker, cleanup)
+        await _upsert(writer, "first")
+        for entity in (first, second):
+            await _link(writer, entity, new)
+        await writer.commit()
+    await cleanup
+
+    assert first < second
+    assert await _graph_state(pg_sessionmaker) == (
+        {first: 1, second: 1},
+        {(first, new), (second, new)},
+    )
 
 
 async def test_a_session_erasure_succeeds_after_retention_on_postgresql(pg_sessionmaker) -> None:

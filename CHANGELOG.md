@@ -10,6 +10,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - A session erase now succeeds after retention deleted old turns. Before, a digest that named a deleted turn made the erase return 409. Now a row that carries an erased session id, such as a digest, can name a parent that no longer exists. A parent that exists outside the delete set still refuses the erase. A fact or a relation that the erase reaches only through its sources must have every parent in the delete set. So a session that shares a relation or a fact with a deleted parent still refuses. This limit stays until issue 70 is fixed. Because the erase now accepts more sessions, the known reuse of deleted ids in SQLite (issue 70) can reach more of them.
 - A session erase now succeeds for a session with a large digest. Before, a source list over 8192 characters refused the erase. Now one lineage query accepts up to 320000 characters of source lists in total. A source id outside 1 to 2147483647 now refuses the erase.
+- A delete now removes the entities that it leaves with no mention and no relation. This covers the session erase, the retention sweep, the knowledge path delete, the project delete, the null-project delete and the hidden subagent row delete. A kept entity gets a `mentionCount` equal to its remaining mention rows. A session erase removes its relations. The other deletes keep relations, so the entities that they name stay. Unused rows from before this change also stay. ([#62](https://github.com/pythonlessons/memtrunk/issues/62))
 
 ### Added
 

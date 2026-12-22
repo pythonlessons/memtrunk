@@ -1436,16 +1436,6 @@ async def _digest_and_store(
                 source_session_id=session_id,
             )
             await _step("procedures")
-            await _ingest_graph(
-                sm,
-                user_id=user_id,
-                entities=digest.get("entities") or [],
-                relations=digest.get("relations") or [],
-                memory_id=digest_id,
-                ts_iso=stamp,
-                session=session,
-            )
-            await _step("graph")
         if rollup_text:
             await _store_rollup(
                 sm,
@@ -1485,6 +1475,14 @@ async def _digest_and_store(
         )
         await _step("stamp")
         await consolidation_jobs.complete(sm, job_id, project=project, session=session)
+        if digest_id is not None:
+            # The graph writes stay last (lock order: repositories/graph.py). The heartbeat
+            # goes first, because it writes on another connection.
+            await _step("graph")
+            await _ingest_graph(
+                sm, user_id=user_id, memory_id=digest_id, ts_iso=stamp, session=session,
+                entities=digest.get("entities") or [], relations=digest.get("relations") or [],
+            )
         await session.commit()
     return (digest_id, promotable[-1]["ts"]) if digest_id is not None else None
 
