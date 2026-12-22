@@ -6,6 +6,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- A session erase now succeeds after retention deleted old turns. Before, a digest that named a deleted turn made the erase return 409. Now a row that carries an erased session id, such as a digest, can name a parent that no longer exists. A parent that exists outside the delete set still refuses the erase. A fact or a relation that the erase reaches only through its sources must have every parent in the delete set. So a session that shares a relation or a fact with a deleted parent still refuses. This limit stays until issue 70 is fixed. Because the erase now accepts more sessions, the known reuse of deleted ids in SQLite (issue 70) can reach more of them.
+- A session erase now succeeds for a session with a large digest. Before, a source list over 8192 characters refused the erase. Now one lineage query accepts up to 320000 characters of source lists in total. A source id outside 1 to 2147483647 now refuses the erase.
+
 ### Added
 
 - The admin read `GET /v1/admin/entities` (operation `reads.entities`) takes the query parameter `offset` (default 0, at least 0). The response has the new field `total`, next to `rows`. `total` counts every entity that matches `type`, `q` and the subject, and it ignores `limit` and `offset`. A caller that sends no `offset` gets the first page as before, and the row fields do not change. An `offset` past the last match returns no rows and the real `total`.
@@ -25,6 +30,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The embedder install step in `CONTRIBUTING.md` now pins `ruff==0.17.5`, the same version that CI installs. A contributor no longer gets a newer `ruff` than CI.
 - Two tests no longer assert on elapsed time, so a slow or busy host cannot fail them. The reserved-name scan test counts `hashlib.sha256` calls and checks that the count stays at or below the input length. The lock tests use a fake clock for the wait bound, and a poll signal in place of a fixed 0.3 second wait. No production code changed.
 - The two holder wait tests in `test_sqlite_create_lock.py` now fail for a lock that gives up after one poll. The fake sleep sets its event only after 5 polls. Only the test double changed.
+- The PostgreSQL test of an erase during an archiving batch no longer reads a stale lock state, which could fail it with `no statement waited on a row lock`. It now accepts only a wait that the batch causes. No production code changed.
+- The tests in `test_healthz_selection.py` no longer need a fast health status thread. A slow call or a late thread start of 250 ms no longer makes a test fail. No production code changed.
+
+### Security
+
+- The embedder advisory gate now has one expiring exception, for `CVE-2026-137940` in `pillow` 13.0.0 (review by 2027-01-22). The flaw needs `ImageMath` divide or modulo on a crafted TIFF. The embedder takes text only and never calls `ImageMath`. No fixed `pillow` release exists yet. Remove the entry when `requirements.lock` can move to a fixed release.
 
 ### Fixed
 
