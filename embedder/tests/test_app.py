@@ -7,11 +7,16 @@ the gateway's RemoteEmbedder/RemoteReranker.
 
 from __future__ import annotations
 
+import asyncio
+
+import httpx
+import pytest
 from fastapi.testclient import TestClient
 
 from embedder_service import models
 from embedder_service.app import create_app
 from embedder_service.config import get_settings
+from embedder_service.logging_ import logger
 
 
 def _client() -> TestClient:
@@ -177,6 +182,53 @@ class TestServiceAuth:
             assert c.post("/embed", json={"texts": ["x"]}).status_code == 401
             ok = c.post("/embed", json={"texts": ["x"]}, headers={"Authorization": "Bearer s3cret"})
             assert ok.status_code == 200
+
+    def _refused(self, monkeypatch, configured: str, authorization: bytes) -> None:
+        """A refused request is a plain 401: no error entry and no traceback in the log.
+
+        `TestClient` re-encodes header bytes as UTF-8. `ASGITransport` sends them unchanged.
+        """
+        monkeypatch.setenv("MEMORY_EMBEDDER_AUTH_TOKEN", configured)
+        get_settings.cache_clear()
+
+        async def send() -> httpx.Response:
+            transport = httpx.ASGITransport(app=create_app())
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+                return await c.get("/config", headers={"Authorization": authorization})
+
+        logger.clear()
+        r = asyncio.run(send())
+        assert r.status_code == 401
+        assert r.json() == {"detail": "invalid or missing bearer token"}
+        history = logger.get_history()
+        assert [entry for entry in history if entry["level"] == "ERROR"] == []
+        assert not any("Traceback" in entry["message"] for entry in history)
+
+    def test_wrong_ascii_token_is_refused(self, monkeypatch) -> None:
+        self._refused(monkeypatch, "s3cret", b"Bearer wrong")
+
+    @pytest.mark.parametrize("encoding", ["utf-8", "latin-1"])
+    def test_non_ascii_bearer_value_is_refused(self, monkeypatch, encoding: str) -> None:
+        self._refused(monkeypatch, "s3cret", "Bearer s\u00e9cret".encode(encoding))
+
+    @pytest.mark.parametrize(
+        "authorization",
+        [
+            b"Bearer s3cret",
+            "Bearer s\u00e9cret".encode(),
+            # Starlette reads headers as latin-1, so these bytes become the configured text.
+            "Bearer s\u00e9cret".encode("latin-1"),
+        ],
+        ids=["ascii", "utf-8", "latin-1"],
+    )
+    def test_non_ascii_configured_token_refuses_every_value(
+        self, monkeypatch, authorization: bytes
+    ) -> None:
+        self._refused(monkeypatch, "s\u00e9cret", authorization)
+
+    def test_configured_token_with_undecodable_env_bytes_is_refused(self, monkeypatch) -> None:
+        # os.environ holds a byte that is not UTF-8 as a lone surrogate.
+        self._refused(monkeypatch, "s\udce9cret", b"Bearer s3cret")
 
     def test_healthz_stays_open_for_container_healthchecks(self, monkeypatch) -> None:
         monkeypatch.setenv("MEMORY_EMBEDDER_AUTH_TOKEN", "s3cret")
