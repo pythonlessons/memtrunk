@@ -139,7 +139,13 @@ def _require_token(authorization: str | None = Header(default=None)) -> None:
     provided = ""
     if authorization and authorization.startswith("Bearer "):
         provided = authorization.removeprefix("Bearer ")
-    if not hmac.compare_digest(provided, expected):
+    # compare_digest raises TypeError for non-ASCII str, so compare bytes. surrogateescape covers
+    # an env value that is not UTF-8. The ASCII test stays: Starlette reads headers as latin-1, so
+    # non-ASCII header bytes could otherwise match a non-ASCII configured value.
+    matches = hmac.compare_digest(
+        provided.encode("utf-8"), expected.encode("utf-8", "surrogateescape")
+    )
+    if not (provided.isascii() and matches):
         raise HTTPException(status_code=401, detail="invalid or missing bearer token")
 
 

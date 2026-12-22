@@ -85,3 +85,7 @@ The bearer check answers 401 for a non-ASCII value. The embedder model never loa
 ## Phase outcomes
 
 - Phase 1: APPROVED. `app.py` went from 514 to 420 lines. `prometheus.py` is new. The embedder suite gave 327 passed and 5 skipped.
+- Resume: a later run continued this plan. It did not trust the earlier results.
+- Phase 1: a fresh full review returned APPROVED. The moved code is identical. The suite gave 334 passed and 5 skipped with the phase 2 edits.
+- Phase 2: APPROVED. Files: `embedder/embedder_service/app.py`, `embedder/tests/test_app.py`. Guard mutants failed the new tests as expected. No open issue.
+- Follow-up candidates from phase 2: no startup warning for a non-ASCII configured token. The gateway check in `memory/memtrunk_memory/auth.py` differs for non-ASCII values.
