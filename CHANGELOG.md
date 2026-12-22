@@ -26,6 +26,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Two tests no longer assert on elapsed time, so a slow or busy host cannot fail them. The reserved-name scan test counts `hashlib.sha256` calls and checks that the count stays at or below the input length. The lock tests use a fake clock for the wait bound, and a poll signal in place of a fixed 0.3 second wait. No production code changed.
 - The two holder wait tests in `test_sqlite_create_lock.py` now fail for a lock that gives up after one poll. The fake sleep sets its event only after 5 polls. Only the test double changed.
 - The PostgreSQL test of an erase during an archiving batch no longer reads a stale lock state, which could fail it with `no statement waited on a row lock`. It now accepts only a wait that the batch causes. No production code changed.
+- `scripts/wheel_smoke.sh` no longer pipes output into `grep -q`. Under `pipefail`, an early match could make a passing check fail.
 
 ## [0.9.0] - 2026-12-15
 
