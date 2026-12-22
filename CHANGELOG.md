@@ -6,6 +6,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- A session erase now succeeds after retention deleted old turns. Before, a digest or a relation that named a deleted row made the erase return 409. Now only a parent that still exists outside the delete set refuses the erase. A derived row whose other sources no longer exist is now erased with the session.
+- A session erase now succeeds for a session with a large digest. Before, a source list over 8192 characters refused the erase. Now one lineage query accepts up to 320000 characters of source lists in total. A source id outside 1 to 2147483647 now refuses the erase.
+
 ### Added
 
 - The admin read `GET /v1/admin/entities` (operation `reads.entities`) takes the query parameter `offset` (default 0, at least 0). The response has the new field `total`, next to `rows`. `total` counts every entity that matches `type`, `q` and the subject, and it ignores `limit` and `offset`. A caller that sends no `offset` gets the first page as before, and the row fields do not change. An `offset` past the last match returns no rows and the real `total`.
