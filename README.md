@@ -47,6 +47,29 @@ memtrunk status
 For other clients, install options, offline use and the warm service, read
 [Get started](https://github.com/pythonlessons/memtrunk/blob/main/docs/getting-started.md).
 
+### Hosted memory
+
+To use a memory service that you do not run on your machine, give the install a URL. This example
+uses the hosted service of [MemTrunk Proxy](#memtrunk-proxy). For a service that you run yourself,
+use its URL.
+
+```bash
+memtrunk hooks install --client claude-code --url https://www.memtrunk.com
+export MEMTRUNK_MEMORY_KEY="<your proxy key>"
+```
+
+- Remote mode needs no local database and no embedding model. The install skips the model download.
+- The install never writes the key. The hooks and the MCP entry read it from `MEMTRUNK_MEMORY_KEY`.
+  Export the key in the shell that starts the agent.
+- Remote mode sends your turns to the URL that you give.
+- `--url` and `--data-dir` exclude each other. To return to local mode, run the install again
+  without `--url`.
+- Do not send the model requests of the agent through the same service as well. The hooks then skip.
+  See [Use memory from a hosted service](https://github.com/pythonlessons/memtrunk/blob/main/docs/integrations.md#use-memory-from-a-hosted-service).
+
+This repository ships no hosted service. The tests of the install use a stub service. The steps
+above are not tested against the hosted service.
+
 ## How MemTrunk differs
 
 By default, MemTrunk chooses rows with a relevance gate. It does not re-score them with a second model.
@@ -93,7 +116,7 @@ HTTP transport and the seven tools.
 
 | Command | What it does |
 |---------|--------------|
-| `memtrunk hooks install --client NAME` | Wires the hooks and the MCP server into a client |
+| `memtrunk hooks install --client NAME [--url URL]` | Wires the hooks and the MCP server into a client. With `--url`, they call a memory service |
 | `memtrunk status` | Prints which recall is live and why |
 | `memtrunk mcp` | Serves the seven MCP tools over stdio, or over HTTP with `--http` |
 | `memtrunk model fetch` | Downloads the embedding model into its cache and checks it |
@@ -106,7 +129,9 @@ HTTP transport and the seven tools.
 The relevance gate, called the gate below, keeps or drops each recalled row. The reader is the model
 that answers each question, and the judge is the model that grades each answer.
 
-**The result in short.** The shipped default (the gate on) scores 73.3 percent on LongMemEval-S
+**The result in short.** The numbers in this paragraph come from runs that packed in score order
+(memtrunk-memory 0.18.0 and 0.18.1). The density packer became the default in 0.28.0. With the
+gate on and the default settings, the score packer scores 73.3 percent on LongMemEval-S
 (369, 365 and 365 of 500). The gate is for the memories of coding sessions. On a chat-history
 benchmark it delivers few rows, about 11 for each question. The opt-in chat-history profile scores
 82.3 percent with the gate on (415, 411 and 408 of 500). The profile scores 85.8 percent with the
@@ -114,6 +139,13 @@ gate off (426, 428 and 433 of 500). With the gate on, the profile costs about 18
 tokens. It is not the product default, and it is not tuned for coding sessions. The gate alone
 decides the default size of the context. The [profile
 section](https://github.com/pythonlessons/memtrunk/blob/main/docs/benchmarks.md#the-chat-history-profile-opt-in) says how to turn it on.
+
+The paired comparison of the two packers found no proven gain for the density packer. On
+LongMemEval-S the majority-of-three test shows no difference at the 0.05 level (p 0.5966 in raw
+mode, p 0.0708 in consolidated mode). On LoCoMo in raw mode the density packer scores significantly lower. No committed run measures the
+density packer on LongMemEval-S in raw mode with the default settings. So this page has no score for
+the current default on that corpus. The [packer
+comparison](https://github.com/pythonlessons/memtrunk/blob/main/benchmarks/README.md#packer-comparison-across-the-corpora) has the four results.
 
 Each LongMemEval-S number above comes from the product render of the local engine in raw mode. The
 product render shows the reader the block that the product injects. Raw mode makes no write-path LLM

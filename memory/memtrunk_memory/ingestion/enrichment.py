@@ -51,6 +51,13 @@ from ..clients.embedder_client import (
     get_embedder,
 )
 from ..repositories import capture_inbox, embed_worker_state, session_memory_archive
+from ..repositories.erase_guard import (
+    SourceErasedError,
+    begin_write,
+    require_sources,
+    surviving,
+    surviving_turns,
+)
 from ..shared.chunking import chunking_enabled, split_into_chunks
 from ..shared.runtime_config import (
     MEMORY_RETENTION_DAYS_MAX,
@@ -525,6 +532,12 @@ def _note_enrich_selection_stall(error_type: str) -> None:
         )
 
 
+def _iso_seconds_ago(seconds: float) -> str:
+    """The UTC instant *seconds* ago in the format of ``memory_capture_turn.ts``, so a string
+    compare against that column orders by time."""
+    return (datetime.now(UTC) - timedelta(seconds=seconds)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+
 async def _live_session_ids(sm: async_sessionmaker[AsyncSession]) -> list[str]:
     """Sessions that captured a turn within ``effective_live_window_sec()`` — the priority
     lane's input, and the jobs process's only view of who is talking right now (the web
@@ -534,10 +547,14 @@ async def _live_session_ids(sm: async_sessionmaker[AsyncSession]) -> list[str]:
     tick degrades to the pure-FIFO behaviour it had before the priority lane. The failure is still
     counted by the caller — a liveness read that raises every tick means the priority lane
     is permanently off, which must not look like "nobody is active"."""
-    cutoff = datetime.now(UTC) - timedelta(seconds=effective_live_window_sec())
     return await capture_inbox.recently_active_sessions(
-        sm, cutoff_iso=cutoff.strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        sm, cutoff_iso=_iso_seconds_ago(effective_live_window_sec())
     )
+
+
+# Rows of a live session that never enrich (turns under the content floor) stay unenriched
+# forever, so the lane read them again on every tick. Older rows wait for the backlog leg.
+_LANE_ROW_LOOKBACK_SEC = 3600
 
 
 async def _select_batch_rows(
@@ -591,6 +608,7 @@ async def _select_batch_rows(
                 limit=live_cap,
                 exclude_pairs=exclude_pairs,
                 min_content_chars=min_content_chars,
+                captured_since=_iso_seconds_ago(_LANE_ROW_LOOKBACK_SEC),
             )
         except Exception as exc:  # noqa: BLE001 — the backlog leg below still drains
             logger.warn(f"[MemoryEnrichment] live-lane fetch failed: {_brief(exc)}")
@@ -622,21 +640,6 @@ def _lost_insert_race(exc: Exception) -> bool:
     """True when the unique index on ``sessionContentId`` refused the write. Another process
     enriched the same turns first, and its rows are already stored."""
     return isinstance(exc, IntegrityError) and "sessionContentId" in str(getattr(exc, "orig", exc))
-
-
-async def _begin_write_transaction(session: AsyncSession) -> None:
-    """Take the SQLite write lock before the first read of a transaction that will write.
-
-    SQLite starts a transaction as a read. When another process commits before this one's first
-    write, the upgrade fails at once with "database is locked" and the busy timeout does not
-    apply. BEGIN IMMEDIATE takes the lock first and waits for it. Other databases need nothing.
-    """
-    connection = await session.connection()
-    if connection.dialect.name != "sqlite":
-        return
-    raw = await connection.get_raw_connection()
-    if not getattr(raw.driver_connection, "in_transaction", False):
-        await connection.exec_driver_sql("BEGIN IMMEDIATE")
 
 
 def _brief(exc: Exception) -> str:
@@ -714,6 +717,11 @@ async def enrich_batch(sm: async_sessionmaker[AsyncSession]) -> int:
 
     try:
         async with sm() as session:
+            turns = [(row["userId"], row["sessionContentId"]) for row in memory_rows]
+            alive = await surviving_turns(session, turns)
+            memory_rows = [row for row in memory_rows if row["sessionContentId"] in alive]
+            if not memory_rows:
+                return 0
             # auto-stamps embeddingModel with the embedder's reported identity
             ids = await insert_memories(
                 session, memory_rows, current_model=current_embedder_model()
@@ -743,8 +751,15 @@ async def enrich_batch(sm: async_sessionmaker[AsyncSession]) -> int:
     # siblings' entity/mention rows either.
     try:
         async with sm() as session:
-            await _begin_write_transaction(session)
+            await begin_write(session)
+            stored = [{**row, "id": i} for i, row in zip(ids, memory_rows, strict=True)]
+            alive = set()
+            for user_id in {row["userId"] for row in stored}:
+                owned = [row for row in stored if row["userId"] == user_id]
+                alive |= await surviving(session, user_id, owned)
             for memory_id, mem_row in zip(ids, memory_rows, strict=True):
+                if memory_id not in alive:
+                    continue
                 names = extract_entity_mentions(mem_row["content"])
                 if not names:
                     continue
@@ -834,7 +849,7 @@ def _note_reembed_stall(error_type: str | None, rows: list[dict[str, Any]] | Non
 
 async def _reembed_rows_individually(
     embedder: Embedder, rows: list[dict[str, Any]]
-) -> tuple[list[tuple[int, list[float]]], list[tuple[int, str]]]:
+) -> tuple[list[tuple[int, str, list[float]]], list[tuple[int, str, str]]]:
     """Per-row fallback for a batch the embedder REJECTED: embed each row alone so one
     unembeddable row cannot hold its batch-mates hostage — the stall this exists for
     is a batch that fails as a unit, is re-selected every tick, and writes nothing
@@ -845,8 +860,8 @@ async def _reembed_rows_individually(
     rather than hammered one-by-one, and charging them an attempt would back off the
     whole corpus over an outage they had no part in.
     """
-    updates: list[tuple[int, list[float]]] = []
-    failures: list[tuple[int, str]] = []
+    updates: list[tuple[int, str, list[float]]] = []
+    failures: list[tuple[int, str, str]] = []
     for index, row in enumerate(rows):
         vectors, kind, error_type = await embed_documents_classified(
             embedder, [row["content"]], log_prefix="MemoryEnrichment:reembed-solo"
@@ -859,9 +874,9 @@ async def _reembed_rows_individually(
             break
         vector = vectors[0] if vectors else None
         if vector is None:
-            failures.append((row["id"], error_type or "unknown"))
+            failures.append((row["id"], row["content"], error_type or "unknown"))
         else:
-            updates.append((row["id"], vector))
+            updates.append((row["id"], row["content"], vector))
         await _throttle_pause()
     return updates, failures
 
@@ -870,8 +885,8 @@ async def _write_reembed_results(
     sm: async_sessionmaker[AsyncSession],
     *,
     model: str,
-    updates: list[tuple[int, list[float]]],
-    failures: list[tuple[int, str]],
+    updates: list[tuple[int, str, list[float]]],
+    failures: list[tuple[int, str, str]],
 ) -> int:
     """Persist one re-embed batch's outcomes in a single transaction — fresh vectors
     (which also clear any prior quarantine) plus per-row failure backoff — and return
@@ -899,14 +914,19 @@ async def _write_reembed_results(
     )
     try:
         async with sm() as session:
-            for memory_id, embedding in updates:
+            for memory_id, content, embedding in updates:
                 await update_embedding(
-                    session, memory_id=memory_id, embedding=embedding, embedding_model=model
+                    session,
+                    memory_id=memory_id,
+                    content=content,
+                    embedding=embedding,
+                    embedding_model=model,
                 )
-            for memory_id, error_type in failures:
+            for memory_id, content, error_type in failures:
                 await mark_embed_failure(
                     session,
                     memory_id=memory_id,
+                    content=content,
                     error_type=error_type,
                     backoff_base=backoff_base,
                     backoff_max=backoff_max,
@@ -1031,6 +1051,7 @@ async def _backfill_chunks(
             continue
         try:
             async with sm() as session:
+                await require_sources(session, row["userId"], [row])
                 await replace_chunks(
                     session,
                     memory_id=row["id"],
@@ -1044,6 +1065,8 @@ async def _backfill_chunks(
                 )
                 await session.commit()
             chunked += 1
+        except SourceErasedError:
+            logger.debug(f"[MemoryEnrichment] chunks discarded, memory id={row['id']} was erased")
         except Exception as exc:  # noqa: BLE001
             logger.warn(f"[MemoryEnrichment] chunk write failed for memory id={row['id']}: {exc}")
     return chunked
@@ -1139,14 +1162,14 @@ async def reembed_batch(
                 _note_reembed_stall(error_type, rows)
                 return 0
 
-            updates: list[tuple[int, list[float]]] = []
-            failures: list[tuple[int, str]] = []
+            updates: list[tuple[int, str, list[float]]] = []
+            failures: list[tuple[int, str, str]] = []
             if kind == "rejected":
                 updates, failures = await _reembed_rows_individually(embedder, rows)
             else:
                 for row, vector in zip(rows, vectors, strict=True):
                     if vector is not None:
-                        updates.append((row["id"], vector))
+                        updates.append((row["id"], row["content"], vector))
                     await _throttle_pause()
 
             written = await _write_reembed_results(

@@ -1,0 +1,137 @@
+"""The guard between an erase and a worker that waited for a model call.
+
+A worker reads source rows, calls a model and then writes derived rows. An erase can commit in
+between. So each erase takes a lock of the user first, and each such writer checks its sources
+under that lock in its write transaction, after its last slow call.
+
+* ``lock_for_erase`` is the first statement of each erase transaction. On PostgreSQL it takes an
+  exclusive advisory lock of the user. It waits for the writers that passed their check, and its
+  next statement sees their rows.
+* A writer takes the same lock in shared mode and never waits. A failed try means that an erase
+  holds or waits for the lock, so the writer discards its rows.
+* The lock and the read are separate statements, so under READ COMMITTED the read has a new
+  snapshot.
+* On SQLite both sides take the write lock before the first read.
+
+Lock order. An erase takes this lock before every other lock. A writer takes it at any point,
+because it never waits for it, but always before ``graph.upsert_entities``. See the graph lock in
+repositories/graph.py.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping, Sequence
+from itertools import batched
+from typing import Any, Final
+
+from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from ..shared.models import MemoryCaptureTurn, SessionMemory
+from .session_memory import not_subagent_hidden
+
+_ID_CHUNK: Final = 500  # asyncpg limits the bind parameters of one statement
+_IDENTITY: Final = ("ts", "role", "content", "project", "sessionId", "sessionContentId")
+
+
+class SourceErasedError(Exception):
+    """A source row of a derived write is gone, or an erase of its user runs."""
+
+
+async def begin_write(session: AsyncSession) -> None:
+    """Take the SQLite write lock before the first read of a transaction that will write.
+
+    SQLite starts a transaction as a read. When another process commits before this one's first
+    write, the upgrade fails at once with "database is locked" and the busy timeout does not
+    apply. BEGIN IMMEDIATE takes the lock first and waits for it. Other databases need nothing.
+    """
+    connection = await session.connection()
+    if connection.dialect.name != "sqlite":
+        return
+    raw = await connection.get_raw_connection()
+    if not getattr(raw.driver_connection, "in_transaction", False):
+        await connection.exec_driver_sql("BEGIN IMMEDIATE")
+
+
+async def _advisory_lock(session: AsyncSession, function: str, user_id: str) -> Any:
+    statement = text(f"SELECT {function}(hashtextextended(:key, 0))")
+    return await session.scalar(statement, {"key": f"memory-erase:{user_id}"})
+
+
+async def lock_for_erase(session: AsyncSession, user_id: str) -> None:
+    """Wait for the writers of *user_id* and keep new ones out until the transaction ends."""
+    if session.get_bind().dialect.name != "postgresql":
+        await begin_write(session)
+        return
+    await _advisory_lock(session, "pg_advisory_xact_lock", user_id)
+
+
+async def try_writer_lock(session: AsyncSession, user_id: str) -> bool:
+    """Keep an erase of *user_id* out until the transaction ends. False means that an erase holds
+    or waits for the lock. It never waits on PostgreSQL, because a writer can hold row locks that
+    the erase needs."""
+    if session.get_bind().dialect.name != "postgresql":
+        await begin_write(session)
+        return True
+    return bool(await _advisory_lock(session, "pg_try_advisory_xact_lock_shared", user_id))
+
+
+async def require_no_erase(session: AsyncSession, user_id: str) -> None:
+    """``try_writer_lock`` for a writer that checks its sources itself."""
+    if not await try_writer_lock(session, user_id):
+        raise SourceErasedError
+
+
+async def surviving(
+    session: AsyncSession, user_id: str, rows: Sequence[Mapping[str, Any]]
+) -> set[int]:
+    """The ids of the ``session_memory`` *rows* that still name the row that the worker read.
+
+    A row survives when its id exists for the user and each identity column that it carries has
+    the same value. SQLite gives a deleted id to a new row, so the id alone proves nothing. No
+    row survives while an erase of the user runs.
+    """
+    if not rows or not await try_writer_lock(session, user_id):
+        return set()
+    compared = [name for name in _IDENTITY if any(name in row for row in rows)]
+    columns = [getattr(SessionMemory, name) for name in compared]
+    found: dict[int, Mapping[Any, Any]] = {}
+    for chunk in batched([row["id"] for row in rows], _ID_CHUNK):
+        statement = select(SessionMemory.id, *columns).where(
+            SessionMemory.userId == user_id,
+            SessionMemory.id.in_(chunk),
+            not_subagent_hidden(user_id),
+        )
+        found.update({row.id: row._mapping for row in await session.execute(statement)})
+    return {
+        row["id"]
+        for row in rows
+        if (stored := found.get(row["id"])) is not None
+        and all(stored[name] == row[name] for name in compared if name in row)
+    }
+
+
+async def require_sources(
+    session: AsyncSession, user_id: str, rows: Sequence[Mapping[str, Any]]
+) -> None:
+    """Raise ``SourceErasedError`` unless every one of *rows* survives (see ``surviving``)."""
+    if {row["id"] for row in rows} - await surviving(session, user_id, rows):
+        raise SourceErasedError
+
+
+async def surviving_turns(session: AsyncSession, turns: Iterable[tuple[str, int]]) -> set[int]:
+    """The ids of the captured *turns* (``(userId, id)``) that still exist. SQLite never reuses
+    an id of that table. No turn of a user survives while an erase of that user runs."""
+    by_user: dict[str, list[int]] = {}
+    for user_id, turn_id in turns:
+        by_user.setdefault(user_id, []).append(turn_id)
+    found: set[int] = set()
+    for user_id, turn_ids in by_user.items():
+        if not await try_writer_lock(session, user_id):
+            continue
+        for chunk in batched(turn_ids, _ID_CHUNK):
+            statement = select(MemoryCaptureTurn.id).where(
+                MemoryCaptureTurn.userId == user_id, MemoryCaptureTurn.id.in_(chunk)
+            )
+            found.update(await session.scalars(statement))
+    return found

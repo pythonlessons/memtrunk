@@ -31,6 +31,7 @@ from memtrunk_memory.shared.platform.engine import (
 )
 from tests.attempt_fence_support import clock, fence_db  # noqa: F401 — fixtures for the attempt-fence tests
 from tests.agent_report_support import selector_db  # noqa: F401 — fixture for the agent-report selector tests
+from tests.environment_support import environment_is_restored_after_each_module  # noqa: F401 — autouse fixture: no module sees the environment changes of an earlier one
 from tests.local_service_support import _no_service_outlives_the_session, data_dir  # noqa: F401 — fixtures for the warm local service tests
 from tests.service_support import make_service  # noqa: F401 — fixture for the standalone-service tests
 from tests.settings_support import reset_settings_caches
@@ -49,6 +50,19 @@ def _isolate_config_dir(tmp_path_factory: pytest.TempPathFactory) -> Iterator[No
     """
     with pytest.MonkeyPatch.context() as mp:
         mp.setenv("MEMTRUNK_CONFIG_DIR", str(tmp_path_factory.getbasetemp() / "memory-state"))
+        yield
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _empty_bench_stores(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
+    """Point MEMTRUNK_BENCH_STORES at an empty directory for the whole session.
+
+    The QA runner loads finished cases from the stores directory by default. Without this, the
+    stores in ~/memtrunk-bench/stores of a developer would change what a test builds. The fixture
+    has session scope so that a module fixture that records the environment sees the variable."""
+    empty = tmp_path_factory.mktemp("no-stores")
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("MEMTRUNK_BENCH_STORES", str(empty))
         yield
 
 
@@ -91,6 +105,7 @@ def _isolate_settings_cache() -> Iterator[None]:
     - the local selection provider cache and its once-only log notes
     - the once-only log note of the selection health block
     - the injection-signal scorer's adaptive batch size and quarantine tracking
+    - the unflushed recall totals
     - the standalone-service flag and the service's last embedder-dimension verdict
     - the enrichment worker's adaptive batch size, so no test starts at a size that an earlier
       test shrank
@@ -104,7 +119,7 @@ def _isolate_settings_cache() -> Iterator[None]:
         enrichment_backlog_cache,
     )
     from memtrunk_memory.injection import live_sessions, local_selection
-    from memtrunk_memory.observability import injection_signal_worker
+    from memtrunk_memory.observability import injection_signal_worker, recall_totals
     from memtrunk_memory.repositories.session_memory import reset_hnsw_capability_for_testing
     from memtrunk_memory import service_workers
     from memtrunk_memory.shared import gateway_policy, knob_store, selection_health
@@ -127,6 +142,7 @@ def _isolate_settings_cache() -> Iterator[None]:
         local_selection.reset_for_testing()
         selection_health.reset_for_testing()
         injection_signal_worker._reset_state()
+        recall_totals.reset_for_testing()
         reset_recall_executor_for_testing()
 
     reset()
@@ -170,6 +186,19 @@ async def _no_reranker_push_outlives_the_test() -> AsyncIterator[None]:
     yield
     await settings_admin.cancel_reranker_pushes()
     settings_admin._reranker_push_lock = asyncio.Lock()
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _no_spend_buffering_outlives_the_test() -> AsyncIterator[None]:
+    """Turn the digest spend buffer off after every test and drop what it still holds.
+
+    The buffer is process-wide state. A test that left it on would make the next test's charges
+    stay in memory, and the flush loop of an earlier event loop would outlive it."""
+    from memtrunk_memory.repositories import digest_spend
+
+    yield
+    digest_spend._pending.clear()
+    await digest_spend.stop_buffering()
 
 
 @pytest.fixture

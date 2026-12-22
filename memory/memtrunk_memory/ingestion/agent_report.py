@@ -37,8 +37,10 @@ from .agent_report_prompt import (
     parse_reply,
 )
 from .attempt_guard import MIN_COST_USD, guarded_attempt
+from .consolidation import _apply_worker_statement_timeout, _queue_settings
 from .consolidation_throttle import RateLimiter
 from .spend_meter import spend_meter_scope
+from .subagent_turn_facts import TurnFactsJob, run_subagent_turn_facts
 from .summarizer import ApiSummarizer
 from .summarizer_resolution import resolve_summarizer_key_source
 
@@ -162,6 +164,7 @@ async def _process(
             logger.debug("[MemoryAgentReport] deferred: incomplete_run")
             return DEFERRED
         if not (prompt := build_prompt(turns)):
+            await _apply_stamp_timeout(session)
             if (
                 await repository.enrollment(
                     session, user_id=user_id, project=run.project, lock=True
@@ -248,6 +251,7 @@ async def _process(
         nonlocal report_id
         if not content or not _gates():
             return
+        await _apply_stamp_timeout(session)
         report_id = await repository.persist(
             session,
             user_id=user_id,
@@ -309,6 +313,26 @@ async def _process(
             eligible=lambda: owner_unchanged(check_source=False),
             limiter=limiter,
         )
+        await _mine_turn_facts(
+            sm,
+            lambda: TurnFactsJob(
+                user_id=user_id,
+                project=run.project,
+                session_id=session_id,
+                agent_id=run.agent_id,
+                report_id=report_id,
+                turn_ids=[t["id"] for t in turns],
+                ts=run.newest_ts,
+                consent=consent,
+                model=candidate.model,
+                pricing=pricing,
+                cap=cap,
+                source_origins=frozenset(t["originClass"] for t in turns),
+            ),
+            summarizer=summarizer,
+            eligible=lambda: owner_unchanged(check_source=False),
+            limiter=limiter,
+        )
     return PAID
 
 
@@ -333,6 +357,40 @@ async def _mine_report(
         logger.warn(f"[{_LABEL}] report facts stage failed: {type(exc).__name__}")
 
 
+async def _mine_turn_facts(
+    sm: async_sessionmaker[AsyncSession],
+    make_job: Callable[[], TurnFactsJob],
+    *,
+    summarizer: ApiSummarizer,
+    eligible: Callable[[], Awaitable[bool]],
+    limiter: RateLimiter,
+) -> None:
+    """Run the subagent turn-facts stage after the report row committed. A failure never reaches it.
+
+    *make_job* runs inside the guard, so an error while it builds the job stays local too.
+    """
+    try:
+        status = await run_subagent_turn_facts(
+            sm, make_job(), summarizer=summarizer, eligible=eligible, limiter=limiter
+        )
+        logger.debug(f"[{_LABEL}] subagent turn facts stage: {status}")
+    except Exception as exc:  # noqa: BLE001 — the report row already committed
+        logger.warn(f"[{_LABEL}] subagent turn facts stage failed: {type(exc).__name__}")
+
+
+async def _apply_stamp_timeout(session: AsyncSession) -> None:
+    """Run the rest of this transaction at the worker statement timeout.
+
+    The memory pool default of 5 s is too short for a stamp that waits on a row lock held by
+    a concurrent stamper. The report write runs inside the attempt fence settle transaction at
+    the same 5 s default. A slow write there would roll back the settle and lose a paid report.
+    Call it after the settle statements, because it applies only to the statements that
+    follow."""
+    await _apply_worker_statement_timeout(
+        session, int(_queue_settings()["consolidationStatementTimeoutMs"])
+    )
+
+
 async def _skip(
     session: AsyncSession,
     user_id: str,
@@ -343,6 +401,7 @@ async def _skip(
     *,
     project_scoped: bool = True,
 ) -> None:
+    await _apply_stamp_timeout(session)
     stamped = await repository.skip_run(
         session,
         user_id=user_id,
@@ -426,6 +485,7 @@ async def run_agent_report_tick(
             )
         if orphan_ids:
             async with sm() as session, session.begin():
+                await _apply_stamp_timeout(session)
                 for memory_id in orphan_ids:
                     if triage >= MAX_TRIAGE_PER_TICK:
                         break

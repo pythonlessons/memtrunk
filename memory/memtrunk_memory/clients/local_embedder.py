@@ -24,12 +24,17 @@ restore its modification time. A cache root that only its owner can enter needs 
 
 ``ensure_model`` downloads and checks the files without loading the model, so that an install
 step can do the download before the first embed call.
+
+An opt-in embedding cache (``MEMORY_EMBEDDING_CACHE_PATH``, see ``embedding_cache.py``) answers
+``embed_documents`` for a text that it holds, without the model. A call whose texts are all in the
+cache never loads the model.
 """
 
 from __future__ import annotations
 
 import contextlib
 import hashlib
+import importlib.metadata
 import importlib.util
 import json
 import os
@@ -43,6 +48,7 @@ from urllib.parse import urlsplit
 
 from ..shared.platform.logs import logger
 from ..shared.runtime_config import get_settings
+from .embedding_cache import EmbeddingCache
 
 # ONNX Runtime reads this switch when it is imported. Without it, the import writes a device id
 # and a queue of usage events under the home directory. A non-empty value that the user set stays.
@@ -116,6 +122,31 @@ class LocalEmbedderUnavailable(RuntimeError):
 
 class LocalModelError(RuntimeError):
     """A problem with the model files that the user can fix. The message is one printable line."""
+
+
+def _library_version(name: str) -> str:
+    try:
+        return importlib.metadata.version(name)
+    except importlib.metadata.PackageNotFoundError:
+        return "missing"
+
+
+def _cache_identity() -> tuple[str, ...]:
+    """Every fact of the model that changes a vector. The cache key hashes these fields."""
+    spec = LOCAL_MODEL_SPEC
+    return (
+        f"model={LOCAL_MODEL_NAME}",
+        f"hf={spec['hf']}",
+        f"revision={spec['revision']}",
+        *(f"sha256:{rel}={pin['sha256']}" for rel, pin in LOCAL_MODEL_FILES.items()),
+        f"dim={spec['dim']}",
+        f"max_seq_len={MAX_SEQ_LEN}",
+        f"pooling={spec['pooling']}",
+        f"normalization={spec['normalization']}",
+        "batching=single",
+        f"fastembed={_library_version('fastembed')}",
+        f"onnxruntime={_library_version('onnxruntime')}",
+    )
 
 
 def _offline() -> bool:
@@ -345,12 +376,21 @@ class LocalEmbedder:
     A failed load is remembered for ``RETRY_COOLDOWN_SEC``. Calls inside that time raise
     ``LocalEmbedderUnavailable`` at once, so a missing network never repeats the load on every
     recall. Queries and passages take the same path, as in the service ``/embed`` endpoint.
-    ``threads`` caps the ONNX Runtime thread pool, and 0 leaves it uncapped.
+    ``threads`` caps the ONNX Runtime thread pool, and 0 leaves it uncapped. ``embedding_cache_path``
+    turns on the vector cache. ``embed_documents`` then embeds each text that the cache lacks alone,
+    as a batch of one, because a vector depends on its batch neighbours (see ``embedding_cache.py``).
     """
 
-    def __init__(self, cache_dir: Path, threads: int = 0) -> None:
+    def __init__(
+        self, cache_dir: Path, threads: int = 0, embedding_cache_path: Path | None = None
+    ) -> None:
         self._cache_dir = cache_dir
         self._threads = threads
+        self._vector_cache = (
+            EmbeddingCache(embedding_cache_path, _cache_identity(), LOCAL_MODEL_SPEC["dim"])
+            if embedding_cache_path is not None
+            else None
+        )
         self._lock = threading.Lock()
         self._model: Any = None
         self._retry_at = 0.0
@@ -363,7 +403,25 @@ class LocalEmbedder:
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
         if not texts:
             return []
-        return [vec.tolist() for vec in self._loaded().embed(texts, batch_size=ONNX_BATCH_SIZE)]
+        if (cache := self._vector_cache) is None:
+            return self._embed(texts)
+        keys = [cache.key(text) for text in texts]
+        vectors = cache.get_many(keys)
+        if missing := {
+            key: text for key, text in zip(keys, texts, strict=True) if key not in vectors
+        }:
+            fresh = {key: self._embed([text], 1)[0] for key, text in missing.items()}
+            cache.put_many(fresh)
+            vectors |= fresh
+        return [list(vectors[key]) for key in keys]
+
+    def _embed(self, texts: list[str], batch_size: int = ONNX_BATCH_SIZE) -> list[list[float]]:
+        return [vec.tolist() for vec in self._loaded().embed(texts, batch_size=batch_size)]
+
+    def warm(self) -> None:
+        """Load and verify the model now. A vector cache never answers for this call, so a model
+        that cannot load raises ``LocalEmbedderUnavailable`` even when every text is cached."""
+        self._loaded()
 
     def embed_query(self, text: str) -> list[float]:
         return self.embed_documents([text])[0]
@@ -406,10 +464,13 @@ def ensure_model(cache_dir: Path | None = None) -> Path:
     return Path(_verified_snapshot(cache_dir))
 
 
-def build_local_embedder(configured_cache_dir: str, threads: int = 0) -> LocalEmbedder | None:
+def build_local_embedder(
+    configured_cache_dir: str, threads: int = 0, configured_embedding_cache_path: str = ""
+) -> LocalEmbedder | None:
     """The embedder for ``MEMORY_EMBEDDING_PROVIDER=local``, or None with one error line when the
     optional ``fastembed`` package is missing or no cache directory can be resolved. It loads
-    nothing: the first embed call does."""
+    nothing: the first embed call does. An empty ``configured_embedding_cache_path`` leaves the
+    vector cache off. A path that cannot resolve turns it off with one warning."""
     if importlib.util.find_spec("fastembed") is None:
         logger.error(
             "[memory] MEMORY_EMBEDDING_PROVIDER=local needs the fastembed package: install "
@@ -421,4 +482,17 @@ def build_local_embedder(configured_cache_dir: str, threads: int = 0) -> LocalEm
     except LocalModelError as exc:
         logger.error(f"[memory] {exc} Recall stays lexical.")
         return None
-    return LocalEmbedder(cache_dir, threads)
+    embedding_cache_path = None
+    if configured_embedding_cache_path:
+        try:
+            resolved = Path(configured_embedding_cache_path).expanduser()
+        except RuntimeError:
+            resolved = None
+        if resolved is not None and resolved.is_absolute():
+            embedding_cache_path = resolved
+        else:
+            logger.warn(
+                "[memory] MEMORY_EMBEDDING_CACHE_PATH is not an absolute path and has no home "
+                "directory to expand, so the embedding cache is off"
+            )
+    return LocalEmbedder(cache_dir, threads, embedding_cache_path)

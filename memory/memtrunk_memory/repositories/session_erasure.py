@@ -1,7 +1,7 @@
 """Bounded owner/project erasure; the caller owns the single transaction."""
 
 from collections import deque
-from itertools import islice
+from itertools import batched, islice
 from typing import Any, cast
 
 from sqlalchemy import JSON, CursorResult, Select, String, case, delete, false, func, or_, select
@@ -24,12 +24,17 @@ from ..shared.models import (
     SessionMemoryChunk,
     UsefulnessToolExcerpt,
 )
-from . import agent_report, memory_injection_query
+from . import agent_report, memory_injection_query, subagent_turn_fact_run
+from .erase_guard import lock_for_erase
+from .graph import delete_mentions, delete_relations, reconcile_entities
 from .label_stat import MEMORY_SCOPE_KINDS
 
 MAX_LINEAGE_ROWS = 5000
 MAX_LINEAGE_EDGES = 20000
-MAX_LINEAGE_BYTES = 8192
+# The text budget of one lineage query. It cannot refuse a closure that MAX_LINEAGE_EDGES accepts: the
+# service writes each id once in a list, so an edge takes 12 characters at most. The spare 4 for each
+# edge cover the NULL values of MAX_LINEAGE_ROWS rows.
+MAX_LINEAGE_BYTES = 16 * MAX_LINEAGE_EDGES
 BATCH = 200
 
 
@@ -96,14 +101,16 @@ async def inventory(session: AsyncSession, *, user_id: str, project: str | None)
     return {"sessions": sessions, "nullSessionRows": null_rows, "truncated": len(totals) > 200}
 
 
-def _bounded_sources(column: Any) -> Any:
-    return case((func.length(sql_cast(column, String)) <= MAX_LINEAGE_BYTES, column), else_=None)
+def _bounded_sources(row_id: Any, column: Any) -> tuple[Any, Any]:
+    """Each row's lineage and the query's running text size. Past the budget the lineage is NULL."""
+    size = func.sum(func.length(sql_cast(column, String))).over(order_by=row_id)
+    return case((size <= MAX_LINEAGE_BYTES, column), else_=None), size
 
 
 def _sources(value: Any) -> set[int]:
     if value is None:
         return set()
-    if not isinstance(value, list) or any(type(item) is not int for item in value):
+    if not isinstance(value, list) or any(type(i) is not int or not 0 < i < 2**31 for i in value):
         raise SessionErasureConflict()
     return set(value)
 
@@ -126,9 +133,7 @@ async def _closure(
     session: AsyncSession, *, user_id: str, project: str | None, session_ids: list[str]
 ) -> tuple[set[int], set[int]]:
     metadata = select(
-        SessionMemory.id,
-        _bounded_sources(SessionMemory.sourceIds),
-        func.length(sql_cast(SessionMemory.sourceIds, String)),
+        SessionMemory.id, *_bounded_sources(SessionMemory.id, SessionMemory.sourceIds)
     )
     roots = (
         await session.execute(
@@ -161,7 +166,8 @@ async def _closure(
             added.append(id)
         return added
 
-    pending = deque(remember(roots, sources))
+    own = remember(roots, sources)
+    pending = deque(own)
     while pending:
         frontier = list(islice(pending, 0, BATCH))
         for _ in frontier:
@@ -195,8 +201,7 @@ async def _closure(
             await session.execute(
                 select(
                     MemoryRelation.id,
-                    _bounded_sources(MemoryRelation.sourceMemoryIds),
-                    func.length(sql_cast(MemoryRelation.sourceMemoryIds, String)),
+                    *_bounded_sources(MemoryRelation.id, MemoryRelation.sourceMemoryIds),
                 )
                 .where(
                     MemoryRelation.userId == user_id,
@@ -207,8 +212,17 @@ async def _closure(
         ).all()
         remember(relations, relation_sources)
     doomed = set(sources)
-    conflicts = sum(bool(parents - doomed) for parents in sources.values())
-    conflicts += sum(bool(parents - doomed) for parents in relation_sources.values())
+    # Retention deletes old turns, so a row of these sessions can name a parent that is gone. A row
+    # that only the lineage reaches, and each relation, must keep all parents in the delete set.
+    # SQLite reuses a deleted id, so a missing parent can show that another id there is stale too.
+    own_lineages = [sources[id] for id in own]
+    existing: set[int] = set()
+    for batch in batched(set().union(*own_lineages) - doomed, BATCH):
+        query = select(SessionMemory.id).where(SessionMemory.id.in_(batch))
+        existing.update(await session.scalars(query))
+    strict = (*(sources[id] for id in doomed.difference(own)), *relation_sources.values())
+    conflicts = sum(bool(parents & existing) for parents in own_lineages)
+    conflicts += sum(bool(parents - doomed) for parents in strict)
     if conflicts:
         raise SessionErasureConflict(count=conflicts)
     return doomed, set(relation_sources)
@@ -293,6 +307,7 @@ def _add(counts: dict[str, int], more: dict[str, int]) -> None:
 async def remove(
     session: AsyncSession, *, user_id: str, project: str | None, session_ids: list[str]
 ) -> dict[str, int]:
+    await lock_for_erase(session, user_id)
     doomed, relations = await _closure(
         session, user_id=user_id, project=project, session_ids=session_ids
     )
@@ -308,6 +323,7 @@ async def remove(
             "memory_injection_event",
             "consolidation_job_progress",
             "consolidation_job",
+            "subagent_turn_fact_run",
             "session_memory",
             "session_memory_archive",
             "memory_capture_turn",
@@ -346,6 +362,7 @@ async def remove(
     counts["memory_injection_query"] = await memory_injection_query.delete_for_sessions(
         session, user_id=user_id, project=project, session_ids=session_ids, event_ids=events
     )
+    touched: set[tuple[str, int]] = set()
     iterator = iter(sorted(doomed))
     while batch := list(islice(iterator, BATCH)):
         memories = select(SessionMemory.id).where(
@@ -385,7 +402,14 @@ async def remove(
             MemoryInjectionSignal.eventId.in_(project_events),
             MemoryInjectionSignal.memoryId.in_(memories),
         )
-        for model in models:
+        removed, entities = await delete_mentions(
+            session,
+            MemoryEntityMention.userId == user_id,
+            MemoryEntityMention.memoryId.in_(memories),
+        )
+        counts["memory_entity_mention"] += removed
+        touched |= entities
+        for model in (MemoryConcept, SessionMemoryChunk):
             project_guard = (
                 (SessionMemoryChunk.project == project,) if model is SessionMemoryChunk else ()
             )
@@ -396,11 +420,6 @@ async def remove(
                 model.memoryId.in_(memories),
                 *project_guard,
             )
-    iterator = iter(sorted(relations))
-    while batch := list(islice(iterator, BATCH)):
-        counts["memory_relation"] += await _delete(
-            session, MemoryRelation, MemoryRelation.userId == user_id, MemoryRelation.id.in_(batch)
-        )
     counts["memory_injection_event"] = await _delete(
         session,
         MemoryInjectionEvent,
@@ -428,6 +447,9 @@ async def remove(
     )
     iterator = iter(sorted(doomed))
     while batch := list(islice(iterator, BATCH)):
+        counts["subagent_turn_fact_run"] += await subagent_turn_fact_run.delete_runs_of_reports(
+            session, user_id, batch
+        )
         counts["session_memory"] += await _delete(
             session,
             SessionMemory,
@@ -454,4 +476,14 @@ async def remove(
     )
     if extensions.get_erasure() is not None:
         counts[UsefulnessToolExcerpt.__tablename__] = excerpts
+    # Last, because both graph steps take the exclusive graph lock. See repositories/graph.py.
+    iterator = iter(sorted(relations))
+    while batch := list(islice(iterator, BATCH)):
+        removed, endpoints = await delete_relations(
+            session, MemoryRelation.userId == user_id, MemoryRelation.id.in_(batch)
+        )
+        counts["memory_relation"] += removed
+        touched |= endpoints
+    # After the relation delete, so that a deleted relation does not keep its endpoints.
+    await reconcile_entities(session, touched)
     return counts

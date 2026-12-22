@@ -17,6 +17,7 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..repositories import agent_report as report_repository
+from ..repositories.erase_guard import SourceErasedError, require_sources
 from ..shared.models import MEMORY_NON_PROMOTABLE_ORIGIN_CLASSES
 from ..shared.platform.logs import logger
 from ..shared.runtime_config import agent_report_facts_enabled
@@ -80,16 +81,11 @@ class ReportFactsJob:
     source_origins: frozenset[str | None]
 
 
-def parse_claims(reply: str, *, prompt: str) -> Claims:
-    """Decisions, facts and procedures of one digest reply, after the structural quality gate.
+def digest_claims(digest: dict[str, Any]) -> Claims:
+    """Decisions, facts and procedures of one parsed digest, after the quality gate and the scrub.
 
-    A reply that is too long, has too many tags or has no valid block yields no claims. The
-    parser never raises.
+    No count cap applies here. The caller bounds the number of claims.
     """
-    if len(reply) > MAX_REPLY_CHARS or reply.count("<") > MAX_REPLY_TAGS:
-        logger.debug(f"[{_LABEL}] reply refused before parsing: chars={len(reply)}")
-        return [], []
-    digest = parse_digest_xml(reply, prompt=prompt)
     gate_on = fact_quality_gate_enabled()
     facts = [
         {**fact, "text": text}
@@ -107,6 +103,19 @@ def parse_claims(reply: str, *, prompt: str) -> Claims:
         for procedure in digest.get("procedures") or []
         if _keep_claim(text := scrub_secrets_text(str(procedure or "")), gate_on=gate_on)
     ]
+    return facts, procedures
+
+
+def parse_claims(reply: str, *, prompt: str) -> Claims:
+    """Decisions, facts and procedures of one digest reply, after the structural quality gate.
+
+    A reply that is too long, has too many tags or has no valid block yields no claims. The
+    parser never raises.
+    """
+    if len(reply) > MAX_REPLY_CHARS or reply.count("<") > MAX_REPLY_TAGS:
+        logger.debug(f"[{_LABEL}] reply refused before parsing: chars={len(reply)}")
+        return [], []
+    facts, procedures = digest_claims(parse_digest_xml(reply, prompt=prompt))
     return facts[:MAX_FACTS], procedures[:MAX_PROCEDURES]
 
 
@@ -184,7 +193,7 @@ async def extract_report_facts(
         return "ineligible"
     try:
         changed = await _store(sm, job, facts=facts, procedures=procedures)
-    except report_repository.RunChangedError:
+    except (report_repository.RunChangedError, SourceErasedError):
         return "ineligible"
     logger.info(f"[{_LABEL}] report mined: kept={len(facts) + len(procedures)} changed={changed}")
     return "written"
@@ -200,7 +209,8 @@ async def _store(
     """Write both tiers in one transaction that opens after the paid call.
 
     The consent check takes the owner-row lock after both writes and just before the commit, so
-    the lock never spans the embed or the adjudicator call. A withdrawn consent rolls back.
+    the lock never spans the embed or the adjudicator call. A withdrawn consent rolls back. So
+    does an erased report row, which raises ``SourceErasedError``.
     """
     async with sm() as session, session.begin():
         await _apply_worker_statement_timeout(
@@ -231,4 +241,13 @@ async def _store(
         )
         if current != job.consent:
             raise report_repository.RunChangedError()
+        report = {
+            "id": job.report_id,
+            "ts": job.ts,
+            "role": "agent_reported",
+            "content": job.content,
+            "project": job.project,
+            "sessionId": job.session_id,
+        }
+        await require_sources(session, job.user_id, [report])
         return changed

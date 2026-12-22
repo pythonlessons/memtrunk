@@ -167,6 +167,7 @@ class BrowseEntitiesQuery(BaseModel):
     type: str | None = None
     q: str | None = None
     limit: int = Field(default=50, ge=1, le=200)
+    offset: int = Field(default=0, ge=0)
     userId: str | None = None
 
 

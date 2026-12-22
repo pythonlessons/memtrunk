@@ -196,7 +196,10 @@ def test_the_profile_runs_and_the_default_runs_are_labelled_in_the_repeat_sectio
     assert positions == sorted(positions)
     text = flat(LME_README)
     assert "use the opt-in chat-history profile." in text
-    assert "The six other runs use the default settings, the shipped default." in text
+    assert (
+        "The six other runs use the default settings and the score packer, the shipped default before memtrunk-memory 0.28.0."
+        in text
+    )
     assert "no stronger-model pair" in text
     for run in (*CHAT_ON, *CHAT_OFF):
         manifest = json_of(LME_RESULTS, run, "manifest.json")["settings"]
@@ -422,22 +425,22 @@ def test_the_new_sections_have_short_sentences_ascii_text_and_no_local_path() ->
 def test_the_counts_of_the_committed_runs_agree_in_the_folder_readmes() -> None:
     lme_dirs = [p for p in LME_RESULTS.iterdir() if p.is_dir()]
     retrieval = [p for p in lme_dirs if "retrieval" in p.name]
-    assert (len(lme_dirs), len(retrieval)) == (22, 2)
+    assert (len(lme_dirs), len(retrieval)) == (34, 2)
     assert len([p for p in lme_dirs if p.name.endswith("-llm")]) == 2
     intro = flat(LME_README)
     assert (
-        "Twenty-two runs are committed: two of the retrieval arm and twenty of the question answering arm."
+        "Thirty-four runs are committed: two of the retrieval arm and thirty-two of the question answering arm."
         in intro
     )
-    assert "Seventeen of the question answering runs are in the mode `raw`." in intro
+    assert "Twenty-three of the question answering runs are in the mode `raw`." in intro
     locomo_dirs = [
         p for p in LOCOMO_RESULTS.iterdir() if p.is_dir() and not p.name.startswith("historical-")
     ]
-    assert len(locomo_dirs) == 8
-    assert "The folder holds eight runs of the presets and 43 historical runs." in flat(
+    assert len(locomo_dirs) == 20
+    assert "The folder holds twenty runs of the presets and 43 historical runs." in flat(
         LOCOMO_README
     )
     assert len([p for p in LOCOMO_RESULTS.iterdir() if p.name.startswith("historical-")]) == 43
     bench = flat((support.REPOSITORY / "benchmarks" / "README.md").read_text(encoding="utf-8"))
-    assert "Eight runs of the presets and 43 historical runs are committed." in bench
-    assert "Twenty-two runs are committed: two of the retrieval arm and twenty" in bench
+    assert "Twenty runs of the presets and 43 historical runs are committed." in bench
+    assert "Thirty-four runs are committed: two of the retrieval arm and thirty-two" in bench

@@ -27,7 +27,7 @@ def test_main_pins_workers_to_one_even_with_web_concurrency_set(
 
     monkeypatch.setattr(uvicorn, "run", _fake_run)
 
-    main()
+    main([])
 
     assert recorded.get("workers") == 1
     assert not isinstance(recorded.get("app"), str)
@@ -45,6 +45,35 @@ def test_main_binds_loopback_unless_host_says_otherwise(
     recorded: dict[str, object] = {}
     monkeypatch.setattr(uvicorn, "run", lambda app, **kwargs: recorded.update(kwargs))
 
-    main()
+    main([])
 
     assert recorded["host"] == host
+
+
+def _fail_if_served(app: object, **kwargs: object) -> None:
+    pytest.fail("the server started")
+
+
+def test_help_prints_the_usage_and_starts_no_server(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(uvicorn, "run", _fail_if_served)
+
+    with pytest.raises(SystemExit) as stop:
+        main(["--help"])
+
+    assert stop.value.code == 0
+    out = capsys.readouterr().out
+    assert "usage: memtrunk-embedder" in out
+    assert "EMBEDDER_SERVICE_PORT" in out
+
+
+def test_an_unknown_argument_exits_with_status_two_and_starts_no_server(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(uvicorn, "run", _fail_if_served)
+
+    with pytest.raises(SystemExit) as stop:
+        main(["--port", "9"])
+
+    assert stop.value.code == 2

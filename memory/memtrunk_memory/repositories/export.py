@@ -6,6 +6,7 @@ from sqlalchemy import LargeBinary, String, case, cast, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..shared.models import SessionMemory
+from .session_memory import not_subagent_hidden
 
 EXPORT_FIELDS = (
     "id",
@@ -32,7 +33,7 @@ async def owned_extent(db: AsyncSession, owner: str) -> tuple[int, int]:
     count, high_water = (
         await db.execute(
             select(func.count(SessionMemory.id), func.max(SessionMemory.id)).where(
-                SessionMemory.userId == owner
+                SessionMemory.userId == owner, not_subagent_hidden(owner)
             )
         )
     ).one()
@@ -56,7 +57,10 @@ async def owned_page(
     page = (
         select(*columns, sum(lengths[1:], lengths[0]).label("raw_bytes"))
         .where(
-            SessionMemory.userId == owner, SessionMemory.id > after, SessionMemory.id <= high_water
+            SessionMemory.userId == owner,
+            not_subagent_hidden(owner),
+            SessionMemory.id > after,
+            SessionMemory.id <= high_water,
         )
         .order_by(SessionMemory.id)
         .limit(PAGE_SIZE)

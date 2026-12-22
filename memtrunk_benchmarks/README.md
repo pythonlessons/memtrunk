@@ -56,6 +56,8 @@ from a clone), which installs the `memtrunk_benchmarks` package next to `memtrun
   - [The product render](#the-product-render)
   - [A stronger reader and judge](#a-stronger-reader-and-judge)
   - [Retrieval settings](#retrieval-settings)
+  - [The embedding cache](#the-embedding-cache)
+  - [Reusing finished cases](#reusing-finished-cases)
   - [The run directory and resume](#the-run-directory-and-resume)
   - [Shards](#shards)
   - [What a run measures](#what-a-run-measures)
@@ -157,7 +159,7 @@ closest to the benchmark's official setup and names the rest. The docs page
 
 | System | LoCoMo QA accuracy | LongMemEval_S | Source, retrieved 2026-11-21 |
 |--------|--------------------|---------------|------------------------------|
-| **MemTrunk** | 83.90% (1,292/1,540, cell D2v3, `claude-haiku-5-5` reader and judge, reader prompt v3, categories 1 to 4). The repeat run, cell NZ, scores 84.48% (1,301/1,540). | 73.27% (mean of three runs: 369, 365 and 365 of 500) with the gate on, the shipped default, and 80.53% (404, 399 and 405 of 500) with the gate off. Product render, `claude-haiku-5-5` reader and judge, raw mode with no write-path LLM call. The opt-in chat-history profile is not the product default. It scored 82.27% (415, 411 and 408 of 500) with the gate on and 85.80% (426, 428 and 433 of 500) with the gate off. | The [LongMemEval README](../benchmarks/longmemeval/README.md#qa-results-with-the-product-render) for LongMemEval_S. The [defaults rows](../docs/benchmarks.md#rows-at-the-shipped-local-defaults) of the [benchmark page](../docs/benchmarks.md). The earlier results below come from outside this repository. |
+| **MemTrunk** | 83.90% (1,292/1,540, cell D2v3, `claude-haiku-5-5` reader and judge, reader prompt v3, categories 1 to 4). The repeat run, cell NZ, scores 84.48% (1,301/1,540). | 73.27% (mean of three runs: 369, 365 and 365 of 500) with the gate on and the score packer, and 80.53% (404, 399 and 405 of 500) with the gate off. Product render, `claude-haiku-5-5` reader and judge, raw mode with no write-path LLM call. These runs packed in score order, before the density default of memtrunk-memory 0.28.0. The opt-in chat-history profile is not the product default. It scored 82.27% (415, 411 and 408 of 500) with the gate on and 85.80% (426, 428 and 433 of 500) with the gate off. | The [LongMemEval README](../benchmarks/longmemeval/README.md#qa-results-with-the-product-render) for LongMemEval_S. The [defaults rows](../docs/benchmarks.md#rows-at-the-shipped-local-defaults) of the [benchmark page](../docs/benchmarks.md). The earlier results below come from outside this repository. |
 | **Mem0**, paper | 66.88% base, 68.44% graph variant, multi-hop 51.15% | not reported | [arXiv:2504.19413](https://arxiv.org/html/2504.19413) |
 | **Mem0**, vendor page | 92.5% (1,425/1,540, top 200 memories) | 94.4% | [memory-benchmarks README](https://raw.githubusercontent.com/mem0ai/memory-benchmarks/main/README.md) for LoCoMo and the [Mem0 evaluation page](https://docs.mem0.ai/core-concepts/memory-evaluation) for LongMemEval |
 | **Zep / Graphiti**, paper and rebuttal | 75.14% in the vendor rebuttal. Mem0's re-run measured 58.44%. | 71.2% (GPT-4o), 63.8% (GPT-4o-mini) | [arXiv:2501.13956](https://arxiv.org/html/2501.13956), the [Zep blog](https://blog.getzep.com/lies-damn-lies-statistics-is-mem0-really-sota-in-agent-memory/) and the [re-run issue](https://api.github.com/repos/getzep/zep-papers/issues/5) |
@@ -835,6 +837,7 @@ below applies to one case alone:
 | Estimated spend of the env summarizer for one user in one UTC day | 1.00 USD | Digests come from the extractive summarizer with no error. The runner stops after the case. | A stored fallback summarizer row with its own `dailyCapUsd`. That row carries its own endpoint key, so the runner does not set it. |
 | `dailyDigestSpendCapUsd`, estimated spend for one user in one UTC day | 100.0 USD | A session gets no digest until the next UTC day. The adjudicator then treats each fact as distinct, which the runner cannot see. | The memory setting `dailyDigestSpendCapUsd`. The runner leaves it at the default. |
 | `consolidationMaxRequestsPerMinute` | 60 | Digest calls start at least one second apart in the process. This slows the ingest stage and stops nothing. | The memory setting. The runner leaves it at the default. |
+| `consolidationLookahead` | 1 | With 1, the digest calls of a user run one after the other. Above 1, up to that many calls of one user run together, and the memory package still stores the results in session order. The stored result is the same for every value. The setting has no effect while known facts are on. | The runner option `--consolidation-lookahead N` sets it in the store of each case. It needs known facts off, and the run stops while they are on. |
 | `consolidationStallTimeoutSec` and `consolidationItemDeadlineMaxSec` | 300 s and 2400 s | The memory package cancels a session that makes no progress for 300 s, or that runs longer than 2400 s. The session has no digest, so the runner stops. | The memory settings. |
 
 The estimate of the memory package for a digest is its own number, not your invoice. It uses the
@@ -900,6 +903,7 @@ in the recall stage.
 | Option | Default | Meaning |
 |--------|---------|---------|
 | `--selection off` or `on` | `off` | `on` turns the gate on for the recall stage. |
+| `--consolidation-lookahead N` | `1` | Needs `--consolidate`. `N` is from 1 to 8. Above 1, `ingest` queues every session of a case. It then calls consolidation until one call consolidates no session. The memory package runs `N` digest calls of the case together. The stored result is the same for every `N`. The option needs known facts off (`MEMORY_KNOWN_FACTS_ENABLED=false` or `MEMORY_KNOWN_FACTS_K=0`). With known facts on, the run stops before any call. |
 | `--max-chars N` | none | The character budget of the recall result, from 200 to 8000. It applies to both arms and only lowers the budget of the setting `MEMORY_INJECTION_MAX_CHARS`. Without it, the budget is that setting, which is 24,000 in the runner. `--grid` needs `--max-chars`, so grid cells do not run at the 24,000 default. Without it, the off arm is unchanged. |
 | `--max-row-chars N` | none | Caps each row of the product block at `N` characters for each captured turn, with the same `...` marker as the shipped cut. It only lowers the ceiling of a quarter of the budget, so more rows fit in the same budget. It sets `MEMORY_INJECTION_MAX_ROW_CHARS` for the run. The manifest records `injectionMaxRowChars` only when the value is above 0, and `metrics.json` records `reproducibility.injectionMaxRowChars` the same way. It needs `--render product`. The runner refuses it with the reader render, also when the variable `MEMORY_INJECTION_MAX_ROW_CHARS` sets it. `--from-run` accepts it as a settings difference, and a resume needs the same value. Without it, the environment value applies. The default is off, also in the local engine. |
 | `--k N` or `none` | `150` | With `--selection on`, a hard ceiling on the delivered items. `none` removes it, so the character budget is the only ceiling. `none` needs `--selection on`. With `--selection off`, the base count: more items can arrive. The tool refuses a value above the setting `MEMORY_MCP_MAX_K`, which is 150 in the runner, so a higher value needs that setting. A value above the rows that the pool holds changes nothing: see [How a recall works](../docs/how-it-works.md#how-a-recall-works). |
@@ -1057,7 +1061,7 @@ ceiling does not count the consolidation calls: set a limit on the key too.
 
 | Stage | What it does |
 |-------|--------------|
-| `ingest` | Loads each case into a store in the run directory, with the ingestion of the retrieval runners. With `--consolidate` it waits on consolidation and checks each case. |
+| `ingest` | Loads each case into a store in the run directory, with the ingestion of the retrieval runners. With `--consolidate` it waits on consolidation and checks each case. With `--consolidation-lookahead` above 1 it queues every session first. It then calls consolidation until one call consolidates no session. |
 | `recall` | One `memory_recall` for each question. |
 | `read` | The reader answers each question from the recalled memories. With `--render product` it answers from the block of the product. |
 | `judge` | The judge grades each answer against the gold answer. |
@@ -1190,6 +1194,424 @@ With no embedder URL, or with the provider `none`, recall is lexical only. With 
 answer, recall fails open to lexical only and the run goes on. The runner does not check that the
 embedder answers. Start the embedder first, as for the retrieval runners.
 
+### The embedding cache
+
+`qa_bench` keeps the vectors of the local embedder in one SQLite file. A later run takes the vector
+of a known text from the file and embeds only the new texts. A repeat run needs less time for the
+ingest and the recall.
+
+The cache is on by default. Only `MEMORY_EMBEDDING_PROVIDER=local` uses it. For the providers
+`fake`, `none` and `remote`, and for `--smoke`, the runner sets nothing. The runner takes the file
+from the first of these:
+
+1. `--embedding-cache PATH`. The value `off` turns the cache off for the run. It also removes an
+   exported `MEMORY_EMBEDDING_CACHE_PATH` for that run.
+2. The variable `MEMORY_EMBEDDING_CACHE_PATH`, when you export it. A preset run keeps this variable,
+   as it keeps `MEMORY_LOCAL_EMBEDDER_CACHE_DIR`, and the result lists it as `<set>`.
+3. The file `embeddings.sqlite3` in the bench cache directory. The directory is
+   `$MEMTRUNK_BENCH_CACHE`, or `~/.memtrunk/bench-cache` when that variable is unset or empty.
+   When the home directory is unknown, the cache is off and the runner logs one warning.
+
+A preset needs no new variable, so a preset run uses the file of step 2 or step 3. The preset
+script `run.sh` of a benchmark also takes `--embedding-cache PATH|off` and gives it to `qa_bench`.
+The retrieval presets refuse it. A path must be absolute or start with `~`. The record
+`run_env.json` lists the option under `forwarded_options` as `off` or `<set>`, never as a path.
+The embedder creates the directory with mode `0700` and the file with mode `0600` when it first writes. Keep the file on the
+host that runs the benchmark, because SQLite locking is not safe on a network file system.
+
+The file holds one row for each distinct text: a hash of the model identity and the text, and the
+vector as float32 bytes. It grows by about 1.6 KB for each text. Delete the file at any time. The
+next run builds it again from the model. The vectors derive from the text of your
+benchmark data, so treat the file as data of that host. Do not copy it to a place that the data may
+not go to. Deleting a user in a store does not delete these vectors.
+
+A run with the cache embeds each text alone. A run with `--embedding-cache off` embeds the turns in
+batches, and the vector of a text then depends on the other texts of its batch. In tests with 16
+and 32 short texts, the cosine between the text alone and the text in a batch of 8 was 0.980 to
+0.997 (see the docstring of `memtrunk_memory/clients/embedding_cache.py`). The two kinds of vector
+differ a little, so the recall of a run with the cache can differ from the recall of a run without it
+(see `memory/README.md`). Compare two runs only when `embedding_cache.enabled` and the
+reuse set (`reuse.reused` in the manifest) match.
+
+The manifest records the setting and the counters in the key `embedding_cache`. It never records the
+path.
+
+```json
+"embedding_cache": {
+  "enabled": true,
+  "provider": "local",
+  "pathSet": true,
+  "mode": "single-text",
+  "hits": 1534,
+  "misses": 220,
+  "errors": 0,
+  "stored": 220
+}
+```
+
+- `enabled` is true when the cache was on. `pathSet` is true when a file was chosen. A chosen file
+  with a provider other than `local` reads `pathSet` true and `enabled` false. The two
+  values are true when any launch of the run had them.
+  A resume with `--embedding-cache off` on a corpus that the cache built still reads
+  `enabled: true`. Such a corpus can then mix single-text vectors and batched vectors.
+- `mode` names the cache mode, not the run. It reads `single-text` also when `enabled` is false.
+- `hits` and `misses` count texts. `stored` counts the rows that the run added. `errors` counts the
+  cache failures. The run goes on without the cache after a failure.
+- The counters are the sums over all launches of the run. A killed launch loses its own counters,
+  so the sum can be too low. It is never counted twice. The key does not take part in the checks of `--resume` and `--from-run`, so you may change
+  `--embedding-cache` on a resume. `merge_shards` adds the counters of the shards. A shard from an
+  older version counts as zero.
+- `stages.json` holds the counters of each stage in `embeddingCache`. Only `ingest` and `recall`
+  embed texts. The other stages read zeros.
+
+### Reusing finished cases
+
+A build of a consolidated corpus is the largest cost of a QA run. Each case costs summarizer calls
+and embedding time. `qa_bench` can load a case from a finished store instead of building it again.
+A finished store is a run directory of an earlier build. It holds a `DONE` file and a `manifest.json`.
+
+The catalog finds a finished case by its case id, not by the flags of the run that built it. So a
+build with `--sample-per-type 70` can supply cases to a build with `--sample-per-type 100`, to a
+full build, and to a build that uses other shard numbers.
+
+**Where the catalog looks.** The catalog reads the stores directory. It takes the directory from
+the first of these:
+
+1. `--stores-dir DIR`.
+2. The variable `MEMTRUNK_BENCH_STORES`.
+3. The default `~/memtrunk-bench/stores`.
+
+The catalog scans the finished run directories at depth 0, 1 and 2 below that directory. A finished
+directory that the catalog cannot read is listed as unreadable and is not used. The catalog never
+writes under the stores directory. The import opens the source database read-only.
+
+To see what the catalog holds, run:
+
+```sh
+python -m memtrunk_benchmarks.catalog list [--stores-dir DIR] [--json]
+```
+
+**When a store can supply a case.** The store must hold the same stored corpus as the new run would
+build. The catalog compares these facts of the two manifests:
+
+- the benchmark and the SHA-256 of the dataset file,
+- the write mode (`llm` or `raw`) and, for `llm`, the consolidation switches and the summarizer
+  provider, model and protocol,
+- the embedder provider, the embedder name and the SHA-256 of the ONNX file,
+- the settings `ingest`, `speakers` and `captions`, and the corpus key,
+- the write-path epoch of the `memtrunk-memory` version of each manifest.
+
+The catalog does not compare the reader, the judge, the reranker, `k`, the render, the packer, the
+launcher version, the Python version or the lookahead. They act after the ingest, or they do not
+change the stored rows. A manifest that lacks the write mode or the ONNX hash is refused. A `memtrunk-memory`
+version that is not in `WRITE_PATH_EPOCHS` has no epoch and is never reused.
+
+`WRITE_PATH_EPOCHS` is in `memtrunk_benchmarks/_qa_catalog.py`. It maps a version to an epoch
+number. Two versions with the same epoch store the same rows. A release that changes what a build
+stores (the digest prompt, the schema or the stored columns) must get a new epoch. To allow a new
+version that stores the same rows, add it to the table with the epoch of the last version.
+
+**A near match.** A near match is a finished store, or a shard store, that has the same benchmark
+and the same dataset SHA-256 as the request and holds a requested case, but cannot supply it. One
+or more of these differences cause it:
+
+- a key of the write-path profile: the write mode, a consolidation switch (synthesis, digest
+  pitfall check, dedup adjudicator, fact quality gate, known facts and their count and size limit),
+  a threshold or size (the dedup adjudicator confidence bar, the dedup candidate floor, the digest
+  chunk size, the consolidation window size), the summarizer provider, model or protocol, the
+  embedder provider or name, the settings `ingest`, `speakers` or `captions`, or the stored corpus
+  (`memory.corpus`),
+- the SHA-256 of the embedder ONNX file,
+- the write-path epoch of the `memtrunk-memory` version.
+
+Source: `_PROFILE_WORDS` in `_qa_reuse_run.py` and `profile` in `_qa_catalog.py`.
+
+**The guard.** The default is `--reuse auto`. The run loads each case that a compatible store
+holds. It builds a case itself only when no finished store of the same dataset holds that case.
+When it would build a case that a near match holds, it refuses to start. The estimate and the run
+print how many cases load from which store. The default is `auto` because a build that repeats a
+finished build only costs money and gives the same rows.
+
+Before the refusal existed, `auto` printed one line about the store that it did not reuse, and then
+it built every case. A full 500-case build ran on that line. A mismatch is now a refusal.
+
+The three modes:
+
+- `auto` (default) loads the cases that match, builds the others, and refuses on a near match.
+- `partial` loads the cases that match and builds the others. It never refuses. It is the earlier
+  `auto`. The manifest block `reuse` records `mode: "partial"`.
+- `never` builds every case again. It is a deliberate choice. Before any work the estimate and the
+  run print a banner with `FRESH BUILD REQUESTED`. The banner appears whenever a finished store of
+  the dataset holds a case that the request would build. Such a store can be compatible or a near
+  match. The banner names these cases and the cost of paying for them a second time (summarizer
+  calls, USD and ingest hours).
+
+**The refusal.** The refusal exits with code 20. It happens before any ingest and before any model
+call. A `run.sh` start runs the check before the estimate, before the confirmation prompt and before
+the paid preflight (see the launchers below). It prints to stderr:
+
+- the stores that it found, each with the number of requested cases that it holds and the reason
+  that it cannot supply them, in plain words,
+- the cases that a fresh build would repeat,
+- about how many summarizer calls, USD and ingest hours the stores would repay,
+- the ways out: `--reuse never` (a fresh build on purpose), `--reuse partial` (load what matches
+  and build the rest) and a change of the request. The text names the settings that differ.
+
+The text offers `--reuse partial` only when some cases load. A partial match refuses too. Then the
+text says how many cases load, and it names the cases that a build would add. This example is the
+real output of `refusal_lines` for a test store. The test store holds four cases, and the case ids
+are placeholders. The text of your run names your stores. A single finished run is a "Store". A
+shard store is a "Shard", and its name has a slash (`parent/s1`). The text lists the differences in
+the order of the sorted profile keys, so the summarizer model comes before the known facts.
+
+```text
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+REFUSED: --reuse auto does not build cases that a finished store of this dataset holds.
+A fresh build would repeat 4 cases that these stores already hold: c1, c2, c3, c4.
+These stores cannot supply them:
+  Store longmemeval-llm500-memory-0.28.0-f27d66f holds 4 cases of these. Summarizer model: haiku in the store, other in the request. Known facts: on in the store, off in the request.
+The stores would repay about 20 summarizer calls, USD 2.00, 4.0 ingest hours.
+Choose one way out:
+  --reuse never: build every case fresh on purpose. This pays for these cases again.
+  Change the request to match a store. These settings differ: summarizer model, known facts.
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+```
+
+When no finished store of the same benchmark and dataset exists, `auto` has nothing to refuse. It
+builds every case and prints one line: `No finished store of this dataset exists: building every
+case fresh.` When only unreadable stores exist, the line says `No readable finished store of this
+dataset exists` and adds that an unreadable store may hold the dataset.
+
+**The tiny build.** A build is tiny, and does not refuse, when all three limits hold:
+
+- fewer than 10 cases (`TINY_CASES`),
+- under 1.0 USD of estimated summarizer cost (`TINY_USD`),
+- under 0.25 hours of recorded ingest time of the stores that would be repaid (`TINY_HOURS`).
+
+An unknown ingest time, or an unknown price, counts as not tiny. The three limits are chosen. We did
+not measure them. Below them, a mistaken rebuild costs less than the time to read a refusal.
+Hours count too, because a raw build makes no model call and still wastes embedding time. We read
+the four finished stores that we built with `memtrunk-memory` 0.28.0. The look was read only, on the
+fields `ingestWallS` and `summarizer_calls` of `ingest.jsonl`. These are the figures:
+
+| Arm and benchmark | Cases | Ingest time of a case, median | Ingest time of a case, mean | Summarizer calls of a case, mean |
+|---|---|---|---|---|
+| LLM, LoCoMo | 10 | 564 s | 616 s | 42.7 |
+| LLM, LongMemEval | 500 | 850 s | 1,081 s | 49.3 |
+| Raw, LongMemEval | 500 | 21 s | 27.5 s | 0 |
+
+So 0.25 hours (900 s) is about one LLM-arm case. The raw LongMemEval build of 500 cases is 3.81
+hours in total: that is the sum of the 500 recorded rows, and it needs the mean per case, not the
+median. At the mean of 27.5 s, ten raw cases are about 0.076 hours, so the case limit binds. A full
+raw LongMemEval build of 500 cases refuses. The module constants set the limits. They are not
+options.
+
+**What does not refuse.** The refusal does not apply to:
+
+- `--reuse never` and `--reuse partial`,
+- `--estimate`, which prints the refusal text as a notice and exits 0. With `--json`, the block
+  `reuse` gets the optional key `refusal`, a list of the lines. The key exists only when a refusal
+  would happen,
+- a run directory that already decided (a stored `reuse` block, or ingest rows), so a resume
+  proceeds,
+- a run with `--from-run`, which skips reuse by design and records `mode: skipped` with the reason,
+- a run with no ingest stage,
+- `--smoke`,
+- a tiny build.
+
+`--grid` is not covered by reuse: the grid estimate counts every case.
+
+**The preflight.** `--reuse-preflight` runs the same check that an ingest start runs, and then it
+stops. It writes nothing and calls no model. It exits 0 and prints nothing when the run may build.
+It exits 20 and prints the refusal to stderr when `auto` refuses. It does not combine with
+`--estimate`, `--grid` or `--preflight`.
+
+**The launchers.** A launcher does not hide the refusal.
+
+- `run_qa.sh` runs `--reuse-preflight` in the foreground before it detaches the chain. A direct
+  caller sees exit code 20 at once, and no chain starts. The script also writes the message to the
+  marker file `REUSE_REFUSED` in the run directory. A stage of the chain that exits with 20 writes
+  the marker too, and the chain ends with 20. A later start that passes the check removes the
+  marker.
+- `run.sh` of a benchmark (`bench_run.py`) runs the same check first. It runs it after the run
+  directory exists and before the estimate, before the confirmation prompt and before the paid
+  preflight. A refused request prints the refusal and returns 20, and it makes no model call. It
+  also writes the message to `REUSE_REFUSED` in the run directory. The check is skipped for a
+  retrieval preset. A smoke run and a resume of a decided run pass it.
+- `run.sh --reuse-check` runs only that check and stops. It returns 0 when the request may start
+  and 20 when `--reuse auto` refuses it, with the refusal on stderr. It prints no estimate, asks
+  nothing, and writes no run file: no run directory, no lock and no log. The launcher still
+  fetches a missing dataset first. A QA preset needs it, and a retrieval preset refuses it.
+- `run_sharded.sh` checks every shard before it starts anything. The start form runs
+  `run.sh --shard I/N --reuse-check` for each shard in the foreground and in order. When at least
+  one shard would be refused, it prints the refusal of the first refused shard once and the line
+  `N of M shards would be refused by the reuse guard: nothing was started`, and it exits 20. It
+  starts no watcher, no supervisor and no run. When a check fails in another way, it prints the
+  failure and exits 1 and starts nothing.
+- When a shard is refused during a run, `run_sharded.sh` writes `shard-N.refused`, never retries
+  it, and the supervisor prints the first lines of the refusal. The `--merge` form prints the
+  reason of each refused shard and the line `N of M shards refused`. It exits 20 when at least one
+  shard was refused and no shard failed. A failure keeps exit code 1. The other shards keep running
+  after one shard is refused. One refusal usually repeats in every shard. Whether a refusal should
+  stop the sibling shards is not decided yet.
+- A script that calls `run_qa.sh` in a retry loop and ignores the exit code must check
+  `REUSE_REFUSED` and stop.
+
+A run directory decides once. The launchers pass `--resume` on every stage, so `--resume` does not
+tell a first launch from a later one. The run prints the guard whenever the decision is new in this
+launch: the run directory holds no `reuse` block and no ingest rows. That includes the first stage
+of a launcher run, with `--reuse never` and its banner too.
+
+A launch that finds a stored decision keeps it and ignores `--reuse`. It prints one line: `Reuse: the
+first decision of this run directory stays: N cases loaded from finished stores, M built.` It loads
+the cases of that decision that have no ingest row yet. If no store holds a usable copy of such a
+case any more, it stops and names the case. A stage after the ingest prints no reuse line.
+
+The estimate and the confirmation count the ingest stages for the cases that remain to build. They
+still count every question for the read and judge stages.
+
+**How cases are selected.** `--sample-per-type N --seed S` ranks the questions of each type by a
+hash of the seed and the question id. It keeps the first N of each type. So the set for a larger N
+contains the set for a smaller N, with the same seed. The index of a shard is a position in the
+selected list, so it changes when the plan changes. The catalog uses case ids, so the shard
+numbers of the earlier build do not matter.
+
+**The integrity check.** The import copies the rows of one case into the new store. It computes a
+digest of every copied table inside the transaction. It compares each digest with the digest of the
+source rows. It also compares the count of full-text entries. A difference rolls the transaction
+back and leaves the new store unchanged. The run tries the next compatible store. When none is
+left, the run stops and builds nothing. `--reuse never` pays for a fresh build.
+
+A source that recorded a `corpusSha256` for the case must match it. An older store has no recorded
+digest. It gets only a check of the copy against the source. That check cannot find a source that
+was already wrong.
+
+The digest covers every column of every copied table, with ids replaced by their rank. It leaves out
+the state that recall writes after the ingest: the columns `accessCount` and `lastAccessedAt` of
+`session_memory` and the table `memory_recall_stat`. Without this rule, a recall in a store would
+make a later copy of its cases fail, and a chain of copies would break.
+
+The copy still carries those counters of the source unchanged, and the row counts of the import list
+`memory_recall_stat`. The counters change the ranking only when `memory_access_weight` is above 0.
+Its default is 0.0.
+
+**What a copy keeps.** The copy keeps the rows of the case and the summarizer call rows of the
+case. It remaps the gold references to the new row ids. It writes the ingest row of the case with
+two added keys: `reusedFrom` (the source run, the SHA-256 of its manifest and the store user) and
+`corpusSha256`.
+
+**The manifest block `reuse`.** The runner writes the block. `merge_shards` joins the blocks of the
+shards. The joined block has `mode: mixed` when the modes of the shards differ, and a `shards`
+count. The sums of its `requested`, `summarizerCallsCarried` and `saving` add up the shards. The
+values in the example below are an illustration. The case ids, the hashes and the counts are
+placeholders.
+
+```json
+"reuse": {
+  "mode": "auto",
+  "reason": null,
+  "storesDir": "stores",
+  "requested": 500,
+  "reused": [
+    {
+      "case": "longmemeval-e47becba",
+      "storeUser": "longmemeval-e47becba~ba5fdedb",
+      "source": "longmemeval-llm500-memory-0.28.0-f27d66f/s1",
+      "sourceManifestSha256": "<hex>",
+      "digest": "<hex>",
+      "lookahead": 1,
+      "summarizerCalls": 54,
+      "sourceMemoryVersion": "0.28.0"
+    }
+  ],
+  "built": ["longmemeval-9f8e7d6c"],
+  "rejected": [{"source": "<run>", "reasons": ["<why>"], "cases": 3}],
+  "summarizerCallsCarried": 54,
+  "saving": {"summarizerCalls": 54, "usd": [0.41, 0.93], "ingestSeconds": 40.0}
+}
+```
+
+`storesDir` is the base name of the stores directory, never a full path. `source` is the name of
+the run directory, or `parent/name` for a shard. `saving` is an estimate that the runner makes when
+it decides. `usd` is a list `[low, high]`. It is `null` when the run has no price for the
+summarizer, so pass `--price-in` and `--price-out` to get it. `ingestSeconds` is the sum of the
+ingest times of the reused cases. It is not wall time, because shards run in parallel.
+
+With `--reuse never` the block has `"reused": []`, a zero `saving` and a key `available`. `available`
+holds the saving that loading would have given. A joined block also has `"shards": 10`. A
+`--from-run` run has `"mode": "skipped"` and a `reason`. A `--reuse partial` run has
+`"mode": "partial"` and the same keys as `auto`. A `--estimate --json` run adds the optional key
+`refusal` to the block when `auto` would refuse. The runner never writes that key to a manifest,
+because a refused run starts no ingest.
+
+The list `reused` is sorted by case id, and so is `built`. The list `rejected` names each source
+that held requested cases but that the catalog refused, with the reasons.
+
+**How verify and metrics treat the block.** `metrics.json` says in the reason text of
+`reproducibility.sourceRunId` and `sourceManifestSha256` how many cases the run loaded:
+`this run loads N of M cases from finished stores: manifest.json lists them in reuse`. N is the
+count of loaded cases and M is the count of requested cases. The Corpus column of a repeats table
+then shows `reused cases (N of M)`.
+
+`verify_results.py` checks a run that has the block. It refuses the run when:
+
+- a case is in `reused` and in `built`, or twice in one list,
+- `reused` and `built` do not hold the requested cases once each (mode `auto`, `partial` or `never`),
+- the mode is unknown, or the mode is `never` or `skipped` with reused cases,
+- `summarizerCallsCarried` differs from the sum of `summarizerCalls` of the reused cases,
+- the reason text does not name the field `reuse`,
+- the folder holds `ingest.jsonl` and a reused case has no `reusedFrom` in its row, or its `digest`
+  differs from the `corpusSha256` of its row, or the rows and the block name other cases.
+
+A committed result folder has no `ingest.jsonl`, so only the checks of the block and the reason text
+run on it. A run without the block is not affected.
+
+**The honest limits.**
+
+- The BM25 statistics of the lexical leg depend on the cases that share a store. A reused case
+  lives in a store with other cases than a fresh build would give it. So the recall order can differ
+  between a reused store and a fresh store, even when the rows are identical.
+- The vectors of a reused case come from the build of the source. The vectors of a built case follow
+  the embedding cache mode of the new run.
+- The import copies the rows. It does not prove that the source build was correct.
+- The guard cannot see these stores: a store that it cannot read, a store outside the stores
+  directory, a store without a `DONE` file, a store deeper than depth 2 below the stores directory,
+  and a dataset that was exported again with another SHA-256.
+
+**Commands.**
+
+```sh
+# (a) List the finished stores and the cases that they hold.
+python -m memtrunk_benchmarks.catalog list
+
+# (b) Estimate a full consolidated LongMemEval build. The estimate shows how many cases it loads.
+python -m memtrunk_benchmarks.qa_bench --benchmark longmemeval --dataset longmemeval_s.json \
+  --consolidate --seed 0 --selection on --render product --estimate
+
+# (c) Build all 500 cases in 10 shards. Each shard loads the cases that a store holds.
+# The start checks all 10 shards first. A near match ends the start with exit code 20.
+# Nothing has started then.
+bash benchmarks/longmemeval/run_sharded.sh --config benchmarks/longmemeval/config/llms.toml \
+  --preset llm-all-score --runs-dir benchmarks/longmemeval/runs --shards 10 --yes \
+  --cost-ceiling-usd 150 --max-total-tokens 20000000 --auto-merge \
+  --reuse auto --stores-dir ~/memtrunk-bench/stores
+
+# (d) Build every case again on purpose.
+bash benchmarks/longmemeval/run_sharded.sh --config benchmarks/longmemeval/config/llms.toml \
+  --preset llm-all-score --runs-dir benchmarks/longmemeval/runs --shards 10 --yes \
+  --cost-ceiling-usd 150 --max-total-tokens 20000000 --auto-merge --reuse never
+
+# (e) Check a request against the stores. Exit 0 and no output: the run may build.
+# Exit 20: the refusal is on stderr.
+python -m memtrunk_benchmarks.qa_bench --benchmark longmemeval --dataset longmemeval_s.json \
+  --consolidate --seed 0 --selection on --render product --reuse-preflight
+```
+
+The two ceilings in (c) and (d) are examples. The launcher passes `--reuse` and `--stores-dir` to
+each shard, to the spend watcher and to the merge. `run.sh` of a benchmark takes the same two
+options and gives them to `qa_bench`. The retrieval presets refuse them. The launcher accepts the values `auto`,
+`partial` and `never` of `--reuse`.
+
 ### The run directory and resume
 
 A run directory holds `manifest.json`, one `<stage>.jsonl` file for each stage, `summary.json`,
@@ -1288,7 +1710,8 @@ Old runs lack these keys. No command needs them, and `--resume` accepts a run th
 | `read.jsonl`, `judge.jsonl` | `wait_ms` | ms | The time that the rate limit and the pauses between attempts took. |
 | `ingest.jsonl` | `timings` | ms | For `capture`, `remember` and `consolidate`: `count`, `mean`, `p50`, `p90`, `p95`, `p99` and `max`. `capture` and `remember` take one sample for each turn. `consolidate` takes one for each session and includes the wait on consolidation. The row holds the figures and not the samples. |
 | `ingest.jsonl` | `timingHistograms` | ms | For each step of `timings`: a sparse log-bucket histogram of the same samples. The row holds `ratio` (1.05), `floorMs` (0.01) and, for each step, the count in each bucket index. The index of a time is `floor(log(ms / 0.01) / log(1.05))`, at most 330, so a step holds at most 331 entries. Histograms of several cases add up. A reader pools them for the percentiles of a whole run to a resolution of 5 percent. |
-| `ingest.jsonl` | `embedRowsPerSec` | rows per second | The turns that `memory_remember` stored in each second of its calls. It is `null` when no embedding provider is set. |
+| `ingest.jsonl` | `embedRowsPerSec` | rows per second | The turns that `memory_remember` stored in each second of its calls. It is `null` when no embedding provider is set. A rate of a case with `embeddingCache.hits` above zero is not a model speed, because a text that the cache holds needs no model run. `manifest.embedding_cache.hits` tells whether the run had hits. |
+| `ingest.jsonl` | `embeddingCache` | texts, rows | `hits`, `misses`, `errors` and `stored` of the embedding cache for the ingest of the case. All are 0 when the cache is off. See the section on the embedding cache. |
 | `ingest.jsonl` | `ingestWallS`, `consolidateWallS` | s | The wall time of the ingest of the case, and the part of it in `memory_consolidate`. |
 | `ingest.jsonl` | `dbBytes` | bytes | The size of the shared store file and its write-ahead log after the case. |
 | `ingest.jsonl` | `rowsByTier`, `rowsByRole` | rows | The memory rows of the case, by tier and by role. |
@@ -1300,8 +1723,9 @@ Old runs lack these keys. No command needs them, and `--resume` accepts a run th
 | `summarizer_calls.jsonl` | `id`, `case`, `role` | none | One row for each call. The role is `consolidation`, `synthesis` or `adjudicator`. |
 | `summarizer_calls.jsonl` | `ms`, `prompt_tokens`, `completion_tokens`, `attempts`, `truncated`, `ok` | ms, tokens, count | The time of the call, the tokens that the reply reports, the position of the call in a retry (2 for the call after a cut reply), a cut reply, and a call that gave a reply. The file holds no prompt, no reply and no query. A case that a stop interrupts has no rows. |
 | `stages.json` | `environment` | none | The CPU count, the CPU model, the system, the Python version and the package versions of the last launch. |
-| `stages.json` | `stages.<name>.runs[]` | s, bytes | For `ingest`, `consolidate`, `recall`, `read`, `judge` and `report`: `startUtc`, `endUtc`, `wallSeconds`, `loadAverageStart`, `loadAverageEnd`, `peakRssBytes` and `concurrentRunners`. Each launch adds one entry. `consolidate` runs inside `ingest`, so it has no start and no end. `peakRssBytes` is the peak of the whole process up to the end of the stage. The runner writes the entry when the stage starts, with `completed` set to `false` and no `endUtc`, and replaces it when the stage ends. A run that a SIGTERM or a SIGKILL stopped keeps its open entry. |
-| `manifest.json` | `write_path` | none | `mode` (`raw` or `llm`), the five `switches` of an `llm` run, `summarizerEnv` of a `raw` run and `summarizerCalls`, the count of rows in `summarizer_calls.jsonl`. |
+| `stages.json` | `stages.<name>.runs[]` | s, bytes | For `ingest`, `consolidate`, `recall`, `read`, `judge` and `report`: `startUtc`, `endUtc`, `wallSeconds`, `loadAverageStart`, `loadAverageEnd`, `peakRssBytes`, `concurrentRunners` and `embeddingCache` (the `hits`, `misses`, `errors` and `stored` of the embedding cache during the stage). Each launch adds one entry. `consolidate` runs inside `ingest`, so it has no start and no end. `peakRssBytes` is the peak of the whole process up to the end of the stage. The runner writes the entry when the stage starts, with `completed` set to `false` and no `endUtc`, and replaces it when the stage ends. A run that a SIGTERM or a SIGKILL stopped keeps its open entry. |
+| `manifest.json` | `embedding_cache` | none | `enabled`, `provider`, `pathSet`, `mode` and the counters `hits`, `misses`, `errors` and `stored`. It holds no path. See the section on the embedding cache. |
+| `manifest.json` | `write_path` | none | `mode` (`raw` or `llm`), the five `switches` of an `llm` run, `consolidationLookahead` of an `llm` run, `summarizerEnv` of a `raw` run and `summarizerCalls`, the count of rows in `summarizer_calls.jsonl`. |
 
 A value that a host cannot give is `{"value": null, "nullReason": "..."}`. A probe never stops a run.
 
@@ -1321,6 +1745,19 @@ their defaults. The manifest records them in `memory.consolidation_switches`.
 
 The retry after a cut summarizer reply shows as `attempts` 2 in `summarizer_calls.jsonl`. It has no
 switch and no check.
+
+`--consolidation-lookahead N` (1 to 8, default 1) changes how the run builds the corpus and never
+what it stores. With `N` above 1 the run needs known facts off, so it replaces the check of
+`MEMORY_KNOWN_FACTS_ENABLED` with a check that known facts are off. It stops before any call when
+`MEMORY_KNOWN_FACTS_ENABLED` is true and `MEMORY_KNOWN_FACTS_K` is above 0. The other four switches
+stay on. The manifest records the value as `write_path.consolidationLookahead`, also when it is 1.
+The value is the one of the launch that writes the report. A `--from-run` copy keeps the value of its
+source. A lookahead build is a known-facts-off profile, and `memory.consolidation_switches` records
+that. So a `--from-run` copy, a `--resume` and a merge of shards accept other values only between
+values above 1. A mix of 1 and a value above 1 is refused. A merge records one number, or the sorted
+numbers when the shards differ. Give the option to every command of one run, because known facts
+must be off for the stages after `ingest` as well. The option does not change
+`consolidationMaxRequestsPerMinute`.
 
 ### What the judges are
 
@@ -1390,6 +1827,6 @@ The LongMemEval_S raw arm has twelve committed `qa_bench` runs with the product 
 
 | Arm | Questions | `--k` | LLM judge accuracy |
 |-----|-----------|-------|--------------------|
-| LongMemEval_S, raw turns | 500 | default | 73.27% (mean of three runs: 369, 365 and 365 of 500) with the gate on, the shipped default, and 80.53% (404, 399 and 405 of 500) with the gate off. Product render. The opt-in chat-history profile is not the product default. It scored 82.27% (415, 411 and 408 of 500) with the gate on and 85.80% (426, 428 and 433 of 500) with the gate off. <!-- QA-RESULTS: longmemeval-s-raw --> |
+| LongMemEval_S, raw turns | 500 | default | 73.27% (mean of three runs: 369, 365 and 365 of 500) with the gate on and the score packer, and 80.53% (404, 399 and 405 of 500) with the gate off. Product render. These runs packed in score order, before the density default of memtrunk-memory 0.28.0. The opt-in chat-history profile is not the product default. It scored 82.27% (415, 411 and 408 of 500) with the gate on and 85.80% (426, 428 and 433 of 500) with the gate off. <!-- QA-RESULTS: longmemeval-s-raw --> |
 | LongMemEval_S, consolidated, stratified subset (`--sample-per-type 30 --seed 0`) | 210 | default | not measured yet <!-- QA-RESULTS: longmemeval-s-consolidated-subset --> |
 | LongMemEval_S, consolidated, stratified subset (`--sample-per-type 10 --seed 0`) | 70 | default | 56 of 70 correct (80.00%). Mode `llm`, two runs. The second run scored 59 of 70. Not comparable with the 500-question rows. <!-- QA-RESULTS: longmemeval-s-consolidated-subset-70 --> |

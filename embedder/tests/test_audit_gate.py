@@ -206,8 +206,12 @@ class TestLoadExceptions:
 
 
 class TestCommittedExceptions:
-    def test_committed_file_holds_no_exceptions(self) -> None:
-        assert audit_gate.load_exceptions(COMMITTED_EXCEPTIONS) == []
+    def test_committed_file_holds_only_the_reviewed_exceptions(self) -> None:
+        entries = audit_gate.load_exceptions(COMMITTED_EXCEPTIONS)
+
+        assert [(e["id"], e["package"], e["reviewBy"]) for e in entries] == [
+            ("CVE-2026-137940", "pillow", "2027-01-22")
+        ]
 
     def test_committed_entries_are_fully_documented_with_valid_dates(self) -> None:
         for entry in audit_gate.load_exceptions(COMMITTED_EXCEPTIONS):

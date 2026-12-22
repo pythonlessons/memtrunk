@@ -53,6 +53,14 @@ class SpendMeter:
         self.unknown_attempts -= 1
         self.basis_attempts[basis] += 1
 
+    def absorb(self, other: "SpendMeter") -> None:
+        """Add the attempts that *other* counted, so a call that ran under its own meter is
+        charged exactly as if it had run under this one."""
+        self.attempts += other.attempts
+        self.unknown_attempts += other.unknown_attempts
+        self.known_subtotal += other.known_subtotal
+        self.basis_attempts.update(other.basis_attempts)
+
     def charge(self, estimate: float, *, llm_served: bool) -> float:
         if not self.attempts:
             return estimate if llm_served else 0.0

@@ -9,9 +9,12 @@ leakage, ever.
 from __future__ import annotations
 
 import asyncio
+import sys
 import time
-from collections.abc import Collection, Sequence
+from collections.abc import AsyncIterator, Collection, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from functools import cache
 from itertools import batched
 from typing import Any, Final, cast
 
@@ -20,10 +23,13 @@ import sqlalchemy.exc
 from sqlalchemy import (
     ColumnElement,
     CursorResult,
+    Text,
     and_,
+    any_,
     bindparam,
     case,
     delete,
+    false,
     func,
     insert,
     literal,
@@ -36,6 +42,8 @@ from sqlalchemy import (
     union_all,
     update,
 )
+from sqlalchemy import cast as sql_cast
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import aliased, defer, load_only
@@ -54,7 +62,6 @@ from ..shared.models import (
     MEMORY_TIERS,
     MemoryCaptureTurn,
     MemoryConcept,
-    MemoryEntityMention,
     MemoryPrincipalProject,
     SessionMemory,
     SessionMemoryArchive,
@@ -65,8 +72,14 @@ from ..shared.zstd_codec import compress_text
 from ..shared.platform.logs import logger
 from ..shared.runtime_config import get_settings, int_setting, str_setting
 from ..shared.vector_scan import scan_top_k
+from .graph import delete_memory_mentions, reconcile_entities
+from .session_scan import (
+    get_idle_working_sessions as get_idle_working_sessions,
+    get_material_working_sessions as get_material_working_sessions,
+)
 from .principals import hard_off_exists
 from .session_memory_archive import consenting_owners
+from .subagent_turn_fact_run import delete_runs_of_reports
 
 
 def _tier_list(tiers: Sequence[str] | None) -> list[str] | None:
@@ -252,6 +265,7 @@ def _ownership_orm(user_id: str | list[str]):  # noqa: ANN202 — SQLAlchemy exp
 
 
 _SEMANTIC_PROCEDURAL_TIERS: Final = ("semantic", "procedural")
+_TEXT_PREFILTER_MAX_KEYS: Final = 500
 
 
 def _durable_knowledge_orm():  # noqa: ANN202 — SQLAlchemy expression type
@@ -283,6 +297,13 @@ def _project_equals(project: str | None):  # noqa: ANN202 — SQLAlchemy express
     portable across SQLite/PostgreSQL like fetch_embedding_stale's
     embeddingModel.is_distinct_from check further below."""
     return SessionMemory.project.is_not_distinct_from(project)
+
+
+def _project_exact(project: str | None):  # noqa: ANN202 — SQLAlchemy expression type
+    """The same rows as _project_equals, written as `project IS NULL` or `project = $n`.
+
+    PostgreSQL cannot answer IS NOT DISTINCT FROM with a btree on project. It can answer this form."""
+    return SessionMemory.project.is_(None) if project is None else SessionMemory.project == project
 
 
 def _project_orm(project: str | list[str] | None):  # noqa: ANN202 — SQLAlchemy expression type
@@ -542,7 +563,8 @@ def _build_dense_search_sql(
         f"FROM session_memory WHERE {_ownership_clause(user_id)} AND embedding IS NOT NULL "
         f'AND "embeddingModel" = :emb_model'
         f"{_tier_sql(tier_filter)}{_project_sql(project)}{_role_sql(role_filter)}"
-        f"{_age_exclusion_sql(subagent_working_before, digested_raw_before)} "
+        f"{_age_exclusion_sql(subagent_working_before, digested_raw_before)}"
+        f"{_and_not_hidden_sql()} "
         f"ORDER BY {half_col} <=> {half_qvec} ASC LIMIT :limit) "
         f"SELECT id, 1 - (embedding <=> {qvec_cast}) AS similarity FROM ann "
         f"ORDER BY embedding <=> {qvec_cast} ASC"
@@ -640,8 +662,10 @@ async def get_unenriched_project_pairs(
     others. *min_content_chars* applies the length floor of :func:`_unenriched_conditions`
     (0 = disabled). A turn under it can never enrich, so a pair that holds only such turns needs
     no exclusion, and reading those turns is what makes the scan slow on a session with many
-    short turns. Both narrowings keep the scan equal to the pairs the selection can reach, which
-    is what makes the exclusions complete.
+    short turns. Both narrowings keep the scan complete for the pairs the selection can reach.
+    The scan has no capture-time cutoff. The priority lane reads only recent turns
+    (``captured_since``), so the scan covers a superset of the lane rows. That superset makes
+    the exclusions complete.
     """
     if user_ids is not None and not user_ids:
         return []
@@ -676,6 +700,23 @@ def _unenriched_conditions(
 ) -> list[ColumnElement[bool]]:
     """The enrichment-eligibility predicate shared by both selection legs.
 
+    It is the anti-join on "has no ``SessionMemory`` row yet", which the caller's ``FROM`` must
+    supply, plus every rule of :func:`_enrichable_turn_conditions`.
+    """
+    return [
+        SessionMemory.id.is_(None),
+        *_enrichable_turn_conditions(exclude_pairs, min_content_chars),
+    ]
+
+
+def _enrichable_turn_conditions(
+    exclude_pairs: Collection[tuple[str, str]] | None,
+    min_content_chars: int = 0,
+) -> list[ColumnElement[bool]]:
+    """The eligibility rules of a capture turn, without the "has no memory row yet" rule.
+
+    A caller that only counts turns states that rule itself, as a ``NOT EXISTS`` over the turn id.
+
     Extracted so the priority lane cannot drift from the FIFO backlog on WHICH rows are
     enrichable: a lane that skipped either opt-out filter would enrich exactly the rows a
     user disabled memory for, and would do it on the fast path. The two legs differ only in
@@ -700,11 +741,7 @@ def _unenriched_conditions(
         )
         .exists()
     )
-    conditions: list[ColumnElement[bool]] = [
-        SessionMemory.id.is_(None),
-        ~_ARCHIVED_TURN,
-        ~disabled_project,
-    ]
+    conditions: list[ColumnElement[bool]] = [~_ARCHIVED_TURN, ~disabled_project]
     if min_content_chars > 0:
         conditions.append(_content_floor(min_content_chars))
     if exclude_pairs:
@@ -782,6 +819,7 @@ async def get_unenriched_for_sessions(
     limit: int,
     exclude_pairs: Collection[tuple[str, str]] | None = None,
     min_content_chars: int = 0,
+    captured_since: str | None = None,
 ) -> list[dict[str, Any]]:
     """The enrichment worker's PRIORITY lane: up to *limit* unenriched rows
     belonging to the currently-live *session_ids*, interleaved round-robin across them.
@@ -802,10 +840,18 @@ async def get_unenriched_for_sessions(
     enrichment consumes its rows permanently, so a skipped session's rows would sit out a
     tick for nothing.
 
+    *captured_since* (an ISO ``ts`` string, None = unbounded) adds ``ts >= captured_since``.
+    A live session keeps old turns that never enrich, and without the bound each tick would
+    read them again. They stay reachable through the backlog leg. The cascade pair scan needs
+    no matching bound, because it reads the whole backlog of every user with an OFF key.
+
     Returns the same ten fields as :func:`get_unenriched`, so the two legs union directly.
     """
     if not session_ids or limit <= 0:
         return []
+    session_conditions: list[ColumnElement[bool]] = [MemoryCaptureTurn.sessionId.in_(session_ids)]
+    if captured_since is not None:
+        session_conditions.append(MemoryCaptureTurn.ts >= captured_since)
     ranked = (
         select(
             MemoryCaptureTurn.id,
@@ -826,10 +872,7 @@ async def get_unenriched_for_sessions(
             .label("rn"),
         )
         .outerjoin(SessionMemory, SessionMemory.sessionContentId == MemoryCaptureTurn.id)
-        .where(
-            MemoryCaptureTurn.sessionId.in_(session_ids),
-            *_unenriched_conditions(exclude_pairs, min_content_chars),
-        )
+        .where(*session_conditions, *_unenriched_conditions(exclude_pairs, min_content_chars))
         .subquery()
     )
     stmt = (
@@ -844,10 +887,35 @@ async def get_unenriched_for_sessions(
 _TERM_COUNTS_PER_STATEMENT: Final = 500
 
 
+_HIDDEN_MARKER_SQL: Final = (
+    "{a}\"isLatest\" IS FALSE AND {a}\"originClass\" = 'agent' AND {a}\"sessionKind\" = 'subagent' "
+    "AND {a}\"supersededBy\" IS NULL AND {a}tier IN ('semantic', 'procedural')"
+)
+
+
+def _not_hidden_sql(alias: str = "") -> str:
+    """Raw-SQL twin of `not_subagent_hidden`, for any owner list and for both dialects.
+
+    It repeats the terms of `subagent_hidden_clause` and a test pins the two together. The
+    ``coalesce`` keeps a closed row whose marker columns are NULL, as `not_subagent_hidden` does.
+    ``IS FALSE`` and ``FALSE`` are valid in PostgreSQL and in the SQLite of the test engine.
+    """
+    return f"NOT coalesce({_HIDDEN_MARKER_SQL.format(a=alias)}, FALSE)"
+
+
+def _and_not_hidden_sql(alias: str = "") -> str:
+    """`` AND NOT (...)`` fragment of the recall legs, which scan rows before the isLatest gate."""
+    return f" AND {_not_hidden_sql(alias)}"
+
+
 async def _term_stats(
     session: AsyncSession, fts_query: FtsQuery, user_id: str | list[str]
 ) -> TermStats:
     """The stats of each term of *fts_query*, counted over the rows of the owners in *user_id*.
+
+    The counts leave out the hidden rows of the subagent turn-facts stage. A hidden row would
+    otherwise change the weight of a term and so change which live rows a search keeps. Only the
+    SQLite full-text path has term statistics. PostgreSQL ranks with ``ts_rank_cd``, which has none.
 
     A file with no row of another owner counts through the full-text index alone. Otherwise each
     count joins the table with the ownership clause of the search, so a user never learns the
@@ -859,7 +927,8 @@ async def _term_stats(
     rows, everyone = (
         await session.execute(
             text(
-                f"SELECT (SELECT count(*) FROM session_memory WHERE {owned}), "
+                "SELECT (SELECT count(*) FROM session_memory "
+                f"WHERE {owned} AND {_not_hidden_sql()}), "
                 "(SELECT count(*) FROM session_memory)"
             ),
             params,
@@ -871,7 +940,8 @@ async def _term_stats(
         count = (
             "(SELECT count(*) FROM session_memory_fts JOIN session_memory sm "
             "ON sm.id = session_memory_fts.rowid "
-            f"WHERE session_memory_fts MATCH :t{{i}} AND {_ownership_clause(user_id, alias='sm.')})"
+            f"WHERE session_memory_fts MATCH :t{{i}} AND {_ownership_clause(user_id, alias='sm.')} "
+            f"AND {_not_hidden_sql('sm.')})"
         )
     document_counts: list[int] = []
     for batch in batched(fts_query.phrases, _TERM_COUNTS_PER_STATEMENT):
@@ -990,7 +1060,8 @@ async def lexical_search(
                 f"FROM session_memory WHERE {_ownership_clause(user_id)} "
                 "AND content_tsv @@ websearch_to_tsquery('english', :q)"
                 f"{_tier_sql(tier_filter)}{_project_sql(project)}{_role_sql(role_filter)}"
-                f"{_age_exclusion_sql(subagent_working_before, digested_raw_before)} "
+                f"{_age_exclusion_sql(subagent_working_before, digested_raw_before)}"
+                f"{_and_not_hidden_sql()} "
                 "ORDER BY rank DESC LIMIT :limit"
             )
             params: dict[str, Any] = {"q": query, "limit": limit}
@@ -1019,7 +1090,7 @@ async def lexical_search(
                 "FROM session_memory_fts "
                 "JOIN session_memory sm ON sm.id = session_memory_fts.rowid "
                 "WHERE session_memory_fts MATCH :q AND "
-                f"{_ownership_clause(user_id, alias='sm.')}"
+                f"{_ownership_clause(user_id, alias='sm.')} AND {_not_hidden_sql('sm.')}"
                 f"{_tier_sql(tier_filter, column='sm.tier')}{_project_sql(project, alias='sm.')}"
                 f"{_role_sql(role_filter, alias='sm.')}"
                 f"{_age_exclusion_sql(subagent_working_before, digested_raw_before, alias='sm.')} "
@@ -1041,7 +1112,7 @@ async def lexical_search(
         # then score in Python by matched-word count (higher is better).
         like_conditions = [func.lower(SessionMemory.content).contains(w) for w in words]
         like_stmt = select(SessionMemory.id, SessionMemory.content, SessionMemory.ts).where(
-            _ownership_orm(user_id), or_(*like_conditions)
+            _ownership_orm(user_id), or_(*like_conditions), _not_hidden_marker_orm()
         )
         if tier_filter is not None:
             like_stmt = like_stmt.where(SessionMemory.tier.in_(tier_filter))
@@ -1129,6 +1200,7 @@ async def dense_search(
             _ownership_orm(user_id),
             SessionMemory.embedding.is_not(None),
             SessionMemory.embeddingModel == embedding_model,
+            _not_hidden_marker_orm(),
         )
         if tier_filter is not None:
             dense_stmt = dense_stmt.where(SessionMemory.tier.in_(tier_filter))
@@ -1327,9 +1399,17 @@ async def fetch_embedding_stale(
 
 
 async def update_embedding(
-    session: AsyncSession, *, memory_id: int, embedding: list[float], embedding_model: str
+    session: AsyncSession,
+    *,
+    memory_id: int,
+    content: str,
+    embedding: list[float],
+    embedding_model: str,
 ) -> None:
     """Replace one row's vector + model stamp (re-embed sweep; caller commits).
+
+    The write matches *content*, the text that was embedded. An erase can free the id while the
+    embedder runs, and SQLite gives it to a new row, which keeps its own vector.
 
     A successful embed is the self-healing reset — clears any prior
     embed-failure quarantine state (embedAttempts/embedNextAttemptAt/embedLastError)
@@ -1338,7 +1418,7 @@ async def update_embedding(
     """
     await session.execute(
         update(SessionMemory)
-        .where(SessionMemory.id == memory_id)
+        .where(SessionMemory.id == memory_id, SessionMemory.content == content)
         .values(
             embedding=embedding,
             embeddingModel=embedding_model,
@@ -1353,6 +1433,7 @@ async def mark_embed_failure(
     session: AsyncSession,
     *,
     memory_id: int,
+    content: str,
     error_type: str,
     backoff_base: float,
     backoff_max: float,
@@ -1373,7 +1454,7 @@ async def mark_embed_failure(
     attempts = (current or 0) + 1
     await session.execute(
         update(SessionMemory)
-        .where(SessionMemory.id == memory_id)
+        .where(SessionMemory.id == memory_id, SessionMemory.content == content)
         .values(
             embedAttempts=attempts,
             embedNextAttemptAt=clock.iso_after_seconds(
@@ -1398,6 +1479,9 @@ async def fetch_chunk_stale(
     backfill candidate set for the reembed sweep's additive chunk
     pass.
 
+    A hidden row of the subagent turn-facts stage never gets chunks. The chunk leg of recall has
+    no marker column to test, so a row without chunks is how that leg stays free of hidden rows.
+
     Oldest-first unconditionally (drain-ordering convention): unlike
     ``fetch_embedding_stale`` this has no newest-first mode — chunk backfill is
     a one-shot convergent sweep over the existing corpus, not an ongoing
@@ -1418,6 +1502,7 @@ async def fetch_chunk_stale(
             SessionMemory.embeddingModel == embedding_model,
             SessionMemory.embedding.is_not(None),
             ~has_current_chunk,
+            _not_hidden_marker_orm(),
         )
         .order_by(SessionMemory.id.asc())
         .limit(limit)
@@ -1916,102 +2001,46 @@ async def fetch_in_window(
     return out
 
 
+_ACCESS_BUMP_SLICE: Final = 50
+
+
 async def record_access(
     sm: async_sessionmaker[AsyncSession], *, memory_ids: list[int], stamp_iso: str
 ) -> None:
-    """Bump access counters for recalled rows. One UPDATE,
-    fire-and-forget from the injection path — errors are the caller's to swallow."""
-    if not memory_ids:
+    """Bump access counters for recalled rows, fire-and-forget from the injection path.
+
+    Errors are the caller's to swallow. The ids are sorted and de-duplicated, and each slice of
+    `_ACCESS_BUMP_SLICE` rows is one UPDATE. The counter is an advisory ranking input, so on
+    PostgreSQL the bump never waits on a row lock. The slice locks its rows in ascending id order
+    with ``FOR UPDATE SKIP LOCKED`` and updates only the rows it got. Another transaction that
+    holds a row makes this call miss one count on that row. SQLite has no row locks. There the
+    UPDATE uses the plain id list, because a subselect keeps a statement open while a
+    concurrent commit runs on the shared test connection.
+    """
+    ids = sorted(set(memory_ids))
+    if not ids:
         return
     async with sm() as session:
-        await session.execute(
-            update(SessionMemory)
-            .where(SessionMemory.id.in_(memory_ids))
-            .values(accessCount=SessionMemory.accessCount + 1, lastAccessedAt=stamp_iso)
-        )
+        skip_locked = session.get_bind().dialect.name == "postgresql"
+        for start in range(0, len(ids), _ACCESS_BUMP_SLICE):
+            chunk = ids[start : start + _ACCESS_BUMP_SLICE]
+            target = (
+                select(SessionMemory.id)
+                .where(SessionMemory.id.in_(chunk))
+                .order_by(SessionMemory.id)
+                .with_for_update(skip_locked=True)
+                if skip_locked
+                else chunk
+            )
+            await session.execute(
+                update(SessionMemory)
+                .where(SessionMemory.id.in_(target))
+                .values(accessCount=SessionMemory.accessCount + 1, lastAccessedAt=stamp_iso)
+            )
         await session.commit()
 
 
 # ─── tiered consolidation + knowledge helpers ───────────────────────
-
-
-async def get_idle_working_sessions(
-    sm: async_sessionmaker[AsyncSession], *, idle_cutoff_iso: str, limit: int = 8
-) -> list[tuple[str, str]]:
-    """(userId, sessionId) pairs whose working-tier turns have all gone idle.
-
-    A session is idle when its NEWEST unconsolidated working turn is older than
-    *idle_cutoff_iso* (ISO string-compare, the codebase's ts idiom). Oldest-idle
-    first so a backlog drains deterministically. Sessions with NULL sessionId are
-    skipped — there is no episode boundary to digest.
-    """
-    stmt = (
-        select(SessionMemory.userId, SessionMemory.sessionId)
-        .where(
-            SessionMemory.tier == "working",
-            SessionMemory.consolidatedAt.is_(None),
-            SessionMemory.sessionId.is_not(None),
-        )
-        .group_by(SessionMemory.userId, SessionMemory.sessionId)
-        .having(func.max(SessionMemory.ts) < idle_cutoff_iso)
-        .order_by(func.max(SessionMemory.ts).asc())
-        .limit(limit)
-    )
-    async with sm() as session:
-        rows = (await session.execute(stmt)).all()
-    return [(row.userId, row.sessionId) for row in rows]
-
-
-async def get_material_working_sessions(
-    sm: async_sessionmaker[AsyncSession], *, min_turns: int, min_chars: int, limit: int = 8
-) -> list[tuple[str, str]]:
-    """(userId, sessionId) pairs already carrying a full digest window of UNCONSOLIDATED
-    working material — eligible NOW, without waiting for the session to go idle.
-
-    The companion to :func:`get_idle_working_sessions`, which by construction can never
-    return the session a user is actively working in (its ``HAVING max(ts) < cutoff`` is
-    exactly "nothing happened here for ``memoryConsolidationIdleSec``"), so a live session
-    accumulated an entirely undigested history no recall could reach. Same predicate, same
-    grouping, same enqueue path — only the HAVING differs, so this leg inherits the queue's
-    idempotent upsert, per-user round-robin fairness, backoff and dead-lettering unchanged.
-
-    TWO thresholds, whichever trips first. *min_turns* is the primary one and the caller
-    passes ``digestChunkTurns``: at or under that count the summarizer makes ONE LLM call,
-    so a window costs exactly what the same turns would have cost inside the idle pass's
-    map-reduce — the incremental trigger is LLM-cost-neutral by construction, not by
-    estimate. *min_chars* is a PATHOLOGY GUARD, not the normal path: turn content is capped
-    per row at ``session_content_max_bytes`` (64 KiB), so a handful of outsized turns can
-    weigh more than a whole ordinary window, and the count leg alone would hand the
-    summarizer a transcript no context can hold. It is sized to fire on roughly the heaviest
-    tenth of full windows and never on the ordinary ones — see
-    ``consolidation.effective_consolidation_window_chars``.
-
-    Both thresholds are positive; the whole leg (not just the char half) is gated OFF at the
-    call site by ``memoryConsolidationWindowChars = 0``, which restores idle-only draining.
-    Most-recently-active first, so when the scan limit truncates it keeps the sessions that
-    are actually growing — the opposite end from the idle sweep's oldest-first backlog
-    drain. NULL sessionIds are skipped: no episode boundary to digest.
-    """
-    stmt = (
-        select(SessionMemory.userId, SessionMemory.sessionId)
-        .where(
-            SessionMemory.tier == "working",
-            SessionMemory.consolidatedAt.is_(None),
-            SessionMemory.sessionId.is_not(None),
-        )
-        .group_by(SessionMemory.userId, SessionMemory.sessionId)
-        .having(
-            or_(
-                func.count() >= min_turns,
-                func.coalesce(func.sum(func.length(SessionMemory.content)), 0) >= min_chars,
-            )
-        )
-        .order_by(func.max(SessionMemory.ts).desc())
-        .limit(limit)
-    )
-    async with sm() as session:
-        rows = (await session.execute(stmt)).all()
-    return [(row.userId, row.sessionId) for row in rows]
 
 
 async def get_working_turns(
@@ -2066,15 +2095,18 @@ async def promote_and_stamp(
     rows stay fully retrievable after consolidation (additive discipline). Issues one
     UPDATE per *chunk_size*-sized slice of memory_ids instead of a single unbounded
     statement — a large session's turn count otherwise scales the statement
-    past the per-statement timeout.
+    past the per-statement timeout. The ids are sorted before slicing, so each statement
+    touches its rows in ascending id order. That reduces lock-order conflicts with a
+    concurrent stamper. It does not guarantee a lock order, because the plan decides the
+    order in which an UPDATE visits its rows.
     """
     if not memory_ids:
         return
-    for start in range(0, len(memory_ids), chunk_size):
-        chunk = memory_ids[start : start + chunk_size]
+    ordered = sorted(memory_ids)
+    for start in range(0, len(ordered), chunk_size):
         await session.execute(
             update(SessionMemory)
-            .where(SessionMemory.id.in_(chunk))
+            .where(SessionMemory.id.in_(ordered[start : start + chunk_size]))
             .values(tier=tier, consolidatedAt=stamp_iso)
         )
 
@@ -2084,15 +2116,15 @@ async def stamp_consolidated(
 ) -> None:
     """Stamp consolidatedAt on *memory_ids* without changing tier (caller commits).
 
-    Chunked the same way as promote_and_stamp — see its docstring.
+    Chunked and sorted the same way as promote_and_stamp — see its docstring.
     """
     if not memory_ids:
         return
-    for start in range(0, len(memory_ids), chunk_size):
-        chunk = memory_ids[start : start + chunk_size]
+    ordered = sorted(memory_ids)
+    for start in range(0, len(ordered), chunk_size):
         await session.execute(
             update(SessionMemory)
-            .where(SessionMemory.id.in_(chunk))
+            .where(SessionMemory.id.in_(ordered[start : start + chunk_size]))
             .values(consolidatedAt=stamp_iso)
         )
 
@@ -2171,6 +2203,7 @@ async def get_semantic_facts(
     user_id: str,
     project: str | list[str] | None = None,
     session: AsyncSession | None = None,
+    texts: Collection[str] | None = None,
 ) -> list[dict[str, Any]]:
     """A user's LATEST semantic-fact rows (dedup/reinforcement/supersession candidates).
 
@@ -2190,26 +2223,164 @@ async def get_semantic_facts(
     uncommitted work under the SQLite test engine's single shared (StaticPool) connection
     (see shared/platform/engine.py and conftest.py's StaticPool notes) — never just an
     optimization.
+
+    *texts* narrows the read to the rows whose casefolded, stripped content equals the
+    casefolded, stripped form of one of *texts*, which is all an exact-text dedup check needs.
+    Empty *texts* runs no query. ``None`` reads every row in scope. See `_latest_semantic_rows`.
     """
-    stmt = select(
+    columns = (
         SessionMemory.id,
         SessionMemory.content,
         SessionMemory.importance,
         SessionMemory.sourceIds,
         SessionMemory.confidence,
-    ).where(
+    )
+    if session is not None:
+        rows = await _latest_semantic_rows(session, columns, user_id, project, texts)
+    else:
+        async with sm() as owned:
+            rows = await _latest_semantic_rows(owned, columns, user_id, project, texts)
+    return [dict(row._mapping) for row in rows]
+
+
+# The server's case tables are older than Python's, so U+1C89, U+A7CB, U+A7CC, U+A7DA, U+A7DC and
+# U+10D50 to U+10D65 are not letters to PostgreSQL. U+0130 lowers to "i" there but not in Python.
+_POSTGRES_LOWER_DIVERGENCES: Final = frozenset(
+    map(chr, (0x130, 0x1C89, 0xA7CB, 0xA7CC, 0xA7DA, 0xA7DC, *range(0x10D50, 0x10D66)))
+)
+
+
+@cache
+def _casefold_special_chars() -> frozenset[str]:
+    """Every character that the pre-filter cannot fold as Python does, 325 of them.
+
+    That is every character whose ``casefold()`` differs from its ``lower()`` (297), plus
+    `_POSTGRES_LOWER_DIVERGENCES` (28).
+    """
+    return _POSTGRES_LOWER_DIVERGENCES | frozenset(
+        char for char in map(chr, range(sys.maxunicode + 1)) if char.casefold() != char.lower()
+    )
+
+
+@cache
+def _python_whitespace() -> str:
+    """Every character for which ``str.isspace()`` is true, so SQL trims what ``strip()`` trims."""
+    return "".join(char for char in map(chr, range(sys.maxunicode + 1)) if char.isspace())
+
+
+def _text_key(text: str | None) -> str:
+    """The exact-text dedup key of *text*."""
+    return (text or "").casefold().strip()
+
+
+def _latest_semantic_text_digest() -> ColumnElement[str]:
+    """The SQL expression of ``ix_session_memory_latest_semantic_text_md5``.
+
+    The md5 keeps every index entry at 32 bytes, so a long ``content`` never breaks the btree
+    row-size limit. The migration ``c9e4a7b2d158`` writes the same expression for the index.
+    """
+    return func.md5(func.lower(func.btrim(SessionMemory.content, _python_whitespace())))
+
+
+@asynccontextmanager
+async def _custom_plan(session: AsyncSession) -> AsyncIterator[None]:
+    """Plan the statements in the body with their bound values on PostgreSQL, a no-op elsewhere.
+
+    PgBouncer reuses one server-side prepared statement per query text. From its sixth execution
+    ``plan_cache_mode = auto`` can run a generic plan. A generic plan cannot match the partial
+    index ``ix_session_memory_latest_semantic_text_md5``, because ``tier`` and the trim characters
+    are parameters then. ``SET LOCAL`` lasts to the end of the transaction, and the session of the
+    caller keeps working after the body, so the default returns after the body. A server error
+    aborts the transaction. A restore statement would then fail and hide the original error.
+    """
+    if session.bind.dialect.name != "postgresql":
+        yield
+        return
+    await session.execute(text("SET LOCAL plan_cache_mode = force_custom_plan"))
+    yield
+    await session.execute(text("SET LOCAL plan_cache_mode = DEFAULT"))
+
+
+def _text_candidate_filter(texts: Collection[str], dialect_name: str) -> ColumnElement[bool] | None:
+    """The SQL pre-filter for the rows that can restate one of *texts*, or None to read in full.
+
+    None when a text holds a character of `_casefold_special_chars`, or when the key set is above
+    `_TEXT_PREFILTER_MAX_KEYS`.
+
+    PostgreSQL compares ``md5(lower(btrim(content, <ws>)))`` with the same expression on each
+    claim text, bound as one text array. Both sides run the database ``lower``, so a claim
+    without a special character reaches every stored row with the same database key. The
+    expression is the one the partial index ``ix_session_memory_latest_semantic_text_md5`` holds.
+    The ``ARRAY`` cast keeps the claim digests an array, one statement shape for every batch
+    size. SQLite (tests only) compares ``lower(trim(content, <ws>))`` with the keys, and only
+    when every key is ASCII, because its ``lower`` folds only ASCII.
+    """
+    if len(keys := {_text_key(text) for text in texts}) > _TEXT_PREFILTER_MAX_KEYS:
+        return None
+    if not _casefold_special_chars().isdisjoint("".join(texts)):
+        return None
+    whitespace = _python_whitespace()
+    if dialect_name == "postgresql":
+        claims = func.unnest(
+            bindparam("claims", sorted(set(texts)), type_=ARRAY(Text))
+        ).column_valued("claim")
+        digests = select(func.array_agg(func.md5(func.lower(func.btrim(claims, whitespace)))))
+        return _latest_semantic_text_digest() == any_(
+            sql_cast(digests.scalar_subquery(), ARRAY(Text))
+        )
+    if all(key.isascii() for key in keys):
+        return func.lower(func.trim(SessionMemory.content, whitespace)).in_(sorted(keys))
+    return None
+
+
+async def _latest_semantic_rows(
+    session: AsyncSession,
+    columns: Sequence[Any],
+    user_id: str,
+    project: str | list[str] | None,
+    texts: Collection[str] | None,
+) -> Sequence[Any]:
+    """The user's LATEST semantic rows in *project*'s scope, selecting *columns* (with ``content``).
+
+    With *texts* given, only the rows whose `_text_key` equals the key of one of *texts*. An empty
+    *texts* returns no rows and runs no query. `_text_candidate_filter` pre-filters in SQL, and the
+    Python `_text_key` re-check decides every candidate, so a false positive never reaches the
+    caller. A text with a character of `_casefold_special_chars` takes the full read plus the
+    Python check instead. Examples are ``ß``, which casefolds to ``ss``, and ``İ``, which
+    PostgreSQL lowers to ``i``. So does a key set above `_TEXT_PREFILTER_MAX_KEYS`, which keeps
+    the bound-parameter count small.
+
+    Guarantee: a claim without a special character finds every stored row whose Python key equals
+    the claim key, unless that row holds a special character itself.
+
+    Residual: only the claim is checked for a special character, so a stored row that holds one
+    is missed when the claim is spelled without it. Examples are a stored ``ß`` against the claim
+    ``strasse`` and a stored ``İstanbul`` against the claim ``i̇stanbul``. The miss is accepted. The
+    batch then adds one extra row where a reinforce was due, and the dedup sweep can merge it.
+
+    The pre-filter also assumes that the database ``lower`` folds the letters of a claim as Python
+    does. A ``C`` locale folds only ASCII, so it breaks that assumption. Two further assumptions
+    have no test: that the database applies the word-final sigma rule as Python does, and that the
+    server tables hold every letter outside `_casefold_special_chars`. A live test compares
+    ``lower`` for every other code point.
+    """
+    stmt = select(*columns).where(
         SessionMemory.userId == user_id,
         SessionMemory.tier == "semantic",
         SessionMemory.isLatest.is_(True),
     )
     if (proj := _project_orm(project)) is not None:
         stmt = stmt.where(proj)
-    if session is not None:
+    if texts is None:
+        return (await session.execute(stmt)).all()
+    if not texts:
+        return []
+    if (candidate_filter := _text_candidate_filter(texts, session.bind.dialect.name)) is not None:
+        stmt = stmt.where(candidate_filter)
+    keys = {_text_key(text) for text in texts}
+    async with _custom_plan(session):
         rows = (await session.execute(stmt)).all()
-    else:
-        async with sm() as owned:
-            rows = (await owned.execute(stmt)).all()
-    return [dict(row._mapping) for row in rows]
+    return [row for row in rows if _text_key(row.content) in keys]
 
 
 def _build_nearest_semantic_facts_sql(
@@ -2790,32 +2961,49 @@ async def apply_decay(
     )
 
 
+_DOC_PATH_CHUNK: Final = 500
+
+
 async def get_knowledge_doc_hashes(
-    sm: async_sessionmaker[AsyncSession], *, user_id: str, project: str | None
+    sm: async_sessionmaker[AsyncSession],
+    *,
+    user_id: str,
+    project: str | None,
+    doc_paths: Collection[str] | None = None,
 ) -> dict[str, str]:
-    """{docPath: docHash} for every knowledge doc *user_id* ingested into *project*
+    """{docPath: docHash} for the *doc_paths* that *user_id* already ingested into *project*
     (NULL-safe: project=None matches only NULL-project rows) — change detection
-    for the capture-from-context knowledge worker."""
-    stmt = (
-        select(SessionMemory.docPath, SessionMemory.docHash)
-        .where(
-            SessionMemory.userId == user_id,
-            SessionMemory.tier == "knowledge",
-            SessionMemory.docPath.is_not(None),
-            _project_equals(project),
-        )
-        .distinct()
+    for the capture-from-context knowledge worker.
+
+    None returns every document of the (user, project). An empty collection returns {} and
+    runs no query. The statement binds at most _DOC_PATH_CHUNK paths, far below the 32,767
+    bound parameters that asyncpg allows."""
+    if doc_paths is not None and not doc_paths:
+        return {}
+    base = select(SessionMemory.docPath, SessionMemory.docHash).where(
+        SessionMemory.userId == user_id, SessionMemory.tier == "knowledge", _project_exact(project)
     )
+    paths = None if doc_paths is None else list(doc_paths)
+    stmts = (
+        [base.where(SessionMemory.docPath.is_not(None)).distinct()]
+        if paths is None
+        else [
+            base.where(SessionMemory.docPath.in_(paths[start : start + _DOC_PATH_CHUNK])).distinct()
+            for start in range(0, len(paths), _DOC_PATH_CHUNK)
+        ]
+    )
+    hashes: dict[str, str] = {}
     async with sm() as session:
-        rows = (await session.execute(stmt)).all()
-    return {row.docPath: row.docHash for row in rows}
+        for stmt in stmts:
+            hashes.update({row.docPath: row.docHash for row in (await session.execute(stmt)).all()})
+    return hashes
 
 
 async def delete_knowledge_path(
     session: AsyncSession, *, doc_path: str, user_id: str, project: str | None
 ) -> int:
     """Delete *user_id*'s knowledge rows for *doc_path* in *project* (NULL-safe;
-    + their concept links); return count.
+    + their concept links and entity mentions); return count.
 
     Replace-on-change is safe for the knowledge tier only — doc rows are a mirror
     of a regenerable source file, not captured conversation. Scoped to
@@ -2826,14 +3014,16 @@ async def delete_knowledge_path(
         SessionMemory.userId == user_id,
         SessionMemory.tier == "knowledge",
         SessionMemory.docPath == doc_path,
-        _project_equals(project),
+        _project_exact(project),
     )
     doomed_ids = select(SessionMemory.id).where(clause)
+    touched = await delete_memory_mentions(session, doomed_ids)
     await session.execute(delete(MemoryConcept).where(MemoryConcept.memoryId.in_(doomed_ids)))
     await session.execute(
         delete(SessionMemoryChunk).where(SessionMemoryChunk.memoryId.in_(doomed_ids))
     )
     result = await session.execute(delete(SessionMemory).where(clause))
+    await reconcile_entities(session, touched)
     return cast(CursorResult[Any], result).rowcount or 0
 
 
@@ -3050,11 +3240,10 @@ async def _delete_doomed_batch(
     if archive:
         await _archive_deleted(session, rows)
     doomed = [row.id for row in rows]
-    await session.execute(
-        delete(MemoryEntityMention).where(MemoryEntityMention.memoryId.in_(doomed))
-    )
+    touched = await delete_memory_mentions(session, doomed)
     await session.execute(delete(MemoryConcept).where(MemoryConcept.memoryId.in_(doomed)))
     await session.execute(delete(SessionMemoryChunk).where(SessionMemoryChunk.memoryId.in_(doomed)))
+    await reconcile_entities(session, touched)
     return len(doomed)
 
 
@@ -3088,11 +3277,11 @@ async def delete_by_project(session: AsyncSession, *, user_id: str, project: str
     memory_entity_mention children, and their archive rows); return the SessionMemory rowcount.
     Caller commits.
 
-    Strictly (userId, project)-scoped — never another user's rows, never another project's, and
-    never the per-user cross-project graph aggregates (memory_entity / memory_relation are left in
-    place; only the doomed memories' mention links are removed). The full-text index stays
-    consistent with no explicit work: SQLite's session_memory_fts external-content DELETE trigger
-    fires on the base-row delete and the Postgres content_tsv is a stored generated column. Child
+    Strictly (userId, project)-scoped: never another user's rows, never another project's.
+    A memory_entity row goes only when no mention and no relation names it. The delete leaves
+    the memory_relation rows in place. The full-text index stays consistent with no explicit
+    work: SQLite's session_memory_fts external-content DELETE trigger fires on the base-row
+    delete and the Postgres content_tsv is a stored generated column. Child
     deletes run first on the doomed ids (portable subquery), mirroring delete_old. The archive
     delete runs after the parent delete. A sweep batch that deleted a memory but has not committed
     holds its row lock, and the archive row it inserted is invisible here. The parent delete waits
@@ -3100,9 +3289,8 @@ async def delete_by_project(session: AsyncSession, *, user_id: str, project: str
     """
     clause = and_(SessionMemory.userId == user_id, SessionMemory.project == project)
     doomed_ids = select(SessionMemory.id).where(clause)
-    await session.execute(
-        delete(MemoryEntityMention).where(MemoryEntityMention.memoryId.in_(doomed_ids))
-    )
+    await delete_runs_of_reports(session, user_id, doomed_ids)
+    touched = await delete_memory_mentions(session, doomed_ids)
     await session.execute(delete(MemoryConcept).where(MemoryConcept.memoryId.in_(doomed_ids)))
     await session.execute(
         delete(SessionMemoryChunk).where(SessionMemoryChunk.memoryId.in_(doomed_ids))
@@ -3113,6 +3301,7 @@ async def delete_by_project(session: AsyncSession, *, user_id: str, project: str
             SessionMemoryArchive.userId == user_id, SessionMemoryArchive.project == project
         )
     )
+    await reconcile_entities(session, touched)
     return cast(CursorResult[Any], result).rowcount or 0
 
 
@@ -3126,9 +3315,8 @@ async def delete_null_project(session: AsyncSession, *, user_id: str) -> int:
     """
     clause = and_(SessionMemory.userId == user_id, SessionMemory.project.is_(None))
     doomed_ids = select(SessionMemory.id).where(clause)
-    await session.execute(
-        delete(MemoryEntityMention).where(MemoryEntityMention.memoryId.in_(doomed_ids))
-    )
+    await delete_runs_of_reports(session, user_id, doomed_ids)
+    touched = await delete_memory_mentions(session, doomed_ids)
     await session.execute(delete(MemoryConcept).where(MemoryConcept.memoryId.in_(doomed_ids)))
     await session.execute(
         delete(SessionMemoryChunk).where(SessionMemoryChunk.memoryId.in_(doomed_ids))
@@ -3139,6 +3327,7 @@ async def delete_null_project(session: AsyncSession, *, user_id: str) -> int:
             SessionMemoryArchive.userId == user_id, SessionMemoryArchive.project.is_(None)
         )
     )
+    await reconcile_entities(session, touched)
     return cast(CursorResult[Any], result).rowcount or 0
 
 
@@ -3402,6 +3591,157 @@ async def agent_run_turns(
     return [dict(row._mapping) for row in (await session.execute(stmt)).all()]
 
 
+def _assistant_turns_where(user_id: str, ids: Sequence[int]) -> ColumnElement[bool]:
+    return and_(
+        SessionMemory.userId == user_id,
+        SessionMemory.id.in_(ids),
+        SessionMemory.tier == literal_column("'working'"),
+        SessionMemory.role == literal_column("'assistant'"),
+    )
+
+
+async def fetch_assistant_turns_by_ids(
+    session: AsyncSession, *, user_id: str, ids: Sequence[int]
+) -> list[dict[str, Any]]:
+    """The user's working assistant turns among *ids*, with their full content, oldest first.
+
+    An id that retention removed, that belongs to another user or that is not an assistant turn
+    is absent from the result. The ids are bound `_ID_CHUNK` at a time.
+    """
+    columns = (
+        SessionMemory.id,
+        SessionMemory.ts,
+        SessionMemory.role,
+        SessionMemory.content,
+        SessionMemory.project,
+    )
+    rows: list[dict[str, Any]] = []
+    for chunk in batched(sorted(set(ids)), _ID_CHUNK):
+        stmt = select(*columns).where(_assistant_turns_where(user_id, chunk))
+        rows += [dict(row._mapping) for row in (await session.execute(stmt)).all()]
+    return sorted(rows, key=lambda row: (row["ts"], row["id"]))
+
+
+async def existing_assistant_turn_ids(
+    session: AsyncSession, *, user_id: str, ids: Sequence[int]
+) -> set[int]:
+    """The ids among *ids* that are still working assistant turns of the user. Reads no text."""
+    found: set[int] = set()
+    for chunk in batched(sorted(set(ids)), _ID_CHUNK):
+        stmt = select(SessionMemory.id).where(_assistant_turns_where(user_id, chunk))
+        found.update((await session.scalars(stmt)).all())
+    return found
+
+
+async def turn_origin_classes(
+    session: AsyncSession, *, user_id: str, ids: Sequence[int]
+) -> frozenset[str | None]:
+    """The origin classes of the user's working turns among *ids*, of every role. Reads no text."""
+    found: set[str | None] = set()
+    for chunk in batched(sorted(set(ids)), _ID_CHUNK):
+        stmt = (
+            select(SessionMemory.originClass)
+            .where(
+                SessionMemory.userId == user_id,
+                SessionMemory.id.in_(chunk),
+                SessionMemory.tier == literal_column("'working'"),
+            )
+            .distinct()
+        )
+        found.update((await session.scalars(stmt)).all())
+    return frozenset(found)
+
+
+def subagent_hidden_clause(user_id: str) -> ColumnElement[bool]:
+    """The marker of a hidden row of the subagent turn-facts stage, for one user.
+
+    A shadow or holdout run writes rows that carry this marker and that no reader may show.
+    One predicate serves the page read and the delete check, so a count and a delete agree.
+    A live row of the stage has ``isLatest = true`` and never matches. A live row that a later
+    supersession closed has a ``supersededBy`` and never matches, so it stays visible like any
+    other closed row. Nothing supersedes a hidden row, so ``supersededBy`` is NULL for every one of
+    them. A live row that a retirement closed with no recorded successor does match, and a reader
+    that applies this clause skips it. The partial index of revision
+    ``0023_hidden_row_marker_index`` has the same predicate on its first four terms, and a
+    guard test pins the two together.
+    """
+    return and_(SessionMemory.userId == user_id, *_hidden_marker_terms())
+
+
+def _hidden_marker_terms() -> tuple[ColumnElement[bool], ...]:
+    return (
+        SessionMemory.originClass == literal_column("'agent'"),
+        SessionMemory.sessionKind == literal_column("'subagent'"),
+        SessionMemory.isLatest.is_(False),
+        SessionMemory.supersededBy.is_(None),
+        SessionMemory.tier.in_(("semantic", "procedural")),
+    )
+
+
+def _not_hidden_marker_orm() -> ColumnElement[bool]:
+    """`not_subagent_hidden` for any owner list: the marker has no term about the owner."""
+    return not_(func.coalesce(and_(*_hidden_marker_terms()), false()))
+
+
+def not_subagent_hidden(user_id: str) -> ColumnElement[bool]:
+    """The rows of *user_id* that a reader may show: every row that `subagent_hidden_clause` misses.
+
+    A plain negation drops rows by mistake. ``originClass`` and ``sessionKind`` are nullable, and
+    for a closed row with both NULL the marker evaluates to NULL, so ``NOT marker`` is NULL and
+    the row would vanish. Every reader that shows rows without an ``isLatest`` filter must use
+    this function and never ``~subagent_hidden_clause(...)``.
+    """
+    return not_(func.coalesce(subagent_hidden_clause(user_id), false()))
+
+
+async def max_memory_id(session: AsyncSession) -> int:
+    return (await session.scalar(select(func.max(SessionMemory.id)))) or 0
+
+
+async def subagent_hidden_rows(
+    session: AsyncSession, *, user_id: str, after_id: int, upto_id: int
+) -> list[tuple[int, Any]]:
+    """``(id, sourceIds)`` of the user's hidden rows with ``after_id < id <= upto_id``."""
+    stmt = (
+        select(SessionMemory.id, SessionMemory.sourceIds)
+        .where(
+            subagent_hidden_clause(user_id),
+            SessionMemory.id > after_id,
+            SessionMemory.id <= upto_id,
+        )
+        .order_by(SessionMemory.id)
+    )
+    return [(row[0], row[1]) for row in (await session.execute(stmt)).all()]
+
+
+async def delete_subagent_hidden_rows(
+    session: AsyncSession, *, user_id: str, ids: Sequence[int]
+) -> int:
+    """Delete the rows among *ids* that still carry the hidden marker, with their child rows.
+
+    The marker is checked again inside the transaction, so an id that turned live is never
+    deleted. Returns the row count. The caller commits.
+    """
+    deleted, touched = 0, set[tuple[str, int]]()
+    for chunk in batched(ids, _ID_CHUNK):
+        stmt = select(SessionMemory.id).where(
+            SessionMemory.id.in_(chunk), subagent_hidden_clause(user_id)
+        )
+        if not (marked := list((await session.scalars(stmt)).all())):
+            continue
+        touched |= await delete_memory_mentions(session, marked)
+        for child in (MemoryConcept, SessionMemoryChunk):
+            await session.execute(delete(child).where(child.memoryId.in_(marked)))
+        result = await session.execute(
+            delete(SessionMemory).where(
+                SessionMemory.id.in_(marked), subagent_hidden_clause(user_id)
+            )
+        )
+        deleted += cast(CursorResult[Any], result).rowcount or 0
+    await reconcile_entities(session, touched)
+    return deleted
+
+
 async def unreconstructable_pending_ids(
     session: AsyncSession, *, user_id: str, project: str | None = None, limit: int = 500
 ) -> list[int]:
@@ -3448,10 +3788,15 @@ async def stamp_agent_report(
 
     The ``agentReportAt IS NULL`` guard (inside the pending predicate) is what makes two
     concurrent stampers split the rows instead of both claiming them.
+
+    The ids are sorted before slicing, so each statement touches its rows in ascending id order.
+    That reduces lock-order conflicts between stampers. It does not guarantee a lock order,
+    because the plan decides the order in which an UPDATE visits its rows.
     """
     stamped = 0
-    for start in range(0, len(memory_ids), AGENT_REPORT_STAMP_SLICE):
-        ids = memory_ids[start : start + AGENT_REPORT_STAMP_SLICE]
+    ordered = sorted(memory_ids)
+    for start in range(0, len(ordered), AGENT_REPORT_STAMP_SLICE):
+        ids = ordered[start : start + AGENT_REPORT_STAMP_SLICE]
         result = await session.execute(
             update(SessionMemory)
             .where(

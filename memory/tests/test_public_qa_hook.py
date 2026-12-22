@@ -143,6 +143,7 @@ async def test_a_bench_run_writes_the_rows_and_manifest_that_it_wrote_before(
         "timings",
         "timingHistograms",
         "embedRowsPerSec",
+        "embeddingCache",
         "ingestWallS",
         "consolidateWallS",
         "summarizer_calls",

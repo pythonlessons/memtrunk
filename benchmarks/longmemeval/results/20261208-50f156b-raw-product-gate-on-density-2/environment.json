@@ -1,0 +1,48 @@
+{
+  "git": {
+    "commit": "50f156b374a6d91b",
+    "dirty": false,
+    "tree": "57c75b5e3641d4e6"
+  },
+  "hashes": {
+    "embedding_model": {
+      "files": {
+        "config.json": "1719a7afae7032fd",
+        "onnx/model_quint8_avx2_not_recommended.onnx": "0048a14dfdc9adc1",
+        "special_tokens_map.json": "6e3204c5a4004719",
+        "tokenizer.json": "8bd47075711f75a1",
+        "tokenizer_config.json": "2ee40d1066ac855e"
+      },
+      "model": "hotchpotch/bekko-embedding-v1-a25m-quint8"
+    },
+    "gate_weights": {
+      "490ea04ba831bc98": "490ea04ba831bc98"
+    },
+    "prompts": {
+      "judge_abstention": "5c0b365a1e1d06db",
+      "judge_default": "fba020ba3d57982e",
+      "judge_knowledge-update": "183a9b3a6197ec62",
+      "judge_single-session-preference": "741ee3bcbea7ff5e",
+      "judge_temporal-reasoning": "8d33a5fdd83afeeb",
+      "reader_product": "36cbb4ab8c00ea82",
+      "reader_v2": "bfa67e118369a505",
+      "reader_v3": "045beace194f2c26"
+    }
+  },
+  "implementation": "CPython",
+  "packages": {
+    "fastembed": "0.9.1",
+    "httpx": "0.28.1",
+    "memtrunk": "0.7.1",
+    "memtrunk-memory": "0.28.0",
+    "numpy": "2.5.5",
+    "onnxruntime": "1.32.0"
+  },
+  "python": "3.14.3",
+  "system": {
+    "cpu_count": 11,
+    "machine": "arm64",
+    "os": "Darwin",
+    "release": "24.6.0"
+  }
+}

@@ -28,7 +28,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Final
 
-from . import _qa_store, qa_bench
+from . import _qa_consolidate, _qa_embedding_cache, _qa_reuse_run, _qa_store, qa_bench
 from .qa_bench import RunRefused
 
 ROW_FILES: Final = (
@@ -52,6 +52,8 @@ _PER_SHARD: Final = frozenset(
         "write_path",
         "corpus_result",
         "from_run",
+        _qa_embedding_cache.KEY,
+        _qa_reuse_run.KEY,
     }
 )
 _SELECTION_RULE: Final = ("rule", "per_bucket", "seed", "available")
@@ -227,9 +229,23 @@ def _comparable(manifest: Mapping[str, Any]) -> dict[str, Any]:
     kept["write_path"] = {
         key: value
         for key, value in (manifest.get("write_path") or {}).items()
-        if key != "summarizerCalls"
+        if key not in {"summarizerCalls", "summarizerCallsCarried", _qa_consolidate.LOOKAHEAD_KEY}
     }
     return kept
+
+
+def _lookahead_record(shards: Sequence[Shard]) -> dict[str, Any]:
+    """The lookahead that built the corpus: one number when the shards agree, else the sorted
+    numbers. The stored corpus is the same for every value, so shards may differ in it."""
+    values = {
+        value
+        for shard in shards
+        if (value := (shard.manifest.get("write_path") or {}).get(_qa_consolidate.LOOKAHEAD_KEY))
+        is not None
+    }
+    if not values:
+        return {}
+    return {_qa_consolidate.LOOKAHEAD_KEY: min(values) if len(values) == 1 else sorted(values)}
 
 
 def _check_alike(shards: Sequence[Shard]) -> None:
@@ -433,8 +449,22 @@ def _joined_manifest(
             "finished_at": max(shard.manifest["timing"]["finished_at"] for shard in shards),
         },
     }
+    if blocks := [b for shard in shards if (b := shard.manifest.get(_qa_embedding_cache.KEY))]:
+        manifest[_qa_embedding_cache.KEY] = _qa_embedding_cache.merged(blocks)
+    manifest.pop(_qa_reuse_run.KEY, None)
+    if reuse := [b for shard in shards if (b := shard.manifest.get(_qa_reuse_run.KEY))]:
+        manifest[_qa_reuse_run.KEY] = _qa_reuse_run.merged(reuse)
     if "write_path" in first:
-        manifest["write_path"] = {**first["write_path"], "summarizerCalls": calls}
+        manifest["write_path"] = {
+            **first["write_path"],
+            **_lookahead_record(shards),
+            "summarizerCalls": calls,
+            **(
+                {"summarizerCallsCarried": manifest[_qa_reuse_run.KEY]["summarizerCallsCarried"]}
+                if _qa_reuse_run.KEY in manifest
+                else {}
+            ),
+        }
     if "from_run" in first:
         manifest["from_run_shards"] = [shard.manifest["from_run"] for shard in shards]
     if missing := [i for i in range(1, shards[0].count + 1) if i not in {s.index for s in shards}]:

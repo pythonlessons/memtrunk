@@ -60,18 +60,29 @@ def _tokens(rows: Sequence[Mapping[str, Any]]) -> tuple[int, int]:
     )
 
 
+def _manifest(run_dir: Path) -> Mapping[str, Any]:
+    """The manifest of the run, or an empty one while the run has not written it yet."""
+    try:
+        return json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        return {}
+
+
 def spend_usd(run_dir: Path, prices: Mapping[str, Sequence[float]]) -> float:
     """The cost in USD of the calls that the run directory holds.
 
     It counts the reader rows, the judge rows, the summarizer calls of the ingest and the calls
-    that returned no answer text (``errors.jsonl``). An error row holds one token total, so it
+    that returned no answer text (``errors.jsonl``). The summarizer calls of cases that the run
+    loaded from finished stores are not spend of this run, so it leaves them out. An error row holds one token total, so it
     is priced at the higher of the two prices of its role: the number is never too low."""
     if missing := missing_prices(prices):
         raise ValueError(f"no price for {', '.join(missing)}")
     parts = {
         "reader": read_rows(run_dir / "read.jsonl"),
         "judge": read_rows(run_dir / "judge.jsonl"),
-        "summarizer": read_rows(run_dir / "summarizer_calls.jsonl"),
+        "summarizer": metrics_build.split_carried(
+            read_rows(run_dir / "summarizer_calls.jsonl"), _manifest(run_dir)
+        )[0],
     }
     total = 0.0
     for role, rows in parts.items():

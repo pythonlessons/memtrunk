@@ -29,7 +29,7 @@ pytestmark = pytest.mark.skipif(
 
 _BASELINE = "0001_memory_baseline"
 _SOURCE_HEAD = "gateway-head-scratch"
-_TARGET_ONLY_NEW = ("memory_dedup_label", "session_memory_archive")
+_TARGET_ONLY_NEW = ("memory_dedup_label", "session_memory_archive", "subagent_turn_fact_run")
 _EVENT = (
     'INSERT INTO memory_injection_event (id, ts, "userId", outcome, "rowCount", "injectedChars", '
     '"candidateIds", "candidateScores", "candidateDenseScores", "renderedIds", "poolIds") '
@@ -113,7 +113,7 @@ async def test_a_copy_from_a_gateway_schema_verifies_and_leaves_target_only_data
     assert _fetch(
         target, 'SELECT count(*) FROM memory_injection_event WHERE "inblockDedup" IS NOT NULL'
     ) == [(0,)]
-    assert [_count(target, table) for table in _TARGET_ONLY_NEW] == [0, 0]
+    assert [_count(target, table) for table in _TARGET_ONLY_NEW] == [0, 0, 0]
 
 
 async def test_a_second_apply_changes_nothing(pair) -> None:

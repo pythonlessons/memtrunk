@@ -14,7 +14,6 @@ import sqlite3
 import struct
 import sys
 import threading
-import time
 from collections.abc import Sequence
 from contextlib import closing
 from typing import Any
@@ -414,6 +413,7 @@ async def test_scoring_runs_on_a_worker_thread_not_on_the_event_loop():
 
 
 _BIG_TABLE_ROWS = 20_000
+SCORER_SAFETY_SEC = 20.0
 
 
 async def _fill_big_table(session, rng: random.Random, *, dim: int = 384) -> list[float]:
@@ -433,49 +433,49 @@ async def _fill_big_table(session, rng: random.Random, *, dim: int = 384) -> lis
     return random_vector(rng, dim)
 
 
-async def test_a_recall_on_twenty_thousand_rows_does_not_block_the_event_loop(
+async def test_scoring_a_recall_on_twenty_thousand_rows_does_not_block_the_event_loop(
     db_engine_concurrent, monkeypatch
 ):
-    """A ticker coroutine must keep running while the scan scores 20,000 rows.
+    """The event loop must run a ticker while the scan scores 20,000 rows.
 
-    The real scoring takes about 100 ms, too short to tell a blocked loop from a busy host. So the
-    scorer also sleeps for 1.2 s inside the batch call. A sleep releases the GIL, so the only
-    thing that can stall the ticker is a scorer that runs on the loop thread. Then the longest
-    gap is at least 1.2 s. The bound of 0.6 s leaves half of that as margin for a loaded host.
+    No wall-clock bound decides the result. The scorer waits on a threading event that only the
+    ticker can set, after it ticked while the scorer runs. If the scorer ran on the loop thread,
+    the ticker could not run and the wait would end at the safety limit with the event unset. A
+    slow host delays the ticker and does not fail the test. The fetch of the 20,000 rows runs on
+    the loop thread and is not part of the claim, so the ticker counts only ticks after the
+    scorer started.
     """
-    delay = 1.2
+    needed_ticks = 10
+    scoring = threading.Event()
+    ticked = threading.Event()
+    outcome: list[bool] = []
 
-    def slow_score(query: Sequence[float], stored: Sequence[Any]) -> list[float]:
-        time.sleep(delay)
+    def gated_score(query: Sequence[float], stored: Sequence[Any]) -> list[float]:
+        scoring.set()
+        outcome.append(ticked.wait(SCORER_SAFETY_SEC))
         return vector_scan.STDLIB_SCORER.score(query, stored)
 
-    slow = vector_scan.Scorer("slow", _BIG_TABLE_ROWS, slow_score)
-    monkeypatch.setattr(vector_scan, "_scorer", slow)
+    monkeypatch.setattr(
+        vector_scan, "_scorer", vector_scan.Scorer("gated", _BIG_TABLE_ROWS, gated_score)
+    )
     async with get_memory_sessionmaker()() as session:
         query = await _fill_big_table(session, random.Random(20))
-    gaps: list[float] = []
-    running = True
 
     async def ticker() -> None:
-        last = time.perf_counter()
-        while running:
+        ticks = 0
+        while not ticked.is_set():
             await asyncio.sleep(0.001)
-            now = time.perf_counter()
-            gaps.append(now - last)
-            last = now
+            if scoring.is_set():
+                ticks += 1
+                if ticks >= needed_ticks:
+                    ticked.set()
 
     task = asyncio.create_task(ticker())
-    await asyncio.sleep(0.02)
-    gaps.clear()
-    started = time.perf_counter()
     found = await _dense(query, 20)
-    elapsed = time.perf_counter() - started
-    running = False
+    ticked.set()
     await task
     assert len(found) == 20
-    assert elapsed >= delay
-    assert max(gaps) < delay / 2, f"longest gap {max(gaps):.3f}s of {elapsed:.2f}s"
-    assert len(gaps) >= 50, f"{len(gaps)} ticks in {elapsed:.2f}s"
+    assert outcome == [True], "the event loop did not run while the scorer ran"
 
 
 async def test_a_memory_that_another_connection_just_wrote_is_found_by_the_next_recall(

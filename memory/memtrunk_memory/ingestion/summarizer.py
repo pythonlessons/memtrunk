@@ -66,6 +66,7 @@ from ..clients.llm_client import (
     LLMEndpoint,
     LLMError,
     LLMNoGeneration,
+    LLMNoGenerationTransient,
     LLMPayloadRejected,
     LLMQuotaExhausted,
     LLMUnavailable,
@@ -85,6 +86,7 @@ from ..shared.runtime_config import (
     server_settings,
 )
 from .concepts import extract_concepts
+from .digest_coverage import name_uncovered
 from .spend_meter import (
     SpendBasis,
     SpendMeter,
@@ -98,7 +100,13 @@ from .spend_meter import (
 
 # Failures that happen before the upstream generates anything: the attempt is a known zero.
 # Any other failed status (a 5xx, an unmarked 400/429) stays unknown on the spend meter.
-_REFUSALS = (LLMAuthRejected, LLMBudgetExhausted, LLMQuotaExhausted, LLMNoGeneration)
+_REFUSALS = (
+    LLMAuthRejected,
+    LLMBudgetExhausted,
+    LLMQuotaExhausted,
+    LLMNoGeneration,
+    LLMNoGenerationTransient,
+)
 
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|\n+")
 _WORD_RE = re.compile(r"\w+")
@@ -137,7 +145,7 @@ _MERGED_RELATIONS_CAP = 100
 _DIGEST_MIN_MAX_TOKENS = 4096
 _TRUNCATION_RETRY_MAX_TOKENS = 16384
 
-# Progress channel. The caller (consolidation.py's _ItemProgress) hands one of
+# Progress channel. The caller (item_progress.py's _ItemProgress) hands one of
 # these to digest_session and is called back once per COMPLETED unit of work — a
 # map-phase chunk digest returning, or the single-call fast path returning — so its
 # liveness watchdog can cancel an item for making no progress instead of for taking a
@@ -388,6 +396,19 @@ class SummarizerNoGenerationError(SummarizerError):
         self.token = token
 
 
+class SummarizerNoGenerationTransientError(SummarizerTransientError):
+    """A call without the strict flag that the instance gateway proved never generated
+    (``token`` is one of ``llm_vocab.LIVE_NO_GENERATION_TOKENS``, ``status`` the HTTP status that
+    carried it). It is a SummarizerTransientError, so every failover driver advances to the next
+    candidate as before. It is not a SummarizerUnavailableError, so once every candidate has
+    failed, the item takes the counted-failure path. Only a caller that reads ``token`` treats
+    the attempt as a free refusal."""
+
+    def __init__(self, message: str, *, token: str, status: int) -> None:
+        super().__init__(message, status=status)
+        self.token = token
+
+
 class SummarizerUpstreamStatusError(SummarizerTransientError):
     """A strict single-attempt call failed with a clean upstream HTTP error status that the
     instance gateway reported (``upstream_status``). Cost stays unknown, and the failover driver
@@ -415,6 +436,10 @@ def summarizer_error(exc: LLMError) -> SummarizerError:
     translated: SummarizerError
     if isinstance(exc, LLMNoGeneration):
         translated = SummarizerNoGenerationError(str(exc), token=exc.token, status=exc.status or 0)
+    elif isinstance(exc, LLMNoGenerationTransient):
+        translated = SummarizerNoGenerationTransientError(
+            str(exc), token=exc.token, status=exc.status or 0
+        )
     elif isinstance(exc, LLMUpstreamStatus):
         translated = SummarizerUpstreamStatusError(
             str(exc), status=status, upstream_status=exc.upstream_status
@@ -613,14 +638,24 @@ def _xml_blocks(text: str, tag: str) -> list[tuple[dict[str, str], str]]:
     lenient about namespaces/ordering, never throws). Attribute order agnostic.
     """
     if tag not in _TAG_RE_CACHE:
-        _TAG_RE_CACHE[tag] = re.compile(
-            rf"<{tag}((?:\s+[\w-]+=\"[^\"]*\")*)\s*(?:/>|>(.*?)</{tag}>)",
-            re.DOTALL,
-        )
+        _TAG_RE_CACHE[tag] = re.compile(rf"<{tag}((?:\s+[\w-]+=\"[^\"]*\")*)\s*(/>|>)")
+    head, close = _TAG_RE_CACHE[tag], f"</{tag}>"
+    # The head pattern has no lazy body, so an unclosed opening tag costs one failed
+    # find instead of a scan to the end of the text per tag (quadratic).
+    last_close = text.rfind(close)
     out: list[tuple[dict[str, str], str]] = []
-    for match in _TAG_RE_CACHE[tag].finditer(text):
-        attrs = dict(re.findall(r'([\w-]+)="([^"]*)"', match.group(1) or ""))
-        out.append((attrs, (match.group(2) or "").strip()))
+    pos = 0
+    while match := head.search(text, pos):
+        body_start = match.end()
+        if match.group(2) == "/>":
+            body, pos = "", body_start
+        elif body_start <= last_close:
+            end = text.find(close, body_start)
+            body, pos = text[body_start:end], end + len(close)
+        else:
+            pos = match.start() + 1
+            continue
+        out.append((dict(re.findall(r'([\w-]+)="([^"]*)"', match.group(1) or "")), body.strip()))
     return out
 
 
@@ -1243,10 +1278,10 @@ class ApiSummarizer:
         if not truncated:
             return text
 
-        if not _truncation_retry_enabled():
+        if not _truncation_retry_enabled() or max_tokens >= _TRUNCATION_RETRY_MAX_TOKENS:
             logger.warn(
                 f"summarizer output truncated ({self._protocol}, max_tokens={max_tokens}),"
-                " retry disabled"
+                " not retried"
             )
             raise SummarizerTruncatedError("summarizer output truncated", status=None)
 
@@ -1434,13 +1469,12 @@ class ApiSummarizer:
         so an oversized session consolidates via chunking instead
         of dead-lettering on an oversized-context 400. The split is by
         rendered CHARACTERS rather than by a fixed turn count, so every turn reaches the
-        model whole and the per-call cost is what is held fixed. A chunk that fails its
-        quality gate is skipped; only an
-        all-chunks-failed session raises (transient) for the failover/retry path. Chunks
-        digest concurrently, bounded by _DIGEST_CHUNK_CONCURRENCY, so wall-clock is ~the
-        slowest chunk instead of the serial sum; the per-user daily spend budget stays
-        correct either way because the caller (consolidation.py) enforces it around the
-        whole call, not per chunk here. The Observation
+        model whole and the per-call cost is what is held fixed. A failed chunk is skipped, and
+        the result names its turns (``digest_coverage``). Only an all-chunks-failed session
+        raises (transient) for the failover/retry path. Chunks digest concurrently, bounded by
+        _DIGEST_CHUNK_CONCURRENCY, so wall-clock is ~the slowest chunk instead of the serial
+        sum. The per-user daily spend budget stays correct either way, because the caller
+        (consolidation.py) enforces it around the whole call. The Observation
         Date is computed ONCE from the full, pre-chunking *turns* -- every
         chunk grounds its fact dates against the same episode-level anchor rather
         than its own last turn. *known_facts* reach EVERY chunk: it is
@@ -1521,7 +1555,7 @@ class ApiSummarizer:
             raise SummarizerTransientError(
                 "summarizer api digest failed for every chunk", status=None
             )
-        return _merge_digests(digests)
+        return name_uncovered(_merge_digests(digests), chunks, [d for d, _ in results])
 
     async def summarize_session(self, turns: list[dict[str, Any]]) -> str:
         with llm_call_log.role("synthesis"):

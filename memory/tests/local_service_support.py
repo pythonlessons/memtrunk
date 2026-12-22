@@ -33,8 +33,13 @@ STUB_ENV = {
     "MEMORY_LOCAL_SELECTION": "off",
     "MEMTRUNK_MEMORY_EXTENSIONS": "off",
 }
+SERVICE_PLUGIN = Path(__file__).parent / "service_plugin"
+DATABASE_ENV = frozenset({*wire._DATABASE_NAMES, "MEMTRUNK_MEMORY_URL"})
 USER = "local-user"
 START_WAIT_SEC = 100.0
+REPLY_WAIT_SEC = 30.0
+EVENT_WAIT_SEC = 60.0
+TOOL_BUDGET_SEC = 45.0
 _MODULE = "memtrunk_memory.local_service"
 _DIRECTORIES: list[str] = []
 
@@ -85,13 +90,26 @@ def alive(pid: int) -> bool:
     return bool(states) and not states[0].startswith("Z")
 
 
-def wait_for(condition: Callable[[], bool], seconds: float = 20.0, step: float = 0.05) -> bool:
+def wait_for(
+    condition: Callable[[], bool], seconds: float = EVENT_WAIT_SEC, step: float = 0.05
+) -> bool:
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         if condition():
             return True
         time.sleep(step)
     return condition()
+
+
+def patient_client(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give the waits of ``local_service_client`` 30 seconds, so a loaded host cannot fail a test.
+
+    The product waits are 0.25 s for a hello, 2 s for an admin call and 5 s for a stop or a
+    replacement. They suit a hook on a laptop. A test that calls the client in its own process
+    gets ``None`` or ``still running`` from a host that is ten times slower.
+    """
+    for name in ("_HELLO_TIMEOUT_SEC", "_ADMIN_TIMEOUT_SEC", "_STOP_WAIT_SEC", "_REPLACE_WAIT_SEC"):
+        monkeypatch.setattr(client, name, REPLY_WAIT_SEC)
 
 
 def kill_services(*directories: str) -> None:
@@ -133,8 +151,21 @@ def attach(data_dir: Path, env: Mapping[str, str]) -> Running:
 
 
 def service_env(minutes: float | str = 30, **extra: str) -> dict[str, str]:
-    env = {key: value for key, value in os.environ.items() if not wire.is_secret_name(key)}
-    return env | STUB_ENV | {"MEMORY_LOCAL_SERVICE_IDLE_MINUTES": str(minutes)} | extra
+    """The environment of a test service. ``PYTHONPATH`` holds ``service_plugin``, which gives the
+    service the 30 second time limits of ``service_time_limits``.
+
+    A database variable of the test process never reaches the service. The service lets such a
+    variable win over ``--data-dir``, so a variable that an earlier test left behind would move
+    the database away from ``<data_dir>/memtrunk.db``. A test that wants one passes it in *extra*.
+    """
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not wire.is_secret_name(key) and key.upper() not in DATABASE_ENV
+    }
+    path = os.pathsep.join(filter(None, [str(SERVICE_PLUGIN), env.get("PYTHONPATH")]))
+    own = {"MEMORY_LOCAL_SERVICE_IDLE_MINUTES": str(minutes), "PYTHONPATH": path}
+    return env | STUB_ENV | own | extra
 
 
 def parse_ps_time(text: str) -> float:
@@ -304,7 +335,11 @@ def start_service(
 
 
 def tool_message(
-    running: Running, name: str, arguments: dict[str, Any], *, budget: float | None = 10
+    running: Running,
+    name: str,
+    arguments: dict[str, Any],
+    *,
+    budget: float | None = TOOL_BUDGET_SEC,
 ) -> dict[str, Any]:
     envelope: dict[str, Any] = {
         "proto": wire.PROTOCOL,
@@ -324,7 +359,8 @@ def tool_message(
 
 def call_tool(running: Running, name: str, arguments: dict[str, Any], **options: Any) -> Any:
     message = tool_message(running, name, arguments, **options)
-    return wire.exchange(running.paths.socket, message, timeout=30)
+    budget = message[wire.ENVELOPE_KEY].get("budget") or 30.0
+    return wire.exchange(running.paths.socket, message, timeout=budget + REPLY_WAIT_SEC)
 
 
 def capture(running: Running, text: str, session: str = "s-capture") -> Any:
@@ -355,7 +391,9 @@ def lag_first_enrichment(plugin_dir: Path, seconds: float) -> dict[str, str]:
     """The environment of a service whose first background enrichment starts *seconds* late.
 
     A ``sitecustomize`` module in *plugin_dir* wraps the enrichment step in the service process.
-    The service code stays as it is.
+    The service code stays as it is. The module comes before ``service_plugin`` on ``PYTHONPATH``
+    and so it replaces the shared ``sitecustomize``. It imports ``service_time_limits`` itself, so
+    the lagged service has the same 30 second limits as every other test service.
     """
     plugin_dir.mkdir()
     (plugin_dir / "sitecustomize.py").write_text(
@@ -363,6 +401,7 @@ def lag_first_enrichment(plugin_dir: Path, seconds: float) -> dict[str, str]:
             f"""
             import asyncio
 
+            import service_time_limits  # noqa: F401
             from memtrunk_memory import hooks_cli
 
             _real = hooks_cli._enrich_captured
@@ -380,8 +419,8 @@ def lag_first_enrichment(plugin_dir: Path, seconds: float) -> dict[str, str]:
             """
         ).lstrip()
     )
-    path = os.pathsep.join(filter(None, [str(plugin_dir), os.environ.get("PYTHONPATH")]))
-    return service_env(PYTHONPATH=path)
+    env = service_env()
+    return env | {"PYTHONPATH": os.pathsep.join([str(plugin_dir), env["PYTHONPATH"]])}
 
 
 def recall(running: Running, query: str, session: str = "s-recall") -> str:

@@ -1,0 +1,14 @@
+# The preset d2v3-llm with the score packer. The packer keeps the gate order of the rows. Memtrunk-memory
+# before 0.28.0 packed in this order. The preset d2v3-llm is the twin with the density packer. The two
+# presets differ in the packer mode only. The result is a paired comparison and has no claim to adopt
+# either packer.
+name = "d2v3-llm-score"
+runner = "run_qa"
+args = [
+  "--consolidate", "--speakers", "name", "--selection", "on", "--packer-mode", "score",
+  "--reader-prompt", "v3",
+]
+
+[env]
+MEMORY_EMBEDDING_PROVIDER = "local"
+MEMORY_RERANKER_PROVIDER = "none"

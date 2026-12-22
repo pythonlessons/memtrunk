@@ -38,7 +38,9 @@ design fail.
 from __future__ import annotations
 
 import re
+from collections.abc import Collection, Iterator
 from dataclasses import dataclass
+from itertools import islice
 
 from ..shared.content_filters import strip_injected_context
 
@@ -74,9 +76,29 @@ __all__ = [
 # silently delete everything written between the two mentions, including content
 # that would otherwise attribute to a rendered memory. Real text does
 # exactly this (a reply discussing the tag by name, unpaired, mid-sentence).
-_RECALLED_MEMORY_BLOCK_RE = re.compile(
-    r"<recalled_memory>[ \t]*\n.{0,50000}?\n[ \t]*</recalled_memory>", re.DOTALL
-)
+_BLOCK_OPEN_RE = re.compile(r"<recalled_memory>[ \t]*\n")
+_BLOCK_CLOSE_RE = re.compile(r"\n[ \t]*</recalled_memory>")
+_BLOCK_MAX_CHARS = 50_000
+
+
+def _remove_recalled_blocks(text: str) -> str:
+    """*text* without each block whose body holds at most _BLOCK_MAX_CHARS characters.
+
+    Each closing line is found one time and serves every opening line before it."""
+    kept: list[str] = []
+    pos = search_from = 0
+    closing: re.Match[str] | None = None
+    while opening := _BLOCK_OPEN_RE.search(text, search_from):
+        if closing is None or closing.start() < opening.end():
+            if (closing := _BLOCK_CLOSE_RE.search(text, opening.end())) is None:
+                break
+        if closing.start() - opening.end() <= _BLOCK_MAX_CHARS:
+            kept.append(text[pos : opening.start()])
+            pos = search_from = closing.end()
+        else:
+            search_from = opening.start() + 1
+    kept.append(text[pos:])
+    return "".join(kept)
 
 
 def _clean_reply(reply_text: str) -> str:
@@ -84,8 +106,7 @@ def _clean_reply(reply_text: str) -> str:
     harness plumbing, leaving only the assistant's own real prose to match on."""
     if not reply_text:
         return ""
-    without_block = _RECALLED_MEMORY_BLOCK_RE.sub("", reply_text)
-    return strip_injected_context(without_block)
+    return strip_injected_context(_remove_recalled_blocks(reply_text))
 
 
 def clean_reply_length(reply_text: str) -> int:
@@ -137,13 +158,17 @@ _NOT_ATTRIBUTED_TOO_SHORT = AttributionResult(attributed=False, method=METHOD_TO
 # way: too little text to extract a distinctive token or a genuine 4-gram from.
 _MIN_COMPARABLE_CHARS = 20
 
-_DISTINCTIVE_TOKEN_RE = re.compile(
+# The distinctive token shapes, in priority order: an ADR id, a version, a hex hash, a slash path,
+# a file name, then the identifier styles. _BOUNDED_TOKEN_RE holds all shapes but the slash path
+# and the file name. _distinctive_matches reads those two from each chain. The "leading" group
+# holds the shapes that come before a slash path at the same start.
+_BOUNDED_TOKEN_RE = re.compile(
     r"""
-    \bADR-\d+\b
-    | \bv?\d+\.\d+\.\d+[\w.\-]*\b
-    | \b[0-9a-f]{7,40}\b
-    | \b[\w\-]+(?:/[\w\-]+)+(?:\.\w+)?\b
-    | \b[\w\-]+\.(?:py|ts|tsx|jsx?|md|json|ya?ml|toml|sql)\b
+    (?P<leading>
+        \bADR-\d+\b
+      | \bv?\d+\.\d+\.\d+[\w.\-]*\b
+      | \b[0-9a-f]{7,40}\b
+    )
     | \b[a-z][a-z0-9]*(?:_[a-z0-9]+){1,}\b
     | \b[a-z]+(?:[A-Z][a-z0-9]*){1,}\b
     | \b[A-Z][a-z0-9]+(?:[A-Z][a-z0-9]*){1,}\b
@@ -151,6 +176,12 @@ _DISTINCTIVE_TOKEN_RE = re.compile(
     """,
     re.VERBOSE,
 )
+# Segments of word and hyphen characters joined by single slashes.
+_CHAIN_RE = re.compile(r"[\w\-]+(?:/[\w\-]+)*")
+_TOKEN_START_RE = re.compile(r"\b(?=[\w\-])")
+_UP_TO_LAST_WORD_RE = re.compile(r".*\w", re.DOTALL)
+_EXTENSION_RE = re.compile(r"\.\w+")
+_FILE_SUFFIX_RE = re.compile(r"\.(?:py|ts|tsx|jsx?|md|json|ya?ml|toml|sql)\b")
 # Common two-word slash idioms that would otherwise register as "distinctive"
 # path-like tokens and false-positive on ordinary prose sharing the exact idiom
 # (the path alternative above is deliberately greedy about anything with a slash).
@@ -242,13 +273,112 @@ _WORD_TOKEN_RE = re.compile(r"[A-Za-z0-9']+")
 _NGRAM_SIZE = 4
 _NGRAM_MIN_LEN = 12
 
+# Small inputs use one substring search for each needle. Above both limits, _scan_once reads the
+# haystack one time for each batch of needles.
+_FEW_NEEDLES = 256
+_SHORT_HAYSTACK = 4_096
+_MIN_BATCH_CHARS = 65_536
+
+
+def _distinctive_matches(text: str) -> Iterator[str]:
+    """What one search pattern with every distinctive shape finds in *text*, in linear time."""
+    bounded = _BOUNDED_TOKEN_RE.search(text)
+    pos = 0
+    for chain in _CHAIN_RE.finditer(text):
+        first, end = chain.span()
+        # A slash path starts before slash_limit and ends at slash_end. A file name starts after
+        # last_slash and ends at name_end. Zero means that the chain holds no such token.
+        if extension := _EXTENSION_RE.match(text, end):
+            word_end, slash_end = end, extension.end()
+        else:
+            last_word = _UP_TO_LAST_WORD_RE.match(text, first, end)
+            word_end = slash_end = last_word.end() if last_word else first
+        slash_limit, last_slash = text.rfind("/", first, word_end), text.rfind("/", first, end)
+        name = _FILE_SUFFIX_RE.match(text, end)
+        name_end = name.end() if name else 0
+        while found := _TOKEN_START_RE.search(text, max(pos, first), end):
+            start = found.start()
+            stop = slash_end if start < slash_limit else name_end if start > last_slash else 0
+            if not stop:
+                break
+            while bounded and (
+                bounded.start() < start or (bounded.start() == start and bounded["leading"])
+            ):
+                yield bounded.group()
+                pos = bounded.end()
+                bounded = _BOUNDED_TOKEN_RE.search(text, pos)
+            if pos > start:
+                continue
+            yield text[start:stop]
+            pos = stop
+            if bounded and bounded.start() < pos:
+                bounded = _BOUNDED_TOKEN_RE.search(text, pos)
+    while bounded:
+        yield bounded.group()
+        bounded = _BOUNDED_TOKEN_RE.search(text, bounded.end())
+
+
+def _scan_once(haystack: str, needles: list[str]) -> bool:
+    """True when *haystack* holds one of *needles* (Aho-Corasick, no empty needle).
+
+    The trie grows one depth at a time, so the failure link of a new node can follow the finished
+    links of the shallower nodes."""
+    needles = sorted(needles, key=len, reverse=True)
+    edges: list[dict[str, int]] = [{}]
+    fail, ends = [0], [False]
+    nodes = [0] * len(needles)
+    live = len(needles)
+    for depth in range(len(needles[0])):
+        while len(needles[live - 1]) <= depth:
+            live -= 1
+        for i in range(live):
+            parent, char = nodes[i], needles[i][depth]
+            if (child := edges[parent].get(char)) is None:
+                back = fail[parent]
+                while back and char not in edges[back]:
+                    back = fail[back]
+                link = edges[back].get(char, 0) if parent else 0
+                child = edges[parent][char] = len(edges)
+                edges.append({})
+                fail.append(link)
+                ends.append(ends[link])
+            nodes[i] = child
+            if len(needles[i]) == depth + 1:
+                ends[child] = True
+    node = 0
+    for char in haystack:
+        while node and char not in edges[node]:
+            node = fail[node]
+        node = edges[node].get(char, 0)
+        if ends[node]:
+            return True
+    return False
+
+
+def _contains_any(haystack: str, needles: Collection[str]) -> bool:
+    """True when *haystack* holds one of *needles*. The run time is linear in both sizes.
+
+    A batch holds about as many needle characters as the haystack, so the sum of the haystack
+    passes stays in proportion to the needle characters."""
+    if len(needles) <= _FEW_NEEDLES or len(haystack) <= _SHORT_HAYSTACK:
+        return any(needle in haystack for needle in needles)
+    batch_chars = max(len(haystack), _MIN_BATCH_CHARS)
+    remaining = iter(needles)
+    while batch := list(islice(remaining, 1)):
+        size = len(batch[0])
+        for needle in remaining:
+            batch.append(needle)
+            if (size := size + len(needle)) >= batch_chars:
+                break
+        if _scan_once(haystack, batch):
+            return True
+    return False
+
 
 def _distinctive_tokens(text: str) -> set[str]:
     """Identifier-shaped, path-shaped, or version/hash-shaped substrings — the
     kind of token a paraphrase would not coincidentally reproduce."""
-    tokens = {
-        t for t in _DISTINCTIVE_TOKEN_RE.findall(text) if t.lower() not in _SLASH_IDIOM_BLOCKLIST
-    }
+    tokens = {t for t in _distinctive_matches(text) if t.lower() not in _SLASH_IDIOM_BLOCKLIST}
     # A path's basename is also checked on its own, so a reply that names just the
     # file ("use injection_signals.py") still matches a memory that spells the
     # full path ("memory/observability/injection_signals.py").
@@ -280,8 +410,8 @@ def detect_attribution(reply_text: str, memory_content: str) -> AttributionResul
     reply = _clean_reply(reply_text)
     if len(reply.strip()) < _MIN_COMPARABLE_CHARS or len(memory.strip()) < _MIN_COMPARABLE_CHARS:
         return _NOT_ATTRIBUTED_TOO_SHORT
-    if any(tok in reply for tok in _distinctive_tokens(memory)):
+    if _contains_any(reply, _distinctive_tokens(memory)):
         return AttributionResult(attributed=True, method=METHOD_TOKEN)
-    if any(g in reply.lower() for g in _word_ngrams(memory)):
+    if _contains_any(reply.lower(), _word_ngrams(memory)):
         return AttributionResult(attributed=True, method=METHOD_NGRAM)
     return _NOT_ATTRIBUTED_NONE

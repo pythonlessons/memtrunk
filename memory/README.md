@@ -16,6 +16,7 @@ number lives in `pyproject.toml`.
 - [Run the service](#run-the-service)
 - [Lock files](#lock-files)
 - [Configuration](#configuration)
+  - [Subagent turn facts](#subagent-turn-facts)
 - [The local engine](#the-local-engine)
   - [The embedding provider](#the-embedding-provider)
   - [The warm local service](#the-warm-local-service)
@@ -35,7 +36,7 @@ number lives in `pyproject.toml`.
 | `memtrunk_memory/` | The package. `api.py` is its single public surface. `_facade/` holds the per-domain exports |
 | `memtrunk_memory/app.py`, `auth.py`, `roles.py`, `__main__.py` | The standalone service: FastAPI app, credentials, `MEMORY_ROLE`, the `memtrunk-memory` command |
 | `memtrunk_memory/shared/models.py` | `MemoryBase` and every ORM model |
-| `memtrunk_memory/migrations/` | Memory's own Alembic history. The head is `0019_session_memory_agent_id` |
+| `memtrunk_memory/migrations/` | Memory's own Alembic history. The head is `0024_recall_total` |
 | `Dockerfile` | The service image (hash-locked install, uid 10001, `/healthz` probe) |
 | `alembic.ini` | Alembic config. Run it from this directory |
 | `tests/` | The package's own suite and its `conftest.py` |
@@ -50,7 +51,7 @@ uv pip install -c requirements-dev.lock -e ".[dev]"
 uv pip install -e "$(git rev-parse --show-toplevel)/embedder" --no-deps
 uv pip install -e "$(git rev-parse --show-toplevel)" --no-deps
 python -m pytest -n auto --dist=worksteal -q
-python -m alembic heads        # exactly one head: 0019_session_memory_agent_id
+python -m alembic heads        # exactly one head: 0024_recall_total
 ```
 
 The two extra install lines add the sibling packages `embedder_service` and `memtrunk_benchmarks`
@@ -62,12 +63,21 @@ PostgreSQL-only. `tests/test_package_self_contained.py` is the self-containment 
 when a file under this directory imports the host, reaches a path outside this directory, or
 drifts from `pyproject.toml`, `.env.example` or `alembic.ini`.
 
+A statement with bound parameters that relies on a partial or expression index needs a check
+through a pooler. PgBouncer reuses one prepared statement for each query text. From the sixth
+execution, PostgreSQL can switch to a generic plan, and a generic plan cannot match such an index.
+Run the statement at least 40 times through PgBouncer and confirm that the plan keeps the index.
+`_custom_plan` in `memtrunk_memory/repositories/session_memory.py` pins a custom plan for the
+read of the latest semantic text. `tests/test_memory_custom_plan_pg.py` proves the pin.
+
 ## Run the service
 
 ```bash
 python -m memtrunk_memory db upgrade                      # create memory's database if needed, then migrate it
 MEMORY_SERVICE_AUTH_TOKEN=... python -m memtrunk_memory   # serve on :8084 (MEMORY_SERVICE_PORT or PORT)
 python -m memtrunk_memory keys create --user-id U         # mint a service API key (printed once)
+python -m memtrunk_memory subagent-turn-facts purge       # dry run: plan to delete hidden turn-fact rows
+python -m memtrunk_memory subagent-turn-facts backfill    # dry run: plan to mine turn facts of old runs
 docker build -t memtrunk-memory .                         # the image runs the same command
 ```
 
@@ -158,6 +168,19 @@ value 0 uses all cores. A query takes about 5 ms with any value. A batch of 16 p
 210 ms with 2 threads and 140 ms with all cores, and the all-cores run uses about twice the CPU
 time.
 
+`MEMORY_EMBEDDING_CACHE_PATH` names one SQLite file that caches vectors of the `local` provider,
+so a cached text never runs the model. An empty value leaves the cache off, because the file keeps
+vectors that derive from text and the user purge does not delete them. In a batch of 8, no text
+gave the bytes of the text alone (cosine 0.980 to 0.997). With the cache on, each missing text
+runs alone, so a cached vector ignores the other texts, their order and the cache history. A
+cache-on vector can differ from a cache-off vector, because the cache-off path embeds in batches
+of 8. A miss took 1.1 to 1.4 times the time per text of a batch of 8, under a machine load of 100
+to 120.
+
+A cache error never fails an embed. The embedder logs one warning per process and runs the model.
+Processes share the file only on one host. The file has no size cap and grows by about 1.6 KB per
+distinct text. You can delete it at any time.
+
 The local engine of the hooks and of `memtrunk mcp` starts no background worker. After it stores
 turns, `memtrunk hook capture-turn` and the `memory_capture_turn` tool of `memtrunk mcp` enrich the
 inbox, so the next recall finds them. They also enrich older turns and live sessions of the same
@@ -168,6 +191,117 @@ recall hook stops its work three seconds after Python starts, and the consolidat
 The MCP tool runs its enrichment in the background, so most tool calls do not wait for it. A recall
 call waits for it for at most two seconds.
 A hook with `--url` does not enrich, because the service has its own worker.
+
+### Subagent turn facts
+
+The subagent turn-facts stage is a pilot and it is off. It mines the raw assistant text of a
+finished subagent run for typed facts and procedures. It runs once for each run, right after the
+worker commits the run's report row. Four admin settings control it. The service stores them in
+the settings table, so they have no environment key.
+
+| Setting | Default | Range |
+|---------|---------|-------|
+| `memorySubagentTurnFactsMode` | `off` | `off`, `shadow` or `on` |
+| `memorySubagentTurnFactsUserIds` | `[]` | At most 100 unique user ids. An empty list means nobody |
+| `memorySubagentTurnFactsSpendSharePct` | `20` | 0 to 40. This is the percent of the daily digest spend cap. 0 stops the stage |
+| `memorySubagentTurnFactsOnSharePct` | `100` | 0 to 100. This is the percent of runs that write live rows in mode `on` |
+
+A run needs the mode, a place on the user list and the enrollment consent of its project. The user
+list never replaces the consent. A bad stored value reads as the default, and the settings PUT
+refuses it with a 422. A user list with one invalid entry reads as empty.
+The audit event of a change to the user list records the number of entries and no user id.
+
+Mode `shadow` writes every result as hidden rows. A hidden row has `isLatest = false`, and no
+recall, overview, export or count shows it. Mode `on` writes live rows for the share of runs in
+`memorySubagentTurnFactsOnSharePct`, chosen by a stable hash of the report id. The other runs are
+the holdout, and they write hidden rows.
+
+Each run leaves one row in `subagent_turn_fact_run`. That row holds counts, a model name, a prompt
+hash and a cost, and no text. The cost is the reservation of the run. The user purge, the session
+erasure and the project delete remove hidden rows and run rows with the other rows of their owner.
+
+The [subagent turn facts guide](https://github.com/pythonlessons/memtrunk/blob/main/docs/subagent-turn-facts.md)
+explains the rollout, the cost, the roll back and the backfill.
+
+To roll back a shadow or holdout run, purge its hidden rows. The command reads the database and
+prints a plan without changing anything:
+
+```bash
+python -m memtrunk_memory subagent-turn-facts purge [--user-id U ...]
+python -m memtrunk_memory subagent-turn-facts purge [--user-id U ...] --approve HASH
+```
+
+Without `--user-id`, the plan covers every user that has a hidden run. The plan lists the hidden
+rows and the run rows of each user, and one `purge_hash`. It prints user ids and counts, never row
+text. `--approve` applies the plan when its hash equals the hash of the live plan. Otherwise the
+command exits with code 2 and changes nothing. The purge works with the mode off. It leaves every
+row of a report that has an `on` run row, and every live row. It deletes the hidden rows in batches
+of 500, and then the run rows. An interrupted purge finishes when you run it again. The last
+output line is `purged hidden_rows=N ledger_rows=M`.
+The hash covers the counts of each user, not the row ids. Set the mode to off or stop the stage
+before you purge, so that no run writes rows for a planned report during the purge.
+
+A run that was reported before the stage existed, or while the stage was off, has no run row. To
+mine the turn facts of those runs, use the backfill. It spends real money on each run, so set the
+daily digest spend cap first and set the mode to `shadow` or `on`. Run the dry run first, then
+apply the plan:
+
+```bash
+python -m memtrunk_memory subagent-turn-facts backfill [--user-id U ...] [--max-runs N]
+python -m memtrunk_memory subagent-turn-facts backfill [--user-id U ...] [--max-runs N] --approve HASH
+```
+
+The dry run is the default. It makes no model call and writes nothing. It covers the users on
+`memorySubagentTurnFactsUserIds`, or the `--user-id` users that are also on that list. For each
+user it prints the reports, the reports that already have a run row for the current mode, the runs
+to mine, the runs it skips with the reason, and an estimate in USD. A run is skipped when it has no
+project, no consent, no summarizer candidate, no remaining source turn or an untrusted source, or
+when the gates or the cap are closed. The estimate is 0.0048 USD for each run until the user has 20
+paid run rows. After that it is the average cost of those rows. The plan shows `basis=pilot` or
+`basis=ledger` for each user. The last lines hold the totals and `backfill_hash`. The output holds user ids, report ids and counts, never row text.
+
+`--approve` mines the planned runs one at a time when its hash equals the hash of the live plan.
+Otherwise the command exits with code 2 and calls no model. `--max-runs` limits the plan, so the
+estimate and the hash describe the runs that the approval mines. The command shares one rate
+limiter of 5 requests a minute, and it repeats the consent check before each model call. It stops
+a user when the fence refuses the spend, and it stops all work after 3 failed runs in a row. The
+last output line is `mined=N failed=N skipped=N spent_estimate_usd=X`. A second apply mines
+nothing for the runs that already have a run row. A failed run has no run row, so later dry runs
+still count it as eligible. The apply counts it as skipped, because the fence reports
+`already_settled`.
+
+The apply calls the summarizer through the instance gateway. That address is `MEMORY_GATEWAY_URL`.
+When you leave it unset, it is the loopback address of the memory port. Set `MEMORY_GATEWAY_URL` in
+the environment of the command. The command loads the knobs once, so a knob change takes effect on
+the next run of the command. Ctrl-C stops the run.
+
+Each run sends at most 6 requests, one for each window of up to 60 turns or 100,000 characters.
+One fence claim reserves the price of every request, and the run keeps at most 60 claims. The
+spend share limits that claim. The run starts no new window after 240 seconds.
+
+The stage keeps the first 65,536 characters of a turn and drops a turn with more than 50 opening
+grammar tags. A window closes at 200 tags, and before a turn that would push its tags times its
+characters over 20 million. At these bounds the slowest window in the timing tests blocks the
+service for about 0.1 s.
+
+The share covers only these requests. The embedder and the dedup adjudicator are outside it. A
+shadow or holdout run still pays the adjudicator, because it plans the same dedup as a live run.
+
+Injection exposure. The stage reads raw assistant text. That text can repeat text from a web page
+or a tool result. In mode `on` a claim of the model becomes a live row, and a later recall can show
+it as memory. That includes the procedural tier.
+
+These limits apply to the claims:
+
+- The mode is `off` by default.
+- A run needs a place on the user list and the consent.
+- Mode `shadow` writes hidden rows only.
+- The holdout share writes hidden rows in mode `on`.
+- A run keeps at most 60 claims.
+- The secret scrub and the structural claim gate apply.
+
+No screen for directives or injected instructions applies. Run mode `shadow` first. Read the
+hidden rows before you set mode `on`.
 
 ## The local engine
 
@@ -346,8 +480,10 @@ The floor adds the next rows of the recall. The row limit keeps each turn short,
 keeps the part of a long turn that holds the words of your prompt. The four settings are one bundle
 for chat-history memories. They are not tuned for coding sessions.
 
-On LongMemEval-S with the public gate, the shipped default scores 73.3 percent with the gate on.
-The opt-in chat-history profile scores 82.3 percent. The profile is a floor of 30, a row limit of
+On LongMemEval-S with the public gate, the default settings with the score packer score 73.3 percent
+with the gate on. Those runs are from before memtrunk-memory 0.28.0, which made the density packer
+the default. The paired comparison of the two packers found no proven gain for the density packer.
+The opt-in chat-history profile scores 82.3 percent, also in score order. The profile is a floor of 30, a row limit of
 500, the excerpt on and 3 exempt turns. With the gate on, it costs about 18 percent more reader tokens for each
 question. It is not the product default. The gate alone decides the default size of the context.
 To turn the profile on, set `MEMORY_SELECTION_KEEP_FLOOR=30`,
@@ -515,10 +651,48 @@ those files with it. No key file belongs to the database.
 A memtrunk process that opens the database also makes the empty file `memtrunk.db.create.lock` next
 to it. The file holds no data. Leave it out when you copy.
 
+### Install in remote mode
+
+`memtrunk hooks install --client NAME --url URL` selects remote mode. Every hook command becomes
+`memtrunk hook <recall|capture-turn|consolidate> --url URL`, and the MCP entry runs
+`memtrunk mcp --url URL` over stdio. The install writes no `--data-dir`. It needs no local database
+and no embedding model, so it skips the model download and does not look for older data in `./data`.
+
+- `--url` and `--data-dir` exclude each other. The command exits with status 2 when you pass both.
+  `MEMTRUNK_MEMORY_URL` does not select remote mode for the install.
+- The URL uses `https`. A loopback host (`localhost`, an IPv4 loopback address or `::1`) can use
+  `http`. The URL holds no user name, password, query or fragment. A path prefix stays, and one
+  trailing slash goes.
+- The install never writes the key. `hooks install` refuses `--key`, with or without a value, and
+  exits with status 2. The hooks and the MCP entry read the key from the variable
+  `MEMTRUNK_MEMORY_KEY` of the agent process and send it as `Authorization: Bearer <key>`. Export
+  the key in the environment where the agent starts.
+- The install writes the variable name only. Codex CLI gets `env_vars = ["MEMTRUNK_MEMORY_KEY"]` in
+  `[mcp_servers.memtrunk]`. Gemini CLI gets `"env": { "MEMTRUNK_MEMORY_KEY": "$MEMTRUNK_MEMORY_KEY" }`.
+  Cursor gets `"env": { "MEMTRUNK_MEMORY_KEY": "${env:MEMTRUNK_MEMORY_KEY}" }`. Claude Code gets no
+  variable and, we assume, passes its own environment on. We did not check that.
+- A second install with the same URL changes nothing. A new URL, or a switch between local and
+  remote mode, replaces only the entries that memtrunk wrote. A `memtrunk` server or a `notify`
+  entry that you own stays.
+- The hooks forward each call to `<URL>/mcp` as a JSON-RPC `tools/call` of `memory_recall`,
+  `memory_capture_turn` or `memory_consolidate`. The recall hook prints the result as
+  `hookSpecificOutput.additionalContext`. A failure is one line on stderr and exit status 0.
+- `memtrunk mcp --url` does not check the local `MEMORY_*` settings.
+- A hook with `--url` does nothing when a base URL variable of the agent names the same scheme, host
+  and port as the URL. It prints one line on stderr and exits with status 0, so memory reaches the
+  prompt from one source only. The variables are `ANTHROPIC_BASE_URL`, `ANTHROPIC_BEDROCK_BASE_URL`,
+  `ANTHROPIC_BEDROCK_MANTLE_BASE_URL`, `ANTHROPIC_VERTEX_BASE_URL`, `ANTHROPIC_FOUNDRY_BASE_URL`,
+  `ANTHROPIC_AWS_BASE_URL`, `ANTHROPIC_GOOGLE_CLOUD_BASE_URL`, `GOOGLE_GEMINI_BASE_URL`,
+  `GOOGLE_VERTEX_BASE_URL` and `OPENAI_BASE_URL`. `hooks install --url` prints a warning when one
+  of them matches. A base URL that you set only in a client config file is not visible to the hook.
+  The MCP tools that the model calls stay available.
+
+The tests of the install use a stub service. We did not run remote mode against a live client.
+
 ### Which commands download the model
 
 Only `memtrunk hooks install`, `memtrunk model fetch` and the long-lived `memtrunk mcp` server
-download the model. A hook never downloads. When the model files are not in the cache, each hook
+download the model. `hooks install --url` skips the download. A hook never downloads. When the model files are not in the cache, each hook
 that can embed prints one line on stderr and runs lexical. These hooks are `recall`,
 `capture-turn` and `consolidate`, with or without `--wait`. The line is:
 
@@ -582,7 +756,8 @@ directory of one project.
 in the environment of the process, and `MEMORY_SUMMARIZER_PROVIDER` is not `extractive` or `fake`.
 The memory package reads no settings file. A hook runs in the environment of the client that
 starts it, so export the key in the shell that starts the client. `hooks install` never writes a
-key into a client file. The engine opens the Deep gate for the user and the project of the hook
+key into a client file. This holds for `MEMTRUNK_MEMORY_KEY` of remote mode too. See
+[Install in remote mode](#install-in-remote-mode). The engine opens the Deep gate for the user and the project of the hook
 only when this rule holds, and it never overrides a project that the user turned off.
 
 Set the variables below. Use the values of your provider.
@@ -639,6 +814,9 @@ install writes limits that sit above 30 seconds, so the hook ends itself first.
 | Gemini CLI | `"timeout": 45000` (milliseconds) on the `consolidate` hook | The hooks reference of Gemini CLI: the default is 60000 ms, and every hook runs inside the agent loop. |
 | Codex CLI | No `consolidate` hook. `notify` starts `capture-turn` and does not wait for it. | The `notify` program of Codex runs detached. The server `memtrunk mcp` does the consolidation. |
 
+With `--url`, the install writes the same limits on the same hooks. The `consolidate` hook then
+sends its `memory_consolidate` call to the service.
+
 A hook needs the model for the vectors of new facts. It gives the model the same deadline as
 `capture-turn`, four seconds, and runs with no vector when the model is late.
 
@@ -651,12 +829,34 @@ A hook needs the model for the vectors of new facts. It gives the model the same
 - When the cap is reached, the local engine writes no extractive digest. The jobs stay queued
   until the next UTC day, and `memory_status` says that consolidation is paused, gives the cap and
   gives the time of the resume. The HTTP service keeps its old rule and writes extractive digests
-  past the cap.
+  past the cap for a user with no stored digest summarizer.
+- A user with a stored digest summarizer, or one that the fallback summarizer serves, gets no
+  extractive digest. This holds also when no stored candidate can be built. When no summarizer of
+  the chain can serve, the job waits or counts a failure, and its turns stay unread for a later
+  run. After repeated failures the job goes to the dead-letter queue. Two faults are exceptions
+  on the HTTP service. When the chain lookup fails, an extractive digest can still serve. When
+  the spend read of the fallback fails, it can serve a user with no stored digest summarizer.
 - A spend read that fails keeps the job queued too. The job tries again after a short delay.
 - A second cap, `dailyDigestSpendCapUsd` (default 100 USD), stops the queue for the day when the
   estimated spend of the digests reaches it. The jobs stay queued.
 - The engine makes at most 60 summarizer calls each minute and 5 at a time
   (`consolidationMaxRequestsPerMinute`, `consolidationMaxConcurrency`).
+- `consolidationLookahead` (default 1) lets the digest calls of one user overlap. The host bound
+  is 1 to 8, and the engine clamps a stored value to the same range. The engine still stores the
+  sessions of that user one after another in claim order, so the stored result is the same for
+  every value. A value above 1 starts the calls for the next sessions while the engine stores the
+  current one. Those early calls pass the same `consolidationMaxRequestsPerMinute` pacing. All of
+  them share `lookahead` slots in one batch. A batch has at most `lookahead` early calls in flight,
+  plus up to `consolidationMaxConcurrency` inline calls of the sessions that the engine stores.
+- With known facts on (`memoryKnownFactsEnabled` and `memoryKnownFactsK` above 0), the lookahead
+  has no effect. The batch then runs exactly as it runs with a lookahead of 1, because each
+  digest reads the facts that the sessions before it stored.
+- Before each early call, the engine reads the memory gate of the user again. It starts no more
+  early calls for that user when the gate is off, when the read fails, when a call fails, or when
+  a session is not consolidated. An early call that is already in flight when an admin turns
+  memory off still completes, as an inline call does today.
+- The stall window and the item ceiling of a session open when the engine applies the session,
+  not when its call starts. The stall floor formula is unchanged.
 
 ### `memtrunk status`
 
@@ -744,7 +944,8 @@ The first run in a new uv environment compiles the Python files, about 3.5 to 4 
 `memtrunk hooks install` does this compile, so install first. A check on the wheel showed that
 `uv pip install` writes no compiled files, and that `memtrunk hooks install --no-model-download`
 compiles the files that every hook imports, including the package, SQLAlchemy and pydantic. It does
-not compile `fastembed`, so the first hook that loads the model compiles that. Under a load
+not compile `fastembed`, so the first hook that loads the model compiles that. The check ran a
+local install. We did not measure `hooks install --url`. Under a load
 average of 10 or more, the median of `hook recall` rose to about 3.2 s, because the model then
 misses its deadline in some runs. A hook process with the model uses up to 860 MB of memory.
 

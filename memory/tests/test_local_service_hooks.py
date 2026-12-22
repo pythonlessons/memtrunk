@@ -8,6 +8,7 @@ import json
 import subprocess
 import sys
 import time
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,8 @@ from tests.local_service_support import (
     attach,
     capture,
     describe_service_absence,
+    is_enriched,
+    patient_client,
     recall,
     service_env,
     service_state,
@@ -35,7 +38,11 @@ from tests.settings_support import reset_settings_caches
 
 SETTING = "MEMORY_LOCAL_SERVICE_IDLE_MINUTES"
 HANG_GUARD_SEC = 100.0
-PATIENT_SEC = 30.0
+
+
+@pytest.fixture(autouse=True)
+def _patient_client(monkeypatch: pytest.MonkeyPatch) -> None:
+    patient_client(monkeypatch)
 
 
 def _run(*argv: str) -> int:
@@ -267,6 +274,26 @@ def test_status_shows_a_running_service_and_the_off_switch(
     assert "service: off, MEMORY_LOCAL_SERVICE_IDLE_MINUTES is 0" in capsys.readouterr().out
 
 
+def test_a_database_variable_of_the_test_process_does_not_move_the_database_of_the_service(
+    data_dir: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    leaked = tmp_path / "leaked.db"
+    for name in ("MEMORY_DATABASE_URL", "MEMORY_DATABASE_DIRECT_URL"):
+        monkeypatch.setenv(name, f"sqlite+aiosqlite:///{leaked}")
+    running = start_service(data_dir)
+    for name in ("MEMORY_DATABASE_URL", "MEMORY_DATABASE_DIRECT_URL", "MEMTRUNK_MEMORY_URL"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv(SETTING, "30")
+    reset_settings_caches()
+    assert running.process is not None and running.process.poll() is None
+    assert (data_dir / "memtrunk.db").exists() and not leaked.exists()
+    assert _run("status", "--data-dir", str(data_dir)) == 0
+    assert "service: running" in capsys.readouterr().out
+
+
 def test_status_without_a_service_says_so_and_creates_nothing(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -324,10 +351,10 @@ def test_a_hook_that_starts_the_service_for_real_leaves_one_service_that_answers
     ``HANG_GUARD_SEC`` only ends a hang. A failure names the state, the log and the host.
     """
     monkeypatch.setenv(SETTING, "30")
+    monkeypatch.setenv("PYTHONPATH", service_env()["PYTHONPATH"])
     monkeypatch.setenv("MEMTRUNK_CONFIG_DIR", str(data_dir))
     reset_settings_caches()
     run_memory_migrations_upgrade_head()
-    monkeypatch.setattr(client, "_HELLO_TIMEOUT_SEC", PATIENT_SEC)
     monkeypatch.setattr(hooks_cli, "local_engine_provider", lambda _settings: "local")
     monkeypatch.setattr(hooks_cli, "_local_model_installed", lambda _settings: True)
     monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps({"session_id": "s", "prompt": "hi"})))
@@ -341,5 +368,6 @@ def test_a_hook_that_starts_the_service_for_real_leaves_one_service_that_answers
     handle = attach(data_dir, service_env())
     assert client.hello(paths)["fingerprint"] == handle.fingerprint  # type: ignore[index]
     capture(handle, "A pelican keeps a lighthouse ledger")
+    assert wait_for(partial(is_enriched, data_dir, "pelican"), 60)
     assert "pelican" in recall(handle, "pelican lighthouse")
     assert len(services_of(str(data_dir))) == 1

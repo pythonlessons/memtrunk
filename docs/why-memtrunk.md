@@ -92,11 +92,11 @@ See [Recall speed against corpus size](benchmarks.md#recall-speed-against-corpus
 
 **What the design intends.** With the gate on, recall takes a pool of about 150 rows, whatever the size of the store. The gate drops the rows below the threshold, so the block that the client receives depends on the kept rows and the character budget. It does not depend on the size of the store. This is a design statement. No measurement shows it for a growing store.
 
-**What was measured about the size of the context.** On LongMemEval_S with the default settings, the reader prompt held 4,675.4 tokens for each question with the gate on. It held 8,996.1 tokens with the gate off. Each value is the mean of three runs on one fixed benchmark. It says nothing about a growing store.
+**What was measured about the size of the context.** On LongMemEval_S with the default settings and the score packer, the reader prompt held 4,675.4 tokens for each question with the gate on. It held 8,996.1 tokens with the gate off. Each value is the mean of three runs on one fixed benchmark. The runs are from before the density default of memtrunk-memory 0.28.0. The values say nothing about a growing store.
 
 **What the gate costs.** A fair reading includes the loss.
 
-- On LongMemEval_S, a chat-history benchmark, the gate on scored 73.80, 73.00 and 73.00 percent with the default settings. The gate off scored 80.80, 79.80 and 81.00 percent.
+- On LongMemEval_S, a chat-history benchmark, the gate on scored 73.80, 73.00 and 73.00 percent with the default settings and the score packer. The gate off scored 80.80, 79.80 and 81.00 percent. The default packer is now the density packer, and the paired comparison of the two packers found no proven gain for it.
 - In the diagnostic runs, 72 of the 470 answerable questions lost a gold session between the gate-off arm and the gate-on arm. That is 102 of 890 gold sessions.
 - On that benchmark, the gate delivers few rows, about 11 for each question. The gate is for the memories of coding sessions.
 

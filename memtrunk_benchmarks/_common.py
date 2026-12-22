@@ -29,6 +29,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import importlib.metadata
 import json
 import math
 import os
@@ -46,6 +47,7 @@ from typing import Any, Final, Literal
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
 
+import memtrunk_memory
 from memtrunk_memory.hooks_cli import (
     ENCODER_NAME,
     ENCODER_ONNX_SHA256,
@@ -55,6 +57,7 @@ from memtrunk_memory.hooks_cli import (
     bound_turn_text,
     collect_recall_stages,
     effective_recall_deadline_ms,
+    embedding_cache_stats,
     embedding_model,
     forget_summarizer_settings,
     get_memory_engine,
@@ -65,6 +68,7 @@ from memtrunk_memory.hooks_cli import (
     use_local_engine_recall_defaults,
 )
 
+from . import _qa_embedding_cache
 from ._qa_store import StoreError
 
 PROJECT: Final = "/benchmarks/memtrunk"
@@ -137,6 +141,17 @@ class Measured:
     recalled_tokens: int
     haystack_tokens: int
     latency_ms: float
+
+
+def distribution_version(distribution: str) -> str | None:
+    """The installed version of a distribution. For memtrunk-memory, the version of the code that runs.
+
+    A root-only install bundles memtrunk_memory but has no memtrunk-memory metadata.
+    """
+    try:
+        return importlib.metadata.version(distribution)
+    except importlib.metadata.PackageNotFoundError:
+        return memtrunk_memory.__version__ if distribution == "memtrunk-memory" else None
 
 
 def tokens(text: str) -> tuple[str, ...]:
@@ -220,6 +235,7 @@ class IngestTimer:
     def __init__(self) -> None:
         self.samples: dict[str, list[float]] = {kind: [] for kind in self.KINDS}
         self.buckets: dict[str, dict[int, int]] = {kind: {} for kind in self.KINDS}
+        self.cache_start = embedding_cache_stats()
 
     def record(self, kind: str, started: float, turns: int = 1) -> None:
         sample = (time.perf_counter() - started) * 1000 / turns
@@ -388,10 +404,14 @@ async def ingest(
     remember: bool = True,
     speakers: Speakers = "role",
     timer: IngestTimer | None = None,
+    lookahead: int = 1,
 ) -> dict[int, str]:
     """Load every session of *case* through the public tools; the memory id -> evidence ref map.
 
     A session is only queued for consolidation unless *consolidate* is set, which waits on it.
+    With *consolidate* and a *lookahead* above 1 the sessions are all queued first. Then
+    ``memory_consolidate`` runs with ``wait`` until a tick consolidates nothing, so one tick holds
+    many jobs of the user and the memory package can overlap their digest calls.
     With ``remember=False`` no ``memory_remember`` call runs and the map is empty: the caller
     reads the ids back from the store. The *speakers* mode changes the captured copy only: the
     remembered copy always starts with the speaker name. A *timer* records the time of each step.
@@ -400,6 +420,7 @@ async def ingest(
     memory package. A tool that refuses a turn raises ``RuntimeError`` with its message.
     """
     ref_by_id: dict[int, str] = {}
+    queue_only = consolidate and lookahead > 1
     for session in case.sessions:
         for start in range(0, len(session.turns), _CAPTURE_BATCH):
             batch = session.turns[start : start + _CAPTURE_BATCH]
@@ -442,10 +463,19 @@ async def ingest(
         began = time.perf_counter()
         await client.tool(
             "memory_consolidate",
-            {"session_id": session.id, "project": PROJECT, "wait": consolidate},
+            {"session_id": session.id, "project": PROJECT, "wait": consolidate and not queue_only},
         )
         if timer:
             timer.record("consolidate", began)
+    if queue_only:
+        arguments = {"session_id": case.sessions[-1].id, "project": PROJECT, "wait": True}
+        while True:
+            began = time.perf_counter()
+            result = await client.tool("memory_consolidate", arguments)
+            if timer:
+                timer.record("consolidate", began)
+            if not result["structuredContent"]["consolidatedSessions"]:
+                break
     return ref_by_id
 
 
@@ -701,6 +731,7 @@ def ingest_timings(timer: IngestTimer, wall_s: float, embedding: str) -> dict[st
         "timings": timer.report(),
         "timingHistograms": timer.histograms(),
         "embedRowsPerSec": None if rate is None else round(rate, 3),
+        "embeddingCache": _qa_embedding_cache.since(timer.cache_start),
         "ingestWallS": round(wall_s, 3),
         "consolidateWallS": round(sum(timer.samples["consolidate"]) / 1000, 3),
     }

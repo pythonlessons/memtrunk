@@ -1,6 +1,8 @@
 """The seven MCP memory tools: recall, remember, capture_turn, consolidate, entities, graph, status.
 
-Every tool is scoped to the caller's own memory and nothing in the arguments can name another user.
+Every tool runs as the caller and nothing in the arguments can name another user. Six tools use only
+the caller's memory. ``recall`` can also return rows of other users when project sharing is on
+(``_expand_share_scope`` in ``injection/recall_injection.py``).
 A tool that ran but was refused for a domain reason (a consent opt-out, an oversize payload) is a
 normal result with ``isError: true`` so the model can read why. The gateway owns the JSON-RPC
 protocol, the caller's authentication and the folding of ``project`` to its canonical form.
@@ -72,6 +74,14 @@ LOCAL_REQUEST_PATH = "stdio"
 _LOCAL_WAIT_ENRICH_MAX_BATCHES = 50
 _LOCAL_WAIT_ENRICH_MAX_SECONDS = 60.0
 
+MCP_INSTRUCTIONS = (
+    "MemTrunk memory holds the user's durable facts, preferences and project history. "
+    "Call memory_recall at the start of a conversation. "
+    "Call it also before you answer anything that may depend on earlier work or preferences. "
+    "Call memory_remember when the user states a durable preference, decision, fact or "
+    "procedure. This server saves and recalls memory only when you call a tool."
+)
+
 _PROJECT_PROP = {
     "type": "string",
     "description": "Absolute project path (the repo root). Omit for memory not tied to a project.",
@@ -83,7 +93,8 @@ _TOOLS: list[dict[str, Any]] = [
         "name": "memory_recall",
         "description": (
             "Query hybrid memory for relevant facts, procedures and episodic context. Call this "
-            "before answering anything that may depend on the user's earlier work or preferences."
+            "at the start of a conversation, and before answering anything that may depend on "
+            "the user's earlier work or preferences."
         ),
         "inputSchema": {
             "type": "object",
@@ -114,7 +125,8 @@ _TOOLS: list[dict[str, Any]] = [
         "name": "memory_remember",
         "description": (
             "Store a durable memory, observation, fact or procedure so it is immediately "
-            "recallable."
+            "recallable. Call this when the user states a durable preference, decision, fact or "
+            "procedure."
         ),
         "inputSchema": {
             "type": "object",
@@ -438,7 +450,7 @@ async def entities_tool(actor: MemoryActor, call: AdminCall) -> AdminResult:
                 {"entities": [], "project": project, "scopeBlocked": True},
             )
         )
-    rows = await stats_browse_entities(
+    page = await stats_browse_entities(
         get_memory_sessionmaker(),
         user_id=actor.user_id,
         entity_type=args["entity_type"],
@@ -446,6 +458,7 @@ async def entities_tool(actor: MemoryActor, call: AdminCall) -> AdminResult:
         limit=args["limit"],
         project=project,
     )
+    rows = page["rows"]
     text = "\n".join(
         f"- {row['name']} ({row['entityType']}, {row['mentionCount']} mentions)" for row in rows
     )

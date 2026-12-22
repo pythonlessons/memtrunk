@@ -58,6 +58,13 @@ import re
 from collections.abc import Callable
 from typing import Any
 
+from .request_literals import CLIENT_UTILITY_PROMPTS as CLIENT_UTILITY_PROMPTS
+from .request_literals import (
+    _HARNESS_TURN_LITERALS,
+    _SIDE_REQUEST_LITERALS,
+    _SIDE_REQUEST_SYSTEM_LITERALS,
+)
+
 # ─── staged span search ───────────────────────────────────────────────────────
 # A span is a chain of stage patterns, each searched from the end of the one before. This
 # gives the same leftmost span as the lazy chain ``a.*?b.*?c`` and costs one pass over the
@@ -427,43 +434,29 @@ def classify_noise(content: str) -> str | None:
 # classifier) or fresh tool sub-request (never a conversation turn: no capture, no fresh recall).
 # "harness_turn" is a harness-authored turn inside a real conversation (user row dropped,
 # assistant reply kept). Matching is start-anchored on the LAST text block of the FINAL
-# user message after strip_injected_context, never "contains". The strings drift with client
-# versions, so they live in this one table.
-_SIDE_REQUEST_LITERALS: tuple[str, ...] = (
-    "Describe your most recent action in 3-5 words",
-    "CRITICAL: Respond with TEXT ONLY. Do NOT call an",
-    "The user stepped away and is coming back",
-    "[SUGGESTION MODE: Suggest what the user might naturally type next into Claude Code.]",
-    "Perform a web search for the query:",
-    "Web page content:\n---\n",
-    "Stage 1 does NOT apply user intent or ALLOW exceptions",
-    "Review the classification process and follow it carefully",
-    "Err on the side of blocking. Your ENTIRE response MUST begin with <block>",
-    "Err on the side of blocking. Stage 1 does NOT apply user intent or ALLOW exceptions",
-)
-
-_HARNESS_TURN_LITERALS: tuple[str, ...] = (
-    "The previous response failed to produce a valid tool call",
-    "[Your previous response had no visible output",
-    "Output token limit hit. Resume directly — no apology, no recap of what you were doing.",
-    "The coordinator sent a message while you were working:\n",
-    'Another Claude session sent a message while you were working:\n<agent-message from="',
-    "This session is being continued from a previous conversation that ran out of context.",
-)
-
-# The two class-A literals an agent-selection denylist would key on.
-CLIENT_UTILITY_PROMPTS: tuple[tuple[str, str], ...] = (
-    ("claude-code", _SIDE_REQUEST_LITERALS[0]),
-    ("claude-code", _SIDE_REQUEST_LITERALS[1]),
-)
-
-
+# user message after strip_injected_context, never "contains". A helper with no fixed user text
+# is matched on the start of its system prompt, or of one system text block. The strings are in
+# request_literals.
 def _matches_utility_literal(text: str, literals: tuple[str, ...]) -> bool:
     """True if *text* starts with one of *literals*, or IS a literal whose bare trailing
     whitespace strip_injected_context's own ``.strip()`` already removed (an empty WebFetch
     page or an empty coordinator relay). A literal with no trailing whitespace is unaffected:
     its equality branch is a subset of its startswith branch."""
     return any(text.startswith(literal) or text == literal.rstrip() for literal in literals)
+
+
+def _is_utility_system_prompt(system: Any) -> bool:
+    """True if ``system``, or one of its text blocks, starts with a side-request system literal.
+
+    Any other shape of ``system`` is False.
+    """
+    blocks = system if isinstance(system, list) else [{"text": system}]
+    return any(
+        isinstance(block, dict)
+        and isinstance(text := block.get("text"), str)
+        and text.startswith(_SIDE_REQUEST_SYSTEM_LITERALS)
+        for block in blocks
+    )
 
 
 def _last_text_block(content: Any) -> str:
@@ -516,16 +509,19 @@ def without_skill_load_blocks(content: Any) -> Any:
 def classify_client_utility(body: dict[str, Any] | None) -> str | None:
     """``"side_request"`` | ``"harness_turn"`` | None for the FINAL user message of *body*.
 
+    The ``system`` prompt of a helper also makes the request a side request.
+
     A message that holds only skill-load blocks and no text of a person is a harness turn.
     """
-    messages = body.get("messages") if isinstance(body, dict) else None
-    if not isinstance(messages, list):
+    if not isinstance(body, dict) or not isinstance(messages := body.get("messages"), list):
         return None
     final_user = next(
         (m for m in reversed(messages) if isinstance(m, dict) and m.get("role") == "user"), None
     )
     if final_user is None:
         return None
+    if _is_utility_system_prompt(body.get("system")):
+        return "side_request"
     content = final_user.get("content")
     kept = without_skill_load_blocks(content)
     if not (text := strip_injected_context(_last_text_block(kept))):

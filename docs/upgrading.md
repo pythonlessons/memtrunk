@@ -2,6 +2,26 @@
 
 This page lists the changes that need action when you upgrade.
 
+- **The memory database has six new migrations since 0.8.0.** The new head is `0024_recall_total`.
+  They add tables and indexes, drop one duplicate index and change no stored row.
+  - On PostgreSQL, the memory service does not migrate when it starts. Run
+    `memtrunk-memory db upgrade` before you start the new version. The Docker Compose stack runs
+    this command for you.
+  - `0020_overview_count_indexes` adds four indexes for the counts of the Memory overview.
+  - `0021_drop_mention_entityid_index` drops an index that a unique index already covers.
+  - `c9e4a7b2d158` adds an index for the duplicate check of new facts.
+  - `0022_subagent_turn_fact_run` creates the table for the runs of the subagent turn facts stage.
+  - `0023_hidden_row_marker_index` adds an index for the count of hidden rows.
+  - `0024_recall_total` creates the table for the recall totals.
+  - PostgreSQL builds and drops these indexes with `CONCURRENTLY`, so writes to the tables
+    continue. On a large table a build can take a long time, and it adds CPU and disk load. No
+    measurement of the build time exists yet.
+  - A build also waits for older transactions. If a lock wait is longer than 30 seconds, the
+    command fails. End the long transaction and run the command again. The new run removes the
+    invalid index that a failed build left.
+  - On SQLite, these migrations do not run. The hooks, `memtrunk mcp` and `memtrunk db upgrade`
+    create the two new tables. An existing table gets none of the new indexes. For the HTTP service,
+    copy the file, run `memtrunk-memory db upgrade`, then start it. That command is also one-way.
 - **`memtrunk db upgrade` is one-way for SQLite.** This release stores vectors as float32 bytes.
   The command converts the JSON vectors of an existing SQLite file.
   - An older version cannot read the converted file, so copy the file first.
@@ -11,6 +31,19 @@ This page lists the changes that need action when you upgrade.
     `MEMTRUNK_CONFIG_DIR=~/.memtrunk memtrunk db upgrade`.
   - A file that you do not convert keeps working. The scan stays as slow as before for each
     unconverted row.
+- **A failed digest now keeps its turns for a later run.** 0.8.0 marked a failed chunk's turns as
+  consolidated. On the HTTP service, a user with a stored digest summarizer, or with a fallback
+  below its daily cap, gets no extractive digest, unless a database read of that lookup fails.
+  - By default, 5 failures in a row make a job dead, and later turns of that session wait. On the HTTP
+    service, list dead jobs with `GET /v1/admin/consolidation/dead-letter`. Requeue one with
+    `POST /v1/admin/consolidation/{job_id}/requeue`. Send the service token and this header:
+    `X-Memory-Actor: {"user_id":"op","role":"master_admin","auth_enabled":false,"can_read_all":true,"is_master_admin":true,"read_only":false,"impersonating":false}`
+  - The local engine has no requeue command. Its `consolidate` hook now also picks up a job that a
+    stopped process left.
+- **`POST /v1/recall` excludes `attribution_session_id`, not `session_id`.** Send there the id that
+  you capture with. A request with no `session_id` no longer gets its own turns back. If all matches
+  are its own, it gets only those older than 30 minutes. A `<memory_search>` hop keeps the same scope.
+- **The secret scrub covers more text.** New facts, procedures and roll-ups can show `***redacted***`.
 - **The data directory changed.** Hooks now write to `~/.memtrunk`. Memory that older hooks wrote
   to `./data` is not read after a new install. The install prints one line about it with two
   remedies.
@@ -35,3 +68,13 @@ This page lists the changes that need action when you upgrade.
 - **Local consolidation is new.** With `MEMORY_SUMMARIZER_API_KEY`, the local engine writes LLM
   digests only, and only for a project directory. Without it, memory keeps raw turns and writes no digest. The full rule is in
   [memory/README.md](../memory/README.md).
+- **The LoCoMo preset `d2v3` is now `d2v3-llm`.** The old name has no alias. A run with
+  `--preset d2v3` fails.
+  - Pass `--preset d2v3-llm` instead.
+  - Use `d2v3-raw` for a run with no LLM call in the write path.
+  - `benchmarks/locomo/run.sh` uses `d2v3-llm` when you pass no preset.
+- **The benchmark package `benchmarks` is now `memtrunk_benchmarks`.** The wheel no longer ships a
+  top-level package named `benchmarks`, and the old name has no alias.
+  - Change each `python -m benchmarks.<module>` call to `python -m memtrunk_benchmarks.<module>`.
+    For example, run `python -m memtrunk_benchmarks.locomo_bench`.
+  - Change each `import benchmarks` in your own code to `import memtrunk_benchmarks`.

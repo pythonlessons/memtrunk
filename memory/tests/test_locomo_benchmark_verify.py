@@ -67,6 +67,7 @@ def write_markdown(tmp_path: Path, text: str) -> Path:
     return path
 
 
+@pytest.mark.timeout(600)
 def test_the_committed_folder_passes(capsys: pytest.CaptureFixture[str]) -> None:
     assert verify.main([]) == 0
     assert "ok" in capsys.readouterr().out

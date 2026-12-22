@@ -168,6 +168,7 @@ async def test_a_run_with_the_old_recall_depth_writes_the_rows_and_manifest_of_t
     }
     assert manifest["settings"].pop("captions") is True
     assert manifest.pop("write_path")["mode"] == "raw"
+    assert manifest.pop("embedding_cache")["mode"] == "single-text"
     assert manifest.pop("recall_deadline") == {"effective_ms": 6000, "shipped_ms": 6000}
     assert without(manifest, "versions", "timing") == golden["manifest"]
     assert set(manifest["settings"]) == OLD_SETTINGS

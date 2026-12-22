@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
@@ -12,6 +12,7 @@ from memtrunk_memory.ingestion.single_attempt import SummarizerSingleAttemptErro
 from memtrunk_memory.ingestion.summarizer import (
     ApiSummarizer,
     SummarizerTransientError,
+    SummarizerTruncatedError,
     reset_summarizer_for_testing,
 )
 from memtrunk_memory.shared.llm_vocab import ACCEPT_TRUNCATED_HEADER
@@ -117,3 +118,28 @@ async def test_an_ordinary_reply_still_passes_both_calls_without_the_opt_in():
         assert await _candidate().complete_single_attempt("s", "p", max_tokens=17) == "answer"
     assert not gateway.opted_in
     await gateway.client.aclose()
+
+
+@pytest.fixture
+def retry_enabled(monkeypatch):
+    monkeypatch.setattr(
+        "memtrunk_memory.ingestion.summarizer._truncation_retry_enabled", lambda: True
+    )
+
+
+async def test_a_truncated_call_below_the_retry_ceiling_retries_once_with_a_doubled_budget(
+    retry_enabled,
+):
+    post = AsyncMock(side_effect=[("cut", True), ("whole", False)])
+    summarizer = ApiSummarizer(base_url=None, api_key="k", model=MODEL, max_tokens=4096)
+    with patch.object(ApiSummarizer, "_post_once", post):
+        assert await summarizer._complete("system", "prompt") == "whole"
+    assert [call.args[6] for call in post.await_args_list] == [4096, 8192]
+
+
+async def test_a_truncated_call_at_the_retry_ceiling_is_not_retried(retry_enabled):
+    post = AsyncMock(return_value=("cut", True))
+    summarizer = ApiSummarizer(base_url=None, api_key="k", model=MODEL, max_tokens=16384)
+    with patch.object(ApiSummarizer, "_post_once", post), pytest.raises(SummarizerTruncatedError):
+        await summarizer._complete("system", "prompt")
+    assert post.await_count == 1

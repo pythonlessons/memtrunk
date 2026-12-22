@@ -68,6 +68,11 @@ def test_the_tables_and_the_columns_of_revisions_0013_to_0016_are_target_only() 
     assert not {"memory_dedup_label", "session_memory_archive"} & {t.name for t in dm.COPIED_TABLES}
 
 
+def test_the_subagent_run_ledger_is_target_only() -> None:
+    assert "subagent_turn_fact_run" in dm.TARGET_ONLY_TABLES
+    assert "subagent_turn_fact_run" not in {t.name for t in dm.COPIED_TABLES}
+
+
 def test_a_table_missing_from_the_target_only_list_is_reported(monkeypatch) -> None:
     table = MemoryBase.metadata.tables["memory_dedup_label"]
     monkeypatch.setattr(dm, "COPIED_TABLES", (*dm.COPIED_TABLES, table))

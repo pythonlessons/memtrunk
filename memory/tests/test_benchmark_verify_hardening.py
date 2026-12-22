@@ -502,3 +502,77 @@ def test_a_block_with_an_unknown_name_in_another_document_names_that_file(
     text = "<!-- results:begin history benchmark=longmemeval table=zzz -->\nx\n<!-- results:end -->"
     with pytest.raises(render.BlockError, match="OTHER.md: the history block .*zzz"):
         render.generated_text(text, profiles.LONGMEMEVAL.folder / "results", page.name)
+
+
+def shard_sources(count: int) -> list[dict[str, Any]]:
+    return [
+        {
+            "files": {},
+            "runId": f"{SOURCE}-shard{index}of{count}",
+            "manifestSha256": f"{index:x}" * 64,
+        }
+        for index in range(1, count + 1)
+    ]
+
+
+def joined_twin(smoke: Path, tmp_path: Path, *, recorded: bool) -> Path:
+    """A joined twin: the manifest lists its source shards in from_run_shards and holds no from_run."""
+    twin = tmp_path / "20261102-def5678-d2v3-raw"
+    shutil.copytree(smoke, twin)
+    sources = shard_sources(3)
+    section = build.reproducibility_section("run", "p", {"from_run_shards": sources}, {}, (), {})
+    reason = section["sourceRunId"]["nullReason"]
+
+    def own_id(metrics: dict[str, Any]) -> None:
+        metrics["run"]["runId"] = metrics["reproducibility"]["runId"] = twin.name
+        if recorded:
+            metrics["reproducibility"]["sourceRunId"]["nullReason"] = reason
+            metrics["reproducibility"]["sourceManifestSha256"]["nullReason"] = reason
+
+    edit_json(twin / "metrics.json", own_id)
+    edit_json(twin / "run.json", lambda r: r.update(run_id=twin.name))
+    edit_json(twin / "manifest.json", lambda m: m.update(from_run_shards=sources))
+    reseal(twin)
+    return twin
+
+
+def test_the_metrics_of_a_joined_twin_name_the_field_of_its_source_shards() -> None:
+    manifest = {"from_run_shards": shard_sources(10)}
+    section = build.reproducibility_section("run", "p", manifest, {}, (), {})
+    for key in ("sourceRunId", "sourceManifestSha256"):
+        assert section[key]["value"] is None
+        assert "10 source shards" in section[key]["nullReason"]
+        assert "from_run_shards" in section[key]["nullReason"]
+    plain = build.reproducibility_section("run", "p", {}, {}, (), {})
+    assert "from_run_shards" not in plain["sourceRunId"]["nullReason"]
+
+
+def test_a_joined_twin_that_names_its_source_shards_is_accepted(
+    smoke: Path, tmp_path: Path
+) -> None:
+    assert problems_of(joined_twin(smoke, tmp_path, recorded=True)) == []
+
+
+def test_a_joined_twin_with_the_default_reason_is_refused(smoke: Path, tmp_path: Path) -> None:
+    found = problems_of(joined_twin(smoke, tmp_path, recorded=False))
+    assert any("does not name that field" in p and "from_run_shards" in p for p in found), found
+
+
+@pytest.mark.parametrize(
+    ("origin", "corpus"),
+    [
+        ({"value": "20261101-abc1234-raw", "nullReason": None}, "`20261101-abc1234-raw`"),
+        (
+            {"value": None, "nullReason": "the run copies 10 source shards: see from_run_shards"},
+            "source shards",
+        ),
+        (
+            {"value": None, "nullReason": "this run does not copy the corpus of another run"},
+            "own ingest",
+        ),
+    ],
+)
+def test_the_corpus_cell_tells_a_source_run_source_shards_and_an_own_ingest_apart(
+    origin: dict[str, Any], corpus: str
+) -> None:
+    assert support.load_script("history_tables").corpus_label(origin) == corpus

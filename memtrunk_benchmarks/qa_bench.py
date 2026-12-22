@@ -25,9 +25,9 @@ import argparse
 import asyncio
 import contextlib
 import dataclasses
+import functools
 import hashlib
 import hmac
-import importlib.metadata
 import json
 import math
 import os
@@ -57,20 +57,24 @@ from memtrunk_memory.hooks_cli import (
     local_engine_max_k,
     local_memory,
     local_transport,
+    set_local_memory_settings,
     use_local_engine_recall_defaults,
 )
 
 from . import (
     _common,
     _qa_arms,
+    _qa_catalog,
     _qa_consolidate,
     _qa_cost,
+    _qa_embedding_cache,
     _qa_guard,
     _qa_hook,
     _qa_judge,
     _qa_llm,
     _qa_preflight,
     _qa_render,
+    _qa_reuse_run,
     _qa_selection,
     _qa_stages,
     _qa_store,
@@ -81,7 +85,10 @@ from . import (
 ASSUME_YES_ENV: Final = "MEMTRUNK_QA_ASSUME_YES"
 SHELL_ENV: Final = "MEMTRUNK_QA_VIA_SHELL"
 DEFAULT_STAGES: Final = ",".join(_qa_store.STAGES)
-_VOLATILE: Final = frozenset({"timing", "throughput", "preflight", "write_path"})
+_VOLATILE: Final = frozenset(
+    {"timing", "throughput", "preflight", "write_path", _qa_embedding_cache.KEY, _qa_reuse_run.KEY}
+)
+MAX_LOOKAHEAD: Final = 8
 PREFLIGHT_NAME: Final = "preflight.json"
 _EMBEDDER_URL_VARIABLES: Final = (
     "MEMORY_EMBEDDER_URL",
@@ -440,11 +447,107 @@ def _ingest_load(
     return _qa_cost.ingest_load(turns, digests, consolidate=consolidate, hook=hook)
 
 
-def _version(distribution: str) -> str:
+def _restricted(plan: Plan, cases: Collection[str]) -> Plan:
+    return dataclasses.replace(
+        plan,
+        cases=tuple(case for case in plan.cases if case.user_id in cases),
+        items=tuple(item for item in plan.items if item.case in cases),
+    )
+
+
+def _stage_estimate(
+    args: argparse.Namespace,
+    spec: Spec,
+    plan: Plan,
+    stages: Collection[str],
+    *,
+    k: int,
+    basis: _qa_cost.Basis,
+    build: Collection[str] | None = None,
+) -> list[_qa_cost.StageEstimate]:
+    """The estimate of *stages*. With *build*, the ingest stages count only those cases.
+
+    The read and judge stages still count every question, because loaded cases are read too."""
+    reader_limit, judge_limit = limits(args)
+
+    def of(subset: Plan) -> list[_qa_cost.StageEstimate]:
+        return [
+            e
+            for e in build_estimate(
+                subset,
+                spec,
+                k=k,
+                reader_max_tokens=reader_limit,
+                consolidate=args.consolidate,
+                hook=args.ingest == "hook",
+                judge_max_tokens=judge_limit,
+                basis=basis,
+                prompt_name=args.reader_prompt,
+                render=args.render,
+                max_chars=args.max_chars,
+            )
+            if e.stage.split(":")[0] in stages
+        ]
+
+    def ingest(item: _qa_cost.StageEstimate) -> bool:
+        return item.stage.split(":")[0] == "ingest"
+
+    full = of(plan)
+    if build is None:
+        return full
+    rest = of(_restricted(plan, build)) if build else []
+    return [*filter(ingest, rest), *(e for e in full if not ingest(e))]
+
+
+def _summarizer_usd(
+    args: argparse.Namespace, spec: Spec, plan: Plan, basis: _qa_cost.Basis, cases: Collection[str]
+) -> list[float] | None:
+    """The estimated summarizer cost of building *cases*, or None while the price is unknown."""
+    if not args.consolidate:
+        return [0.0, 0.0]
+    estimate = _stage_estimate(
+        args,
+        spec,
+        _restricted(plan, cases),
+        ["ingest"],
+        k=_qa_selection.estimate_k(args.k),
+        basis=basis,
+    )
+    prices = _prices(args.price_in, args.price_out)
+    return _qa_cost.as_dict(estimate, prices, None, basis)["cost_by_role"].get(
+        "summarizer", [0.0, 0.0]
+    )
+
+
+def _reuse_wanted(args: argparse.Namespace, plan: Plan, stages: Collection[str]) -> bool:
+    """True when the run builds cases from scratch, so finished stores can matter."""
+    return args.from_run is None and "ingest" in stages and bool(plan.cases)
+
+
+def _reuse_stores(
+    args: argparse.Namespace, plan: Plan, stages: Collection[str]
+) -> tuple[Path, _qa_catalog.Catalog] | None:
+    """The stores directory and its catalog, or None when reuse has nothing to look at."""
+    if not _reuse_wanted(args, plan, stages):
+        return None
+    stores = _qa_catalog.resolve_stores_dir(args.stores_dir)
+    return (stores, catalog) if (catalog := _qa_reuse_run.open_catalog(stores)) else None
+
+
+def _reuse_decided(out: Path | None) -> bool:
+    """True when the run directory already decided about reuse in an earlier launch.
+
+    The decision is a stored ``reuse`` block, or ingest rows that a run without reuse wrote. A
+    launcher passes --resume on every stage, so --resume does not tell a first launch from a later
+    one."""
+    if out is None:
+        return False
     try:
-        return importlib.metadata.version(distribution)
-    except importlib.metadata.PackageNotFoundError:
-        return "unknown"
+        if _qa_reuse_run.KEY in json.loads((out / "manifest.json").read_text(encoding="utf-8")):
+            return True
+        return (out / "ingest.jsonl").stat().st_size > 0
+    except (OSError, ValueError):
+        return False
 
 
 def _dataset_entry(args: argparse.Namespace, plan: Plan) -> dict[str, str]:
@@ -592,6 +695,7 @@ def build_manifest(
         else _qa_llm.READER_PROMPTS[args.reader_prompt]
     )
     shard = {"shard": {"index": args.shard[0], "count": args.shard[1]}} if args.shard else {}
+    memory = _memory_settings(args.smoke, key, setup)
     return {
         **shard,
         "schema": MANIFEST_SCHEMA,
@@ -644,12 +748,15 @@ def build_manifest(
             **({"timings": False} if args.no_timings else {}),
             **_qa_selection.manifest_settings(args),
         },
-        "memory": _memory_settings(args.smoke, key, setup),
+        "memory": memory,
+        _qa_embedding_cache.KEY: _qa_embedding_cache.record(
+            args.embedding_cache, memory["embedding_provider"]
+        ),
         "recall_deadline": _common.recall_deadline_record(),
         "versions": {
             "python": ".".join(map(str, sys.version_info[:3])),
             **{
-                name: _version(name)
+                name: _common.distribution_version(name) or "unknown"
                 for name in ("memtrunk", "memtrunk-memory", "memtrunk-embedder", "httpx")
             },
         },
@@ -880,6 +987,7 @@ async def _ingest(
     hook: bool = False,
     speakers: _common.Speakers = "role",
     timings: bool = True,
+    lookahead: int = 1,
 ) -> float:
     """Ingest the cases that have no row. Return the seconds that their consolidation took."""
     done, launch = run.rows("ingest"), secrets.token_hex(4)
@@ -893,6 +1001,8 @@ async def _ingest(
         client = _common.McpClient(_qa_consolidate.draining(send) if setup else send)
         if setup:
             await enable_local_deep_memory(store_user, _common.PROJECT)
+            if lookahead > 1:
+                await set_local_memory_settings({_qa_consolidate.LOOKAHEAD_KEY: lookahead})
         stored_case = dataclasses.replace(case, user_id=store_user)
         timer = _common.IngestTimer() if timings else None
         started = time.perf_counter()
@@ -904,6 +1014,7 @@ async def _ingest(
                 remember=not hook,
                 speakers=speakers,
                 timer=timer,
+                lookahead=lookahead,
             )
             wall_s = time.perf_counter() - started
             if hook:
@@ -1475,6 +1586,7 @@ async def _run(
     client_options: Mapping[str, Any],
     setup: _qa_consolidate.Setup | None = None,
     write_path: Mapping[str, Any] | None = None,
+    reuse: _qa_reuse_run.View | None = None,
 ) -> dict[str, Any] | None:
     reader_limit, judge_limit = limits(args)
     with _qa_store.RunDir(args.out) as run:
@@ -1488,19 +1600,36 @@ async def _run(
             resume=args.resume,
         )
         run.path("DONE").unlink(missing_ok=True)
+        decision = (
+            _qa_reuse_run.decide(run, manifest, view=reuse, mode=args.reuse, say=say)
+            if "ingest" in stages
+            else None
+        )
         clock = _qa_stages.Recorder(run, enabled=not args.no_timings)
         if "ingest" in stages or "recall" in stages:
             store = run.path("store")
             store.mkdir(exist_ok=True)
             _common.isolated_environment(store, offline=args.smoke)
             with (
-                _qa_consolidate.summarizer_environment(setup) if setup else contextlib.nullcontext()
+                _qa_embedding_cache.session(run, manifest, args.embedding_cache),
+                _qa_consolidate.summarizer_environment(setup)
+                if setup
+                else contextlib.nullcontext(),
             ):
                 use_local_engine_recall_defaults()
                 async with local_memory():
                     _common.check_engine()
                     if "ingest" in stages:
                         with clock.stage("ingest"):
+                            if decision:
+                                _qa_reuse_run.load(
+                                    run,
+                                    manifest,
+                                    decision,
+                                    args.out,
+                                    say,
+                                    need_gold=_qa_selection.recording(args, manifest),
+                                )
                             consolidating = await _ingest(
                                 run,
                                 plan,
@@ -1509,7 +1638,9 @@ async def _run(
                                 hook=args.ingest == "hook",
                                 speakers=args.speakers,
                                 timings=not args.no_timings,
+                                lookahead=args.consolidation_lookahead,
                             )
+                        _qa_reuse_run.finish(run, manifest)
                         clock.nested("consolidate", consolidating, within="ingest")
                     if "recall" in stages:
                         with clock.stage("recall"):
@@ -1553,10 +1684,17 @@ async def _run(
         if not summary["complete"]:
             return summary
         manifest["corpus_result"] = _corpus_result(run)
+        _qa_reuse_run.finish(run, manifest)
         if write_path:
             manifest["write_path"] = {
                 **write_path,
+                **_built_lookahead(manifest),
                 "summarizerCalls": len(run.rows("summarizer_calls")),
+                **(
+                    {"summarizerCallsCarried": block["summarizerCallsCarried"]}
+                    if (block := manifest.get(_qa_reuse_run.KEY))
+                    else {}
+                ),
             }
         manifest["timing"]["finished_at"] = _now()
         run.write_json("manifest.json", manifest)
@@ -1564,9 +1702,27 @@ async def _run(
         return summary
 
 
+def _built_lookahead(manifest: Mapping[str, Any]) -> dict[str, Any]:
+    """The lookahead that a stored manifest names, as a ``write_path`` fragment.
+
+    A ``--from-run`` copy keeps the value of its source. Without a stored value, the launch that
+    writes the report records its own value."""
+    return {
+        name: value
+        for name, value in (manifest.get("write_path") or {}).items()
+        if name == _qa_consolidate.LOOKAHEAD_KEY
+    }
+
+
 def _positive(text: str) -> int:
     if (value := int(text)) < 1:
         raise argparse.ArgumentTypeError("must be at least 1")
+    return value
+
+
+def _lookahead(text: str) -> int:
+    if not 1 <= (value := int(text)) <= MAX_LOOKAHEAD:
+        raise argparse.ArgumentTypeError(f"must be from 1 to {MAX_LOOKAHEAD}")
     return value
 
 
@@ -1773,6 +1929,17 @@ def _parser() -> argparse.ArgumentParser:
         help="consolidate each session with an LLM summarizer (the reader endpoint and model)",
     )
     parser.add_argument(
+        "--consolidation-lookahead",
+        type=_lookahead,
+        default=1,
+        metavar="N",
+        help="with --consolidate, queue every session of a case and let the memory package run "
+        "the digest calls of the case together, N at a time (1 to 8, default 1: one session at a "
+        "time). The stored result is the same for every N. The option needs known facts off "
+        "(MEMORY_KNOWN_FACTS_ENABLED=false or MEMORY_KNOWN_FACTS_K=0) and the run stops while "
+        "they are on",
+    )
+    parser.add_argument(
         "--ingest",
         choices=("bench", "hook"),
         default="bench",
@@ -1791,6 +1958,45 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Leave out the timing keys of the rows, the ingest timers and stages.json. The "
         "default measures them. The results do not change",
+    )
+    parser.add_argument(
+        "--embedding-cache",
+        type=_qa_embedding_cache.flag_value,
+        metavar="PATH|off",
+        help="The file of the embedding cache of the local embedder, or off. Without the option "
+        "the run uses MEMORY_EMBEDDING_CACHE_PATH when it is set, and else the file "
+        "embeddings.sqlite3 in $MEMTRUNK_BENCH_CACHE (default ~/.memtrunk/bench-cache). Only "
+        "MEMORY_EMBEDDING_PROVIDER=local uses the cache. The cache embeds each text alone, so "
+        "the recall can differ a little from a run with off",
+    )
+    parser.add_argument(
+        "--reuse",
+        choices=_qa_reuse_run.MODES,
+        default=_qa_reuse_run.AUTO,
+        help="auto (default): load each case that a finished store of the same corpus holds, and "
+        "build only the other cases. The run refuses to start, with exit code "
+        f"{_qa_reuse_run.REFUSED_EXIT}, when it would build a case that a finished store of the "
+        "same dataset holds. That store cannot supply the case. A small build is exempt. "
+        "partial: load the cases that match and build the rest, with no refusal. "
+        "never: build every case again. The run prints a loud warning when finished stores "
+        "already hold cases that it builds again. The choice applies when the run directory is "
+        "new. A resume keeps the first choice",
+    )
+    parser.add_argument(
+        "--reuse-preflight",
+        action="store_true",
+        help="Run the reuse check that an ingest start runs, then stop. The run prints nothing "
+        "and exits 0 when it may build. It prints the refusal to stderr and exits "
+        f"{_qa_reuse_run.REFUSED_EXIT} when --reuse auto refuses. It writes nothing and calls no "
+        "model. It does not combine with --estimate, --grid or --preflight",
+    )
+    parser.add_argument(
+        "--stores-dir",
+        type=Path,
+        metavar="DIR",
+        help="The directory of the finished stores that --reuse reads. Without the option the run "
+        f"uses ${_qa_catalog.STORES_ENV}, and else ~/memtrunk-bench/stores. A directory that "
+        "does not exist holds no store",
     )
     parser.add_argument(
         "--allow-summarizer-env",
@@ -2064,6 +2270,20 @@ def _arm_differences(
     return None
 
 
+def _load_setup(
+    args: argparse.Namespace,
+) -> tuple[_qa_llm.QaSettings | None, _qa_consolidate.Setup | None]:
+    """The endpoint settings and the summarizer setup. A smoke run has no endpoint."""
+    settings = (
+        None
+        if args.smoke
+        else _qa_llm.load_settings(
+            os.environ, reader_effort=args.reader_effort, judge_effort=args.judge_effort
+        )
+    )
+    return settings, _qa_consolidate.plan(settings) if args.consolidate else None
+
+
 def _derive(
     args: argparse.Namespace,
     spec: Spec,
@@ -2079,6 +2299,8 @@ def _derive(
             run, settings, key, setup, limits(args), require=args.require_preflight
         )
         manifest = build_manifest(args, spec, plan, settings, key, setup, preflight)
+        if built := _built_lookahead(stored):
+            manifest["write_path"] = built
         _require_captions("--from-run", stored, manifest)
         _require_ingest("--from-run", stored, manifest)
         _require_speakers("--from-run", stored, manifest)
@@ -2113,6 +2335,9 @@ def _derive(
                 "--from-run --only-gate-differs: the new run differs from the source run in "
                 f"{', '.join(names)}. A twin may differ in the gate only"
             )
+        manifest[_qa_reuse_run.KEY] = _qa_reuse_run.skipped(
+            "--from-run copies a finished run", len(plan.cases)
+        )
         if args.allow_model_difference or stored.get(_qa_arms.MODEL_DIFFERENCE_KEY) is True:
             return {**manifest, _qa_arms.MODEL_DIFFERENCE_KEY: True}
         return manifest
@@ -2297,6 +2522,8 @@ async def amain(
         parser.error("--grid-selector and --grid-k need --grid")
     args.grid_selector = args.grid_selector or _qa_arms.SELECTORS
     args.grid_k = args.grid_k or (10, 25, 50)
+    if args.reuse_preflight and (args.estimate or args.grid or args.preflight):
+        parser.error("--reuse-preflight does not combine with --estimate, --grid or --preflight")
     if args.preflight:
         if args.out is None or args.smoke:
             parser.error("--preflight needs --out and no --smoke: it makes real calls")
@@ -2324,6 +2551,8 @@ async def amain(
         parser.error("--allow-model-difference does not combine with --only-gate-differs")
     if args.shard and args.grid:
         parser.error("--shard cannot combine with --grid")
+    if args.consolidation_lookahead > 1 and not args.consolidate:
+        parser.error("--consolidation-lookahead needs --consolidate: a raw run makes no digest")
     if args.ingest == "hook" and args.consolidate:
         parser.error(
             "--ingest hook cannot combine with --consolidate: the consolidated hook arm is not "
@@ -2363,60 +2592,84 @@ async def amain(
         if args.grid:
             return await _grid(args, tokens, spec, plan)
         basis = _basis(args)
-        reader_limit, judge_limit = limits(args)
-        estimate = [
-            e
-            for e in build_estimate(
-                plan,
-                spec,
-                k=_qa_selection.estimate_k(args.k),
-                reader_max_tokens=reader_limit,
-                consolidate=args.consolidate,
-                hook=args.ingest == "hook",
-                judge_max_tokens=judge_limit,
-                basis=basis,
-                prompt_name=args.reader_prompt,
-                render=args.render,
-                max_chars=args.max_chars,
+        found = _reuse_stores(args, plan, stages)
+        coverage: list[str] = []
+        settings = setup = None
+        if not args.estimate or (found and args.consolidate):
+            try:
+                settings, setup = _load_setup(args)
+            except _qa_llm.QaLlmError as exc:
+                if not args.estimate:
+                    raise
+                found, coverage = None, [f"Reuse coverage is not checked: {exc}."]
+        usd = functools.partial(_summarizer_usd, args, spec, plan, basis)
+        request = build_manifest(args, spec, plan, settings, None, setup) if found else {}
+        view = (
+            _qa_reuse_run.consult(
+                found[1], request, [case.user_id for case in plan.cases], found[0], usd
             )
-            if e.stage.split(":")[0] in stages
-        ]
+            if found
+            else None
+        )
+        decided = _reuse_decided(args.out)
+        refusal = (
+            [] if decided or args.smoke else _qa_reuse_run.refusal_lines(view, args.reuse, usd)
+        )
+        build = None if decided else _qa_reuse_run.to_build(view, args.reuse)
+        counted = plan if build is None else _restricted(plan, build)
+        estimate = _stage_estimate(
+            args, spec, plan, stages, k=_qa_selection.estimate_k(args.k), basis=basis, build=build
+        )
         prices = _prices(args.price_in, args.price_out)
         note = (
-            _qa_consolidate.spend_note(plan.cases, os.environ.get("MEMTRUNK_QA_READER_MODEL", ""))
-            if args.consolidate
+            _qa_consolidate.spend_note(
+                counted.cases, os.environ.get("MEMTRUNK_QA_READER_MODEL", "")
+            )
+            if args.consolidate and counted.cases
             else None
         )
         load = _ingest_load(
-            plan, estimate, consolidate=args.consolidate, hook=args.ingest == "hook"
+            counted, estimate, consolidate=args.consolidate, hook=args.ingest == "hook"
         )
         if args.estimate:
             report = _qa_cost.as_dict(estimate, prices, load, basis)
             report["warnings"] += [note] if note else []
-            print(
-                json.dumps(report, indent=2)
-                if args.json
-                else "\n".join(
-                    [
-                        _qa_cost.format_estimate(estimate, prices, load, basis),
-                        *([note] if note else []),
-                    ]
+            if args.json:
+                report["warnings"] += coverage
+                report |= (
+                    {
+                        _qa_reuse_run.KEY: _qa_reuse_run.block(view, args.reuse)
+                        | ({"refusal": refusal} if refusal else {})
+                    }
+                    if view
+                    else {}
                 )
-            )
+                print(json.dumps(report, indent=2))
+            else:
+                print(
+                    "\n".join(
+                        [
+                            *(_qa_reuse_run.guard_lines(view, args.reuse) if view else []),
+                            *refusal,
+                            *coverage,
+                            _qa_cost.format_estimate(estimate, prices, load, basis),
+                            *([note] if note else []),
+                        ]
+                    )
+                )
             return 0
-        settings = (
-            None
-            if args.smoke
-            else _qa_llm.load_settings(
-                os.environ, reader_effort=args.reader_effort, judge_effort=args.judge_effort
-            )
-        )
-        setup = _qa_consolidate.plan(settings) if args.consolidate else None
+        if refusal:
+            raise _qa_reuse_run.NearMatchRefused(refusal)
+        if args.reuse_preflight:
+            return 0
         await _qa_selection.preflight(args, [] if args.from_run else stages)
         if args.from_run is not None:
             return _derive(args, spec, plan, settings, setup)
         write_path = _qa_consolidate.check_write_path(
-            setup, os.environ, allow_env=args.allow_summarizer_env
+            setup,
+            os.environ,
+            allow_env=args.allow_summarizer_env,
+            lookahead=args.consolidation_lookahead,
         )
         if setup and settings and (settings.reader.headers or settings.judge.headers):
             say(
@@ -2428,10 +2681,21 @@ async def amain(
                 "note: --max-total-tokens does not count the consolidation calls: "
                 "set a limit on the key too"
             )
+        if view and not decided:
+            for line in _qa_reuse_run.guard_lines(view, args.reuse):
+                say(line)
+        if (
+            args.reuse == _qa_reuse_run.AUTO
+            and not (decided or args.smoke)
+            and _reuse_wanted(args, plan, stages)
+            and not (found and found[1].holds_dataset(request))
+        ):
+            for line in _qa_reuse_run.fresh_lines(found[1] if found else None, view):
+                say(line)
         if not args.smoke and estimate:
             say(_qa_cost.format_estimate(estimate, prices, load, basis))
-            if setup and settings:
-                say(_qa_consolidate.spend_note(plan.cases, settings.reader.model))
+            if setup and settings and counted.cases:
+                say(_qa_consolidate.spend_note(counted.cases, settings.reader.model))
             if not (args.yes or os.environ.get(ASSUME_YES_ENV) == "1"):
                 raise RunRefused(
                     f"read the estimate above, then pass --yes (or set {ASSUME_YES_ENV}=1)"
@@ -2442,13 +2706,18 @@ async def amain(
                     scratch.enter_context(tempfile.TemporaryDirectory(prefix="memtrunk-qa-"))
                 )
             summary = await _run(
-                args, spec, plan, stages, settings, client_options or {}, setup, write_path
+                args, spec, plan, stages, settings, client_options or {}, setup, write_path, view
             )
+    except _qa_reuse_run.NearMatchRefused as exc:
+        for line in exc.lines:
+            say(line)
+        return _qa_reuse_run.REFUSED_EXIT
     except (
         _qa_llm.QaLlmError,
         _qa_store.StoreError,
         RunRefused,
         _qa_selection.SelectionRefused,
+        _qa_reuse_run.ReuseStopped,
     ) as exc:
         say(f"error: {exc}")
         return 1

@@ -1,3 +1,4 @@
+# The published number of this row (80.78 percent) comes from a run in score order.
 # The headline row in raw mode: no LLM call anywhere in the write path. It runs the shipped default:
 # it sets no keep floor. The preset d2v3-raw-chat turns the keep floor on. The ingest captures and
 # stores each turn, with both speakers named and the image captions. The recall settings, the gate

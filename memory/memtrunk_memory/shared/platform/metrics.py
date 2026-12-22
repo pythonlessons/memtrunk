@@ -59,8 +59,17 @@ _KNOWN_USEFULNESS_JUDGE_OUTCOMES = frozenset(
 # Closed failover reasons of the cross-model judge's chain hops; a hop outcome is not an event
 # disposition, so these never join _KNOWN_USEFULNESS_JUDGE_OUTCOMES.
 _KNOWN_USEFULNESS_CROSSCHECK_FAILOVER_REASONS = frozenset(
-    {"quota", "rate_limited", "auth", "unavailable", "capacity", "connect"}
+    {"quota", "rate_limited", "auth", "unavailable", "capacity", "connect", "model_unserved"}
 )
+# Closed failure classes of a finalized cross-model judge attempt: every failover reason plus the
+# classes that end a case without a failover.
+_KNOWN_USEFULNESS_CROSSCHECK_FAILURE_REASONS = _KNOWN_USEFULNESS_CROSSCHECK_FAILOVER_REASONS | {
+    "pool_capacity",
+    "http_error",
+    "timeout",
+    "transport",
+    "other",
+}
 # One folded label value, ``<field>|<kind>``, so the jobs-process mirror keeps a single label name
 # per series. Any pair outside this product counts as ``other``: no text from model output ever
 # becomes a label value.
@@ -142,6 +151,7 @@ memory_fact_ingest_total: Counter
 memory_usefulness_judge_total: Counter
 memory_usefulness_labels_total: Counter
 memory_usefulness_crosscheck_failover_total: Counter
+memory_usefulness_crosscheck_failure_total: Counter
 memory_usefulness_extended_issue_total: Counter
 memory_usefulness_confidence_total: Counter
 memory_contamination_attempts_total: Counter
@@ -183,6 +193,7 @@ def _build() -> None:
     global memory_usefulness_judge_total
     global memory_usefulness_labels_total
     global memory_usefulness_crosscheck_failover_total
+    global memory_usefulness_crosscheck_failure_total
     global memory_usefulness_extended_issue_total
     global memory_usefulness_confidence_total
     global memory_contamination_attempts_total
@@ -283,6 +294,13 @@ def _build() -> None:
         labelnames=("reason",),
         registry=registry,
     )
+    memory_usefulness_crosscheck_failure_total = Counter(
+        "memtrunk_memory_usefulness_crosscheck_failure_total",
+        "Cross-model usefulness judge attempts that ended in a failure, by the closed failure "
+        "class. One increment per finalized attempt, never per hop.",
+        labelnames=("reason",),
+        registry=registry,
+    )
     memory_usefulness_extended_issue_total = Counter(
         "memtrunk_memory_usefulness_extended_issue_total",
         "Extended usefulness judge fields that the judge left out, forged or coerced, by the "
@@ -362,6 +380,11 @@ def _build() -> None:
         "memtrunk_memory_fact_ingest_total": (memory_fact_ingest_total, "outcome", "sum"),
         "memtrunk_memory_usefulness_crosscheck_failover_total": (
             memory_usefulness_crosscheck_failover_total,
+            "reason",
+            "sum",
+        ),
+        "memtrunk_memory_usefulness_crosscheck_failure_total": (
+            memory_usefulness_crosscheck_failure_total,
             "reason",
             "sum",
         ),
@@ -523,6 +546,16 @@ def record_usefulness_crosscheck_failover(reason: str) -> None:
         accrue_jobs_metric("memtrunk_memory_usefulness_crosscheck_failover_total", bucket, 1)
     except Exception as exc:
         logger.warn(f"metrics.record_usefulness_crosscheck_failover failed: {exc}")
+
+
+def record_usefulness_crosscheck_failure(reason: str) -> None:
+    """Count one finalized cross-model judge attempt by its closed failure class."""
+    try:
+        bucket = _bucket_reason(reason, _KNOWN_USEFULNESS_CROSSCHECK_FAILURE_REASONS)
+        memory_usefulness_crosscheck_failure_total.labels(reason=bucket).inc()
+        accrue_jobs_metric("memtrunk_memory_usefulness_crosscheck_failure_total", bucket, 1)
+    except Exception as exc:
+        logger.warn(f"metrics.record_usefulness_crosscheck_failure failed: {exc}")
 
 
 def record_usefulness_extended_issue(field: str, kind: str) -> None:

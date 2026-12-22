@@ -166,10 +166,11 @@ STRONGER_SUFFIX = "-stronger"
 
 
 def mode_of_preset(preset: str) -> str:
-    """Raw mode: no LLM call in the write path. The names ``raw``, ``*-raw``, ``*-raw-chat`` and ``retrieval-*``."""
+    """Raw mode: no LLM call in the write path. The names ``raw``, ``*-raw``, ``*-raw-chat``, ``*-raw-score`` and ``retrieval-*``."""
     return (
         "raw"
-        if preset.endswith(("-raw", "-raw-chat")) or preset.split("-")[0] in ("raw", "retrieval")
+        if preset.endswith(("-raw", "-raw-chat", "-raw-score"))
+        or preset.split("-")[0] in ("raw", "retrieval")
         else "llm"
     )
 

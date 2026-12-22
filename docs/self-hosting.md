@@ -63,6 +63,15 @@ curl http://127.0.0.1:8084/healthz
 [memory/.env.example](../memory/.env.example) lists the memory settings. The file
 [.env.example](../.env.example) holds the Docker Compose keys.
 
+Two settings have a full rule in [memory/README.md](../memory/README.md):
+
+- `MEMORY_EMBEDDING_CACHE_PATH` is empty by default, which leaves the cache off. It names one SQLite
+  file that caches vectors of the `local` provider. The file keeps vectors that derive from text.
+  The user purge does not delete it. See [Configuration](../memory/README.md#configuration).
+- `consolidationLookahead` is 1 by default. It lets the digest calls of one user overlap during
+  consolidation. The host accepts values from 1 to 8. See
+  [Local consolidation](../memory/README.md#local-consolidation).
+
 ## 4. Mint an API key and connect a client
 
 Each MCP client of a running service needs a per-user API key. The command prints the key once.
@@ -109,6 +118,19 @@ bearer_token_env_var = "MEMTRUNK_API_KEY"
 Export `MEMTRUNK_API_KEY=<key>` in the shell that starts Codex. Client config formats change between
 releases. If a snippet no longer matches, supply the URL, the `Authorization: Bearer <key>` header
 and the Streamable HTTP transport.
+
+To wire the hooks and the MCP server of a client to your service, use the remote install. The URL
+must use `https`, except for a loopback host. Put a reverse proxy with TLS in front of a service on
+another machine, as in [Reach a service from another machine](#reach-a-service-from-another-machine).
+
+```bash
+memtrunk hooks install --client claude-code --url http://127.0.0.1:8084
+export MEMTRUNK_MEMORY_KEY="<key>"
+```
+
+The install never writes the key. Export it in the shell that starts the agent. See
+[Remote mode for each client](integrations.md#remote-mode-for-each-client). A hosted service has the
+same interface. See [Use memory from a hosted service](integrations.md#use-memory-from-a-hosted-service).
 
 ## Docker Compose
 

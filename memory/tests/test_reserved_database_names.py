@@ -10,7 +10,6 @@ import asyncio
 import hashlib
 import random
 import re
-import time
 from unittest.mock import MagicMock
 from urllib.parse import quote, unquote
 
@@ -932,20 +931,15 @@ def test_a_long_dsn_of_odd_shapes_gives_the_right_result() -> None:
     assert _reserved_window_in(PREFIX + quoted) == PREFIX
 
 
-def _best_time(text: str) -> float:
-    _reserved_window_in(text)
-    return min(_timed(text) for _ in range(3))
-
-
-def _timed(text: str) -> float:
-    started = time.perf_counter()
-    assert _reserved_window_in(text) is None
-    return time.perf_counter() - started
-
-
 @pytest.mark.usefixtures("reserved_prefix")
-def test_the_scan_time_of_a_long_dsn_grows_in_proportion_to_its_size() -> None:
+def test_the_scan_of_a_long_dsn_hashes_at_most_one_window_per_start_position(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     rng = random.Random(15)
-    small = "".join(rng.choices("abcdefghijklmnopqrstuvwxyz", k=100_000))
-    large = "".join(rng.choices("abcdefghijklmnopqrstuvwxyz", k=400_000))
-    assert _best_time(large) < 8 * _best_time(small) + 0.05
+    spy = MagicMock(side_effect=hashlib.sha256)
+    monkeypatch.setattr(settings, "hashlib", MagicMock(sha256=spy))
+    for size in (100_000, 400_000):
+        text = "".join(rng.choices("abcdefghijklmnopqrstuvwxyz", k=size))
+        spy.reset_mock()
+        assert _reserved_window_in(text) is None
+        assert 0 < spy.call_count <= size

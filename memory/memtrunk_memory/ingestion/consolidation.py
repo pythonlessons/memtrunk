@@ -31,9 +31,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import math
-import os
-import socket
 import time
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, NamedTuple, cast
 
@@ -43,6 +42,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession, async_sessionmaker
 
 from ..clients.embedder_client import current_embedder_model, embed_documents_off_loop, get_embedder
+from ..repositories.erase_guard import SourceErasedError, require_sources
 from ..repositories.events import emit_memory_event
 from ..repositories.session_memory import is_statement_timeout
 from ..shared import extensions
@@ -54,13 +54,12 @@ from ..shared.models import (
 # Absolute on purpose: relatively importing the top-level metrics module from inside a
 # memory/ subpackage can silently resolve to a memory-local `metrics`.
 from ..shared.platform import metrics
-from ..shared.platform.clock import now_iso
+from ..shared.platform.clock import iso_after_seconds, now_iso
 from ..shared.platform.logs import logger
 from ..shared.platform.periodic import (
     run_periodic,
     start_periodic,
     stop_periodic,
-    touch_heartbeat,
 )
 from ..shared.pricing_catalog import estimate_cost_with_registry
 from ..shared.project_scope import deep_state_for_project
@@ -74,11 +73,7 @@ from ..shared.runtime_config import (
 from ..shared.text_scrub import scrub_secrets_text
 from .adjudicator import (
     DAILY_LLM_SPEND_CAP_USD,
-    ClaimPair,
-    StoredClaim,
     adjudicate,
-    effective_dedup_candidate_floor,
-    effective_semantic_duplicate_ceiling,
 )
 from .concepts import extract_concepts
 from .consolidation_memory_gate import (
@@ -93,9 +88,27 @@ from .consolidation_memory_gate import (
 from .consolidation_throttle import RateLimiter, limiter_for
 from .contamination import ALGORITHM_VERSION, score_contamination
 from .dedup_label_hook import emit_ingest_labels
+from .digest_coverage import covered_turns
 from .fact_quality import claim_reject_reason
-from .spend_meter import current_spend_meter, spend_meter_scope
+from .ingest_plan import (
+    FACT_BASE_CONFIDENCE,
+    PROCEDURE_BASE_IMPORTANCE,
+    IngestPlan,
+    PlanHooks,
+    plan_ingest,
+    procedure_ingest_kwargs,
+)
+from .ingest_plan import verbatim_match as _verbatim_match
+from .item_progress import (
+    _INSTANCE_TAG,
+    _WORKER_LABEL,
+    _ItemCeilingExceeded,
+    _ItemProgress,
+    _ItemStalled,
+)
+from .spend_meter import SpendMeter, current_spend_meter, spend_meter_scope
 from .summarizer import (
+    ProgressCallback,
     Summarizer,
     SummarizerUnavailableError,
     digest_chunk_settings,
@@ -121,9 +134,6 @@ USEFULNESS_TIMEOUT_S = (
 _task: asyncio.Task[None] | None = None
 
 # Durable claimable consolidation queue.
-# Instance tag persisted in ConsolidationJob.claimedBy (observability only — NOT a
-# correctness input; the atomic claim, not this tag, guarantees single-ownership).
-_INSTANCE_TAG = f"{socket.gethostname()}:{os.getpid()}"
 # Idle sessions swept into the queue per tick (an idempotent upsert; a bigger sweep
 # than one claim batch so a backlog is enqueued in few ticks and then drained).
 _ENQUEUE_SCAN_LIMIT = 500
@@ -161,14 +171,8 @@ _STATEMENT_TIMEOUT_MAX_FREE_DEFERS = 2
 # streak fields -- so the worst case before dead-lettering is 5 cycles of (2 free defers
 # + 1 counted fail) = 15 digests, matching statement_timeout's bound exactly.
 _STALL_MAX_FREE_DEFERS = 2
-# Heartbeat write cadence ceiling: at most one persisted progress row UPDATE per
-# item per this many seconds (the effective throttle is min(this, stall/3), so a tight
-# stall window still gets three writes inside it). A long map-reduce must not mean one
-# UPDATE per chunk, and the reaper only needs freshness within its 2x-stall cutoff.
-_PROGRESS_WRITE_MAX_INTERVAL_SEC = 30.0
-# The run_periodic label this worker ticks under — shared with touch_heartbeat so a
-# progressing item keeps the watchdog's view of this worker fresh.
-_WORKER_LABEL = "MemoryConsolidation"
+# The upper bound of consolidationLookahead: digest calls of one user in flight together.
+_MAX_LOOKAHEAD = 8
 
 # Runtime queue tunables — API-only server settings, each read with a
 # fail-safe default so a partial/monkeypatched settings dict still resolves.
@@ -221,6 +225,7 @@ _QUEUE_DEFAULTS: dict[str, Any] = {
     # because a rate cap did, and vice versa. The default sits ON that ceiling, so it spends
     # the whole "at most half the pool" allowance on digests.
     "consolidationMaxConcurrency": 5,
+    "consolidationLookahead": 1,
     "consolidationBackoffBaseSec": 60.0,
     "consolidationBackoffMaxSec": 3600.0,
     # How long an item may publish NO progress before it is cancelled. This,
@@ -257,8 +262,8 @@ _KNOWN_FACTS_QUERY_CHARS = 4000
 _DIGEST_BATCH = 32  # unconsumed digests mined for facts/procedures per tick
 _REINFORCE_IMPORTANCE_STEP = 0.1
 _FACT_BASE_IMPORTANCE = 0.6
-_PROCEDURE_BASE_IMPORTANCE = 0.6
-_FACT_BASE_CONFIDENCE = 0.6
+_PROCEDURE_BASE_IMPORTANCE = PROCEDURE_BASE_IMPORTANCE
+_FACT_BASE_CONFIDENCE = FACT_BASE_CONFIDENCE
 _DECISION_CONFIDENCE = 0.7
 # Lifecycle math (agentmemory's anchored variant): weekly linear decay
 # with a floor; soft-retire only decayed-to-floor rows that were never reinforced.
@@ -308,16 +313,6 @@ async def deep_memory_enabled_for(
     if forbidden:
         return False
     return deep_state_for_project(project, enabled, disabled, root_default=root_default)
-
-
-def _cosine(a: list[float], b: list[float]) -> float:
-    """Cosine similarity (mirrors repositories.session_memory's private helper)."""
-    dot = sum(x * y for x, y in zip(a, b))
-    norm_a = math.sqrt(sum(x * x for x in a))
-    norm_b = math.sqrt(sum(y * y for y in b))
-    if norm_a == 0.0 or norm_b == 0.0:
-        return 0.0
-    return dot / (norm_a * norm_b)
 
 
 async def _insert_derived_row(
@@ -655,116 +650,6 @@ def _is_connection_lost(exc: Exception) -> bool:
     )
 
 
-class _ItemStalled(Exception):
-    """The in-flight item published no progress for ``consolidationStallTimeoutSec`` and was
-    cancelled. Private, and raised ONLY at our own cancellation site, so the
-    digest-pass classifier keys on it by exact type — never a broad predicate that could mask a
-    genuine bug."""
-
-
-class _ItemCeilingExceeded(Exception):
-    """The in-flight item kept publishing progress but ran past
-    ``consolidationItemDeadlineMaxSec`` — the absolute backstop for a pathological item that
-    trickles forever. A genuine failure, not a defer: no legitimate session
-    reaches it."""
-
-
-class _ItemProgress:
-    """One in-flight item's progress channel — what replaced a guessed wall-clock
-    per-item deadline with an actual liveness signal.
-
-    Every completed unit of work reports here (a map-phase chunk digest returning, each of
-    ``_digest_and_store``'s step boundaries), and each report does four things:
-
-    1. REARMS the item's stall deadline, so an item is only ever cancelled for making no
-       progress — never for being large. This is the whole mechanism: a very large
-       session (a long map-reduce of many sequential LLM rounds) is always advancing and
-       merely slow, while a wedged item stops advancing within seconds.
-    2. Counts the unit (diagnostics for the admin view).
-    3. Refreshes the PERSISTED heartbeat so the cross-process reaper can tell "still
-       advancing" from "died", THROTTLED to at most one write per
-       ``min(_PROGRESS_WRITE_MAX_INTERVAL_SEC, stall/3)`` seconds, and FAIL-OPEN: any error
-       is logged at debug and swallowed (the heartbeat contract — a settings/DB
-       hiccup must never kill an item, let alone the tick).
-    4. Restamps this worker's in-memory tick heartbeat, so a progressing worker is
-       never resurrected mid-item by the watchdog for running longer than its tick interval.
-
-    The persisted write always uses ``upsert_progress``'s OWN short session — NEVER the
-    digest transaction, whose entire point is to stay uncommitted until the end. A
-    heartbeat enrolled there would be invisible to the reaper exactly while it is needed,
-    and would vanish on the very rollback it exists to explain. Writing a table that
-    transaction never touches is also what makes the write free of lock contention with it.
-    """
-
-    def __init__(
-        self,
-        sm: async_sessionmaker[AsyncSession],
-        *,
-        job_id: int,
-        stall_sec: float,
-        deadline: asyncio.Timeout,
-    ) -> None:
-        self._sm = sm
-        self._job_id = job_id
-        self._stall_sec = stall_sec
-        self._deadline = deadline
-        self._write_interval = min(_PROGRESS_WRITE_MAX_INTERVAL_SEC, stall_sec / 3.0)
-        self._units = 0
-        self._last_write = float("-inf")
-        self._warned = False
-
-    async def start(self, phase: str) -> None:
-        """Publish the ``units=0`` row at item start, unthrottled. Its existence is what
-        tells the reaper this claim is held by a heartbeat-capable worker at all: until it
-        lands, the claim is judged on the conservative legacy ``claimedAt`` lease."""
-        await self._persist(phase)
-
-    async def report(self, phase: str) -> None:
-        """Announce ONE completed unit of work — the four effects in the class docstring."""
-        self._units += 1
-        # reschedule() RAISES once the deadline has already fired, which a unit completing
-        # in the same scheduler pass as the stall cancellation reaches. Swallow it: the
-        # cancellation still lands and must be classified as the stall it is, not as a bare
-        # RuntimeError attributed to a unit that actually succeeded.
-        with contextlib.suppress(RuntimeError):
-            self._deadline.reschedule(asyncio.get_running_loop().time() + self._stall_sec)
-        touch_heartbeat(_WORKER_LABEL)
-        if asyncio.get_running_loop().time() - self._last_write >= self._write_interval:
-            await self._persist(phase)
-
-    async def _persist(self, phase: str) -> None:
-        from ..repositories import consolidation_jobs  # noqa: PLC0415
-
-        # Stamped BEFORE the await, and on failure too: a slow write must not let the next
-        # report through immediately, and a broken DB must not be hammered per unit.
-        self._last_write = asyncio.get_running_loop().time()
-        try:
-            await consolidation_jobs.upsert_progress(
-                self._sm,
-                self._job_id,
-                claimed_by=_INSTANCE_TAG,
-                phase=phase,
-                units=self._units,
-                now=now_iso(),
-            )
-        except Exception as exc:  # noqa: BLE001 — best-effort heartbeat, never break the item
-            # The FIRST failure per item is a WARN, every later one DEBUG. Fail-open is the
-            # heartbeat contract and stays, but silence is no longer acceptable: this row now
-            # CARRIES the anti-double-claim guarantee. An item whose progress row
-            # never lands falls onto the legacy no-heartbeat lease, and the ceiling (2400s)
-            # can outlive that lease (900s) — where the old wall-clock deadline
-            # structurally could not — so a live claim gets reclaimed mid-digest and a second
-            # worker re-digests the same session at full LLM cost. Only the first, so a
-            # persistently broken DB cannot emit one line per unit of work. TYPE name only,
-            # never the message (a credential can appear mid-string).
-            emit = logger.debug if self._warned else logger.warn
-            self._warned = True
-            emit(
-                f"[MemoryConsolidation] progress heartbeat failed for job={self._job_id}: "
-                f"{type(exc).__name__}"
-            )
-
-
 def fact_quality_gate_enabled() -> bool:
     """Live admin gate for the structural fact-quality gate (default ON)."""
     return bool_setting(
@@ -814,6 +699,17 @@ def _origin_promotable(turn: dict[str, Any]) -> bool:
         and turn.get("originClass") not in MEMORY_NON_PROMOTABLE_ORIGIN_CLASSES
         and turn.get("sessionKind") not in MEMORY_NON_PROMOTABLE_SESSION_KINDS
     )
+
+
+def _split_promotable(
+    turns: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """*turns* split into the ones the digest may read and the ones withheld from it."""
+    promotable: list[dict[str, Any]] = []
+    withheld: list[dict[str, Any]] = []
+    for turn in turns:
+        (promotable if _origin_promotable(turn) else withheld).append(turn)
+    return promotable, withheld
 
 
 _contamination_log_times: dict[str, float] = {}
@@ -871,14 +767,16 @@ def effective_known_facts_k() -> int:
     )
 
 
-def effective_dedup_candidates_per_fact() -> int:
-    """Stored candidates offered to the adjudicator per incoming claim."""
-    return optional_int_setting(
-        "memoryDedupCandidatesPerFact",
-        env_default=get_settings().memory_dedup_candidates_per_fact,
-        lo=1,
-        hi=25,
-    )
+def _digest_known_facts_k() -> int:
+    """How many stored claims the next digest prompt carries: 0 while the block is off."""
+    return effective_known_facts_k() if known_facts_enabled() else 0
+
+
+def digest_input_is_session_local() -> bool:
+    """True when the digest prompt holds nothing that an earlier session wrote, so the digest
+    call is a pure function of its own session's turns. ``_known_facts_for_digest`` reads the
+    same count, so this answer and the prompt cannot drift apart."""
+    return _digest_known_facts_k() <= 0
 
 
 async def _known_facts_for_digest(
@@ -902,9 +800,7 @@ async def _known_facts_for_digest(
     are attacker-influenced (a stored fact can carry markup planted in the session that
     produced it) and the summarizer prompt is a new place for them to surface.
     """
-    if not known_facts_enabled():
-        return []
-    if (k := effective_known_facts_k()) <= 0:
+    if (k := _digest_known_facts_k()) <= 0:
         return []
     from ..repositories.session_memory import top_known_facts  # noqa: PLC0415
 
@@ -976,6 +872,66 @@ class _Runnable(NamedTuple):
     # None means "no reduce pass for this item" — synthesis off, the session is still live,
     # or the user resolved no candidate chain at all.
     synthesis_candidates: list[Summarizer] | None
+
+
+class _ProgressRelay:
+    """The progress sink of a digest call that starts before its job is applied.
+
+    A report made before ``bind`` is dropped. The stall window of the item opens when its job is
+    applied, so only the reports after that moment keep the item alive."""
+
+    def __init__(self) -> None:
+        self._sink: ProgressCallback | None = None
+
+    def bind(self, sink: ProgressCallback) -> None:
+        self._sink = sink
+
+    async def __call__(self, phase: str) -> None:
+        if self._sink is not None:
+            await self._sink(phase)
+
+
+@dataclass(frozen=True, slots=True)
+class _DigestResult:
+    digest: dict[str, Any]
+    served: Summarizer
+    meter: SpendMeter
+
+
+@dataclass(frozen=True, slots=True)
+class _DigestPrefetch:
+    task: asyncio.Task[_DigestResult]
+    relay: _ProgressRelay
+
+
+def _start_digest_prefetch(
+    item: _Runnable, limiter: RateLimiter, slots: asyncio.Semaphore
+) -> _DigestPrefetch:
+    """Start the failover digest call of *item* ahead of its job. It holds no database session
+    and reads no known facts, so it is valid only while ``digest_input_is_session_local``.
+
+    The task takes one of the batch-wide *slots* around the call only, so starting a prefetch
+    never blocks the caller.
+
+    The task opens its own spend meter, because a task keeps the context of its creator and the
+    meter of the job does not exist yet. ``_digest_and_store`` absorbs it into the meter of the
+    job, which gives the charge of the sequential run."""
+    promotable, _ = _split_promotable(item.turns)
+    relay = _ProgressRelay()
+
+    async def _digest_call(s: Summarizer) -> dict[str, Any]:
+        await limiter.acquire()
+        return await s.digest_session(promotable, known_facts=[], progress=relay)
+
+    async def _run() -> _DigestResult:
+        async with slots:
+            with spend_meter_scope() as meter:
+                digest, served = await _run_with_failover_served(
+                    item.candidates, "digest", _digest_call
+                )
+        return _DigestResult(digest, served, meter)
+
+    return _DigestPrefetch(asyncio.create_task(_run()), relay)
 
 
 def _mean_importance(prior: list[dict[str, Any]], digest_importance: float | None) -> float | None:
@@ -1079,6 +1035,7 @@ async def _store_rollup(
     """
     from ..repositories.session_memory import supersede_memory  # noqa: PLC0415
 
+    text = scrub_secrets_text(text)
     rollup_id = await _insert_derived_row(
         sm,
         {
@@ -1129,6 +1086,7 @@ async def _digest_and_store(
     synthesis_candidates: list[Summarizer] | None = None,
     bucket_day: str = "",
     limiter: RateLimiter | None = None,
+    prefetched: _DigestPrefetch | None = None,
 ) -> tuple[int, str] | None:
     """Digest one claimed session and store the results, then mark the job done.
 
@@ -1194,12 +1152,22 @@ async def _digest_and_store(
     forever — via ``stamp_consolidated``, which records "consolidation is finished with this
     row" without touching its tier.
 
+    A chunked digest can leave turns uncovered (``digest_coverage``). They are neither
+    promoted nor stamped, so the next run reads them. The digest row, the synthesis input and
+    the judge cutoff come from the covered turns only. The erase check keeps every turn.
+
     *synthesis_candidates* (non-None only on the IDLE reconciliation pass of a
     session that already carries window digests, and only with ``memorySynthesisEnabled``
     on) adds ONE reduce call over those digests plus this pass's own — see
     ``_synthesize_and_supersede``. It is best-effort in the strict sense: it runs after the
     digest call and before the transaction opens, and any failure leaves the windows
     standing, which is exactly the result without synthesis rather than a lost digest.
+
+    *prefetched* (the ordered lookahead of ``_process_user_group``) is a digest call that
+    already started for this job. The function awaits it in place of the known-facts read and the
+    failover call, so a failure of that call surfaces here and takes the failure path of a
+    sequential call. A cancel of this function cancels the awaited call too. Everything after the
+    call is unchanged.
     """
     user_id, session_id, job_id = job["userId"], job["sessionId"], job["id"]
     from ..repositories import consolidation_jobs  # noqa: PLC0415
@@ -1214,10 +1182,7 @@ async def _digest_and_store(
         if progress is not None:
             await progress.report(phase)
 
-    promotable: list[dict[str, Any]] = []
-    withheld: list[dict[str, Any]] = []
-    for turn in turns:
-        (promotable if _origin_promotable(turn) else withheld).append(turn)
+    promotable, withheld = _split_promotable(turns)
 
     if contamination_shadow_enabled():
         for turn in promotable:
@@ -1228,18 +1193,26 @@ async def _digest_and_store(
 
     digest: dict[str, Any] = {}
     if promotable:
-        known_facts = await _known_facts_for_digest(
-            sm, user_id=user_id, turns=promotable, project=project
-        )
+        if prefetched is None:
+            known_facts = await _known_facts_for_digest(
+                sm, user_id=user_id, turns=promotable, project=project
+            )
 
-        async def _digest_call(s: Summarizer) -> dict[str, Any]:
-            if limiter is not None:
-                await limiter.acquire()
-            return await s.digest_session(promotable, known_facts=known_facts, progress=_step)
+            async def _digest_call(s: Summarizer) -> dict[str, Any]:
+                if limiter is not None:
+                    await limiter.acquire()
+                return await s.digest_session(promotable, known_facts=known_facts, progress=_step)
 
-        digest, served = await _run_with_failover_served(candidates, "digest", _digest_call)
+            digest, served = await _run_with_failover_served(candidates, "digest", _digest_call)
+        else:
+            prefetched.relay.bind(_step)
+            ready = await prefetched.task
+            digest, served = ready.digest, ready.served
+            if (meter := current_spend_meter()) is not None:
+                meter.absorb(ready.meter)
         if (meter := current_spend_meter()) is not None:
             meter.served_llm = _is_llm_summarizer(served)
+    promotable = covered_turns(promotable, digest)
     stamp = now_iso()
     turn_ids = [t["id"] for t in promotable]
     digest_text = str(digest.get("summary") or "").strip()
@@ -1259,6 +1232,8 @@ async def _digest_and_store(
     summaries = [(str(p["ts"]), text) for p in prior if (text := str(p["content"] or "").strip())]
     if digest_text:
         summaries.append((str(promotable[-1]["ts"]), digest_text))
+    # A retry digests turns that are older than the earlier digests of the session.
+    summaries.sort(key=lambda summary: summary[0])
     rollup_text = ""
     if synthesis_candidates and len(summaries) >= 2:
         rollup_text = await _synthesize(
@@ -1354,16 +1329,6 @@ async def _digest_and_store(
                 source_session_id=session_id,
             )
             await _step("procedures")
-            await _ingest_graph(
-                sm,
-                user_id=user_id,
-                entities=digest.get("entities") or [],
-                relations=digest.get("relations") or [],
-                memory_id=digest_id,
-                ts_iso=stamp,
-                session=session,
-            )
-            await _step("graph")
         if rollup_text:
             await _store_rollup(
                 sm,
@@ -1382,6 +1347,10 @@ async def _digest_and_store(
                 + ([digest_id] if digest_id is not None else []),
             )
             await _step("synthesis")
+        # An erase can commit during the calls above. No slow call follows this check, and an
+        # erase then waits for the commit.
+        sources = [*turns, *(prior if rollup_text else ())]
+        await require_sources(session, user_id, [{**r, "sessionId": session_id} for r in sources])
         # Promote the source turns even for an empty digest (nothing worth summarizing is
         # still a closed episode).
         await promote_and_stamp(
@@ -1403,6 +1372,14 @@ async def _digest_and_store(
         )
         await _step("stamp")
         await consolidation_jobs.complete(sm, job_id, project=project, session=session)
+        if digest_id is not None:
+            # The graph writes stay last (lock order: repositories/graph.py). The heartbeat
+            # goes first, because it writes on another connection.
+            await _step("graph")
+            await _ingest_graph(
+                sm, user_id=user_id, memory_id=digest_id, ts_iso=stamp, session=session,
+                entities=digest.get("entities") or [], relations=digest.get("relations") or [],
+            )
         await session.commit()
     return (digest_id, promotable[-1]["ts"]) if digest_id is not None else None
 
@@ -1763,6 +1740,7 @@ async def _process_claimed_job(
     bucket_day: str,
     semaphore: asyncio.Semaphore,
     limiter: RateLimiter,
+    prefetched: _DigestPrefetch | None = None,
 ) -> bool:
     """Digest and store one admitted job in the digest pass; return True if consolidated."""
     from ..repositories import consolidation_jobs, digest_spend  # noqa: PLC0415
@@ -1788,7 +1766,7 @@ async def _process_claimed_job(
         ceiling_cm = asyncio.timeout(float(cfg["consolidationItemDeadlineMaxSec"]))
         stall_cm = asyncio.timeout(stall_sec)
         progress = _ItemProgress(sm, job_id=job["id"], stall_sec=stall_sec, deadline=stall_cm)
-        discarded: MemoryGateDiscard | None = None
+        discarded: MemoryGateDiscard | SourceErasedError | None = None
         try:
             try:
                 async with ceiling_cm, stall_cm:
@@ -1806,8 +1784,9 @@ async def _process_claimed_job(
                             synthesis_candidates=synthesis_candidates,
                             bucket_day=bucket_day,
                             limiter=limiter,
+                            prefetched=prefetched,
                         )
-            except MemoryGateDiscard as exc:
+            except (MemoryGateDiscard, SourceErasedError) as exc:
                 discarded = exc
             except TimeoutError as exc:
                 if stall_cm.expired():
@@ -1921,6 +1900,13 @@ async def _process_claimed_job(
                 logger.warn(
                     f"[MemoryConsolidation] spend accounting failed: {type(exc).__name__}"
                 )
+        if isinstance(discarded, SourceErasedError):
+            logger.info(
+                f"[MemoryConsolidation] digest discarded, a source was erased "
+                f"(session_id={job['sessionId']})"
+            )
+            await consolidation_jobs.release(sm, job["id"], reason="cancelled")
+            return False
         if discarded is not None:
             await _release_memory_gate_job(
                 sm,
@@ -1948,6 +1934,93 @@ async def _process_claimed_job(
         return True
 
 
+def _lookahead_for(cfg: dict[str, Any]) -> int:
+    """consolidationLookahead as a width from 1 to 8, the bound of the setting."""
+    return max(1, min(_MAX_LOOKAHEAD, int(cfg["consolidationLookahead"])))
+
+
+def _user_groups(runnable: list[_Runnable]) -> list[list[_Runnable]]:
+    """*runnable* split by user. A group keeps the claim order of its jobs, and the groups keep
+    the claim order of their first jobs."""
+    groups: dict[str, list[_Runnable]] = {}
+    for item in runnable:
+        groups.setdefault(item.job["userId"], []).append(item)
+    return list(groups.values())
+
+
+async def _process_user_group(
+    sm: async_sessionmaker[AsyncSession],
+    group: list[_Runnable],
+    *,
+    cfg: dict[str, Any],
+    bucket_day: str,
+    semaphore: asyncio.Semaphore,
+    limiter: RateLimiter,
+    lookahead: int,
+    prefetch_slots: asyncio.Semaphore,
+) -> list[bool]:
+    """Apply the jobs of one user strictly in claim order, with their digest calls overlapped.
+
+    The call of the job that is applied and the calls of the next ``lookahead - 1`` jobs may run
+    together. The job in front runs its own call inline, under the semaphore, unless an earlier
+    window already started it. The calls ahead hold no semaphore slot and no database session.
+    They share the batch-wide *prefetch_slots*. Each store step runs only after the store step
+    of the previous job, so the stored result equals the sequential run.
+
+    Before each prefetch the group reads the memory gate of its user again, because a prefetch
+    sends the transcript to the provider ahead of the check of its own job. The latch closes, and
+    no prefetch starts for the rest of the group, when that read says off or fails, when a
+    prefetch raises, or when a job returns False. Calls already in flight finish, and every later
+    job runs its own call inline like a sequential job.
+    """
+    prefetches: dict[int, _DigestPrefetch] = {}
+    closed = False
+
+    def _note_outcome(task: asyncio.Task[_DigestResult]) -> None:
+        nonlocal closed
+        if not task.cancelled() and task.exception() is not None:
+            closed = True
+
+    async def _launch(index: int) -> None:
+        nonlocal closed
+        item = group[index]
+        if closed or index in prefetches or not _split_promotable(item.turns)[0]:
+            return
+        off, error = await memory_off_verdict(sm, {item.job["userId"]})
+        if closed or off or error is not None:
+            closed = True
+            return
+        prefetch = _start_digest_prefetch(item, limiter, prefetch_slots)
+        prefetch.task.add_done_callback(_note_outcome)
+        prefetches[index] = prefetch
+
+    outcomes: list[bool] = []
+    try:
+        for index, item in enumerate(group):
+            for ahead in range(index + 1, min(index + lookahead, len(group))):
+                await _launch(ahead)
+            try:
+                consolidated = await _process_claimed_job(
+                    sm,
+                    item,
+                    cfg=cfg,
+                    bucket_day=bucket_day,
+                    semaphore=semaphore,
+                    limiter=limiter,
+                    prefetched=prefetches.get(index),
+                )
+                outcomes.append(consolidated)
+                closed = closed or not consolidated
+            finally:
+                if (used := prefetches.pop(index, None)) is not None:
+                    used.task.cancel()
+    finally:
+        for prefetch in prefetches.values():
+            prefetch.task.cancel()
+        await asyncio.gather(*(p.task for p in prefetches.values()), return_exceptions=True)
+    return outcomes
+
+
 async def _execute_consolidation_batch(
     sm: async_sessionmaker[AsyncSession],
     runnable: list[_Runnable],
@@ -1955,9 +2028,43 @@ async def _execute_consolidation_batch(
     cfg: dict[str, Any],
     bucket_day: str,
 ) -> int:
-    """Digest pass (bounded-concurrent): digest and store all admitted jobs."""
+    """Digest pass (bounded-concurrent): digest and store all admitted jobs.
+
+    With ``consolidationLookahead`` above 1, a digest prompt without known facts and a user that
+    holds 2 or more jobs, the users run as concurrent groups and each group applies its jobs in
+    order (``_process_user_group``). Every other batch takes the unchanged path below."""
     semaphore = asyncio.Semaphore(max(1, int(cfg["consolidationMaxConcurrency"])))
     limiter = limiter_for(_digest_rate_limit(cfg))
+    lookahead = _lookahead_for(cfg)
+    groups = _user_groups(runnable)
+    overlap_possible = len(groups) < len(runnable)
+    if lookahead > 1 and overlap_possible and not digest_input_is_session_local():
+        logger.info(
+            f"[MemoryConsolidation] consolidationLookahead={lookahead} not applied: "
+            "the digest prompt carries known facts, so each digest waits for the store "
+            "of the session before it"
+        )
+        lookahead = 1
+    if lookahead > 1 and overlap_possible:
+        # Every job after the first of a group is itself a prefetch, so one user needs
+        # `lookahead` slots to keep `lookahead` calls in flight.
+        prefetch_slots = asyncio.Semaphore(lookahead)
+        by_group = await asyncio.gather(
+            *(
+                _process_user_group(
+                    sm,
+                    group,
+                    cfg=cfg,
+                    bucket_day=bucket_day,
+                    semaphore=semaphore,
+                    limiter=limiter,
+                    lookahead=lookahead,
+                    prefetch_slots=prefetch_slots,
+                )
+                for group in groups
+            )
+        )
+        return sum(1 for outcomes in by_group for ok in outcomes if ok)
     outcomes = await asyncio.gather(
         *(
             _process_claimed_job(
@@ -2086,42 +2193,114 @@ async def _fold_tracked(
         reinforced[row_id] = {key: match[key] for key in ("confidence", "importance", "sourceIds")}
 
 
-def _verbatim_match(
-    text: str,
-    vec: list[float] | None,
-    candidates: list[dict[str, Any]],
-    existing: list[dict[str, Any]],
-    ceiling: float,
-) -> dict[str, Any] | None:
-    """The stored row *text* merely RESTATES, or None — the one fold that needs no LLM.
+async def _apply_ingest_plan(
+    sm: async_sessionmaker[AsyncSession],
+    plan: IngestPlan,
+    *,
+    session: AsyncSession | None = None,
+) -> int:
+    """Write what *plan* decided and return ``plan.changed``. A plan can be applied once.
 
-    Three legs, most deterministic signal first. (1) EXACT casefolded text identity against
-    the indexed candidates and every committed-or-pending row: the embedder is not
-    batch-reproducible (byte-identical text re-embeds anywhere across ~0.7-1.0
-    cosine), so a verbatim repeat routinely lands under *ceiling* and would double-insert,
-    while identity is a signal that nondeterminism cannot perturb. (2) the best indexed
-    candidate at or above *ceiling*. (3) a same-batch pending row at or above *ceiling* —
-    those are invisible to the indexed query, which reads committed state only.
-
-    *existing* carries this batch's pending rows too (they are appended as they are staged),
-    so leg 1 covers them, and leg 3 cosine-scans them for a non-identical restatement.
+    Verbatim folds reinforce their matches first. Each adjudicated DUPLICATE folds its claim
+    away. Every other claim keeps its row, and a REFINEMENT or CORRECTION also retires one
+    committed row, at most once per batch. The surviving rows, their concepts and the
+    retirements are written together, so a crash never retires a row whose successor is
+    missing. *session* has the meaning that it has for `ingest_facts`.
     """
-    key = text.casefold().strip()
-    exact = next(
-        (
-            row
-            for row in (*candidates, *existing)
-            if str(row.get("content") or "").casefold().strip() == key
-        ),
-        None,
+    from ..repositories.session_memory import (  # noqa: PLC0415
+        insert_concepts,
+        insert_memories,
+        supersede_memory,
     )
-    if exact is not None:
-        return exact
-    if candidates and float(candidates[0].get("similarity") or 0.0) >= ceiling:
-        return candidates[0]
-    return _find_duplicate(text, vec, [row for row in existing if row.get("id") is None], ceiling)[
-        0
-    ]
+
+    user_id, event_ts, source_ids = plan.user_id, plan.event_ts, plan.source_ids
+    reinforced: dict[int, dict[str, Any]] = {}
+    for verbatim in plan.verbatim_folds:
+        await _fold_tracked(sm, verbatim, reinforced, source_ids=source_ids, session=session)
+        metrics.record_fact_ingest_outcome("band1_reinforce")
+    # (stale row, its successor's row dict) — resolved to ids and written only once the
+    # successor exists, inside the same transaction (see below).
+    supersede_intents: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    # Staged rows an adjudicated DUPLICATE folded away, keyed by identity: two claims in
+    # one batch can carry equal dicts, so `list.remove` could drop the wrong one.
+    folded: set[int] = set()
+    # Committed ids already retired by this batch. A stored row offered as a candidate to
+    # two claims must not be retired twice — the second write would overwrite the first
+    # successor pointer and leave two latest rows contradicting each other.
+    retired_ids: set[int] = set()
+    # Every outcome below describes a row the end-of-batch insert has yet to write, so it
+    # is only true once that insert commits — a failed batch must credit nothing it rolled
+    # back. A fold commits on its own and is counted immediately.
+    deferred_outcomes = list(plan.deferred_outcomes)
+    for (new_row, by_ref), verdict in zip(plan.staged, plan.verdicts):
+        target = by_ref.get(verdict.ref) if verdict.ref is not None else None
+        if target is None:
+            deferred_outcomes.append(verdict.outcome)
+            continue
+        if verdict.decision == "DUPLICATE":
+            folded.add(id(new_row))
+            await _fold_tracked(sm, target, reinforced, source_ids=source_ids, session=session)
+            metrics.record_fact_ingest_outcome(verdict.outcome)
+            continue
+        target_id = target.get("id")
+        if target_id is None or target_id in retired_ids:
+            deferred_outcomes.append("adjudicated_distinct")
+            continue
+        retired_ids.add(target_id)
+        supersede_intents.append((target, new_row))
+        deferred_outcomes.append(verdict.outcome)
+    new_rows = [row for row in plan.new_rows if id(row) not in folded]
+
+    if new_rows:
+
+        async def _write_new_rows(s: AsyncSession) -> None:
+            ids = await insert_memories(s, new_rows, current_model=plan.model)
+            for row_id, row in zip(ids, new_rows):
+                row["id"] = row_id
+            concept_rows = [
+                {"memoryId": row["id"], "userId": user_id, "concept": concept}
+                for row in new_rows
+                for concept in (row.get("concepts") or [])
+            ]
+            if concept_rows:
+                await insert_concepts(s, concept_rows)
+            # Retirements ride the SAME transaction as the successors they point at:
+            # committing them first would leave a crash window where the old claim is
+            # retired and its replacement was never written, and the user loses the
+            # knowledge outright. tvalidEnd is the successor's validity start —
+            # COALESCE(tvalid, ts), and nothing writes tvalid, so event_ts (every new
+            # row's ts) is exactly that.
+            for stale_row, successor in supersede_intents:
+                await supersede_memory(
+                    s,
+                    memory_id=stale_row["id"],
+                    new_id=successor["id"],
+                    tvalid_end=event_ts,
+                    user_id=user_id,
+                )
+
+        if session is not None:
+            await _write_new_rows(session)
+        else:
+            async with sm() as owned:
+                await _write_new_rows(owned)
+                await owned.commit()
+    if session is not None:
+        await emit_ingest_labels(
+            session,
+            user_id=user_id,
+            project=plan.project,
+            source_session_id=plan.source_session_id,
+            role=plan.role,
+            claim_pairs=plan.claim_pairs,
+            staged=plan.staged,
+            verdicts=plan.verdicts,
+            folded=folded,
+            supersede_intents=supersede_intents,
+        )
+    for outcome in deferred_outcomes:
+        metrics.record_fact_ingest_outcome(outcome)
+    return plan.changed
 
 
 async def ingest_facts(
@@ -2138,6 +2317,7 @@ async def ingest_facts(
     session: AsyncSession | None = None,
     source_session_id: str | None = None,
     origin_class: str | None = None,
+    row_extra: dict[str, Any] | None = None,
 ) -> int:
     """Fold-or-store typed durable claims; return rows changed.
 
@@ -2199,191 +2379,42 @@ async def ingest_facts(
     `resolve_summarizer_for_user` — so every DB touch this function reaches, including the
     adjudicator's own spend-cap/resolver calls, is part of the one shared transaction.
     When *session* is omitted (default), unchanged: every write commits on its own, and a
-    failure is logged and swallowed (fail-open per user batch, returning whatever
-    `changed` had already reached).
+    failure is logged and swallowed (fail-open per user batch). A failure while planning
+    writes nothing and returns 0. A failure while applying returns the planned count.
 
     *source_session_id* names the session the claims were distilled from, or None when they
     come from several. It only labels the batch that a registered ``dedup_labels`` hook
     receives. That hook runs only with a shared *session*, after the new rows are written.
+
+    The call is `plan_ingest` (every read and the adjudicator call, no write) followed by
+    `_apply_ingest_plan` (every write). *row_extra* adds columns to each NEW row only.
     """
-    from ..repositories.session_memory import (  # noqa: PLC0415
-        get_semantic_facts,
-        insert_concepts,
-        insert_memories,
-        nearest_semantic_facts,
-        supersede_memory,
-    )
-
-    ceiling = effective_semantic_duplicate_ceiling()
-    floor = effective_dedup_candidate_floor()
-    per_claim = effective_dedup_candidates_per_fact()
-    changed = 0
+    plan: IngestPlan | None = None
     try:
-        existing = await get_semantic_facts(sm, user_id=user_id, project=project, session=session)
-        texts = [(claim, text) for claim in facts if (text := str(claim.get("text") or "").strip())]
-        vecs = await embed_documents_off_loop(
-            get_embedder(),
-            [text for _claim, text in texts],
-            log_prefix=f"consolidation:{role}s",
+        plan = await plan_ingest(
+            sm,
+            user_id=user_id,
+            facts=facts,
+            source_ids=source_ids,
+            event_ts=event_ts,
+            project=project,
+            tier=tier,
+            role=role,
+            importance=importance,
+            session=session,
+            source_session_id=source_session_id,
+            origin_class=origin_class,
+            row_extra=row_extra,
+            hooks=PlanHooks(
+                embed=embed_documents_off_loop,
+                get_embedder=get_embedder,
+                current_model=current_embedder_model,
+                verbatim_match=_verbatim_match,
+                adjudicate=adjudicate,
+                now_iso=now_iso,
+            ),
         )
-        model = current_embedder_model()
-        new_rows: list[dict[str, Any]] = []
-        # (stale row, its successor's row dict) — resolved to ids and written only once the
-        # successor exists, inside the same transaction (see below).
-        supersede_intents: list[tuple[dict[str, Any], dict[str, Any]]] = []
-        # Staged rows an adjudicated DUPLICATE folded away, keyed by identity: two claims in
-        # one batch can carry equal dicts, so `list.remove` could drop the wrong one.
-        folded: set[int] = set()
-        # Committed ids already retired by this batch. A stored row offered as a candidate to
-        # two claims must not be retired twice — the second write would overwrite the first
-        # successor pointer and leave two latest rows contradicting each other.
-        retired_ids: set[int] = set()
-        reinforced: dict[int, dict[str, Any]] = {}
-        # Every outcome below describes a row the end-of-batch insert has yet to write, so it
-        # is only true once that insert commits — a failed batch must credit nothing it rolled
-        # back. A fold commits on its own and is counted immediately.
-        deferred_outcomes: list[str] = []
-        # Per adjudicated claim: its staged row, and its candidate rows keyed by the
-        # batch-local reference the prompt showed them under (never a database id — see
-        # adjudicator.StoredClaim).
-        staged: list[tuple[dict[str, Any], dict[int, dict[str, Any]]]] = []
-        claim_pairs: list[ClaimPair] = []
-        next_ref = 1
-        for (claim, text), vec in zip(texts, vecs):
-            knowledge_type = claim.get("type") or "fact"
-            candidates: list[dict[str, Any]] = []
-            if model is not None and vec is not None:
-                candidates = await nearest_semantic_facts(
-                    sm,
-                    user_id=user_id,
-                    query_vector=vec,
-                    embedding_model=model,
-                    project=project,
-                    limit=per_claim,
-                    min_similarity=floor,
-                    session=session,
-                )
-            if (verbatim := _verbatim_match(text, vec, candidates, existing, ceiling)) is not None:
-                await _fold_tracked(
-                    sm, verbatim, reinforced, source_ids=source_ids, session=session
-                )
-                changed += 1
-                metrics.record_fact_ingest_outcome("band1_reinforce")
-                continue
-            new_row = {
-                "sessionContentId": None,
-                "userId": user_id,
-                "sessionId": None,  # cross-session by construction
-                "ts": event_ts,
-                "role": role,
-                "content": text,
-                "embedding": vec,
-                "importance": importance,
-                "concepts": extract_concepts(text),
-                "enrichedAt": now_iso(),
-                "tier": tier,
-                "sourceIds": list(source_ids),
-                "knowledgeType": knowledge_type,
-                "confidence": float(claim.get("confidence") or _FACT_BASE_CONFIDENCE),
-                "isLatest": True,
-                "project": project,
-                "originClass": origin_class,
-            }
-            new_rows.append(new_row)
-            existing.append(new_row)
-            changed += 1
-            if not candidates:
-                deferred_outcomes.append("insert_only")
-                continue
-            by_ref = dict(enumerate(candidates, start=next_ref))
-            next_ref += len(candidates)
-            claim_pairs.append(
-                ClaimPair(
-                    text=text,
-                    knowledge_type=knowledge_type,
-                    stored=[
-                        StoredClaim(
-                            ref=ref,
-                            content=str(row.get("content") or ""),
-                            tier=str(row.get("tier") or ""),
-                            knowledge_type=str(row.get("knowledgeType") or ""),
-                            similarity=float(row.get("similarity") or 0.0),
-                        )
-                        for ref, row in by_ref.items()
-                    ],
-                )
-            )
-            staged.append((new_row, by_ref))
-
-        verdicts = await adjudicate(sm, user_id=user_id, pairs=claim_pairs, session=session)
-        for (new_row, by_ref), verdict in zip(staged, verdicts):
-            target = by_ref.get(verdict.ref) if verdict.ref is not None else None
-            if target is None:
-                deferred_outcomes.append(verdict.outcome)
-                continue
-            if verdict.decision == "DUPLICATE":
-                folded.add(id(new_row))
-                await _fold_tracked(sm, target, reinforced, source_ids=source_ids, session=session)
-                metrics.record_fact_ingest_outcome(verdict.outcome)
-                continue
-            target_id = target.get("id")
-            if target_id is None or target_id in retired_ids:
-                deferred_outcomes.append("adjudicated_distinct")
-                continue
-            retired_ids.add(target_id)
-            supersede_intents.append((target, new_row))
-            deferred_outcomes.append(verdict.outcome)
-        new_rows = [row for row in new_rows if id(row) not in folded]
-
-        if new_rows:
-
-            async def _write_new_rows(s: AsyncSession) -> None:
-                ids = await insert_memories(s, new_rows, current_model=model)
-                for row_id, row in zip(ids, new_rows):
-                    row["id"] = row_id
-                concept_rows = [
-                    {"memoryId": row["id"], "userId": user_id, "concept": concept}
-                    for row in new_rows
-                    for concept in (row.get("concepts") or [])
-                ]
-                if concept_rows:
-                    await insert_concepts(s, concept_rows)
-                # Retirements ride the SAME transaction as the successors they point at:
-                # committing them first would leave a crash window where the old claim is
-                # retired and its replacement was never written, and the user loses the
-                # knowledge outright. tvalidEnd is the successor's validity start —
-                # COALESCE(tvalid, ts), and nothing writes tvalid, so event_ts (every new
-                # row's ts) is exactly that.
-                for stale_row, successor in supersede_intents:
-                    await supersede_memory(
-                        s,
-                        memory_id=stale_row["id"],
-                        new_id=successor["id"],
-                        tvalid_end=event_ts,
-                        user_id=user_id,
-                    )
-
-            if session is not None:
-                await _write_new_rows(session)
-            else:
-                async with sm() as owned:
-                    await _write_new_rows(owned)
-                    await owned.commit()
-        if session is not None:
-            await emit_ingest_labels(
-                session,
-                user_id=user_id,
-                project=project,
-                source_session_id=source_session_id,
-                role=role,
-                claim_pairs=claim_pairs,
-                staged=staged,
-                verdicts=verdicts,
-                folded=folded,
-                supersede_intents=supersede_intents,
-            )
-        for outcome in deferred_outcomes:
-            metrics.record_fact_ingest_outcome(outcome)
+        return await _apply_ingest_plan(sm, plan, session=session)
     except Exception as exc:  # noqa: BLE001
         if session is not None:
             # Propagate so the caller's shared transaction rolls back the
@@ -2393,7 +2424,7 @@ async def ingest_facts(
             f"[MemoryConsolidation] fact ingestion failed: {scrub_secrets_text(str(exc))}",
             exc_info=True,
         )
-    return changed
+    return plan.changed if plan is not None else 0
 
 
 async def _ingest_procedures(
@@ -2407,6 +2438,7 @@ async def _ingest_procedures(
     session: AsyncSession | None = None,
     source_session_id: str | None = None,
     origin_class: str | None = None,
+    row_extra: dict[str, Any] | None = None,
 ) -> int:
     """Fold-or-store procedural how-to rows; return rows changed.
 
@@ -2425,16 +2457,14 @@ async def _ingest_procedures(
     return await ingest_facts(
         sm,
         user_id=user_id,
-        facts=[{"text": text, "type": "workflow"} for text in procedures],
+        **procedure_ingest_kwargs(procedures),
         source_ids=source_ids,
         event_ts=event_ts,
         project=project,
-        tier="procedural",
-        role="procedure",
-        importance=_PROCEDURE_BASE_IMPORTANCE,
         session=session,
         source_session_id=source_session_id,
         origin_class=origin_class,
+        row_extra=row_extra,
     )
 
 
@@ -2659,6 +2689,7 @@ async def consolidate_episodic_to_semantic(
                     project=project,
                     session=session,
                 )
+                await require_sources(session, user_id, scope_digests)
                 await session.commit()
             changed += group_changed
         except Exception as exc:  # noqa: BLE001
@@ -2666,35 +2697,6 @@ async def consolidate_episodic_to_semantic(
                 f"[MemoryConsolidation] semantic stage failed for one user: {type(exc).__name__}"
             )
     return changed
-
-
-def _find_duplicate(
-    fact: str,
-    vec: list[float] | None,
-    existing: list[dict[str, Any]],
-    threshold: float,
-) -> tuple[dict[str, Any] | None, float]:
-    """The BEST existing row *fact* matches and that row's similarity, else (None, 0.0).
-
-    Embedding cosine when both sides have vectors; exact casefolded-text equality
-    (similarity 1.0) as the degraded no-embedder fallback (better than inserting
-    obvious dupes). Best rather than first: `_verbatim_match` bands the returned score
-    against the duplicate ceiling, and a first-match scan could hand back a merely
-    related row and hide a verbatim twin sitting behind it. The score rides alongside
-    rather than being stamped onto the row: rows returned out of the pending in-batch
-    list are handed to `insert_memories` verbatim, where a stray key would reach the
-    ORM constructor.
-    """
-    fact_key = fact.casefold().strip()
-    scored: list[tuple[dict[str, Any], float]] = []
-    for row in existing:
-        other_vec = row.get("embedding")
-        if vec is not None and other_vec is not None:
-            if (score := _cosine(vec, list(other_vec))) >= threshold:
-                scored.append((row, score))
-        elif str(row.get("content") or "").casefold().strip() == fact_key:
-            scored.append((row, 1.0))
-    return max(scored, key=lambda pair: pair[1]) if scored else (None, 0.0)
 
 
 async def consolidate_to_procedural(
@@ -2738,7 +2740,11 @@ async def consolidate_to_procedural(
                 candidates, "procedures", lambda s: s.extract_procedures(texts)
             )
             gate_on = fact_quality_gate_enabled()
-            procedures = [p for p in procedures if _keep_claim(p, gate_on=gate_on)]
+            procedures = [
+                p
+                for raw in procedures
+                if _keep_claim(p := scrub_secrets_text(raw), gate_on=gate_on)
+            ]
             digest_ids = [d["id"] for d in user_digests]
             # Several digests merge into one procedural row: take the latest event time.
             # `ts` is a fixed-width UTC now_iso() string, so lexicographic max is chronological.
@@ -2770,6 +2776,7 @@ async def consolidate_to_procedural(
                     )
                     if row_id is not None:
                         group_inserted += 1
+                await require_sources(session, user_id, user_digests)
                 await session.commit()
             inserted += group_inserted
         except Exception as exc:  # noqa: BLE001
@@ -2818,9 +2825,9 @@ async def run_memory_consolidation_tick(sm: async_sessionmaker[AsyncSession]) ->
 
 
 async def consolidation_work_due(sm: async_sessionmaker[AsyncSession]) -> bool:
-    """True when a tick would find work: a job that a claim can take, a session that went idle, or
-    a live session with a full window of turns. It reads three small queries and loads nothing,
-    so a caller can skip the model and the rest of the tick when it is False."""
+    """True when a tick would find work: a job that a claim can take, a stale claim, a session that
+    went idle, or a live session with a full window of turns. It reads four small queries and loads
+    nothing, so a caller can skip the model and the rest of the tick when it is False."""
     from ..repositories import consolidation_jobs  # noqa: PLC0415
     from ..repositories.session_memory import (  # noqa: PLC0415
         get_idle_working_sessions,
@@ -2838,8 +2845,16 @@ async def consolidation_work_due(sm: async_sessionmaker[AsyncSession]) -> bool:
     )
     _max_turns, chunk_turns = digest_chunk_settings()
     window_chars = effective_consolidation_window_chars()
+    cfg = _queue_settings()
     return bool(
         await consolidation_jobs.has_claimable(sm, now=now_iso())
+        # A claim that a stopped process left. Only the reaper of a tick returns it to the queue.
+        or await consolidation_jobs.list_stale_claimed(
+            sm,
+            claim_cutoff_iso=iso_after_seconds(-effective_claim_lease_sec(cfg)),
+            heartbeat_cutoff_iso=iso_after_seconds(-effective_heartbeat_cutoff_sec(cfg)),
+            limit=1,
+        )
         or await get_idle_working_sessions(sm, idle_cutoff_iso=cutoff_iso, limit=1)
         or (
             window_chars

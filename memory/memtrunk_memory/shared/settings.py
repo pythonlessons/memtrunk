@@ -336,6 +336,20 @@ class MemorySettings(BaseSettings):
             )
         return value
 
+    # Opt-in vector cache of the "local" provider: one SQLite file. Empty means off. It keeps vectors
+    # that derive from text and the user purge does not delete them, so serving leaves it off.
+    memory_embedding_cache_path: str = ""
+
+    @field_validator("memory_embedding_cache_path")
+    @classmethod
+    def _absolute_embedding_cache_path(cls, value: str) -> str:
+        if value and not (value.startswith("~") or Path(value).is_absolute()):
+            raise ValueError(
+                "MEMORY_EMBEDDING_CACHE_PATH must be empty, an absolute path or start with ~, "
+                f"got {value!r}"
+            )
+        return value
+
     # Thread cap of the "local" provider's ONNX Runtime pool. 0 leaves it uncapped (all cores).
     memory_local_embedder_threads: Annotated[int, Field(ge=0)] = 2
     # Local recall selection: "on" scores the recalled rows in this process, and only when a

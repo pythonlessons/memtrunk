@@ -338,6 +338,16 @@ MEMORY_KNOB_DEFAULTS: dict[str, Any] = {
     # Whether a new agent report is also mined for typed semantic and procedural rows. Off by
     # default: the mining is one more paid call per report. DB-only.
     "memoryAgentReportFactsEnabled": False,
+    # The subagent turn-facts stage mines the raw assistant text of a finished subagent run for
+    # typed rows. All four keys are DB-only, and the stage is off until an admin sets a mode and
+    # lists a user. Mode: off, shadow (hidden rows) or on (live rows, with a holdout share).
+    # The list holds the user ids that may run it, and an empty list means nobody. The two shares
+    # are percents: the spend share of the daily digest cap (0 to 40) and the share of runs that
+    # write live rows in mode on (0 to 100).
+    "memorySubagentTurnFactsMode": "off",
+    "memorySubagentTurnFactsUserIds": [],
+    "memorySubagentTurnFactsSpendSharePct": 20,
+    "memorySubagentTurnFactsOnSharePct": 100,
     "memoryInjectionEnabled": True,
     # Tiered consolidation master switch (default ON): the background
     # working->episodic->semantic->procedural pipeline. A session still needs the
@@ -454,6 +464,10 @@ MEMORY_KNOB_DEFAULTS: dict[str, Any] = {
     # memory/ingestion/consolidation_throttle.py.
     "consolidationMaxRequestsPerMinute": 60.0,
     "consolidationMaxConcurrency": 5,  # in-flight digests per tick (semaphore)
+    # Digest calls of ONE user that may be in flight together. The host bound is 1 to 8 and
+    # _lookahead_for clamps to the same range. 1 is the sequential run. Above 1 the calls of one
+    # user overlap and the results still store in claim order. No effect while known facts are on.
+    "consolidationLookahead": 1,
     "consolidationBackoffBaseSec": 60,  # failed-job retry backoff base (x 2**attempts)
     "consolidationBackoffMaxSec": 3600,  # backoff ceiling
     # How long an item may publish NO progress before it is cancelled

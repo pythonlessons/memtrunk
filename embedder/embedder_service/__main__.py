@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import argparse
 import os
+from collections.abc import Sequence
 
 import uvicorn
 
@@ -10,7 +12,25 @@ from .app import create_app
 from .config import get_settings
 
 
-def main() -> None:
+def _parser() -> argparse.ArgumentParser:
+    return argparse.ArgumentParser(
+        prog="memtrunk-embedder",
+        description=(
+            "Serve the MemTrunk embedder over HTTP. The command takes no arguments, and the\n"
+            "environment sets everything. The first start downloads the embedding model."
+        ),
+        epilog=(
+            "environment:\n"
+            "  HOST                   bind address (default 127.0.0.1)\n"
+            "  EMBEDDER_SERVICE_PORT  port (default 8082)\n"
+            "  EMBEDDER_WORKERS       threads that share one model (default 2)"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    _parser().parse_args(argv)
     get_settings.cache_clear()
     uvicorn.run(
         create_app(),

@@ -122,7 +122,7 @@ run_hook() {
 }
 
 check_status_line() {
-  if ! printf '%s\n' "$1" | grep -qx "$2"; then
+  if ! grep -qx "$2" <<<"$1"; then
     printf 'memtrunk status has no line "%s":\n%s\n' "$2" "$1" >&2
     exit 1
   fi
@@ -138,7 +138,7 @@ turn="The quokka enrolled in the zephyr cartography seminar on Tuesday."
 run_hook capture-turn --session-id smoke-capture --project /smoke --role user --content "${turn}"
 recalled=$(run_hook recall --session-id smoke-recall --project /smoke \
   --query "zephyr cartography quokka" --raw)
-if ! printf '%s\n' "${recalled}" | grep -qF -- "${turn}"; then
+if ! grep -qF -- "${turn}" <<<"${recalled}"; then
   printf 'recall did not return the turn:\n%s\n' "${recalled}" >&2
   exit 1
 fi
@@ -166,7 +166,8 @@ offline "${stub[@]}" "${py}" -P -m memtrunk_memory.local_service --data-dir "${s
   --user-id local-user > "${work}/service.out" 2>&1 &
 service_pid=$!
 for _ in $(seq 1 120); do
-  if offline "${stub[@]}" "${memtrunk}" status --data-dir "${service_data}" | grep -qx "service: running"; then
+  if status=$(offline "${stub[@]}" "${memtrunk}" status --data-dir "${service_data}") &&
+    grep -qx "service: running" <<<"${status}"; then
     break
   fi
   sleep 0.5
@@ -176,7 +177,7 @@ printf '%s\n' "${status}"
 check_status_line "${status}" "service: running"
 served=$(offline "${stub[@]}" "${memtrunk}" hook recall --data-dir "${service_data}" \
   --session-id smoke-service-recall --project /smoke --query "zephyr cartography quokka" --raw < /dev/null)
-if ! printf '%s\n' "${served}" | grep -qF -- "${turn}"; then
+if ! grep -qF -- "${turn}" <<<"${served}"; then
   printf 'the service did not recall the turn:\n%s\n' "${served}" >&2
   cat "${work}/service.out" >&2
   exit 1
@@ -258,7 +259,7 @@ if [ "${MEMTRUNK_SMOKE_DENSE:-0}" = "1" ]; then
   run_hook capture-turn --session-id dense-capture --project /dense --role user --content "${turn}"
   recalled=$(run_hook recall --session-id dense-recall --project /dense \
     --query "Which pet enjoys fetching toys outdoors?" --raw)
-  if ! printf '%s\n' "${recalled}" | grep -qF -- "${turn}"; then
+  if ! grep -qF -- "${turn}" <<<"${recalled}"; then
     printf 'dense recall did not return the turn:\n%s\n' "${recalled}" >&2
     exit 1
   fi

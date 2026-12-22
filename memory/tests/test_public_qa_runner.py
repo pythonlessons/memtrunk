@@ -1552,7 +1552,9 @@ def _stub_env(tmp_path: Path, **extra: str) -> dict[str, str]:
 def _stub_stages(tmp_path: Path) -> list[str]:
     log = tmp_path / "stub.log"
     lines = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
-    return [line.split("--stages ")[1].split()[0] for line in lines]
+    return [
+        line.split("--stages ")[1].split()[0] for line in lines if "--reuse-preflight" not in line
+    ]
 
 
 def _spawn(argv: list[str], env: dict[str, str]) -> subprocess.Popen[str]:

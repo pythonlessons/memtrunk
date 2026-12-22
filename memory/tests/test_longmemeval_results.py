@@ -151,7 +151,7 @@ def test_the_readme_keeps_the_gate_off_run_a_diagnostic_and_claims_no_cause() ->
     assert "They do not show why the runs differ." in section
     assert not [w for w in ("better", "worse", "should adopt", "improves", "hurts") if w in section]
     assert "tree `a986e17`" in section
-    assert "Three runs are in the mode `llm`" in " ".join(README.split())
+    assert "Nine runs are in the mode `llm`" in " ".join(README.split())
     assert "No committed run of the question answering" not in README
 
 
@@ -435,7 +435,10 @@ def test_the_output_limits_come_from_the_manifests_and_no_old_claim_stays() -> N
     ):
         assert needed in FLAT, needed
     assert "is not part of the results and is in no table" in FLAT.replace("This attempt ", "")
-    assert "348" not in "".join(ln for ln in README.splitlines() if ln.startswith("|"))
+    assert not re.search(
+        r"(?<![\d.,])348(?![\d.,])",
+        " ".join(ln for ln in README.splitlines() if ln.startswith("|")),
+    )
 
 
 def test_the_recall_deadline_robustness_fact_is_stated_with_its_numbers() -> None:

@@ -2,15 +2,23 @@
 # Run every stage of the QA benchmark in a new session. Run the same command again to resume.
 # Usage: run_qa.sh RUN_DIR OPTIONS...
 # OPTIONS go to "python -m memtrunk_benchmarks.qa_bench" for each stage. Give --benchmark, --dataset
-# and --yes. Options such as --consolidate, --sample-per-type, --max-total-tokens,
-# --require-preflight, --selection, --max-chars and --k pass through. --preflight and --estimate
-# make no stage. --from-run and --grid make their own run directories. The script refuses all four.
+# and --yes. Options such as --consolidate, --consolidation-lookahead, --sample-per-type,
+# --max-total-tokens, --require-preflight, --selection, --max-chars and --k pass through.
+# --preflight and --estimate make no stage. --from-run and --grid make their own run directories.
+# The script refuses all four.
 # The script sets --out, --stages and --resume. It writes RUN_DIR/DONE only after every stage ends.
 # The report stage fails, and DONE stays absent, while a call that returned no answer text has an error record.
 # The endpoint settings come from the MEMTRUNK_QA_* environment variables.
 # MEMTRUNK_QA_MODULE names a retrieval bench that has --out and --resume. The script then runs that
 # module once, with OPTIONS, as one stage called retrieve, and it adds no --stages option.
 # A start on a run directory that a live chain holds stops with a message and a non-zero status.
+# A first start runs "qa_bench --reuse-preflight" once in the foreground, before it starts the chain.
+# The check changes nothing and makes no model call. A resume of a decided run passes it. When
+# --reuse auto refuses the run, the script prints the reasons and the ways out, writes them to
+# RUN_DIR/REUSE_REFUSED, and exits with status 20. It starts no chain. Run the command again
+# with --reuse never, with --reuse partial, or with a request that matches a finished store.
+# A later start that passes the check removes REUSE_REFUSED. Any other non-zero status of the check
+# is the status of the script. A stage that exits with status 20 writes REUSE_REFUSED too.
 set -euo pipefail
 
 # One chain at a time for a run directory. The lock is a symbolic link whose target is the
@@ -52,8 +60,8 @@ owns_lock() {
 }
 
 take_lock() {
-  local attempt holder claim claimer
-  for attempt in 1 2 3; do
+  local holder claim claimer
+  for _ in 1 2 3; do
     if ln -sn "$$" "${lock}" 2>/dev/null && owns_lock; then
       return 0
     fi
@@ -96,6 +104,31 @@ release_lock() {
   fi
 }
 
+refused_message() {
+  echo "== refused by the reuse guard: run again with --reuse never, run again with --reuse partial, or change the request to match a finished store"
+}
+
+# Write the marker in one step, so that a reader never sees half of it.
+write_refusal() {
+  printf '%s\n' "$1" >"${refused_file}.$$.tmp"
+  mv -f "${refused_file}.$$.tmp" "${refused_file}"
+}
+
+reuse_preflight() {
+  local output rc=0
+  output=$("${python}" -m memtrunk_benchmarks.qa_bench "$@" --stages ingest --out "${run_dir}" --resume --reuse-preflight 2>&1) || rc=$?
+  if [ "${rc}" -eq 0 ]; then
+    return 0
+  fi
+  printf '%s\n' "${output}" >&2
+  if [ "${rc}" -eq 20 ]; then
+    write_refusal "${output}
+$(refused_message)"
+    refused_message >&2
+  fi
+  exit "${rc}"
+}
+
 if [ "${BASH_SOURCE[0]}" != "$0" ]; then
   return 0
 fi
@@ -118,6 +151,9 @@ done
 mkdir -p "${run_dir}"
 log="${run_dir}/run_qa.log"
 lock="${run_dir}/.run_qa.lock"
+refused_file="${run_dir}/REUSE_REFUSED"
+python="${MEMTRUNK_QA_PYTHON:-python3}"
+export MEMTRUNK_QA_VIA_SHELL=1
 
 if [ -z "${MEMTRUNK_QA_DETACHED:-}" ]; then
   holder=$(live_holder)
@@ -130,6 +166,10 @@ if [ -z "${MEMTRUNK_QA_DETACHED:-}" ]; then
     died_message "${claim}" >&2
     exit 1
   fi
+  if [ -z "${MEMTRUNK_QA_MODULE:-}" ]; then
+    reuse_preflight "$@"
+  fi
+  rm -f "${refused_file}"
   export MEMTRUNK_QA_DETACHED=1
   if command -v setsid >/dev/null 2>&1; then
     setsid nohup bash "${script}" "${run_dir}" "$@" >>"${log}" 2>&1 </dev/null &
@@ -146,8 +186,6 @@ if ! take_lock; then
 fi
 trap release_lock EXIT
 
-python="${MEMTRUNK_QA_PYTHON:-python3}"
-export MEMTRUNK_QA_VIA_SHELL=1
 if [ -n "${MEMTRUNK_QA_MODULE:-}" ]; then
   echo "== $(date -u +%Y-%m-%dT%H:%M:%SZ) stage retrieve"
   if ! "${python}" -m "${MEMTRUNK_QA_MODULE}" "$@" --out "${run_dir}" --resume; then
@@ -160,7 +198,15 @@ if [ -n "${MEMTRUNK_QA_MODULE:-}" ]; then
 fi
 for stage in ingest recall read judge report; do
   echo "== $(date -u +%Y-%m-%dT%H:%M:%SZ) stage ${stage}"
-  if ! "${python}" -m memtrunk_benchmarks.qa_bench "$@" --stages "${stage}" --out "${run_dir}" --resume; then
+  rc=0
+  "${python}" -m memtrunk_benchmarks.qa_bench "$@" --stages "${stage}" --out "${run_dir}" --resume || rc=$?
+  if [ "${rc}" -eq 20 ]; then
+    write_refusal "stage ${stage} was refused by the reuse guard: the reasons are in ${log}
+$(refused_message)"
+    echo "== stage ${stage} refused by the reuse guard (status 20): no more stages"
+    refused_message
+    exit 20
+  elif [ "${rc}" -ne 0 ]; then
     echo "== stage ${stage} failed: run the same command again to resume"
     exit 1
   fi

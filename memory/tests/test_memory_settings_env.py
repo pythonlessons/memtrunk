@@ -61,6 +61,31 @@ def test_optional_memory_env_invalid_nonempty_values_fail(
         MemorySettings()
 
 
+def test_embedding_cache_path_is_empty_by_default_and_in_the_template(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.delenv("MEMORY_EMBEDDING_CACHE_PATH", raising=False)
+    assert MemorySettings().memory_embedding_cache_path == ""
+    assert "MEMORY_EMBEDDING_CACHE_PATH=\n" in _TEMPLATE.read_text()
+    monkeypatch.setenv("MEMORY_EMBEDDING_CACHE_PATH", "")
+    assert MemorySettings().memory_embedding_cache_path == ""
+
+
+@pytest.mark.parametrize("value", ["/var/tmp/vectors.db", "~/vectors.db"])
+def test_embedding_cache_path_takes_an_absolute_or_home_path(
+    value: str, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setenv("MEMORY_EMBEDDING_CACHE_PATH", value)
+    assert MemorySettings().memory_embedding_cache_path == value
+
+
+@pytest.mark.parametrize("value", ["vectors.db", "./vectors.db", " "])
+def test_embedding_cache_path_refuses_a_relative_path(value: str, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("MEMORY_EMBEDDING_CACHE_PATH", value)
+    with pytest.raises(ValidationError):
+        MemorySettings()
+
+
 def test_runtime_config_get_settings_late_binds_to_memory_settings(monkeypatch) -> None:
     """Looked up at call time, not bound at import, so patching get_memory_settings reaches every
     memory caller."""

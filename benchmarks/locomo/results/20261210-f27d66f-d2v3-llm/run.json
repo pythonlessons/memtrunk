@@ -1,0 +1,15 @@
+{
+  "run_id": "20261210-f27d66f-d2v3-llm",
+  "kind": "qa",
+  "preset": "d2v3-llm",
+  "mode": "llm",
+  "date": "2026-12-10",
+  "smoke": false,
+  "historical": false,
+  "tree": "f27d66f6e7f74343",
+  "models": {
+    "reader": "claude-haiku-5-5",
+    "judge": "claude-haiku-5-5"
+  },
+  "dataset_sha256_prefix": "79fa87e90f040813"
+}
