@@ -9,6 +9,8 @@ statements compile and run on asyncpg:
 * the retention hold predicate joins the expiry clause in both retention modes;
 * the parent delete applies the expiry clause again, so a memory that a recall or a hold
   protected after the id read survives;
+* the session erase succeeds after retention, with a source list over 8192 characters, and
+  refuses a relation that names a deleted turn;
 * the pair scan floor counts characters, not bytes, at the multibyte boundaries.
 """
 
@@ -16,6 +18,7 @@ statements compile and run on asyncpg:
 
 from __future__ import annotations
 
+import json
 import os
 
 import pytest
@@ -23,7 +26,7 @@ import pytest_asyncio
 from sqlalchemy import func, select, update
 
 from memtrunk_memory.ingestion import enrichment
-from memtrunk_memory.repositories import purge
+from memtrunk_memory.repositories import purge, session_erasure
 from memtrunk_memory.repositories.session_memory import delete_old, get_unenriched_project_pairs
 from memtrunk_memory.shared import extensions
 from memtrunk_memory.shared.extensions import MemoryExtension
@@ -33,6 +36,7 @@ from memtrunk_memory.shared.models import (
     MemoryEntityMention,
     MemoryInjectionEvent,
     MemoryInjectionSignal,
+    MemoryRelation,
     SessionMemory,
     SessionMemoryChunk,
 )
@@ -65,6 +69,7 @@ async def _empty_tables(pg_sessionmaker):
             MemoryCaptureTurn,
             MemoryEntityMention,
             MemoryConcept,
+            MemoryRelation,
             SessionMemoryChunk,
             SessionMemory,
             MemoryInjectionSignal,
@@ -201,3 +206,44 @@ async def test_a_memory_protected_after_the_read_survives_on_postgresql(
     assert deleted == 1
     for model in (SessionMemory, MemoryConcept, SessionMemoryChunk, MemoryEntityMention):
         assert await _count(pg_sessionmaker, model) == 1
+
+
+async def test_a_session_erasure_succeeds_after_retention_on_postgresql(pg_sessionmaker) -> None:
+    ids = list(range(100_000, 101_500))
+    assert len(json.dumps(ids)) > 8192
+    turns = [_turn(f"old-{id}", days_ago=10, id=id, consolidatedAt=_stamp(9)) for id in ids]
+    digest = _turn("digest", days_ago=0, sourceIds=ids)
+    digest.role, digest.tier = "summary", "episodic"
+    for row in (*turns, digest):
+        row.sessionId = "s1"
+    await _seed(*turns, digest)
+    async with pg_sessionmaker() as session, session.begin():
+        session.add(
+            MemoryRelation(
+                userId="a",
+                sourceEntityId=1,
+                targetEntityId=2,
+                relationType="uses",
+                createdAt=_stamp(0),
+                sourceMemoryIds=[digest.id, *ids],
+            )
+        )
+    async with pg_sessionmaker() as session, session.begin():
+        assert await delete_old(session, _stamp(5), limit=2000, require_digest=True) == 1500
+
+    async def erase() -> dict[str, int]:
+        async with pg_sessionmaker() as session, session.begin():
+            return await session_erasure.remove(
+                session, user_id="a", project="/p", session_ids=["s1"]
+            )
+
+    with pytest.raises(session_erasure.SessionErasureConflict):
+        await erase()
+    for model in (SessionMemory, MemoryRelation):
+        assert await _count(pg_sessionmaker, model) == 1
+    async with pg_sessionmaker() as session, session.begin():
+        await session.execute(update(MemoryRelation).values(sourceMemoryIds=[digest.id]))
+    counts = await erase()
+    assert (counts["session_memory"], counts["memory_relation"]) == (1, 1)
+    for model in (SessionMemory, MemoryRelation):
+        assert await _count(pg_sessionmaker, model) == 0

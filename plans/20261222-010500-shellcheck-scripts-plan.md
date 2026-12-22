@@ -2,7 +2,7 @@
 
 **Issue:** https://github.com/pythonlessons/memtrunk/issues/47
 **Autonomy:** L3
-**Branch:** chore/shellcheck-scripts
+**Branch:** chore/shellcheck-scripts (Phase 2: fix/wheel-smoke-grep-race)
 
 ## Phase 1: fix findings in the eight unprotected scripts
 
