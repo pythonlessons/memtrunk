@@ -89,3 +89,6 @@ The bearer check answers 401 for a non-ASCII value. The embedder model never loa
 - Phase 1: a fresh full review returned APPROVED. The moved code is identical. The suite gave 334 passed and 5 skipped with the phase 2 edits.
 - Phase 2: APPROVED. Files: `embedder/embedder_service/app.py`, `embedder/tests/test_app.py`. Guard mutants failed the new tests as expected. No open issue.
 - Follow-up candidates from phase 2: no startup warning for a non-ASCII configured token. The gateway check in `memory/memtrunk_memory/auth.py` differs for non-ASCII values.
+- Phase 3: APPROVED after one revision cycle. Files: `embedder/embedder_service/app.py`, `embedder/tests/test_embedder_load.py`, `embedder/README.md`, `CHANGELOG.md`. The first review found one flaky test, and the fix passed repeated runs under CPU load. The full embedder suite gave 344 passed and 5 skipped.
+- Cross-phase note: `/healthz` now answers `degraded` with `embedder: false` while a load runs. No consumer breaks.
+- Follow-up candidates from phase 3: the gateway sampler alert after a failed startup load, the single `/healthz` read in `memtrunk_benchmarks/scale_bench.py`, the shared default executor and the log calls from worker threads in `embedder/embedder_service/logging_.py`.

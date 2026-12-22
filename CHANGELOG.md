@@ -26,6 +26,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Two tests no longer assert on elapsed time, so a slow or busy host cannot fail them. The reserved-name scan test counts `hashlib.sha256` calls and checks that the count stays at or below the input length. The lock tests use a fake clock for the wait bound, and a poll signal in place of a fixed 0.3 second wait. No production code changed.
 - The two holder wait tests in `test_sqlite_create_lock.py` now fail for a lock that gives up after one poll. The fake sleep sets its event only after 5 polls. Only the test double changed.
 
+### Fixed
+
+- The embedder service now answers a bearer value with non-ASCII characters with `401`. Before, the request returned `500` and the service logged a traceback.
+- The embedder service no longer loads or retries the embedding model on the event loop. Before, a probe after a failed load built the model on the loop, and no route answered during that time. Now one shared load runs in the background. `/healthz` and `/metrics` do not wait for it, so they can report the embedder as not loaded while it runs. `/embed` waits for it.
+
 ## [0.9.0] - 2026-12-15
 
 ### Added

@@ -21,8 +21,14 @@ Model inference runs on the bounded WorkerPool (N threads sharing one ONNX model
 that used to need an SSH + container recreate to move: it installs a process-local,
 unpersisted override (`runtime_overrides.py`) that the inference read sites resolve
 per call, bounded by this service's own hard ceiling. The `rerankerEnabled` override
-loads the reranker model or releases it with no restart. `/healthz` reads state only and
-never loads a model. Auth mirrors the client seam — when
+loads the reranker model or releases it with no restart.
+
+The embedder never loads on the event loop. Startup loads it before the service accepts
+requests. If that load fails, one shared background load retries it after the cooldown.
+`/healthz` and `/metrics` report the current state, start that load and do not wait for it.
+`/embed` waits for it. Neither probe loads the reranker.
+
+Auth mirrors the client seam — when
 MEMORY_EMBEDDER_AUTH_TOKEN is set every non-healthz request must carry it as a
 bearer token; unset means an open compose-internal service. `/stats` reports
 cumulative counters and current gauges only — no derived rates; a later gateway
@@ -52,10 +58,12 @@ from . import EMBEDDER_SERVICE_VERSION, sysinfo
 from .config import ONNX_BATCH_SIZE_MAX, ONNX_BATCH_SIZE_MIN, get_settings
 from .logging_ import bind_request_id, get_request_id, logger, reset_request_id
 from .models import (
+    Embedder,
     ModelConfigError,
     apply_reranker_override,
     get_embedder,
     get_reranker,
+    is_embedder_loaded,
     is_reranker_loaded,
     loaded_reranker_model,
     reconcile_reranker,
@@ -163,6 +171,41 @@ def _config_payload() -> dict[str, Any]:
     }
 
 
+def _log_load_error(task: asyncio.Task[Embedder | None]) -> None:
+    """Log an error that `get_embedder` raised. A probe starts the load and reads no result."""
+    if not task.cancelled() and (exc := task.exception()):
+        logger.error(f"[embedder] embedder load failed: {type(exc).__name__}: {exc}")
+
+
+class _EmbedderLoad:
+    """The one shared load of the embedder, off the event loop.
+
+    A task belongs to one event loop, so each app holds its own instance."""
+
+    def __init__(self) -> None:
+        self._task: asyncio.Task[Embedder | None] | None = None
+
+    def _start(self) -> asyncio.Task[Embedder | None]:
+        if self._task is None or self._task.done():
+            self._task = asyncio.create_task(asyncio.to_thread(get_embedder))
+            self._task.add_done_callback(_log_load_error)
+        return self._task
+
+    def ready(self) -> bool:
+        """For a probe: True when the model is loaded. Else start the load and do not wait."""
+        if is_embedder_loaded():
+            return True
+        self._start()
+        return False
+
+    async def wait(self) -> Embedder | None:
+        """The embedder, or None when it is unavailable. Waits for the shared load."""
+        if is_embedder_loaded():
+            return get_embedder()  # returns at once, without the model lock
+        # A cancelled request must not cancel the load that other requests wait for.
+        return await asyncio.shield(self._start())
+
+
 @asynccontextmanager
 async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.started_at = time.monotonic()
@@ -244,11 +287,12 @@ def create_app() -> FastAPI:
     metrics = _MetricsRegistry()
     app.state.metrics = metrics
     app.add_middleware(_RequestTelemetryMiddleware, metrics=metrics)
+    embedder_load = _EmbedderLoad()
 
     @app.get("/healthz")
     async def healthz() -> dict[str, Any]:
         settings = get_settings()
-        embedder_ok = get_embedder() is not None
+        embedder_ok = embedder_load.ready()
         return {
             "status": "ok" if embedder_ok else "degraded",
             "embedder": embedder_ok,
@@ -262,7 +306,7 @@ def create_app() -> FastAPI:
 
     @app.post("/embed", dependencies=[Depends(_require_token)])
     async def embed(body: EmbedRequest, request: Request) -> dict[str, Any]:
-        embedder = get_embedder()
+        embedder = await embedder_load.wait()
         if embedder is None:
             raise HTTPException(status_code=503, detail="embedder unavailable")
         try:
@@ -418,7 +462,7 @@ def create_app() -> FastAPI:
     @app.get("/metrics", dependencies=[Depends(_require_token)])
     async def metrics_endpoint() -> PlainTextResponse:
         body = metrics.render(
-            embedder_ready=get_embedder() is not None,
+            embedder_ready=embedder_load.ready(),
             reranker_ready=is_reranker_loaded(),
         )
         return PlainTextResponse(body, media_type=_PROM_CONTENT_TYPE)

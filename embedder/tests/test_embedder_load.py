@@ -1,0 +1,284 @@
+"""The embedder loads off the event loop, in one shared background load.
+
+Each test starts the service with a failed load, as a hub outage does. A fake clock then
+passes the retry cooldown. A stub replaces the model build, and an event holds it.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import threading
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
+
+import httpx
+import pytest
+
+from embedder_service import app as app_module
+from embedder_service import models
+from embedder_service.config import get_settings
+from embedder_service.logging_ import logger
+
+# Ends a wait that only broken code reaches, so it is no performance threshold.
+_GIVE_UP_SEC = 30.0
+
+
+class _Build:
+    """Stands in for `FastEmbedEmbedder`. The first `failures` builds raise. A later build off
+    the event loop waits for `release`."""
+
+    def __init__(self, *, failures: int = 1) -> None:
+        self.failures = failures
+        self.release = threading.Event()
+        self.threads: list[int] = []
+        self.loop_thread = threading.get_ident()
+
+    def __call__(self) -> models.FakeEmbedder:
+        self.threads.append(threading.get_ident())
+        if len(self.threads) <= self.failures:
+            raise RuntimeError("model download failed")
+        # A build on the loop thread cannot be released, so it does not wait.
+        if self.threads[-1] != self.loop_thread and not self.release.wait(_GIVE_UP_SEC):
+            raise RuntimeError("the test did not release the build")
+        return models.FakeEmbedder(get_settings().memory_embedding_dim)
+
+    def off_loop(self) -> bool:
+        return self.loop_thread not in self.threads
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """The clock of the retry cooldown only. The event loop keeps the real clock."""
+    now = [1000.0]
+    monkeypatch.setattr(models, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    return now
+
+
+@asynccontextmanager
+async def _service(
+    monkeypatch: pytest.MonkeyPatch, build: _Build
+) -> AsyncIterator[httpx.AsyncClient]:
+    monkeypatch.setenv("MEMORY_EMBEDDING_PROVIDER", "onnx")
+    get_settings.cache_clear()
+    monkeypatch.setattr(models, "FastEmbedEmbedder", build)
+    app = app_module.create_app()
+    transport = httpx.ASGITransport(app=app)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=transport, base_url="http://test") as client,
+    ):
+        try:
+            yield client
+        finally:
+            build.release.set()
+
+
+def _spy(monkeypatch: pytest.MonkeyPatch, name: str) -> list[int]:
+    """Record the thread of each call that the app makes to `name`."""
+    calls: list[int] = []
+    real = getattr(models, name)
+
+    def spied() -> object:
+        calls.append(threading.get_ident())
+        return real()
+
+    monkeypatch.setattr(app_module, name, spied, raising=False)
+    return calls
+
+
+async def _until(condition: Callable[[], object]) -> None:
+    async with asyncio.timeout(_GIVE_UP_SEC):
+        while not condition():
+            await asyncio.sleep(0.005)
+
+
+async def _until_load_ends() -> None:
+    """Wait for the load task to end. A stub or spy call and the build error log come before that
+    end, and a probe starts no new load until then."""
+    await _until(lambda: asyncio.all_tasks() == {asyncio.current_task()})
+
+
+async def _until_healthy(client: httpx.AsyncClient) -> None:
+    async with asyncio.timeout(_GIVE_UP_SEC):
+        while not (await client.get("/healthz")).json()["embedder"]:
+            await asyncio.sleep(0.005)
+
+
+def _embed(client: httpx.AsyncClient) -> asyncio.Task[httpx.Response]:
+    return asyncio.create_task(client.post("/embed", json={"texts": ["hello"]}))
+
+
+def _errors() -> list[str]:
+    return [entry["message"] for entry in logger.get_history() if entry["level"] == "ERROR"]
+
+
+@pytest.mark.parametrize("trigger", ["/healthz", "/metrics", "/embed"])
+async def test_a_slow_load_does_not_stall_the_read_routes(
+    monkeypatch: pytest.MonkeyPatch, clock: list[float], trigger: str
+) -> None:
+    build = _Build()
+    async with _service(monkeypatch, build) as client:
+        clock[0] += 10
+        first = _embed(client) if trigger == "/embed" else asyncio.create_task(client.get(trigger))
+        await _until(lambda: len(build.threads) == 2)
+        assert build.off_loop()
+
+        config = await client.get("/config")
+        health = await client.get("/healthz")
+        metrics = await client.get("/metrics")
+
+        assert (config.status_code, health.status_code, metrics.status_code) == (200, 200, 200)
+        assert (health.json()["status"], health.json()["embedder"]) == ("degraded", False)
+        assert 'model_ready{role="embedder"} 0' in metrics.text
+        build.release.set()
+        assert (await first).status_code == 200
+        await _until_healthy(client)
+        assert 'model_ready{role="embedder"} 1' in (await client.get("/metrics")).text
+
+
+async def test_concurrent_requests_share_one_load(
+    monkeypatch: pytest.MonkeyPatch, clock: list[float]
+) -> None:
+    build = _Build()
+    async with _service(monkeypatch, build) as client:
+        clock[0] += 10
+        loads = _spy(monkeypatch, "get_embedder")
+        joined = _spy(monkeypatch, "is_embedder_loaded")
+        embeds = [_embed(client) for _ in range(5)]
+        await _until(lambda: len(build.threads) == 2)
+        assert build.off_loop()
+        await _until(lambda: len(joined) == 5)
+        for path in ("/healthz", "/metrics", "/healthz"):
+            assert (await client.get(path)).status_code == 200
+
+        build.release.set()
+
+        assert [response.status_code for response in await asyncio.gather(*embeds)] == [200] * 5
+        assert len(loads) == 1
+        assert len(build.threads) == 2
+
+
+async def test_a_probe_recovers_a_failed_load(
+    monkeypatch: pytest.MonkeyPatch, clock: list[float]
+) -> None:
+    build = _Build(failures=2)
+    build.release.set()
+    async with _service(monkeypatch, build) as client:
+        loads = _spy(monkeypatch, "get_embedder")
+        logger.clear()
+        for count in range(1, 4):
+            assert (await client.get("/healthz")).json()["status"] == "degraded"
+            await _until_load_ends()
+            assert len(loads) == count
+        assert len(build.threads) == 1
+        assert _errors() == []
+
+        clock[0] += 10
+        assert (await client.get("/healthz")).json()["embedder"] is False
+        await _until_load_ends()
+        assert any("embedder unavailable" in message for message in _errors())
+        assert len(build.threads) == 2
+
+        clock[0] += 10
+        assert (await client.get("/healthz")).json()["embedder"] is False
+        await _until_healthy(client)
+        assert len(build.threads) == 3
+        assert build.off_loop()
+
+
+async def test_embed_recovers_a_failed_load(
+    monkeypatch: pytest.MonkeyPatch, clock: list[float]
+) -> None:
+    build = _Build(failures=2)
+    build.release.set()
+    async with _service(monkeypatch, build) as client:
+        in_cooldown = await _embed(client)
+        assert (in_cooldown.status_code, len(build.threads)) == (503, 1)
+        assert in_cooldown.json() == {"detail": "embedder unavailable"}
+
+        clock[0] += 10
+        assert ((await _embed(client)).status_code, len(build.threads)) == (503, 2)
+
+        clock[0] += 10
+        assert ((await _embed(client)).status_code, len(build.threads)) == (200, 3)
+        assert build.off_loop()
+
+
+async def test_a_cancelled_waiter_leaves_the_load_running(
+    monkeypatch: pytest.MonkeyPatch, clock: list[float]
+) -> None:
+    build = _Build()
+    async with _service(monkeypatch, build) as client:
+        clock[0] += 10
+        loads = _spy(monkeypatch, "get_embedder")
+        joined = _spy(monkeypatch, "is_embedder_loaded")
+        cancelled = _embed(client)
+        await _until(lambda: len(build.threads) == 2)
+        assert build.off_loop()
+
+        cancelled.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await cancelled
+        second = _embed(client)
+        await _until(lambda: len(joined) == 2)
+        build.release.set()
+
+        assert (await second).status_code == 200
+        assert len(loads) == 1
+
+
+async def test_an_error_of_the_background_load_reaches_the_log(
+    monkeypatch: pytest.MonkeyPatch, clock: list[float]
+) -> None:
+    def _raise() -> None:
+        raise RuntimeError("load exploded")
+
+    async with _service(monkeypatch, _Build()) as client:
+        monkeypatch.setattr(app_module, "get_embedder", _raise)
+        logger.clear()
+
+        assert (await client.get("/healthz")).status_code == 200
+
+        await _until(lambda: any("load exploded" in message for message in _errors()))
+
+
+async def test_a_cancelled_load_at_shutdown_reports_no_error(
+    monkeypatch: pytest.MonkeyPatch, clock: list[float]
+) -> None:
+    build = _Build()
+    loop = asyncio.get_running_loop()
+    reported: list[dict[str, object]] = []
+    async with _service(monkeypatch, build) as client:
+        clock[0] += 10
+        await client.get("/healthz")
+        await _until(lambda: len(build.threads) == 2)
+        loop.set_exception_handler(lambda _loop, context: reported.append(context))
+        # What asyncio.run does to the tasks that are left when the server stops.
+        left = asyncio.all_tasks() - {asyncio.current_task()}
+        for task in left:
+            task.cancel()
+        await asyncio.gather(*left, return_exceptions=True)
+        await asyncio.sleep(0)
+        loop.set_exception_handler(None)
+
+        assert left
+        assert reported == []
+
+
+async def test_a_loaded_embedder_starts_no_load(monkeypatch: pytest.MonkeyPatch) -> None:
+    build = _Build(failures=0)
+    build.release.set()
+    async with _service(monkeypatch, build) as client:
+        calls = _spy(monkeypatch, "get_embedder")
+
+        health = await client.get("/healthz")
+        metrics = await client.get("/metrics")
+        embed = await _embed(client)
+
+        assert health.json()["embedder"] is True
+        assert 'model_ready{role="embedder"} 1' in metrics.text
+        assert embed.status_code == 200
+        # Only /embed reads the singleton, on the loop thread, with no thread hop.
+        assert calls == [build.loop_thread]
+        assert len(build.threads) == 1
