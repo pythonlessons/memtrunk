@@ -15,6 +15,8 @@ holds it until it ends. Two rules prevent a deadlock, and the caller must obey b
 * A delete transaction deletes and updates all its other rows first. It calls
   ``delete_relations`` and ``reconcile_entities`` as its last steps.
 
+The erase lock of repositories/erase_guard.py comes before this lock.
+
 Two exceptions exist. ``ingestion/doc_sync.py`` inserts rows after ``delete_knowledge_path``. That
 call takes no lock, because no writer links mentions to a row with a ``docPath``.
 ``admin/projects.py`` ``delete_project`` deletes capture turns, recall queries and the share

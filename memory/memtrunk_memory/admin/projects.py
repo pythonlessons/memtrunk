@@ -18,6 +18,7 @@ from ..repositories.capture_inbox import (
 from ..repositories.capture_inbox import (
     delete_null_project as capture_inbox_delete_null_project,
 )
+from ..repositories.erase_guard import lock_for_erase
 from ..repositories.label_stat import delete_memory_labels_for_project
 from ..repositories.memory_project_share import (
     is_member as project_share_is_member,
@@ -201,6 +202,7 @@ async def delete_project(actor: MemoryActor, call: AdminCall) -> AdminResult:
     provider = extensions.erasure_provider()
     await provider.before_erasure(actor.user_id)
     async with get_memory_sessionmaker()() as session, session.begin():
+        await lock_for_erase(session, actor.user_id)
         deleted_labels = await delete_memory_labels_for_project(
             session, user_id=actor.user_id, project=scope
         )

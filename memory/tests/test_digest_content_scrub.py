@@ -64,6 +64,9 @@ def harness(monkeypatch, db_engine) -> _Harness:
     async def _noop(sm, **_kw):
         return 0
 
+    async def _sources_hold(*_args):
+        return None
+
     async def _synthesize(sm, candidates, summaries, **_kw):
         h.synthesized.append(list(summaries))
         return ""
@@ -79,6 +82,8 @@ def harness(monkeypatch, db_engine) -> _Harness:
     monkeypatch.setattr(consolidation, "_ingest_procedures", _noop)
     monkeypatch.setattr(consolidation, "_ingest_graph", _noop)
     monkeypatch.setattr(consolidation, "_synthesize", _synthesize)
+    # The turns and the prior digest have no stored row, so the source check is stubbed.
+    monkeypatch.setattr(consolidation, "require_sources", _sources_hold)
     monkeypatch.setattr(
         "memtrunk_memory.repositories.session_memory.get_standing_session_digests", _prior
     )

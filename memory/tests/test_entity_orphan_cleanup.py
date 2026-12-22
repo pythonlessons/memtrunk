@@ -347,6 +347,9 @@ async def test_the_digest_writes_only_graph_rows_after_the_shared_lock(sql_log, 
     async def no_facts(sm, **_kw):
         return []
 
+    async def nothing_to_check(*_args):
+        return None
+
     class Summarizer:
         async def digest_session(self, turns, *, known_facts=None, progress=None):
             return {
@@ -362,6 +365,8 @@ async def test_the_digest_writes_only_graph_rows_after_the_shared_lock(sql_log, 
     monkeypatch.setattr(consolidation, "_known_facts_for_digest", no_facts)
     monkeypatch.setattr(consolidation, "ingest_facts", nothing)
     monkeypatch.setattr(consolidation, "_ingest_procedures", nothing)
+    # The turn has no stored row, so the source check is stubbed.
+    monkeypatch.setattr(consolidation, "require_sources", nothing_to_check)
 
     async def report(phase: str) -> None:
         sql_log.append(f"step {phase}")

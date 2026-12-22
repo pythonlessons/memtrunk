@@ -28,6 +28,7 @@ from ..shared.models import (
     SessionMemory,
 )
 from . import session_memory
+from .erase_guard import require_no_erase
 from .session_memory import AgentRunKey
 from ..shared.memory_state import agent_report_window, deep_root_default, deep_state
 from ..shared.platform.clock import now_iso
@@ -337,6 +338,8 @@ async def persist(
     subject_key: str,
     provenance: dict[str, str],
 ) -> int:
+    # An erase that computed its delete set before this commit would miss the new report row.
+    await require_no_erase(session, user_id)
     if await enrollment(session, user_id=user_id, project=run.project, lock=True) != consent:
         raise RunChangedError()
     current = await source_turns(

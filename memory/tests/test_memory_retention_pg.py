@@ -13,7 +13,10 @@ statements compile and run on asyncpg:
   refuses a relation that names a deleted turn;
 * the pair scan floor counts characters, not bytes, at the multibyte boundaries;
 * the entity cleanup removes unused entities, and the advisory lock of the graph orders it
-  against writers and other cleanups without a deadlock.
+  against writers and other cleanups without a deadlock;
+* an erase that commits while a worker waits for a model call leaves no erased text, and the
+  advisory lock of the erase orders it against the writers. The scenarios are in
+  erase_race_support.py.
 """
 
 # ruff: noqa: F811 -- the imported fixtures are requested by name
@@ -38,16 +41,23 @@ from memtrunk_memory.repositories.session_memory import (
 from memtrunk_memory.shared import extensions
 from memtrunk_memory.shared.extensions import MemoryExtension
 from memtrunk_memory.shared.models import (
+    ConsolidationJob,
+    ConsolidationJobProgress,
+    DigestSpendDaily,
+    MemoryAgentReport,
+    MemoryAttemptFence,
     MemoryCaptureTurn,
     MemoryConcept,
     MemoryEntity,
     MemoryEntityMention,
     MemoryInjectionEvent,
     MemoryInjectionSignal,
+    MemoryPrincipalProject,
     MemoryRelation,
     SessionMemory,
     SessionMemoryChunk,
 )
+from tests import erase_race_support as race
 from tests.capture_support import insert_capture_turns
 from tests.test_memory_retention_batches import (
     MODES,
@@ -83,6 +93,12 @@ async def _empty_tables(pg_sessionmaker):
             SessionMemory,
             MemoryInjectionSignal,
             MemoryInjectionEvent,
+            ConsolidationJob,
+            ConsolidationJobProgress,
+            DigestSpendDaily,
+            MemoryAgentReport,
+            MemoryAttemptFence,
+            MemoryPrincipalProject,
         ):
             await session.execute(model.__table__.delete())
         await session.commit()
@@ -434,3 +450,96 @@ async def test_a_session_erasure_succeeds_after_retention_on_postgresql(pg_sessi
     assert (counts["session_memory"], counts["memory_relation"]) == (1, 1)
     for model in (SessionMemory, MemoryRelation):
         assert await _count(pg_sessionmaker, model) == 0
+
+
+@pytest.fixture
+def erase_bed(pg_sessionmaker, monkeypatch):
+    """The fake models, and a statement timeout that a slow host cannot reach."""
+    monkeypatch.setenv("MEMORY_DB_STATEMENT_TIMEOUT_MS", "60000")
+    race.configure(monkeypatch)
+    return pg_sessionmaker
+
+
+@pytest.mark.parametrize("kind", race.ERASES)
+@pytest.mark.parametrize("worker", race.WORKERS)
+async def test_no_erased_text_remains_after_an_erase_inside_the_model_call_on_postgresql(
+    erase_bed, monkeypatch, worker: str, kind: str
+) -> None:
+    await race.seed(erase_bed, worker)
+
+    stored = await race.run(erase_bed, monkeypatch, worker, lambda: race.erase(erase_bed, kind))
+
+    assert stored == 0
+    assert await race.leaks(erase_bed) == []
+    for model in (SessionMemory, MemoryEntity, MemoryRelation):
+        assert await _count(erase_bed, model) == 0
+
+
+@pytest.mark.parametrize("kind", race.ERASES)
+async def test_a_digest_discards_after_an_erase_inside_the_adjudicator_call_on_postgresql(
+    erase_bed, monkeypatch, kind: str
+) -> None:
+    assert await race.erase_inside_the_adjudicator_call(erase_bed, monkeypatch, kind) == 0
+
+    assert await race.leaks(erase_bed) == []
+    assert await _count(erase_bed, MemoryRelation) == 0
+
+
+@pytest.mark.parametrize("kind", race.ERASES)
+@pytest.mark.parametrize("worker", race.WORKERS)
+async def test_an_erase_waits_for_a_writer_that_checked_its_sources_on_postgresql(
+    erase_bed, monkeypatch, worker: str, kind: str
+) -> None:
+    stored, waited = await race.erase_meets_a_checked_writer(erase_bed, monkeypatch, worker, kind)
+
+    assert waited == [True]
+    assert stored > 0
+    kept = (worker, kind) == ("digest", "project")
+    assert await race.leaks(erase_bed) == (race.KEPT_BY_A_PROJECT_DELETE if kept else [])
+    assert await _count(erase_bed, SessionMemory) == 0
+
+
+@pytest.mark.parametrize("kind", race.ERASES)
+@pytest.mark.parametrize("worker", [*race.WORKERS, "report"])
+async def test_a_writer_that_meets_an_open_erase_discards_without_a_wait_on_postgresql(
+    erase_bed, monkeypatch, worker: str, kind: str
+) -> None:
+    stored, waited = await race.writer_meets_an_open_erase(erase_bed, monkeypatch, worker, kind)
+
+    assert (stored, waited) == (0, [False])
+    assert await race.leaks(erase_bed) == []
+    assert await _count(erase_bed, SessionMemory) == 0
+
+
+@pytest.mark.parametrize("table", ["memory_capture_turn", "session_memory", "memory_concept"])
+@pytest.mark.parametrize("worker", race.WORKERS)
+async def test_a_writer_between_two_tables_of_a_purge_leaves_nothing_on_postgresql(
+    erase_bed, monkeypatch, worker: str, table: str
+) -> None:
+    await race.writer_between_two_tables(erase_bed, monkeypatch, worker, table)
+
+    assert await race.leaks(erase_bed) == []
+    for model in (SessionMemory, MemoryConcept, MemoryEntity, MemoryRelation):
+        assert await _count(erase_bed, model) == 0
+
+
+async def test_a_writer_that_another_erase_turned_away_stores_on_its_next_run_on_postgresql(
+    erase_bed, monkeypatch
+) -> None:
+    await race.seed_turns(erase_bed)
+    await race.seed(erase_bed, "enrichment", session_id=race.KEPT, text=race.KEPT_TEXT)
+    writer, release = await race.start_held(
+        lambda hold: race.run(erase_bed, monkeypatch, "enrichment", hold)
+    )
+    waited: list[bool] = []
+
+    async def meet() -> None:
+        release.set()
+        waited.append(await race.waits_for_a_lock(erase_bed, writer))
+
+    race.during(monkeypatch, session_erasure, "_closure", meet)
+    await race.erase(erase_bed, "session")
+
+    assert (await writer, waited) == (0, [False])
+    assert await enrichment.enrich_batch(erase_bed) == 2
+    assert await race.leaks(erase_bed) == []
