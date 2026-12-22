@@ -121,7 +121,6 @@ _TEMPORAL_SHAPE_RES = tuple(
         # third example contains a bare "how".
         rf"\bhow\s+(?:many|much|long)\b[^?]{{0,40}}?\b{_UNIT}\s+"
         rf"(?:have\s+|has\s+|had\s+)?(?:passed|elapsed|gone\s+by|went\s+by)\b",
-        r"\bhow\s+long\s+(?:had|have|has|did)\b[^?]*?\b(?:when|before|after)\b",
         _ASKED + r"\b(?:earliest\s+to\s+latest|first\s+to\s+last|latest\s+to\s+earliest"
         r"|chronological\s+order)\b",
         _ASKED + r"\bthe\s+order\s+(?:of|in\s+which)\b[^?]{0,80}?\b(?:I|we)\b",
@@ -130,6 +129,21 @@ _TEMPORAL_SHAPE_RES = tuple(
         r"[^?]{0,40}?\bfirst\b",
     )
 )
+
+
+# "how long <had|have|has|did> … <when|before|after>" inside one question clause.
+_DURATION_LEAD_RE = re.compile(r"\bhow\s+long\s+(?:had|have|has|did)\b", re.I)
+_DURATION_TAIL_RE = re.compile(r"\b(?:when|before|after)\b", re.I)
+
+
+def _asks_duration_around_event(query: str) -> bool:
+    """True when one clause of *query* holds the lead-in and, after it, the event word. The first
+    lead-in of a clause leaves the most room for the event word."""
+    return any(
+        (lead := _DURATION_LEAD_RE.search(clause)) is not None
+        and _DURATION_TAIL_RE.search(clause, lead.end()) is not None
+        for clause in query.split("?")
+    )
 
 
 # Multi-hop-shaped questions, used ONLY to swap the per-session
@@ -211,7 +225,11 @@ def classify_question_type(query: str) -> str | None:
     """``"temporal-reasoning"`` when *query* asks about elapsed time or event order,
     else None — the only label time_aware.apply_time_aware acts on (it forces the
     recency prior to 0, because such an answer usually hinges on an OLDER turn)."""
-    if has_relative_offset(query) or any(rx.search(query) for rx in _TEMPORAL_SHAPE_RES):
+    if (
+        has_relative_offset(query)
+        or _asks_duration_around_event(query)
+        or any(rx.search(query) for rx in _TEMPORAL_SHAPE_RES)
+    ):
         return TEMPORAL_REASONING
     return None
 

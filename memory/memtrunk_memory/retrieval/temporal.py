@@ -22,7 +22,9 @@ human would call out-of-window.
 from __future__ import annotations
 
 import re
+from bisect import bisect_right
 from datetime import datetime, timedelta, timezone
+from itertools import accumulate
 
 _MONTHS = {
     "january": 1,
@@ -44,10 +46,10 @@ _MONTH_ALT = "|".join(_MONTHS)
 _ISO_DATE_RE = re.compile(r"\b(\d{4})[-/](\d{1,2})[-/](\d{1,2})\b")
 # "May 5", "May 5th, 2023", "5 May 2023" — month name with an adjacent day.
 _MONTH_DAY_RE = re.compile(
-    rf"\b({_MONTH_ALT})\s+(\d{{1,2}})(?:st|nd|rd|th)?(?:\s*,?\s*(\d{{4}}))?\b", re.I
+    rf"\b({_MONTH_ALT})\s+(\d{{1,2}})(?:st|nd|rd|th)?(?:\s*(?:,\s*)?(\d{{4}}))?\b", re.I
 )
 _DAY_MONTH_RE = re.compile(
-    rf"\b(\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?({_MONTH_ALT})(?:\s*,?\s*(\d{{4}}))?\b", re.I
+    rf"\b(\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?({_MONTH_ALT})(?:\s*(?:,\s*)?(\d{{4}}))?\b", re.I
 )
 # "in March", "in March 2023", "during August", "since June 2024" — month with a
 # preposition (the context that rules out modal "may").
@@ -220,10 +222,16 @@ def parse_time_window(query: str, *, now: str) -> tuple[str, str] | None:
                 continue
             windows.append((start, start + timedelta(days=1)))
 
+    # A sorted start list and the furthest end so far answer "is this position in a span" with one
+    # bisection.
+    covered = sorted(seen_spans)
+    starts = [start for start, _end in covered]
+    reach = list(accumulate((end for _start, end in covered), max))
     for pattern in (_PREP_MONTH_RE, _MONTH_YEAR_RE):
         for match in pattern.finditer(query):
             # Skip month mentions already consumed as a month+day date above.
-            if any(s <= match.start(1) < e for s, e in seen_spans):
+            position = match.start(1)
+            if (at := bisect_right(starts, position)) and position < reach[at - 1]:
                 continue
             month = _MONTHS[match.group(1).lower()]
             parsed_year = int(match.group(2)) if match.group(2) else None
