@@ -113,8 +113,11 @@ async def _summarizer_for_cfg(
     ), None
 
 
-async def _candidate_chain(session: AsyncSession, user_id: str, task: str) -> list[Summarizer]:
-    """The per-(user, task) candidates, WITHOUT the tail the caller appends.
+async def _candidate_chain(
+    session: AsyncSession, user_id: str, task: str
+) -> tuple[list[Summarizer], bool]:
+    """The per-(user, task) candidates, WITHOUT the tail the caller appends, and whether the user
+    stored a candidate, also one that fails to build.
 
     A stored override chain is built exactly as before, skipping any candidate that fails to
     build. A user with no stored row for this task gets no candidates here and falls through
@@ -122,16 +125,16 @@ async def _candidate_chain(session: AsyncSession, user_id: str, task: str) -> li
     """
     from ..repositories.summarizer_config import get_chain_raw  # noqa: PLC0415
 
+    rows = await get_chain_raw(session, user_id, task)
     return [
-        built
-        for cfg in await get_chain_raw(session, user_id, task)
-        if (built := (await _summarizer_for_cfg(session, user_id, cfg))[0])
-    ]
+        built for cfg in rows if (built := (await _summarizer_for_cfg(session, user_id, cfg))[0])
+    ], bool(rows)
 
 
 # The local engine sets this while it runs. It holds a user who configured an LLM summarizer to
 # that summarizer: a job that the LLM cannot serve stays queued, and no extractive digest replaces
-# it. The service never sets it, so its chain keeps the extractive tail.
+# it. The service never sets it. There the chain keeps the extractive tail, except for the digest
+# of a user who stored a summarizer or whom a fallback serves (see _chain).
 LLM_DIGESTS_ONLY: ContextVar[bool] = ContextVar("llm_digests_only", default=False)
 
 
@@ -204,11 +207,17 @@ async def fallback_cap_reached(
     return (spent, fallback.cap_usd) if spent >= fallback.cap_usd else None
 
 
-def _tail(default: Summarizer | None, fallback: _Fallback | None) -> list[Summarizer]:
+def _tail(
+    default: Summarizer | None, fallback: _Fallback | None, *, keep_turns: bool = False
+) -> list[Summarizer]:
     """What follows a user's own candidates: the fallback when one serves, then the instance's
     non-LLM default. An LLM default that cannot serve this user is replaced by the extractive
-    degraded path, so a user with no access keeps getting digests."""
+    degraded path, so a user with no access keeps getting digests. *keep_turns* drops every
+    non-LLM summarizer: its digest holds no facts and stamps the turns, so no later LLM run
+    reads them."""
     tail = [fallback.summarizer] if fallback is not None else []
+    if keep_turns:
+        return tail
     if isinstance(default, ApiSummarizer):
         if fallback is None and not LLM_DIGESTS_ONLY.get():
             tail.append(ExtractiveSummarizer())
@@ -226,14 +235,15 @@ async def _chain(
     *,
     respect_cap: bool,
 ) -> list[Summarizer]:
-    candidates = await _candidate_chain(session, user_id, task)
+    candidates, stored = await _candidate_chain(session, user_id, task)
     seed = default if isinstance(default, ApiSummarizer) else None
     fallback = await _entitled_fallback(session, user_id, seed)
     if fallback is not None and respect_cap and not await _under_daily_cap(
         sm, session, user_id, fallback.cap_usd
     ):
         fallback = None
-    return [*candidates, *_tail(default, fallback)]
+    keep_turns = task == "digest" and (stored or fallback is not None)
+    return [*candidates, *_tail(default, fallback, keep_turns=keep_turns)]
 
 
 async def resolve_summarizer_for_user(
@@ -251,9 +261,10 @@ async def resolve_summarizer_for_user(
     key, unsupported provider, partial config — never crashes), then appends the instance
     fallback LLM only for a user entitled to it whose estimated spend today is below its daily cap
     (``respect_cap``; readiness questions pass False, since a cap is a throttle, not an absence),
-    then the instance's non-LLM default. A user without access keeps their own candidates and the
-    extractive degraded path. The saved fallback is read on every call, so an admin change applies
-    to the next job. Any failure of the whole resolve closes toward the non-LLM default.
+    then the instance's non-LLM default. The ``digest`` chain has no non-LLM default for a user
+    who stored a candidate, or whom a fallback serves in this chain (see ``_tail``). The saved
+    fallback is read on every call, so an admin change applies to the next job. Any failure of the
+    whole resolve closes toward the non-LLM default.
 
     The tail may be empty (no summarizer configured at all), so callers must treat an empty chain
     as "skip this item this tick" — the unchanged fail-open semantics from when this returned

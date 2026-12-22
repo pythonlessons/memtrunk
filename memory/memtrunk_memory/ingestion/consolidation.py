@@ -54,7 +54,7 @@ from ..shared.models import (
 # Absolute on purpose: relatively importing the top-level metrics module from inside a
 # memory/ subpackage can silently resolve to a memory-local `metrics`.
 from ..shared.platform import metrics
-from ..shared.platform.clock import now_iso
+from ..shared.platform.clock import iso_after_seconds, now_iso
 from ..shared.platform.logs import logger
 from ..shared.platform.periodic import (
     run_periodic,
@@ -88,6 +88,7 @@ from .consolidation_memory_gate import (
 from .consolidation_throttle import RateLimiter, limiter_for
 from .contamination import ALGORITHM_VERSION, score_contamination
 from .dedup_label_hook import emit_ingest_labels
+from .digest_coverage import covered_turns
 from .fact_quality import claim_reject_reason
 from .ingest_plan import (
     FACT_BASE_CONFIDENCE,
@@ -1034,6 +1035,7 @@ async def _store_rollup(
     """
     from ..repositories.session_memory import supersede_memory  # noqa: PLC0415
 
+    text = scrub_secrets_text(text)
     rollup_id = await _insert_derived_row(
         sm,
         {
@@ -1150,6 +1152,10 @@ async def _digest_and_store(
     forever — via ``stamp_consolidated``, which records "consolidation is finished with this
     row" without touching its tier.
 
+    A chunked digest can leave turns uncovered (``digest_coverage``). They are neither
+    promoted nor stamped, so the next run reads them. The digest row, the synthesis input and
+    the judge cutoff come from the covered turns only. The erase check keeps every turn.
+
     *synthesis_candidates* (non-None only on the IDLE reconciliation pass of a
     session that already carries window digests, and only with ``memorySynthesisEnabled``
     on) adds ONE reduce call over those digests plus this pass's own — see
@@ -1206,6 +1212,7 @@ async def _digest_and_store(
                 meter.absorb(ready.meter)
         if (meter := current_spend_meter()) is not None:
             meter.served_llm = _is_llm_summarizer(served)
+    promotable = covered_turns(promotable, digest)
     stamp = now_iso()
     turn_ids = [t["id"] for t in promotable]
     digest_text = str(digest.get("summary") or "").strip()
@@ -1225,6 +1232,8 @@ async def _digest_and_store(
     summaries = [(str(p["ts"]), text) for p in prior if (text := str(p["content"] or "").strip())]
     if digest_text:
         summaries.append((str(promotable[-1]["ts"]), digest_text))
+    # A retry digests turns that are older than the earlier digests of the session.
+    summaries.sort(key=lambda summary: summary[0])
     rollup_text = ""
     if synthesis_candidates and len(summaries) >= 2:
         rollup_text = await _synthesize(
@@ -2731,7 +2740,11 @@ async def consolidate_to_procedural(
                 candidates, "procedures", lambda s: s.extract_procedures(texts)
             )
             gate_on = fact_quality_gate_enabled()
-            procedures = [p for p in procedures if _keep_claim(p, gate_on=gate_on)]
+            procedures = [
+                p
+                for raw in procedures
+                if _keep_claim(p := scrub_secrets_text(raw), gate_on=gate_on)
+            ]
             digest_ids = [d["id"] for d in user_digests]
             # Several digests merge into one procedural row: take the latest event time.
             # `ts` is a fixed-width UTC now_iso() string, so lexicographic max is chronological.
@@ -2812,9 +2825,9 @@ async def run_memory_consolidation_tick(sm: async_sessionmaker[AsyncSession]) ->
 
 
 async def consolidation_work_due(sm: async_sessionmaker[AsyncSession]) -> bool:
-    """True when a tick would find work: a job that a claim can take, a session that went idle, or
-    a live session with a full window of turns. It reads three small queries and loads nothing,
-    so a caller can skip the model and the rest of the tick when it is False."""
+    """True when a tick would find work: a job that a claim can take, a stale claim, a session that
+    went idle, or a live session with a full window of turns. It reads four small queries and loads
+    nothing, so a caller can skip the model and the rest of the tick when it is False."""
     from ..repositories import consolidation_jobs  # noqa: PLC0415
     from ..repositories.session_memory import (  # noqa: PLC0415
         get_idle_working_sessions,
@@ -2832,8 +2845,16 @@ async def consolidation_work_due(sm: async_sessionmaker[AsyncSession]) -> bool:
     )
     _max_turns, chunk_turns = digest_chunk_settings()
     window_chars = effective_consolidation_window_chars()
+    cfg = _queue_settings()
     return bool(
         await consolidation_jobs.has_claimable(sm, now=now_iso())
+        # A claim that a stopped process left. Only the reaper of a tick returns it to the queue.
+        or await consolidation_jobs.list_stale_claimed(
+            sm,
+            claim_cutoff_iso=iso_after_seconds(-effective_claim_lease_sec(cfg)),
+            heartbeat_cutoff_iso=iso_after_seconds(-effective_heartbeat_cutoff_sec(cfg)),
+            limit=1,
+        )
         or await get_idle_working_sessions(sm, idle_cutoff_iso=cutoff_iso, limit=1)
         or (
             window_chars

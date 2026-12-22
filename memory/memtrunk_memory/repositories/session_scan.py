@@ -1,14 +1,23 @@
-"""The two enqueue scans: which sessions hold working turns that are due for a digest.
+"""The two enqueue scans, and the check for a job that waits on a closed gate.
 
+Both scans are bounded, so they return only a session that the enqueue step can give a job.
 ``session_memory`` imports both names, so its callers and the tests use them from there.
 """
 
 from __future__ import annotations
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from ..shared.models import SessionMemory
+from ..shared.models import ConsolidationJob, SessionMemory
+
+# The session has no job, or a ``done`` one. The enqueue step gives nothing to any other
+# session, so a failed, dead, deferred or claimed one must not take a place in a scan.
+_NO_UNSETTLED_JOB = ~exists().where(
+    ConsolidationJob.userId == SessionMemory.userId,
+    ConsolidationJob.sessionId == SessionMemory.sessionId,
+    ConsolidationJob.status != "done",
+)
 
 
 async def get_idle_working_sessions(
@@ -27,6 +36,7 @@ async def get_idle_working_sessions(
             SessionMemory.tier == "working",
             SessionMemory.consolidatedAt.is_(None),
             SessionMemory.sessionId.is_not(None),
+            _NO_UNSETTLED_JOB,
         )
         .group_by(SessionMemory.userId, SessionMemory.sessionId)
         .having(func.max(SessionMemory.ts) < idle_cutoff_iso)
@@ -74,6 +84,7 @@ async def get_material_working_sessions(
             SessionMemory.tier == "working",
             SessionMemory.consolidatedAt.is_(None),
             SessionMemory.sessionId.is_not(None),
+            _NO_UNSETTLED_JOB,
         )
         .group_by(SessionMemory.userId, SessionMemory.sessionId)
         .having(
@@ -88,3 +99,11 @@ async def get_material_working_sessions(
     async with sm() as session:
         rows = (await session.execute(stmt)).all()
     return [(row.userId, row.sessionId) for row in rows]
+
+
+async def has_job_waiting_for_gate(sm: async_sessionmaker[AsyncSession]) -> bool:
+    """True when a job waits because the Deep gate of its project was closed. Such a job is not due
+    work, and only an open gate lets a later tick digest its session."""
+    waiting = select(ConsolidationJob.id).where(ConsolidationJob.lastDeferReason == "gate_off")
+    async with sm() as session:
+        return await session.scalar(waiting.limit(1)) is not None

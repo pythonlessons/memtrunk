@@ -99,6 +99,7 @@ from .shared.gate_scope import gate_refusal
 from .shared.runtime_config import effective_recall_deadline_ms  # noqa: F401
 from .repositories.fallback_summarizer import DEFAULT_DAILY_CAP_USD
 from .repositories.session_memory import get_unenriched
+from .repositories.session_scan import has_job_waiting_for_gate
 from .repositories.stats import grouped_counts_without_hidden
 from .shared._recall_executor import recall_threads_still_running, run_on_recall_executor
 from .shared.llm_call_log import collect_calls as collect_summarizer_calls  # noqa: F401
@@ -1150,15 +1151,14 @@ async def _consolidate_with(
     only_if_due: bool = False,
     under: Path | None = None,
 ) -> None:
-    """Open the Deep gate for *projects*, give the model a moment to load, then run *work*. With
-    *only_if_due*, do none of it when no job, idle session or full window waits, so a run with
-    nothing to do never loads the model. When a time limit cancels *work*, the jobs that this
-    process claimed and never started go back to the queue, so the next run finds them. A job that
-    was running goes back too, and it stays queued."""
-    if only_if_due and not await consolidation_work_due(get_memory_sessionmaker()):
+    """Open the Deep gates, wait a moment for the model, then run *work* and requeue its open claims.
+    With *only_if_due* and no due work, only open the gates, and only when a job waits for one."""
+    due = not only_if_due or await consolidation_work_due(get_memory_sessionmaker())
+    if due or await has_job_waiting_for_gate(get_memory_sessionmaker()):
+        for project in projects:
+            await _open_deep_gate(user_id, project, under=under)
+    if not due:
         return
-    for project in projects:
-        await _open_deep_gate(user_id, project, under=under)
     await _lexical_unless_ready(_CONSOLIDATE_MODEL_SEC)
     try:
         await work()
