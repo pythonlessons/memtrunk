@@ -79,7 +79,6 @@ async def _empty_tables(pg_sessionmaker):
             MemoryRelation,
             MemoryEntity,
             MemoryConcept,
-            MemoryRelation,
             SessionMemoryChunk,
             SessionMemory,
             MemoryInjectionSignal,
