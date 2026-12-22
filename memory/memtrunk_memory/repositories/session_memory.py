@@ -62,7 +62,6 @@ from ..shared.models import (
     MEMORY_TIERS,
     MemoryCaptureTurn,
     MemoryConcept,
-    MemoryEntityMention,
     MemoryPrincipalProject,
     SessionMemory,
     SessionMemoryArchive,
@@ -73,6 +72,7 @@ from ..shared.zstd_codec import compress_text
 from ..shared.platform.logs import logger
 from ..shared.runtime_config import get_settings, int_setting, str_setting
 from ..shared.vector_scan import scan_top_k
+from .graph import delete_memory_mentions, reconcile_entities
 from .principals import hard_off_exists
 from .session_memory_archive import consenting_owners
 from .subagent_turn_fact_run import delete_runs_of_reports
@@ -3083,14 +3083,13 @@ async def delete_knowledge_path(
         _project_exact(project),
     )
     doomed_ids = select(SessionMemory.id).where(clause)
-    await session.execute(
-        delete(MemoryEntityMention).where(MemoryEntityMention.memoryId.in_(doomed_ids))
-    )
+    touched = await delete_memory_mentions(session, doomed_ids)
     await session.execute(delete(MemoryConcept).where(MemoryConcept.memoryId.in_(doomed_ids)))
     await session.execute(
         delete(SessionMemoryChunk).where(SessionMemoryChunk.memoryId.in_(doomed_ids))
     )
     result = await session.execute(delete(SessionMemory).where(clause))
+    await reconcile_entities(session, touched)
     return cast(CursorResult[Any], result).rowcount or 0
 
 
@@ -3307,11 +3306,10 @@ async def _delete_doomed_batch(
     if archive:
         await _archive_deleted(session, rows)
     doomed = [row.id for row in rows]
-    await session.execute(
-        delete(MemoryEntityMention).where(MemoryEntityMention.memoryId.in_(doomed))
-    )
+    touched = await delete_memory_mentions(session, doomed)
     await session.execute(delete(MemoryConcept).where(MemoryConcept.memoryId.in_(doomed)))
     await session.execute(delete(SessionMemoryChunk).where(SessionMemoryChunk.memoryId.in_(doomed)))
+    await reconcile_entities(session, touched)
     return len(doomed)
 
 
@@ -3345,11 +3343,11 @@ async def delete_by_project(session: AsyncSession, *, user_id: str, project: str
     memory_entity_mention children, and their archive rows); return the SessionMemory rowcount.
     Caller commits.
 
-    Strictly (userId, project)-scoped — never another user's rows, never another project's, and
-    never the per-user cross-project graph aggregates (memory_entity / memory_relation are left in
-    place; only the doomed memories' mention links are removed). The full-text index stays
-    consistent with no explicit work: SQLite's session_memory_fts external-content DELETE trigger
-    fires on the base-row delete and the Postgres content_tsv is a stored generated column. Child
+    Strictly (userId, project)-scoped: never another user's rows, never another project's.
+    A memory_entity row goes only when no mention and no relation names it. The delete leaves
+    the memory_relation rows in place. The full-text index stays consistent with no explicit
+    work: SQLite's session_memory_fts external-content DELETE trigger fires on the base-row
+    delete and the Postgres content_tsv is a stored generated column. Child
     deletes run first on the doomed ids (portable subquery), mirroring delete_old. The archive
     delete runs after the parent delete. A sweep batch that deleted a memory but has not committed
     holds its row lock, and the archive row it inserted is invisible here. The parent delete waits
@@ -3358,9 +3356,7 @@ async def delete_by_project(session: AsyncSession, *, user_id: str, project: str
     clause = and_(SessionMemory.userId == user_id, SessionMemory.project == project)
     doomed_ids = select(SessionMemory.id).where(clause)
     await delete_runs_of_reports(session, user_id, doomed_ids)
-    await session.execute(
-        delete(MemoryEntityMention).where(MemoryEntityMention.memoryId.in_(doomed_ids))
-    )
+    touched = await delete_memory_mentions(session, doomed_ids)
     await session.execute(delete(MemoryConcept).where(MemoryConcept.memoryId.in_(doomed_ids)))
     await session.execute(
         delete(SessionMemoryChunk).where(SessionMemoryChunk.memoryId.in_(doomed_ids))
@@ -3371,6 +3367,7 @@ async def delete_by_project(session: AsyncSession, *, user_id: str, project: str
             SessionMemoryArchive.userId == user_id, SessionMemoryArchive.project == project
         )
     )
+    await reconcile_entities(session, touched)
     return cast(CursorResult[Any], result).rowcount or 0
 
 
@@ -3385,9 +3382,7 @@ async def delete_null_project(session: AsyncSession, *, user_id: str) -> int:
     clause = and_(SessionMemory.userId == user_id, SessionMemory.project.is_(None))
     doomed_ids = select(SessionMemory.id).where(clause)
     await delete_runs_of_reports(session, user_id, doomed_ids)
-    await session.execute(
-        delete(MemoryEntityMention).where(MemoryEntityMention.memoryId.in_(doomed_ids))
-    )
+    touched = await delete_memory_mentions(session, doomed_ids)
     await session.execute(delete(MemoryConcept).where(MemoryConcept.memoryId.in_(doomed_ids)))
     await session.execute(
         delete(SessionMemoryChunk).where(SessionMemoryChunk.memoryId.in_(doomed_ids))
@@ -3398,6 +3393,7 @@ async def delete_null_project(session: AsyncSession, *, user_id: str) -> int:
             SessionMemoryArchive.userId == user_id, SessionMemoryArchive.project.is_(None)
         )
     )
+    await reconcile_entities(session, touched)
     return cast(CursorResult[Any], result).rowcount or 0
 
 
@@ -3792,14 +3788,15 @@ async def delete_subagent_hidden_rows(
     The marker is checked again inside the transaction, so an id that turned live is never
     deleted. Returns the row count. The caller commits.
     """
-    deleted = 0
+    deleted, touched = 0, set[tuple[str, int]]()
     for chunk in batched(ids, _ID_CHUNK):
         stmt = select(SessionMemory.id).where(
             SessionMemory.id.in_(chunk), subagent_hidden_clause(user_id)
         )
         if not (marked := list((await session.scalars(stmt)).all())):
             continue
-        for child in (MemoryEntityMention, MemoryConcept, SessionMemoryChunk):
+        touched |= await delete_memory_mentions(session, marked)
+        for child in (MemoryConcept, SessionMemoryChunk):
             await session.execute(delete(child).where(child.memoryId.in_(marked)))
         result = await session.execute(
             delete(SessionMemory).where(
@@ -3807,6 +3804,7 @@ async def delete_subagent_hidden_rows(
             )
         )
         deleted += cast(CursorResult[Any], result).rowcount or 0
+    await reconcile_entities(session, touched)
     return deleted
 
 

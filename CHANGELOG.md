@@ -26,6 +26,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Two tests no longer assert on elapsed time, so a slow or busy host cannot fail them. The reserved-name scan test counts `hashlib.sha256` calls and checks that the count stays at or below the input length. The lock tests use a fake clock for the wait bound, and a poll signal in place of a fixed 0.3 second wait. No production code changed.
 - The two holder wait tests in `test_sqlite_create_lock.py` now fail for a lock that gives up after one poll. The fake sleep sets its event only after 5 polls. Only the test double changed.
 
+### Fixed
+
+- A delete now removes the entities that it leaves with no mention and no relation. This covers the session erase, the retention sweep, the knowledge path delete, the project delete, the null-project delete and the hidden subagent row delete. A kept entity gets a `mentionCount` equal to its remaining mention rows. A session erase removes its relations. The other deletes keep relations, so the entities that they name stay. Unused rows from before this change also stay. ([#62](https://github.com/pythonlessons/memtrunk/issues/62))
+
 ## [0.9.0] - 2026-12-15
 
 ### Added

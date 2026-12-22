@@ -25,6 +25,7 @@ from ..shared.models import (
     UsefulnessToolExcerpt,
 )
 from . import agent_report, memory_injection_query, subagent_turn_fact_run
+from .graph import delete_mentions, delete_relations, reconcile_entities
 from .label_stat import MEMORY_SCOPE_KINDS
 
 MAX_LINEAGE_ROWS = 5000
@@ -347,6 +348,7 @@ async def remove(
     counts["memory_injection_query"] = await memory_injection_query.delete_for_sessions(
         session, user_id=user_id, project=project, session_ids=session_ids, event_ids=events
     )
+    touched: set[tuple[str, int]] = set()
     iterator = iter(sorted(doomed))
     while batch := list(islice(iterator, BATCH)):
         memories = select(SessionMemory.id).where(
@@ -386,7 +388,14 @@ async def remove(
             MemoryInjectionSignal.eventId.in_(project_events),
             MemoryInjectionSignal.memoryId.in_(memories),
         )
-        for model in models:
+        removed, entities = await delete_mentions(
+            session,
+            MemoryEntityMention.userId == user_id,
+            MemoryEntityMention.memoryId.in_(memories),
+        )
+        counts["memory_entity_mention"] += removed
+        touched |= entities
+        for model in (MemoryConcept, SessionMemoryChunk):
             project_guard = (
                 (SessionMemoryChunk.project == project,) if model is SessionMemoryChunk else ()
             )
@@ -397,11 +406,6 @@ async def remove(
                 model.memoryId.in_(memories),
                 *project_guard,
             )
-    iterator = iter(sorted(relations))
-    while batch := list(islice(iterator, BATCH)):
-        counts["memory_relation"] += await _delete(
-            session, MemoryRelation, MemoryRelation.userId == user_id, MemoryRelation.id.in_(batch)
-        )
     counts["memory_injection_event"] = await _delete(
         session,
         MemoryInjectionEvent,
@@ -458,4 +462,14 @@ async def remove(
     )
     if extensions.get_erasure() is not None:
         counts[UsefulnessToolExcerpt.__tablename__] = excerpts
+    # Last, because both graph steps take the exclusive graph lock. See repositories/graph.py.
+    iterator = iter(sorted(relations))
+    while batch := list(islice(iterator, BATCH)):
+        removed, endpoints = await delete_relations(
+            session, MemoryRelation.userId == user_id, MemoryRelation.id.in_(batch)
+        )
+        counts["memory_relation"] += removed
+        touched |= endpoints
+    # After the relation delete, so that a deleted relation does not keep its endpoints.
+    await reconcile_entities(session, touched)
     return counts
