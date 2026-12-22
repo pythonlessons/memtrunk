@@ -219,8 +219,6 @@ CLASSIFIED: dict[str, dict[str, tuple[str, ...]]] = {
         "fetch_embeddings_by_ids": _VECTORS,
         "fetch_session_turns": _GATED,
         "fetch_in_window": _GATED,
-        "get_idle_working_sessions": _WORKING,
-        "get_material_working_sessions": _WORKING,
         "get_working_turns": _WORKING,
         "get_standing_session_digests": _GATED,
         "get_unconsumed_digests": ("other-tier-only", "reads episodic summary rows", "episodic"),
@@ -273,6 +271,10 @@ CLASSIFIED: dict[str, dict[str, tuple[str, ...]]] = {
         "delete_subagent_hidden_rows": ("archive-or-purge", "deletes hidden rows"),
         "unreconstructable_pending_ids": _PENDING,
         "count_pending_agent_turns": _PENDING,
+    },
+    f"{REPOS}session_scan.py": {
+        "get_idle_working_sessions": _WORKING,
+        "get_material_working_sessions": _WORKING,
     },
     f"{REPOS}stats.py": {
         "embedding_counts.count": ("counter-or-admin", "counts the rows of the conditions it gets"),
