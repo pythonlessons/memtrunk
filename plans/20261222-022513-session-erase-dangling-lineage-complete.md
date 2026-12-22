@@ -55,7 +55,7 @@ An independent review returned CHANGES REQUIRED. The first design ignored a miss
 - The session erase still succeeds after retention and for a digest over 1500 turns.
 - A session with a linked fact or relation that names a deleted parent still refuses. This limit stays until issue 70 is fixed.
 - The results in the Tests section describe the first design.
-- On the repaired head, 13 test files that exercise session erasure gave 3237 passed and 17 skipped. `tests/test_memory_retention_pg.py` gave 14 passed on PostgreSQL 16.
+- On the repaired head, 12 test files that exercise session erasure gave 568 passed, none skipped. `tests/test_package_self_contained.py` gave 2669 passed, 17 skipped. `tests/test_memory_retention_pg.py` gave 14 passed on PostgreSQL 16.
 - A second independent review found the repaired code correct and asked for text corrections.
 
 ## CI
@@ -65,7 +65,7 @@ An independent review returned CHANGES REQUIRED. The first design ignored a miss
 
 ## Merge
 
-The first run did not merge, because the issue risk is HIGH. The merge needs an approving review and green CI on the repaired head.
+The first run did not merge, because the issue risk is HIGH. The owner then authorized the merge. It needs an approving review and green CI on the repaired head.
 
 ## Follow-ups
 
