@@ -854,7 +854,6 @@ def _ledger_memory(
             seen_ids=seen_ids,
             max_hops=loop_reading_max_hops(),
             question_type=question_type,
-            cross_project=scope.cross_project,
             exclude_session_id=exclude_session_id,
             requester_agent_id=requester_agent_id,
             agent_scoped_readmit=agent_scoped_readmit,
@@ -871,7 +870,13 @@ def _ledger_memory(
     return RecalledMemory(block=ephemeral, loop=loop, replay=entries)
 
 
-def _note_only_memory(scope: _RecallScope) -> RecalledMemory:
+def _note_only_memory(
+    scope: _RecallScope,
+    *,
+    exclude_session_id: str,
+    requester_agent_id: str | None,
+    agent_scoped_readmit: bool,
+) -> RecalledMemory:
     """A loop context and nothing else — what a request ships when its only memory is the
     ``system`` mechanism note.
 
@@ -891,10 +896,9 @@ def _note_only_memory(scope: _RecallScope) -> RecalledMemory:
             seen_ids=set(),
             max_hops=loop_reading_max_hops(),
             question_type=None,
-            cross_project=True,
-            exclude_session_id=None,
-            requester_agent_id=None,
-            agent_scoped_readmit=False,
+            exclude_session_id=exclude_session_id,
+            requester_agent_id=requester_agent_id,
+            agent_scoped_readmit=agent_scoped_readmit,
             ledger=None,
         ),
     )
@@ -1094,7 +1098,6 @@ async def _execute_scoped_recall(
     attribution_session_id: str,
     query_text: str,
     question_type: str | None,
-    session_id: str | None,
     request_now: str,
     requester_agent_id: str | None,
     agent_scoped_readmit: bool,
@@ -1109,7 +1112,7 @@ async def _execute_scoped_recall(
         query_text=query_text,
         request_now=request_now,
         question_type=question_type,
-        session_id=session_id,
+        session_id=attribution_session_id,
         requester_agent_id=requester_agent_id,
         agent_scoped_readmit=agent_scoped_readmit,
         pool_out=pool_ids,
@@ -1265,7 +1268,6 @@ def _record_and_schedule_recall_persistence(
     attribution_session_id: str,
     agent_id: str | None,
     parent_agent_id: str | None,
-    session_id: str | None,
     query_text: str,
     raw_query: str,
     question_type: str | None,
@@ -1446,7 +1448,7 @@ def _record_and_schedule_recall_persistence(
             scope=scope,
             now=request_now,
             question_type=question_type,
-            exclude_session_id=session_id,
+            exclude_session_id=attribution_session_id,
             requester_agent_id=requester_agent_id,
             agent_scoped_readmit=agent_scoped_readmit,
             recall_completed=True,
@@ -1460,8 +1462,7 @@ def _record_and_schedule_recall_persistence(
             seen_ids=set(result_ids),
             max_hops=loop_reading_max_hops(),
             question_type=question_type,
-            cross_project=scope.cross_project,
-            exclude_session_id=session_id,
+            exclude_session_id=attribution_session_id,
             requester_agent_id=requester_agent_id,
             agent_scoped_readmit=agent_scoped_readmit,
             ledger=None,
@@ -1505,6 +1506,8 @@ async def _build_recalled_memory(
     if not proceed:
         return short_circuit
     assert user_id is not None and attribution_session_id is not None
+    # session_id keys the ledger only. Capture stores the attribution id, so every exclusion of
+    # the requesting session uses that id. A header-only client sends no session_id.
     # An own-recall child never seeds from its parent. With subagentSessionSplit off it also needs
     # its own ledger key, because the shared session key would let its request reset the parent
     # ledger.
@@ -1527,7 +1530,12 @@ async def _build_recalled_memory(
             if ledger_ctx is None:
                 if not mechanism_note_armed():
                     return None
-                return _note_only_memory(await _recall_scope(request, user_id, project))
+                return _note_only_memory(
+                    await _recall_scope(request, user_id, project),
+                    exclude_session_id=attribution_session_id,
+                    requester_agent_id=requester_agent_id,
+                    agent_scoped_readmit=_agent_scoped_readmit(requester_agent_id, subagent_recall),
+                )
             replay_scope = await _recall_scope(request, user_id, project)
             if (
                 ledger_ctx.seeded
@@ -1558,7 +1566,7 @@ async def _build_recalled_memory(
                 scope=replay_scope,
                 now=now_iso(),
                 question_type=None,
-                exclude_session_id=session_id,
+                exclude_session_id=attribution_session_id,
                 requester_agent_id=requester_agent_id,
                 agent_scoped_readmit=_agent_scoped_readmit(requester_agent_id, subagent_recall),
                 recall_completed=False,
@@ -1572,7 +1580,6 @@ async def _build_recalled_memory(
             attribution_session_id=attribution_session_id,
             query_text=query_text,
             question_type=question_type,
-            session_id=session_id,
             request_now=request_now,
             requester_agent_id=requester_agent_id,
             agent_scoped_readmit=_agent_scoped_readmit(requester_agent_id, subagent_recall),
@@ -1597,7 +1604,6 @@ async def _build_recalled_memory(
             attribution_session_id=attribution_session_id,
             agent_id=agent_id,
             parent_agent_id=parent_agent_id,
-            session_id=session_id,
             query_text=query_text,
             raw_query=raw_query,
             question_type=question_type,

@@ -28,6 +28,12 @@ _HARNESS_TURN_LITERALS: tuple[str, ...] = (
     "This session is being continued from a previous conversation that ran out of context.",
 )
 
+# Helpers whose user message has no fixed text. The system prompt identifies them.
+_SIDE_REQUEST_SYSTEM_LITERALS: tuple[str, ...] = (
+    "You write a 3-5 word progress label for a background agent, "
+    "from short notes about what it is doing.",
+)
+
 # The two class-A literals an agent-selection denylist would key on.
 CLIENT_UTILITY_PROMPTS: tuple[tuple[str, str], ...] = (
     ("claude-code", _SIDE_REQUEST_LITERALS[0]),

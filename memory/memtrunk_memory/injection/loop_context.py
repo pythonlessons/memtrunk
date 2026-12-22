@@ -69,10 +69,11 @@ class LoopReadingContext:
     hop. ``project`` searches the union of those keys, but each row is held to its owner's
     own set; the caller's original scope cannot be widened by a poolmate's links.
 
-    ``exclude_session_id`` is the requesting session's own id, threaded so
-    every hop excludes it exactly like the eager recall does: content that session just
-    captured must not be recalled back into it mid-answer either. ``requester_agent_id`` and
-    ``agent_scoped_readmit`` carry the eager recall's own-session fallback rule into every hop.
+    ``exclude_session_id`` is the requesting session's attribution id, which capture stores. It
+    is threaded so every hop excludes it exactly like the eager recall does: content that session
+    just captured must not be recalled back into it mid-answer either. ``requester_agent_id``
+    and ``agent_scoped_readmit`` carry the eager recall's own-session fallback rule into every
+    hop.
     """
 
     user_id: str | list[str]
@@ -95,7 +96,7 @@ class LoopReadingContext:
     # the SAME scope: an unattributed request's hop reads the caller's unattributed rows,
     # never the whole cross-project corpus the pre-fix None scope silently opened.
     cross_project: bool = True
-    # The requesting session's own id, carried so a hop excludes it exactly
+    # The requesting session's attribution id, carried so a hop excludes it exactly
     # like the eager recall does — content captured seconds earlier in this same
     # conversation must not be recalled back into it mid-answer either.
     exclude_session_id: str | None = None
@@ -117,7 +118,6 @@ def build_loop_context(
     seen_ids: set[Any],
     max_hops: int,
     question_type: str | None,
-    cross_project: bool,
     exclude_session_id: str | None,
     requester_agent_id: str | None,
     agent_scoped_readmit: bool,
@@ -133,7 +133,7 @@ def build_loop_context(
         exclude_scope=scope.inject_scope,
         question_type=question_type,
         share_authorized_projects=scope.share_authorized,
-        cross_project=cross_project,
+        cross_project=scope.cross_project,
         exclude_session_id=exclude_session_id,
         requester_agent_id=requester_agent_id,
         agent_scoped_readmit=agent_scoped_readmit,
