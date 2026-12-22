@@ -162,13 +162,19 @@ LONG_PROMPT_TIERS: dict[str, tuple[int, float]] = {"claude-haiku-5-5": (100_000,
 
 _RATE_FIELDS = ("input", "output", "cacheRead", "cacheWrite")
 _ANTIGRAVITY_EFFORT_SUFFIXES = ("-high", "-medium", "-low")
-_BRACKET_SUFFIX = re.compile(r"^(.*?)\[[^\]]*\]$")
 _NATIVE_OPENAI_REASONING = re.compile(r"^o[134](-|$)")
 
 
 def _strip_bracket_suffix(model: str) -> str:
-    """The base id of ``claude-opus-4-8[1m]``-style ids, or *model* unchanged."""
-    return m.group(1) if (m := _BRACKET_SUFFIX.match(model)) else model
+    """The base id of ``claude-opus-4-8[1m]``-style ids, or *model* unchanged.
+
+    The suffix starts at the first ``[`` after the second-to-last ``]``. One final line feed after
+    the closing ``]`` is allowed, and the base id holds no line feed."""
+    body = model.removesuffix("\n")
+    if not body.endswith("]"):
+        return model
+    start = body.find("[", body.rfind("]", 0, -1) + 1)
+    return body[:start] if start >= 0 and "\n" not in body[:start] else model
 
 
 def _lookup_fallbacks(provider: str, model: str) -> list[str]:
