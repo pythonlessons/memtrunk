@@ -2,7 +2,7 @@
 
 # Completion report: session erase after retention or a large digest
 
-The fix is complete and in PR https://github.com/pythonlessons/memtrunk/pull/68. The PR is open and not merged. One CI job fails for a reason outside this diff.
+The fix is complete and in PR https://github.com/pythonlessons/memtrunk/pull/68. A later repair made the parent rule strict again for derived rows and relations.
 
 ## Change
 
@@ -22,7 +22,7 @@ The fix is complete and in PR https://github.com/pythonlessons/memtrunk/pull/68.
 ## Review
 
 - The phase review found one missing test for the batch loop. Revision cycle 1 added it.
-- The final review of the integrated diff is APPROVED.
+- The final review of the integrated diff of the first design is APPROVED.
 - After that review, a merge of `develop` added changes to a changelog entry, a test file and two plan files. The merge had no conflict.
 
 ## Tests
@@ -54,16 +54,18 @@ An independent review returned CHANGES REQUIRED. The first design ignored a miss
 - Three tests with real id reuse on a SQLite file fail on `5207b614a` and pass now.
 - The session erase still succeeds after retention and for a digest over 1500 turns.
 - A session with a linked fact or relation that names a deleted parent still refuses. This limit stays until issue 70 is fixed.
-- The test results below describe the first design.
+- The results in the Tests section describe the first design.
+- On the repaired head, 13 test files that exercise session erasure gave 3237 passed and 17 skipped. `tests/test_memory_retention_pg.py` gave 14 passed on PostgreSQL 16.
+- A second independent review found the repaired code correct and asked for text corrections.
 
 ## CI
 
-- All memory jobs, the smoke jobs and the secret scan passed on the first run.
-- The `embedder` job failed in `scripts/audit_gate.py`: `pillow 13.0.0 CVE-2026-137940 (fix: none)`. This PR changes no embedder file. The fix needs an owner decision, see issue 71.
+- All memory jobs, the smoke jobs and the secret scan passed on the first run of the first design.
+- The `embedder` job failed in `scripts/audit_gate.py`: `pillow 13.0.0 CVE-2026-137940 (fix: none)`. This PR changes no embedder file. Issue 71 is fixed on `develop`, and the branch holds that fix after a merge.
 
 ## Merge
 
-No merge. The issue risk is HIGH and the effective merge policy is `manual`.
+The first run did not merge, because the issue risk is HIGH. The merge needs an approving review and green CI on the repaired head.
 
 ## Follow-ups
 
@@ -72,8 +74,3 @@ No merge. The issue risk is HIGH and the effective merge policy is `manual`.
 | Erase refuses a session over the row or edge cap | bug | HIGH | guarded | https://github.com/pythonlessons/memtrunk/issues/69 | ghcp-dedupe-c15e994f5e0e |
 | SQLite can reuse an id that stale sources name | bug | MEDIUM | guarded | https://github.com/pythonlessons/memtrunk/issues/70 | ghcp-dedupe-3ef7cdc53185 |
 | Embedder audit gate fails on a pillow advisory | decision | MEDIUM | owner | https://github.com/pythonlessons/memtrunk/issues/71 | ghcp-dedupe-8cfb6c394d43 |
-| Review gap: a loop guard needs a truncating mutant | debt | LOW | guarded | comment on the framework issue tracker | ghcp-dedupe-8fc951d5e9c5 |
-
-## Lesson candidate
-
-A test for "over 1500 turns" needs high explicit ids. Ids that start at 1 stay under 8192 characters. I did not add it to the lessons file, because an unattended run does not write lessons.

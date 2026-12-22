@@ -5,7 +5,7 @@
 - **Autonomy:** L3 (unattended policy on, CLAUDE.md:20)
 - **Branch:** fix/session-erase-dangling-lineage
 - **Worktree:** .claude/worktrees/session-erase-dangling-lineage
-- **Merge:** none. The issue risk is HIGH and env `GHCP_MERGE_POLICY` is `manual`. The run opens a PR and stops.
+- **Merge:** none in the first run. The issue risk is HIGH, so the run opens a PR and stops.
 - **Test gate:** targeted
 - **Changelog:** file
 
@@ -60,4 +60,4 @@ Both refusals are in `_closure` in `memory/memtrunk_memory/repositories/session_
 
 - Phase 1: the implementer changed four files. The phase review found one missing test for the batch loop. Revision cycle 1 added it.
 - The final review of the integrated diff follows.
-- The final review is APPROVED. PR https://github.com/pythonlessons/memtrunk/pull/68 is open and not merged.
+- The final review of the first design is APPROVED. PR https://github.com/pythonlessons/memtrunk/pull/68 is open and not merged.
