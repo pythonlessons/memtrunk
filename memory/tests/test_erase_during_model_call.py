@@ -38,6 +38,7 @@ from memtrunk_memory.shared.models import (
     SessionMemoryChunk,
     SubagentTurnFactRun,
 )
+from memtrunk_memory.shared.platform import engine
 from memtrunk_memory.shared.platform.engine import (
     get_memory_sessionmaker,
     reset_memory_engine_for_testing,
@@ -93,6 +94,8 @@ async def sm(db_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Se
     monkeypatch.setenv("MEMTRUNK_CONFIG_DIR", str(db_path.parent))
     monkeypatch.setenv("MEMORY_DATABASE_URL", url)
     monkeypatch.setenv("MEMORY_DATABASE_DIRECT_URL", url)
+    # A slow host must not turn the wait for a lock into an error.
+    monkeypatch.setattr(engine, "SQLITE_BUSY_TIMEOUT_MS", 60_000)
     configure(monkeypatch)
     reset_memory_engine_for_testing()
     async with hooks_cli.local_memory():
@@ -631,6 +634,7 @@ async def test_the_sweep_skips_a_cluster_with_an_erased_member(sm, monkeypatch) 
     report = await _sweep(sm)
 
     assert (report["merged"], report["retired"], report["stamped"]) == (0, 0, 0)
+    assert report["reported"] == 0
     assert [(c["action"], c["survivorId"], c["loserIds"]) for c in report["clusters"]] == [
         ("skipped", None, [])
     ]

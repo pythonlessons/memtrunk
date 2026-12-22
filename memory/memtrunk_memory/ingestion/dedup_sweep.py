@@ -559,7 +559,7 @@ def _report(
         "adjudicated": len(views),
         "clusters": views,
         "merged": merged,
-        "reported": len(views) - merged,
+        "reported": sum(view["action"] == "reported" for view in views),
         "retired": retired,
         "stamped": stamped,
         "remaining": remaining,
@@ -722,7 +722,8 @@ async def _apply_verdicts(
     transaction of its own that touches no memory row.
 
     A cluster whose seed or named neighbour was erased during the adjudicator call gets no write
-    and no label. Its view reads ``skipped``.
+    and no label. Its view reads ``skipped``. In a dry run only an erased seed drops the label,
+    because a label holds the text of its seed and only the ids of the neighbours.
     """
     bar = effective_adjudicator_confidence_bar()
     checked_iso = now_iso()

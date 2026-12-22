@@ -1,4 +1,9 @@
-"""Session memory, erasure, purge and owner export."""
+"""Session memory, erasure, purge and owner export.
+
+The project delete functions take no erase lock. A caller that builds its own project erase calls
+``repositories.erase_guard.lock_for_erase`` as the first statement of that transaction. Else a
+worker that waits for a model call can store derived rows of the erased project.
+"""
 
 from __future__ import annotations
 

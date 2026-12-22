@@ -6,7 +6,7 @@ A worker reads source rows, calls a model and then writes derived rows. An erase
 
 **Worktree:** `.claude/worktrees/erase-write-race`
 **Branch:** fix/erase-write-race
-**Autonomy:** L3 (approved by the owner on 2026-12-22, HIGH risk merge included)
+**Autonomy:** L3
 **Test gate:** targeted
 **Changelog:** file
 
