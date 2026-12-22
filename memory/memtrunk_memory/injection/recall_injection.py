@@ -16,7 +16,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import time
-from collections.abc import Callable, Collection, Coroutine, Mapping
+from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, replace
 from types import SimpleNamespace
 from typing import AbstractSet, Any, NamedTuple
@@ -102,6 +102,7 @@ from .loop_reading import (
     mechanism_note_armed,
     message_loop_directive,
 )
+from .loop_context import LedgerHopTarget, LoopReadingContext, build_loop_context
 from .placement import tail_user_index
 from .principal_gate import open_principal
 from .recall_query_record import build_record, capture_requested, mirror_consents
@@ -110,99 +111,6 @@ from .search_tool import (
     memory_search_tool_armed,
 )
 from .subagent_recall import SubagentRecall, resolve_subagent_recall
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class LedgerHopTarget:
-    """Where an evidence-loop hop pins its own new ledger entry.
-
-    Carries everything a hop needs to freeze one: the ledger's full tenant identity
-    (``user_id`` + ``pin_key``) and this request's already-resolved tail user turn plus
-    its messages. Resolved ONCE, alongside the eager recall, never re-derived per hop —
-    every hop inside one request shares the same inbound turn the eager recall pinned to.
-
-    ``user_id`` is the REQUESTING caller's own id and stays scalar — a ledger is keyed
-    ``(user_id, pin_key)``. It lives here rather than being read off
-    ``LoopReadingContext.user_id``, which memory project-sharing widened into a
-    ``str | list[str]`` recall SCOPE: a pooled list reaching the ledger key would be
-    unhashable, and the fail-open hop handler would have swallowed that into a silently
-    dead evidence loop on every pooled request.
-    """
-
-    user_id: str
-    pin_key: str
-    messages: list[Any]
-    turn_index: int
-
-
-@dataclass(frozen=True, slots=True)
-class LoopReadingContext:
-    """Per-request carrier for the bounded evidence loop.
-
-    Built beside the recalled block ONLY when loop reading is armed for this request.
-    ``seen_ids`` starts as the recalled rows' ids and is grown in place by each hop's
-    dedup (loop_reading.filter_new_rows), so a re-ask never re-surfaces a row already
-    injected. The CONTEXT is per-request, but on the memory-ledger path ``seen_ids`` is
-    the ledger's own set, passed by reference and therefore SHARED ACROSS the session's
-    requests — that is the point: the ledger replays earlier blocks verbatim, so a hop
-    must not re-surface a row those replayed bytes already carry. Off the ledger path
-    (pin key absent, or memoryLedgerEnabled off) it is a fresh per-request set, exactly
-    as before.
-
-    ``ledger`` is set ONLY on the ledger path (None otherwise, byte-identical to before
-    this field existed): when present, a hop freezes its evidence as a NEW ledger entry
-    (memory/injection/ledger.py::append_hop_entry) instead of splicing into the request's
-    live block, because splicing would mutate an entry the ledger already froze.
-
-    ``user_id`` is the hop's recall OWNERSHIP scope, not an identity: memory
-    project-sharing widens it to ``[caller, *pooled_teammates]`` (caller at index 0) when
-    the caller's project has an eligible share pool, exactly as ``project`` below is
-    already widened by project-links. Every identity use — the ledger tenant key — reads
-    the scalar ``LedgerHopTarget.user_id`` instead.
-
-    ``share_authorized_projects`` carries the eager recall's per-owner consent into every
-    hop. ``project`` searches the union of those keys, but each row is held to its owner's
-    own set; the caller's original scope cannot be widened by a poolmate's links.
-
-    ``exclude_session_id`` is the requesting session's own id, threaded so
-    every hop excludes it exactly like the eager recall does: content that session just
-    captured must not be recalled back into it mid-answer either. ``requester_agent_id`` and
-    ``agent_scoped_readmit`` carry the eager recall's own-session fallback rule into every hop.
-    """
-
-    user_id: str | list[str]
-    project: str | list[str] | None
-    now: str | None
-    seen_ids: set[Any]
-    max_hops: int
-    # Caller's resolved inject scope — threaded to each hop's recall so an
-    # evidence hop can't resurrect a disabled project's memories the initial recall excluded,
-    # including one disabled only by an ancestor.
-    exclude_scope: ProjectInjectScope
-    # The INITIAL recall's question type, carried so every hop scores under the same
-    # recency prior. A hop query is a fragment issued in service of the original question
-    # ("<memory_search>job switch date</memory_search>"), and classifying that fragment on
-    # its own would flip the prior back on mid-answer for exactly the temporal question
-    # the zeroed prior exists for.
-    question_type: str | None = None
-    share_authorized_projects: Mapping[str, Collection[str]] | None = None
-    # The eager recall's own cross-project resolution, carried so a hop inherits
-    # the SAME scope: an unattributed request's hop reads the caller's unattributed rows,
-    # never the whole cross-project corpus the pre-fix None scope silently opened.
-    cross_project: bool = True
-    # The requesting session's own id, carried so a hop excludes it exactly
-    # like the eager recall does — content captured seconds earlier in this same
-    # conversation must not be recalled back into it mid-answer either.
-    exclude_session_id: str | None = None
-    # The eager recall's own-session fallback rule (recall()'s requester_agent_id and
-    # agent_scoped_readmit), carried so a hop re-admits the same rows the eager recall may.
-    requester_agent_id: str | None = None
-    agent_scoped_readmit: bool = False
-    # This reader's resolved auto-recall suppression scope, threaded for the same reason
-    # exclude_scope is: a hop that re-queried without it would surface exactly the rows the
-    # eager recall suppressed, mid-answer. None whenever the gate is off.
-    suppress_scope: RecallSuppressionScope | None = None
-    ledger: LedgerHopTarget | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -940,20 +848,15 @@ def _ledger_memory(
     if seen_ids is None:
         seen_ids = ledger.seen_ids if ledger is not None else set(result_ids)
     loop = (
-        LoopReadingContext(
-            user_id=scope.scoped_user_id,
-            project=scope.scoped_project,
+        build_loop_context(
+            scope,
             now=now,
             seen_ids=seen_ids,
             max_hops=loop_reading_max_hops(),
-            exclude_scope=scope.inject_scope,
             question_type=question_type,
-            share_authorized_projects=scope.share_authorized,
-            cross_project=scope.cross_project,
             exclude_session_id=exclude_session_id,
             requester_agent_id=requester_agent_id,
             agent_scoped_readmit=agent_scoped_readmit,
-            suppress_scope=scope.suppress_scope,
             ledger=LedgerHopTarget(
                 user_id=ctx.user_id,
                 pin_key=ctx.pin_key,
@@ -967,7 +870,13 @@ def _ledger_memory(
     return RecalledMemory(block=ephemeral, loop=loop, replay=entries)
 
 
-def _note_only_memory(scope: _RecallScope) -> RecalledMemory:
+def _note_only_memory(
+    scope: _RecallScope,
+    *,
+    exclude_session_id: str,
+    requester_agent_id: str | None,
+    agent_scoped_readmit: bool,
+) -> RecalledMemory:
     """A loop context and nothing else — what a request ships when its only memory is the
     ``system`` mechanism note.
 
@@ -981,15 +890,16 @@ def _note_only_memory(scope: _RecallScope) -> RecalledMemory:
     """
     return RecalledMemory(
         block=None,
-        loop=LoopReadingContext(
-            user_id=scope.scoped_user_id,
-            project=scope.scoped_project,
+        loop=build_loop_context(
+            scope,
             now=now_iso(),
             seen_ids=set(),
             max_hops=loop_reading_max_hops(),
-            exclude_scope=scope.inject_scope,
-            share_authorized_projects=scope.share_authorized,
-            suppress_scope=scope.suppress_scope,
+            question_type=None,
+            exclude_session_id=exclude_session_id,
+            requester_agent_id=requester_agent_id,
+            agent_scoped_readmit=agent_scoped_readmit,
+            ledger=None,
         ),
     )
 
@@ -1188,7 +1098,6 @@ async def _execute_scoped_recall(
     attribution_session_id: str,
     query_text: str,
     question_type: str | None,
-    session_id: str | None,
     request_now: str,
     requester_agent_id: str | None,
     agent_scoped_readmit: bool,
@@ -1203,7 +1112,7 @@ async def _execute_scoped_recall(
         query_text=query_text,
         request_now=request_now,
         question_type=question_type,
-        session_id=session_id,
+        session_id=attribution_session_id,
         requester_agent_id=requester_agent_id,
         agent_scoped_readmit=agent_scoped_readmit,
         pool_out=pool_ids,
@@ -1359,7 +1268,6 @@ def _record_and_schedule_recall_persistence(
     attribution_session_id: str,
     agent_id: str | None,
     parent_agent_id: str | None,
-    session_id: str | None,
     query_text: str,
     raw_query: str,
     question_type: str | None,
@@ -1540,7 +1448,7 @@ def _record_and_schedule_recall_persistence(
             scope=scope,
             now=request_now,
             question_type=question_type,
-            exclude_session_id=session_id,
+            exclude_session_id=attribution_session_id,
             requester_agent_id=requester_agent_id,
             agent_scoped_readmit=agent_scoped_readmit,
             recall_completed=True,
@@ -1548,20 +1456,16 @@ def _record_and_schedule_recall_persistence(
     if not block and not mechanism_note_armed():
         return None
     loop = (
-        LoopReadingContext(
-            user_id=scope.scoped_user_id,
-            project=scope.scoped_project,
+        build_loop_context(
+            scope,
             now=request_now,
             seen_ids=set(result_ids),
             max_hops=loop_reading_max_hops(),
-            exclude_scope=scope.inject_scope,
             question_type=question_type,
-            share_authorized_projects=scope.share_authorized,
-            cross_project=scope.cross_project,
-            exclude_session_id=session_id,
+            exclude_session_id=attribution_session_id,
             requester_agent_id=requester_agent_id,
             agent_scoped_readmit=agent_scoped_readmit,
-            suppress_scope=scope.suppress_scope,
+            ledger=None,
         )
         if loop_reading_enabled() or mechanism_note_armed()
         else None
@@ -1602,6 +1506,8 @@ async def _build_recalled_memory(
     if not proceed:
         return short_circuit
     assert user_id is not None and attribution_session_id is not None
+    # session_id keys the ledger only. Capture stores the attribution id, so every exclusion of
+    # the requesting session uses that id. A header-only client sends no session_id.
     # An own-recall child never seeds from its parent. With subagentSessionSplit off it also needs
     # its own ledger key, because the shared session key would let its request reset the parent
     # ledger.
@@ -1624,7 +1530,12 @@ async def _build_recalled_memory(
             if ledger_ctx is None:
                 if not mechanism_note_armed():
                     return None
-                return _note_only_memory(await _recall_scope(request, user_id, project))
+                return _note_only_memory(
+                    await _recall_scope(request, user_id, project),
+                    exclude_session_id=attribution_session_id,
+                    requester_agent_id=requester_agent_id,
+                    agent_scoped_readmit=_agent_scoped_readmit(requester_agent_id, subagent_recall),
+                )
             replay_scope = await _recall_scope(request, user_id, project)
             if (
                 ledger_ctx.seeded
@@ -1655,7 +1566,7 @@ async def _build_recalled_memory(
                 scope=replay_scope,
                 now=now_iso(),
                 question_type=None,
-                exclude_session_id=session_id,
+                exclude_session_id=attribution_session_id,
                 requester_agent_id=requester_agent_id,
                 agent_scoped_readmit=_agent_scoped_readmit(requester_agent_id, subagent_recall),
                 recall_completed=False,
@@ -1669,7 +1580,6 @@ async def _build_recalled_memory(
             attribution_session_id=attribution_session_id,
             query_text=query_text,
             question_type=question_type,
-            session_id=session_id,
             request_now=request_now,
             requester_agent_id=requester_agent_id,
             agent_scoped_readmit=_agent_scoped_readmit(requester_agent_id, subagent_recall),
@@ -1694,7 +1604,6 @@ async def _build_recalled_memory(
             attribution_session_id=attribution_session_id,
             agent_id=agent_id,
             parent_agent_id=parent_agent_id,
-            session_id=session_id,
             query_text=query_text,
             raw_query=raw_query,
             question_type=question_type,
