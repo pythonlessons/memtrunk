@@ -55,7 +55,9 @@ _OLD_KEYS = [
 
 @pytest.fixture(autouse=True)
 def stand_in_places(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Hide the real bundled file and the home cache. ``tests/test_selection_bundled.py`` covers them."""
+    """Hide the real bundled file and the home cache. ``tests/test_selection_bundled.py`` covers them.
+    Also set a generous status limit, so a slow status thread loses no report."""
+    monkeypatch.setattr(selection_health, "STATUS_TIMEOUT_S", 30.0)
     monkeypatch.setattr(art, "bundled_directory", lambda: tmp_path / "no-package-data")
     monkeypatch.setenv("MEMORY_LOCAL_EMBEDDER_CACHE_DIR", str(tmp_path / "no-cache"))
     reset_settings_caches()
@@ -67,32 +69,21 @@ class _Bare:
 
 class _Reporting:
     """A provider that answers at once, or with ``held`` only after the test sets ``gate``. A hang
-    guard of 30 s ends the hold too."""
+    guard of 30 s ends the hold too. ``entered`` is set when a call starts."""
 
     def __init__(self, result: Any = None, *, error: Exception | None = None, held: bool = False):
         self.result, self.error, self.calls = result, error, 0
-        self.gate = threading.Event()
+        self.gate, self.entered = threading.Event(), threading.Event()
         if not held:
             self.gate.set()
 
     def status(self) -> Any:
         self.calls += 1
+        self.entered.set()
         self.gate.wait(30)
         if self.error is not None:
             raise self.error
         return self.result
-
-
-class _Hung:
-    """A provider whose ``status()`` blocks until the test lets it go."""
-
-    def __init__(self) -> None:
-        self.release, self.calls = threading.Event(), 0
-
-    def status(self) -> dict[str, int]:
-        self.calls += 1
-        self.release.wait(30)
-        return {"good": 1}
 
 
 class _Endless(dict):
@@ -282,13 +273,15 @@ async def test_a_report_that_fails_or_is_empty_leaves_the_field_out(
     caplog: pytest.LogCaptureFixture,
     provider: _Reporting,
 ) -> None:
-    monkeypatch.setattr(selection_health, "STATUS_TIMEOUT_S", 0.05)
+    if not provider.gate.is_set():  # only the held call hits the limit, and it must start in time
+        monkeypatch.setattr(selection_health, "STATUS_TIMEOUT_S", 1.0)
     _hold_seat(monkeypatch, provider)
     client = await make_service()
     try:
         response = await client.get("/healthz")
     finally:
         provider.gate.set()
+    assert provider.entered.is_set(), "the probe never called status()"
     body = response.json()
     assert body["selection"] == {"source": "extension", "mode": "off", "artifact": None}
     assert body["status"] == "ok"
@@ -298,20 +291,24 @@ async def test_a_report_that_fails_or_is_empty_leaves_the_field_out(
 async def test_a_hung_status_holds_one_thread_and_leaves_the_default_executor_free(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(selection_health, "STATUS_TIMEOUT_S", 0.02)
-    provider = _Hung()
+    monkeypatch.setattr(selection_health, "STATUS_TIMEOUT_S", 1.0)  # the call must start in time
+    provider = _Reporting({"good": 1}, held=True)
     _hold_seat(monkeypatch, provider)
     try:
-        for _ in range(50):
+        assert "extension" not in await selection_block()
+        monkeypatch.setattr(selection_health, "STATUS_TIMEOUT_S", 0.02)
+        for _ in range(49):
             assert "extension" not in await selection_block()
+        assert provider.entered.wait(30)
         assert provider.calls == 1
         assert await asyncio.wait_for(asyncio.to_thread(lambda: 42), 30.0) == 42
         prefix = selection_health._STATUS_THREAD_PREFIX
         assert len([t for t in threading.enumerate() if t.name.startswith(prefix)]) == 1
     finally:
-        provider.release.set()
+        provider.gate.set()
     assert selection_health._inflight is not None
     selection_health._inflight.result(5)
+    monkeypatch.setattr(selection_health, "STATUS_TIMEOUT_S", 30.0)
     assert (await selection_block())["extension"] == {"good": 1}
     assert provider.calls == 2
 
@@ -319,7 +316,7 @@ async def test_a_hung_status_holds_one_thread_and_leaves_the_default_executor_fr
 async def test_an_endless_report_stops_at_the_limit_and_leaves_the_loop_free(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(selection_health, "STATUS_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(selection_health, "STATUS_TIMEOUT_S", 1.0)  # the call must start in time
     endless = _Endless()
     _hold_seat(monkeypatch, _Reporting(endless))
     try:
