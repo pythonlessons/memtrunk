@@ -7,8 +7,9 @@
 ## Problem
 
 `memory/tests/test_memory_archive_pg.py` can fail with `no statement waited on a row lock`.
-The helper reads `pg_stat_activity` in one transaction. PostgreSQL keeps that snapshot until the
-transaction ends. This is the likely cause. Phase 1 proves it first.
+The helper reads `pg_stat_activity` in one transaction. PostgreSQL keeps the list of backends from
+the first read until the transaction ends. A statement on a connection that opens later stays
+invisible. Phase 1 proves this first.
 
 ## Phase 1: fix the wait helper
 

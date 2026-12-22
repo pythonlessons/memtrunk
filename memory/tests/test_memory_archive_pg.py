@@ -167,7 +167,7 @@ async def test_the_stored_frame_round_trips_through_bytea_on_postgresql(pg_sessi
 async def _until_a_statement_waits_on_a_lock(sm, blocker_pid: int) -> None:
     blocked = text("SELECT count(*) FROM pg_stat_activity WHERE :pid = ANY(pg_blocking_pids(pid))")
     for _ in range(200):
-        # A transaction shows its first pg_stat_activity snapshot until it ends.
+        # A transaction does not list a connection that opens after its first pg_stat_activity read.
         async with sm() as session:
             if await session.scalar(blocked, {"pid": blocker_pid}):
                 return
