@@ -70,13 +70,18 @@ class OrgSnapshot:
 class PrincipalView:
     """One user's mirrored state as a recall request needs it: the consent verdict, the user's
     own path/git link map, and their resolved per-project inject scope. Loaded once per request
-    and never cached across requests, so a console change lands on the very next one."""
+    and never cached across requests, so a console change lands on the very next one.
+
+    ``agent_allowed`` is the consent for agent reports (``agent_report_window``) and
+    ``agent_since`` is the start of that consent. The default is closed."""
 
     user_id: str
     org_id: str | None
     open: bool
     links: Mapping[str, str]
     scope: ProjectInjectScope
+    agent_allowed: bool = False
+    agent_since: str | None = None
 
 
 def memory_open(

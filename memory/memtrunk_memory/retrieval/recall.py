@@ -54,6 +54,7 @@ from ..clients.embedder_client import (
 from ..observability import recall_metrics as memory_metrics
 from ..shared import recall_timing
 from ..shared._recall_executor import run_on_recall_executor
+from ..shared.agent_memory import is_agent_row
 from ..shared.chunking import chunking_enabled
 from ..shared.project_scope import ProjectInjectScope
 from ..shared.recall_suppression import (
@@ -73,6 +74,14 @@ from ..shared.runtime_config import (
 )
 from ..shared.settings import MemorySettings
 from .age_rules import _age_exclusion_cutoffs, _readmit_own_session
+from .agent_recall import (
+    AgentRecallPolicy,
+    best_per_id,
+    drop_suppressed,
+    label_agent_rows,
+    place_reports,
+    pool_head,
+)
 from .candidate_scorer import (
     CandidateScorer,
     effective_candidate_scorer_provider,
@@ -622,6 +631,7 @@ async def _recall_candidates(
     query_vector_out: list[float] | None = None,
     subagent_working_before: str | None = None,
     digested_raw_before: str | None = None,
+    agent_policy: AgentRecallPolicy | None = None,
 ) -> list[dict[str, Any]]:
     """The expensive stages of ``recall()``: lexical + dense + concept-graph search,
     Reciprocal Rank Fusion, and cross-encoder rerank. Returns the reranked candidate
@@ -648,6 +658,10 @@ async def _recall_candidates(
     never enters any leg, so it can never reach *pool_out*. Both None (the default, and what
     an offline sweep passes) changes no query and no code path.
 
+    *agent_policy* applies when *tiers* names agent_reported. The searches of every other row then
+    run as they do without agent reports, and the reports of the policy's owner have searches of
+    their own. The rerank pool gets at most as many reports as other rows.
+
     This is the exact boundary an embed-once/sweep-many harness caches:
     its output depends on ``memory_recall_candidates``, ``memory_rerank_top_n``,
     ``memory_recall_k`` and ``memory_recall_overfetch``, so a cached result stays
@@ -668,6 +682,30 @@ async def _recall_candidates(
     # width or the fused ranking is computed over uneven streams.
     candidates = candidates_override or effective_recall_candidates()
     embedder = get_embedder()
+    reports = agent_policy if tiers is not None and "agent_reported" in tiers else None
+    search_tiers = tiers
+    if reports is not None:
+        search_tiers = [tier for tier in tiers or () if tier != "agent_reported"]
+    report_lexical: list[tuple[int, float]] = []
+    report_dense: list[tuple[int, float]] = []
+
+    async def _report_search(search: Any, **leg: Any) -> list[tuple[int, float]]:
+        """One search over the reports of the user. A failure costs the reports only."""
+        if reports is None:
+            return []
+        try:
+            return await search(
+                sm,
+                user_id=reports.owner,
+                limit=candidates,
+                tiers=["agent_reported"],
+                project=project,
+                roles=roles,
+                **leg,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warn(f"[memory] agent report search failed: {type(exc).__name__}")
+            return []
 
     async def _dense_leg() -> tuple[list[tuple[int, float]], dict[int, str]]:
         # ONNX releases the GIL during inference, so to_thread genuinely unblocks
@@ -699,11 +737,14 @@ async def _recall_candidates(
                 query_vector=qvec,
                 embedding_model=dense_model,
                 limit=candidates,
-                tiers=tiers,
+                tiers=search_tiers,
                 project=project,
                 roles=roles,
                 subagent_working_before=subagent_working_before,
                 digested_raw_before=digested_raw_before,
+            )
+            report_dense.extend(
+                await _report_search(dense_search, query_vector=qvec, embedding_model=dense_model)
             )
         # pgvector's HNSW filters on "userId" AFTER the index scan, so this leg
         # can quietly return a fraction of `candidates`. Recorded here because this
@@ -759,17 +800,19 @@ async def _recall_candidates(
 
     async def _lexical_leg() -> list[tuple[int, float]]:
         with recall_timing.stage("lexical"):
-            return await lexical_search(
+            hits = await lexical_search(
                 sm,
                 user_id=user_id,
                 query=query,
                 limit=candidates,
-                tiers=tiers,
+                tiers=search_tiers,
                 project=project,
                 roles=roles,
                 subagent_working_before=subagent_working_before,
                 digested_raw_before=digested_raw_before,
             )
+            report_lexical.extend(await _report_search(lexical_search, query=query))
+            return hits
 
     # lexical and dense are independent DB/embedder streams — gather() runs
     # them concurrently instead of one blocking the other; each leg already
@@ -796,7 +839,7 @@ async def _recall_candidates(
             user_id=user_id,
             seed_memory_ids=seed_ids,
             limit=candidates,
-            tiers=tiers,
+            tiers=search_tiers,
             project=project,
             roles=roles,
             subagent_working_before=subagent_working_before,
@@ -809,6 +852,16 @@ async def _recall_candidates(
             k=settings.memory_fusion_rrf_k,
             weights=_stream_weights(settings.memory_fusion_weights),
         )
+        report_ids = {item_id for item_id, _score in [*report_lexical, *report_dense]}
+        if report_ids:
+            # A report takes its dense rank among all rows, but its lexical rank among reports:
+            # the direction of a lexical score differs between the database dialects.
+            ranked = reciprocal_rank_fusion(
+                [report_lexical, best_per_id(dense, report_dense), concept],
+                k=settings.memory_fusion_rrf_k,
+                weights=_stream_weights(settings.memory_fusion_weights),
+            )
+            fused = place_reports(fused, ranked, report_ids)
 
     # Temporal filter: when the query names a time window, look deeper
     # into the fused list and keep only in-window candidates for the rerank
@@ -830,13 +883,15 @@ async def _recall_candidates(
     # cover of this fix. The temporal branch keeps its own depth; the over-fetch is a
     # floor for the plain branch, which has no deep pool of its own.
     fetch_n = min(len(fused), max(pool_n, target_n * effective_recall_overfetch()))
-    fused_ids = [item_id for item_id, _score in fused[:fetch_n]]
-    fused_scores = dict(fused[:fetch_n])
+    fetched = pool_head(fused, report_ids, fetch_n)
+    fused_ids = [item_id for item_id, _score in fetched]
+    fused_scores = dict(fetched)
     if pool_out is not None:
         pool_out.extend(fused_ids)
     if features_out is not None:
-        features_out.update({item_id: {"fusedScore": score} for item_id, score in fused[:fetch_n]})
-        for leg, hits in (("lexical", lexical), ("dense", dense), ("concept", concept)):
+        features_out.update({item_id: {"fusedScore": score} for item_id, score in fetched})
+        legs = (("lexical", lexical), ("dense", dense), ("concept", concept))
+        for leg, hits in (*legs, ("lexical", report_lexical), ("dense", report_dense)):
             for rank, (item_id, score) in enumerate(hits, 1):
                 if item_id in features_out:
                     features_out[item_id][f"{leg}Rank"] = rank
@@ -848,7 +903,7 @@ async def _recall_candidates(
     # carried onto each row as the fallback signal top_relevance() reads when no
     # reranker ran. Present-only: an item with no dense-leg hit at all (embedder unreached,
     # or the dense stream skipped this call) simply has no entry here.
-    dense_scores = dict(dense)
+    dense_scores = dict(best_per_id(dense, report_dense))
 
     with recall_timing.stage("fetch_memories"):
         found = await fetch_memories(
@@ -877,9 +932,10 @@ async def _recall_candidates(
     if window is not None:
         start, end = window
         in_window = [row for row in rows if start <= (row.get("ts") or "") <= end]
-        if len(in_window) >= effective_temporal_min_results():
+        # Reports do not count here, so that they never narrow another row away.
+        if sum(not is_agent_row(row) for row in in_window) >= effective_temporal_min_results():
             rows = in_window
-    rows = rows[:target_n]
+    rows = rows[:target_n] if reports is None else reports.cut(rows, target_n)
     # How much of the pool the fetch filters ate, and how much of that the
     # over-fetch won back — recorded here because this is the only scope holding the
     # tenant, the requested ids, and the surviving rows. "Backfilled" = rows that reached the
@@ -952,6 +1008,7 @@ def _finalize_recall(
     embeddings_by_id: dict[Any, list[float]] | None = None,
     candidate_scorer: CandidateScorer | None = None,
     features_by_id: Mapping[int, Mapping[str, Any]] | None = None,
+    agent_policy: AgentRecallPolicy | None = None,
 ) -> list[dict[str, Any]]:
     """The cheap tail of ``recall()``: time-aware rescore, per-session diversity cap,
     optional diversity/coverage re-selection, top-*k* slice — shaped to ``{id, userId,
@@ -986,6 +1043,8 @@ def _finalize_recall(
             {**row, "score": row["score"] * weights.get(classify_row(row), 1.0)} for row in rows
         ]
         rows.sort(key=lambda row: row["score"], reverse=True)
+    if agent_policy is not None:
+        rows = agent_policy.weigh(rows)
     if candidate_scorer is not None:
         try:
             scores = candidate_scorer.score(rows, features_by_id or {}, question_type=question_type)
@@ -1109,7 +1168,9 @@ async def _session_vote_join(
     # (threshold, fan-out) PAIRS inert: at most window // min_votes sessions can ever
     # qualify below, so the cross-field validator rejects a fan-out past that
     # ceiling and a threshold no window row can supply.
-    window = rows[:3] if fan_out == 1 else rows[:5]
+    # Agent reports give no vote and take no place in the window.
+    others = [row for row in rows if not is_agent_row(row)]
+    window = others[:3] if fan_out == 1 else others[:5]
     counts: dict[tuple[str, str], int] = {}
     for row in window:
         owner = row.get("userId") if isinstance(user_id, list) else user_id
@@ -1186,6 +1247,7 @@ async def recall(
     candidates_override: int | None = None,
     rerank: bool = True,
     query_vector_out: list[float] | None = None,
+    agent_policy: AgentRecallPolicy | None = None,
 ) -> list[dict[str, Any]]:
     """Return up to *k* (default ``effective_recall_k()``) memories most relevant to
     *query*, best-first, each shaped ``{id, userId, sessionId, ts, role, content,
@@ -1208,8 +1270,10 @@ async def recall(
     unattributed (NULL-project) rows and none of his other projects. It is inert when
     *project* is set — a resolved project always scopes to itself plus the global
     durable-knowledge rows.
-    *tiers* narrows the search (None = every tier except agent_reported;
-    unknown names are dropped). *roles* narrows it to a set of ROW CLASSES
+    *tiers* narrows the search (None = every tier; unknown names are dropped). Without an
+    *agent_policy* that includes agent reports, the tier agent_reported never takes part, also
+    when *tiers* names it. With one, the policy gates each report before suppression, weighs its
+    score, and the returned row gains ``agentType`` when the report has one. *roles* narrows it to a set of ROW CLASSES
     (``shared.models.MEMORY_ROLES``: verbatim ``user``/``assistant`` turns, consolidation's
     ``summary``/``fact``/``procedure``, doc-harvest's ``doc``; None = every class,
     unknown names dropped) — the seam that makes "search consolidated rows
@@ -1227,7 +1291,8 @@ async def recall(
     candidate instead of shrinking the injected block by one. It can never empty an
     otherwise non-empty result: when suppression would drop every candidate the whole
     filter is abandoned for that call, since returning nothing is strictly worse for the
-    caller than returning memories that have so far gone unused. None is the default.
+    caller than returning memories that have so far gone unused. An agent report does not
+    stop that fallback (``agent_recall.drop_suppressed``). None is the default.
     *exclude_session_id* drops every row captured by the REQUESTING session
     itself — content captured seconds earlier in the same conversation should never be
     recalled back into it. Applied at the same post-finalize seam as *exclude_scope*, so
@@ -1240,6 +1305,7 @@ async def recall(
     *agent_scoped_readmit* only the requester's own rows come back: those with
     *requester_agent_id* for a subagent, and the non-subagent rows with no agent id for the
     root (None). Without it every own-session row older than the cut-off comes back.
+    An agent report of that session never comes back: the gate drops it before it takes a place.
     One documented overshoot: when the session-vote
     join fires (``effective_session_vote()``) the result may EXCEED *k* by up
     to ``effective_session_vote_extra()`` appended episode turns per expanded session.
@@ -1284,8 +1350,13 @@ async def recall(
     """
     if not query or not query.strip():
         return []
+    agents = agent_policy if agent_policy is not None and agent_policy.include else None
+    if agents is not None:
+        agents = agents.skipping(exclude_session_id)
     tiers = [
-        tier for tier in (MEMORY_TIERS if tiers is None else tiers) if tier != "agent_reported"
+        tier
+        for tier in (MEMORY_TIERS if tiers is None else tiers)
+        if agents is not None or tier != "agent_reported"
     ]
 
     try:
@@ -1314,7 +1385,12 @@ async def recall(
                 query_vector_out=query_vector_out,
                 subagent_working_before=subagent_working_before,
                 digested_raw_before=digested_raw_before,
+                agent_policy=agents,
             )
+
+            # Before suppression, whose fallback gives back every row that it receives.
+            if agents is not None:
+                rows = agents.gate(rows)
 
             # Auto-recall suppression, applied HERE rather than at the post-finalize seam
             # the other row filters share: post-finalize a dropped row has already spent
@@ -1328,8 +1404,7 @@ async def recall(
             # makes that the common case rather than the corner one. Returning rows the
             # reader has so far ignored beats returning nothing at all.
             if suppress_scope is not None:
-                kept = [row for row in rows if not suppress_scope.is_suppressed(row["id"])]
-                rows = kept or rows
+                rows = drop_suppressed(rows, suppress_scope.is_suppressed)
 
             # Vectors for whichever re-selection lever is armed — the MMR one or
             # the complementarity selector. Both are off by default, in which
@@ -1391,6 +1466,7 @@ async def recall(
                     embeddings_by_id=embeddings_by_id,
                     candidate_scorer=get_candidate_scorer(),
                     features_by_id=features_out,
+                    agent_policy=agents,
                 )
             if effective_session_vote() and final:
                 with recall_timing.stage("session_vote"):
@@ -1482,6 +1558,8 @@ async def recall(
                 final = _share_authorized_rows(
                     final, caller=user_id[0], allowed=share_authorized_projects or {}
                 )
+            if agents is not None:
+                final = await label_agent_rows(sm, final, owner=agents.owner)
         # Guarded independently of record_recall_stages' own guard: this call sits
         # inside recall's fail-open except, so an unguarded raise here would discard a
         # perfectly good result set and report "recall failed" — a metric turning into

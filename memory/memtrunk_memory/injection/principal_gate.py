@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from ..shared.platform.engine import get_memory_sessionmaker
 from ..repositories import principals
+from ..retrieval.agent_recall import AgentRecallPolicy, resolve_agent_policy
 from ..shared.platform.logs import logger
 from ..shared.principal import PrincipalView
 from ..shared.project_scope import ProjectInjectScope
@@ -57,6 +58,13 @@ async def open_principal(
         view = None
     setattr(request.state, _STATE_ATTR, (user_id, view, False))
     return view
+
+
+async def request_agent_policy(request: RequestStateCarrier, user_id: str) -> AgentRecallPolicy:
+    """What a recall of this request does with agent reports, from the setting and the principal
+    of *user_id*. A principal that is closed or cannot be read admits none."""
+    view = await open_principal(request, user_id, local_fail_open=True)
+    return resolve_agent_policy(user_id, view)
 
 
 def _local_view(user_id: str) -> PrincipalView:

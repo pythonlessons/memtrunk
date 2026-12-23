@@ -37,6 +37,7 @@ from ..retrieval.query_construction import (
     effective_query_max_chars,
     is_multi_hop_shaped,
 )
+from ..retrieval.agent_recall import NO_AGENT_ROWS, AgentRecallPolicy
 from ..retrieval.recall import effective_recall_config_fingerprint, recall
 from ..retrieval.temporal import parse_time_window
 from ..shared import extensions, recall_timing
@@ -100,8 +101,9 @@ from .loop_reading import (
     message_loop_directive,
 )
 from .loop_context import LedgerHopTarget, LoopReadingContext, build_loop_context
+from .loop_context import loop_to_wire as _loop_to_wire
 from .placement import tail_user_index
-from .principal_gate import open_principal
+from .principal_gate import open_principal, request_agent_policy
 from .recall_query_record import build_record, capture_requested, mirror_consents
 from .search_tool import (
     arm_memory_search_tool,
@@ -355,6 +357,7 @@ class _RecallScope(NamedTuple):
     cross_project: bool
     suppress_scope: RecallSuppressionScope | None
     share_authorized: dict[str, frozenset[str]]
+    agent_policy: AgentRecallPolicy = NO_AGENT_ROWS
 
 
 async def _recall_scope(
@@ -418,6 +421,7 @@ async def _recall_scope(
         cross_project,
         await _suppression_scope(request, user_id),
         share_authorized,
+        await request_agent_policy(request, user_id),
     )
 
 
@@ -915,6 +919,7 @@ async def _recall_in_scope(
         exclude_scope=scope.inject_scope,
         suppress_scope=scope.suppress_scope,
         exclude_session_id=session_id,
+        agent_policy=scope.agent_policy,
         **overrides,
     )
 
@@ -1221,7 +1226,8 @@ def _record_and_schedule_recall_persistence(
         try:
             fp_settings = server_settings()
             config_fingerprint = (
-                f"{effective_recall_config_fingerprint()};"
+                f"{effective_recall_config_fingerprint()}"
+                f"{scope.agent_policy.fingerprint_suffix()};"
                 f"maxChars={effective_injection_max_chars()};"
                 f"abstain={fp_settings.get('memoryAbstainEnabled')};"
                 f"floor={low_confidence_floor}"
@@ -1568,40 +1574,6 @@ async def build_recalled_memory_deadlined(
         return None
 
 
-def _loop_to_wire(loop: LoopReadingContext) -> dict[str, Any]:
-    """Wire form of *loop*, minus ``ledger.messages``: the caller reattaches its own list."""
-    return {
-        "user_id": loop.user_id,
-        "project": loop.project,
-        "now": loop.now,
-        "seen_ids": sorted(loop.seen_ids),
-        "max_hops": loop.max_hops,
-        "question_type": loop.question_type,
-        "cross_project": loop.cross_project,
-        "exclude_session_id": loop.exclude_session_id,
-        "requester_agent_id": loop.requester_agent_id,
-        "agent_scoped_readmit": loop.agent_scoped_readmit,
-        "exclude_scope": loop.exclude_scope.to_wire(),
-        "suppress_scope": (
-            loop.suppress_scope.to_wire() if loop.suppress_scope is not None else None
-        ),
-        "share_authorized_projects": (
-            {owner: sorted(keys) for owner, keys in loop.share_authorized_projects.items()}
-            if loop.share_authorized_projects is not None
-            else None
-        ),
-        "ledger": (
-            {
-                "user_id": loop.ledger.user_id,
-                "pin_key": loop.ledger.pin_key,
-                "turn_index": loop.ledger.turn_index,
-            }
-            if loop.ledger is not None
-            else None
-        ),
-    }
-
-
 def serialize_recalled_memory_for_wire(
     recalled: RecalledMemory | None,
     *,
@@ -1708,6 +1680,7 @@ async def _persist_mcp_recall(
     rendered_chars: list[int],
     block_chars: int,
     stamp_iso: str,
+    agent_policy: AgentRecallPolicy = NO_AGENT_ROWS,
 ) -> None:
     """Best-effort recall telemetry for one MCP recall, each write in its own transaction.
 
@@ -1761,7 +1734,8 @@ async def _persist_mcp_recall(
                     rendered_ids=rendered_ids,
                     pool_ids=[],
                     config_fingerprint=(
-                        f"{effective_recall_config_fingerprint()};"
+                        f"{effective_recall_config_fingerprint()}"
+                        f"{agent_policy.fingerprint_suffix()};"
                         f"maxChars={effective_injection_max_chars()};surface=mcp"
                     ),
                     rendered_chars=(
@@ -1985,6 +1959,7 @@ async def execute_mcp_recall(
             rendered_chars=rendered.rendered_chars,
             block_chars=len(rendered.text) if rendered.text else 0,
             stamp_iso=request_now,
+            agent_policy=scope.agent_policy,
         )
     )
     result = empty | {

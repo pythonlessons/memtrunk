@@ -50,7 +50,8 @@ _HALF_SCAN = f"ORDER BY (embedding::halfvec(384)) <=> {_HALF_QVEC}"
 # knowledge. Pinned once here — every builder below emits the same _project_sql fragment.
 _OWN_PROJECT_OR_DURABLE_NULL = (
     " AND (project = :project OR (project IS NULL AND "
-    "(tier IN ('semantic','procedural') OR \"knowledgeType\" IS NOT NULL)))"
+    "(tier IN ('semantic','procedural') OR "
+    "(\"knowledgeType\" IS NOT NULL AND tier != 'agent_reported'))))"
 )
 
 
@@ -339,7 +340,8 @@ _CHUNK_SQL_PROJECT = (
     'AND "embeddingModel" = :emb_model '
     "AND (project = :project OR (project IS NULL AND EXISTS (SELECT 1 FROM session_memory parent "
     "WHERE parent.id = session_memory_chunk.\"memoryId\" AND "
-    "(parent.tier IN ('semantic','procedural') OR parent.\"knowledgeType\" IS NOT NULL)))) "
+    "(parent.tier IN ('semantic','procedural') OR "
+    "(parent.\"knowledgeType\" IS NOT NULL AND parent.tier != 'agent_reported'))))) "
     "ORDER BY embedding <=> CAST(:qvec AS vector(384)) ASC LIMIT :fanout) inner_scan "
     "ORDER BY memory_id, dist ASC) t ORDER BY best ASC LIMIT :limit"
 )

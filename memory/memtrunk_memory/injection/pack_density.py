@@ -15,6 +15,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any, Final
 
+from ..shared.agent_memory import is_agent_row, sanitize_agent_type
 from ..shared.render_text import rendered_row_content
 from ..shared.row_class import row_class
 from ..shared.runtime_config import get_settings, str_setting
@@ -35,8 +36,13 @@ def render_prefix(row: Mapping[str, Any]) -> str:
     """The text that starts the line of *row* in the block: its timestamp and its speaker.
 
     A typed knowledge row shows its type as the speaker, such as ``decision`` or ``constraint``,
-    so the model sees where the row came from."""
-    speaker = row.get("knowledgeType") or row.get("role") or ""
+    so the model sees where the row came from. An agent report shows that a subagent wrote it,
+    with the type of the subagent when that is a short identifier."""
+    if is_agent_row(row):
+        kind = sanitize_agent_type(row.get("agentType"))
+        speaker = f"agent-reported (subagent: {kind})" if kind else "agent-reported (subagent)"
+    else:
+        speaker = row.get("knowledgeType") or row.get("role") or ""
     return f"[{row.get('ts') or ''}] {speaker}: "
 
 

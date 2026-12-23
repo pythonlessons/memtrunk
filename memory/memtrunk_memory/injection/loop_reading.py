@@ -40,19 +40,25 @@ from __future__ import annotations
 import re
 from collections.abc import Collection, Mapping
 from contextvars import ContextVar
+from types import SimpleNamespace
 from typing import Any, Literal, NamedTuple, cast
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from ..shared.agent_memory import is_agent_row
 from ..shared.platform.logs import logger
 from ..shared.platform.engine import get_memory_sessionmaker
 from ..retrieval.recall import recall
 from ..shared.memory_service_wire import NOTE_ARMS, HopServiceRequest, HopServiceResponse
 from ..shared.project_scope import ProjectInjectScope
+from ..shared.recall_content import agent_reported_recall_enabled
 from ..shared.recall_suppression import RecallSuppressionScope
 from ..shared.render_text import rendered_row_content
 from ..shared.runtime_config import bool_setting, get_settings, int_setting, server_settings
+from .injection import label_hop_lines
 from .ledger import append_remote_hop_entry
+from .pack_density import render_prefix
+from .principal_gate import request_agent_policy
 from .search_tool import memory_search_tool_armed
 
 # Both directives name their own provenance and stay PRESENCE-NEUTRAL about the block —
@@ -549,8 +555,9 @@ def render_hop_rows(rows: list[dict[str, Any]], cap: int = HOP_CHAR_CAP) -> str:
     """Render best-first *rows* into hop-evidence lines.
 
     Harness parity (an eval harness renders hop rows the same way): one line per row
-    formatted ``[ts] speaker: content`` (speaker = knowledgeType, else role, else
-    ""; content whitespace-collapsed), empty-content rows skipped. Whole rows
+    formatted ``[ts] speaker: content`` (the speaker of render_prefix; content
+    whitespace-collapsed), empty-content rows skipped, and agent reports too while
+    ``memoryAgentReportedRecallEnabled`` is off. Whole rows
     only — a row that would push the running total past *cap* is dropped (and
     everything after it, since *rows* is best-first), never truncated mid-row.
 
@@ -563,14 +570,14 @@ def render_hop_rows(rows: list[dict[str, Any]], cap: int = HOP_CHAR_CAP) -> str:
     """
     lines: list[str] = []
     used = 0
+    reports = agent_reported_recall_enabled()
     for row in rows:
-        if row.get("tier") == "agent_reported" or row.get("role") == "agent_reported":
+        if not reports and is_agent_row(row):
             continue
         content = rendered_row_content(str(row.get("content") or ""))
         if not content:
             continue
-        speaker = row.get("knowledgeType") or row.get("role") or ""
-        line = f"[{row.get('ts') or ''}] {speaker}: {content}"
+        line = render_prefix(row) + content
         if used + len(line) + 1 > cap:
             break
         lines.append(line)
@@ -586,10 +593,12 @@ def grow_block(block: str, rendered: str) -> str:
     contract at the block-string level: existing bytes are never touched, only
     grown (a prior rebuild-on-hop redesign that dropped evidence measured
     worse). No-op — *block* returned unchanged — when *rendered* is empty or
-    the close tag is absent from *block*.
+    the close tag is absent from *block*. After a rules section the evidence gets a
+    label of its own (``injection.label_hop_lines``).
     """
     if not rendered or MEMORY_CLOSE_TAG not in block:
         return block
+    rendered = label_hop_lines(block, rendered)
     return block.replace(MEMORY_CLOSE_TAG, f"\n\n{rendered}\n{MEMORY_CLOSE_TAG}", 1)
 
 
@@ -629,6 +638,7 @@ async def run_hop(
     exclude_session_id: str | None = None,
     requester_agent_id: str | None = None,
     agent_scoped_readmit: bool = False,
+    agent_reports: bool = False,
 ) -> str | None:
     """One evidence-loop hop: recall *query*, keep only rows not yet in
     *seen_ids* (grown in place with the new ones), and render them as hop
@@ -657,6 +667,9 @@ async def run_hop(
     captured must not be recalled back into it mid-answer either.
     *requester_agent_id* and *agent_scoped_readmit* carry the eager recall's own-session
     fallback rule, so a hop re-admits the same rows the eager recall may and no others.
+    *agent_reports* only asks for agent reports. The hop reads the setting and the consent of the
+    requesting user again, so it can show fewer reports than the eager recall and never more
+    people. False, the default, shows none.
 
     *question_type* is the INITIAL recall's type, not a fresh classification of this
     hop's *query*: the hop query is a fragment the model asked for in service of the
@@ -664,6 +677,10 @@ async def run_hop(
     on mid-answer for the very question whose prior was deliberately zeroed.
     """
     try:
+        policy = None
+        if agent_reports:
+            caller = user_id if isinstance(user_id, str) else user_id[0]
+            policy = await request_agent_policy(SimpleNamespace(state=SimpleNamespace()), caller)
         rows = await recall(
             sm,
             user_id=user_id,
@@ -678,6 +695,7 @@ async def run_hop(
             exclude_session_id=exclude_session_id,
             requester_agent_id=requester_agent_id,
             agent_scoped_readmit=agent_scoped_readmit,
+            agent_policy=policy,
         )
         new_rows = filter_new_rows(rows, seen_ids)
         if not new_rows:
@@ -721,6 +739,7 @@ async def execute_service_hop(req: HopServiceRequest) -> HopServiceResponse:
         exclude_session_id=req.exclude_session_id,
         requester_agent_id=req.requester_agent_id,
         agent_scoped_readmit=req.agent_scoped_readmit,
+        agent_reports=req.agent_reports,
     )
     new_ids = sorted(seen - set(req.seen_ids))
     if rendered and (ledger := req.ledger) is not None:

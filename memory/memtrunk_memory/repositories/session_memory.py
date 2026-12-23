@@ -277,16 +277,16 @@ def _durable_knowledge_orm():  # noqa: ANN202 — SQLAlchemy expression type
     and admitting all of it into every project's recall was a cross-project leak."""
     return or_(
         SessionMemory.tier.in_(list(_SEMANTIC_PROCEDURAL_TIERS)),
-        SessionMemory.knowledgeType.is_not(None),
+        and_(SessionMemory.knowledgeType.is_not(None), SessionMemory.tier != "agent_reported"),
     )
 
 
 def _durable_knowledge_sql(alias: str = "") -> str:
     """Raw-SQL twin of _durable_knowledge_orm. Tier values are interpolated literally
-    but only ever from the module constant — never from user input (same contract as
-    _tier_sql)."""
+    but only ever from constants of this module, never from user input (as in _tier_sql)."""
     tiers = ",".join(f"'{tier}'" for tier in _SEMANTIC_PROCEDURAL_TIERS)
-    return f'{alias}tier IN ({tiers}) OR {alias}"knowledgeType" IS NOT NULL'
+    typed = f"{alias}\"knowledgeType\" IS NOT NULL AND {alias}tier != 'agent_reported'"
+    return f"{alias}tier IN ({tiers}) OR ({typed})"
 
 
 def _project_equals(project: str | None):  # noqa: ANN202 — SQLAlchemy expression type
@@ -1150,13 +1150,11 @@ async def dense_search(
     on BOTH dialects (a deliberate uniform convention; PostgreSQL's raw `<=>` operator
     returns cosine DISTANCE, so this converts it to similarity via `1 - distance`).
 
-    *embedding_model* (model switch): only rows whose stored vector
-    was produced by this embedder are compared — vectors from another model live
-    in a different geometry (and possibly a different width, which would make
-    the PG `<=>` operator error outright on the dimension-less column). Rows
-    with a NULL/mismatched model are invisible to dense search until the
-    background re-embed sweep restamps them; the lexical/concept streams
-    still cover them meanwhile.
+    *embedding_model* (model switch): only rows whose stored vector was produced by this embedder
+    are compared — vectors from another model live in a different geometry (and possibly a
+    different width, which would make the PG `<=>` operator error outright on the dimension-less
+    column). Rows with a NULL/mismatched model are invisible to dense search until the background
+    re-embed sweep restamps them; the lexical/concept streams still cover them meanwhile.
 
     PostgreSQL: pgvector `<=>` cosine-distance operator. The ordered scan uses the
     half-precision expression HNSW index `ix_session_memory_embedding_hnsw_half`
@@ -1171,6 +1169,8 @@ async def dense_search(
 
         if dialect == "postgresql":
             await _apply_hnsw_scan_gucs(session)
+            if tier_filter == ["agent_reported"]:  # the report search of recall is a side search
+                await _apply_side_leg_statement_timeout(session)
             stmt = text(
                 _build_dense_search_sql(
                     VECTOR_DIM,

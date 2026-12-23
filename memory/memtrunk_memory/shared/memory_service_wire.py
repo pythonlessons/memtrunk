@@ -104,6 +104,7 @@ _LOOP = _shape(
         "suppress_scope": _opt(_is_str_list_map),
         "share_authorized_projects": _opt(_is_str_list_map),
         "ledger": _opt(_LEDGER_REF),
+        "agent_reports": _BOOL,
     },
 )
 
@@ -207,12 +208,12 @@ class RecallServiceResponse(WireModel):
     ``replay`` entries are ``{turn_index, role, turn_hash, text, directive}``. ``loop`` is the
     evidence-loop context minus ``messages`` (the caller reattaches its own in-memory list):
     ``{user_id, project, now, seen_ids, max_hops, question_type, cross_project,
-    exclude_session_id, requester_agent_id, agent_scoped_readmit,
+    exclude_session_id, requester_agent_id, agent_scoped_readmit, agent_reports (only when true),
     exclude_scope: {explicit_on, explicit_off}, suppress_scope: None | {suppressed},
     share_authorized_projects, ledger: None | {user_id, pin_key, turn_index}}``.
     ``inject_scope`` is the caller's resolved
-    ``{explicit_on, explicit_off}`` so a following live-sessions call can reuse it instead of
-    re-querying.
+    ``{explicit_on, explicit_off}``. A following live-sessions call can send it back, where it
+    only narrows what the stored switches allow.
     """
 
     block: str | None = None
@@ -271,7 +272,8 @@ class HopServiceRequest(WireModel):
     """One evidence-loop hop. ``ledger``, when present, is
     ``{user_id, pin_key, turn_index, turn_hash, anchor_hash, messages_len}`` — the caller's
     pre-hashed view of its own messages, so the service can freeze the hop's evidence as a
-    new ledger entry without ever receiving the conversation."""
+    new ledger entry without ever receiving the conversation. ``agent_reports`` asks for agent
+    reports. The service still reads the setting and the consent itself."""
 
     user_id: str | list[str]
     query: str
@@ -287,6 +289,14 @@ class HopServiceRequest(WireModel):
     requester_agent_id: str | None = None
     agent_scoped_readmit: bool = False
     ledger: dict[str, Any] | None = None
+    agent_reports: bool = False
+
+    def to_wire_dict(self) -> dict[str, Any]:
+        """``agent_reports`` travels only when it is true."""
+        data = WireModel.to_wire_dict(self)
+        if not self.agent_reports:
+            del data["agent_reports"]
+        return data
 
     _CHECKS: ClassVar[Mapping[str, _Check]] = {
         "user_id": _is_str_or_list,
@@ -303,6 +313,7 @@ class HopServiceRequest(WireModel):
         "requester_agent_id": _OPT_STR,
         "agent_scoped_readmit": _BOOL,
         "ledger": _opt(_LEDGER_TARGET),
+        "agent_reports": _BOOL,
     }
 
 

@@ -109,6 +109,9 @@ class LoopReadingContext:
     # eager recall suppressed, mid-answer. None whenever the gate is off.
     suppress_scope: RecallSuppressionScope | None = None
     ledger: LedgerHopTarget | None = None
+    # Whether the eager recall admitted agent reports. It only asks: each hop reads the setting
+    # and the consent again.
+    agent_reports: bool = False
 
 
 def build_loop_context(
@@ -139,4 +142,40 @@ def build_loop_context(
         agent_scoped_readmit=agent_scoped_readmit,
         suppress_scope=scope.suppress_scope,
         ledger=ledger,
+        agent_reports=scope.agent_policy.include,
     )
+
+
+def loop_to_wire(loop: LoopReadingContext) -> dict[str, Any]:
+    """Wire form of *loop*, minus ``ledger.messages``: the caller reattaches its own list.
+    ``agent_reports`` travels only when it is true."""
+    return {
+        "user_id": loop.user_id,
+        "project": loop.project,
+        "now": loop.now,
+        "seen_ids": sorted(loop.seen_ids),
+        "max_hops": loop.max_hops,
+        "question_type": loop.question_type,
+        "cross_project": loop.cross_project,
+        "exclude_session_id": loop.exclude_session_id,
+        "requester_agent_id": loop.requester_agent_id,
+        "agent_scoped_readmit": loop.agent_scoped_readmit,
+        "exclude_scope": loop.exclude_scope.to_wire(),
+        "suppress_scope": (
+            loop.suppress_scope.to_wire() if loop.suppress_scope is not None else None
+        ),
+        "share_authorized_projects": (
+            {owner: sorted(keys) for owner, keys in loop.share_authorized_projects.items()}
+            if loop.share_authorized_projects is not None
+            else None
+        ),
+        "ledger": (
+            {
+                "user_id": loop.ledger.user_id,
+                "pin_key": loop.ledger.pin_key,
+                "turn_index": loop.ledger.turn_index,
+            }
+            if loop.ledger is not None
+            else None
+        ),
+    } | ({"agent_reports": True} if loop.agent_reports else {})
