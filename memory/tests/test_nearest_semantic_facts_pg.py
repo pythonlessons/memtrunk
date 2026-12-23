@@ -14,7 +14,9 @@ test_dense_search_sql.py cannot show these facts:
 * a real cancelled statement reaches ``is_statement_timeout`` through asyncpg and SQLAlchemy, so
   the lexical and the concept leg return empty and never raise;
 * the capped postings statement of the concept leg (UNION ALL of limited counts) runs on
-  PostgreSQL and marks the same hubs as on SQLite.
+  PostgreSQL and marks the same hubs as on SQLite;
+* ``memoryLexicalMaxRows`` ranks the newest matching rows, after each row filter;
+* a cancel and ``memoryRecallMaxMs`` end the statement of the lexical leg on the server too.
 
 Every test seeds its own rows under a fresh random ``userId`` and deletes them afterwards.
 """
@@ -36,6 +38,7 @@ import pytest_asyncio
 from sqlalchemy import delete, text
 
 from memtrunk_memory.repositories import session_memory as sm_repo
+from memtrunk_memory.repositories.lexical_query import lexical_statement
 from memtrunk_memory.repositories.session_memory import (
     _apply_hnsw_scan_gucs,
     _build_dense_search_chunks_sql,
@@ -54,6 +57,7 @@ from memtrunk_memory.repositories.session_memory import (
     reset_hnsw_capability_for_testing,
     top_known_facts,
 )
+from memtrunk_memory.retrieval import recall as recall_mod
 from memtrunk_memory.shared.models import SessionMemory
 from memtrunk_memory.shared.platform import engine as db_engine
 from memtrunk_memory.shared.platform.vector_type import VECTOR_DIM
@@ -535,3 +539,147 @@ async def test_a_real_statement_timeout_empties_the_lexical_and_the_concept_leg(
 
     assert await lexical_search(pg_sessionmaker, user_id=user_id, query="storage engine")
     assert await concept_search(pg_sessionmaker, user_id=user_id, seed_memory_ids=[seed_id])
+
+
+# --- the recall limits -----------------------------------------------------------------------------
+
+_LIMIT_ROWS = """
+INSERT INTO session_memory ("userId", ts, role, content, "enrichedAt", tier, project,
+                            "isLatest", "originClass", "sessionKind")
+SELECT :user_id, '2026-01-01T00:00:00Z', 'fact', :content, '2026-01-01T00:00:00Z', :tier,
+       :project, :latest, :origin, :kind
+FROM generate_series(1, :count)
+RETURNING id
+"""
+_FREQUENT = "quibblex quibblex quibblex quibblex"
+_ONCE = "one quibblex among several other plain words of a longer note"
+
+
+def _setting(monkeypatch, name: str, value: str) -> None:
+    monkeypatch.setenv(name, value)
+    get_memory_settings.cache_clear()
+
+
+async def _add(
+    sm,
+    owner: str,
+    content: str = _ONCE,
+    *,
+    tier: str = "semantic",
+    project: str = "/p",
+    hidden: bool = False,
+    count: int = 5,
+) -> set[int]:
+    params = {"user_id": owner, "content": content, "tier": tier, "project": project}
+    marker = {"latest": not hidden, "origin": None, "kind": None, "count": count}
+    if hidden:
+        marker |= {"origin": "agent", "kind": "subagent"}
+    async with sm() as session, session.begin():
+        rows = await session.execute(text(_LIMIT_ROWS), params | marker)
+        return {row[0] for row in rows}
+
+
+@pytest_asyncio.fixture
+async def cap_rows(pg_sessionmaker, user_id):
+    """Five old rows that rank high, five newer rows that rank low, then newer rows that each
+    miss one filter."""
+    other = f"{user_id}-other"
+    old = await _add(pg_sessionmaker, user_id, _FREQUENT)
+    new = await _add(pg_sessionmaker, user_id)
+    await _add(pg_sessionmaker, other, count=10)
+    await _add(pg_sessionmaker, user_id, project="/q", count=10)
+    await _add(pg_sessionmaker, user_id, tier="episodic", count=10)
+    await _add(pg_sessionmaker, user_id, hidden=True, count=10)
+    yield old, new
+    async with pg_sessionmaker() as session, session.begin():
+        await session.execute(delete(SessionMemory).where(SessionMemory.userId == other))
+
+
+@pytest.mark.parametrize(
+    ("cap", "newest"), [("0", False), ("5", True), ("10", False)], ids=["off", "five", "ten"]
+)
+async def test_the_row_cap_ranks_the_newest_matching_rows(
+    pg_sessionmaker, user_id, cap_rows, cap, newest, monkeypatch
+) -> None:
+    old, new = cap_rows
+    _setting(monkeypatch, "MEMORY_LEXICAL_MAX_ROWS", cap)
+
+    hits = await lexical_search(
+        pg_sessionmaker,
+        user_id=user_id,
+        query="quibblex",
+        limit=5,
+        tiers=["semantic"],
+        project="/p",
+    )
+
+    # A cap that lost a filter would fill its places with the newer rows that miss that filter.
+    assert {memory_id for memory_id, _score in hits} == (new if newest else old)
+
+
+async def test_the_row_cap_sits_below_the_ranking(pg_sessionmaker, user_id, monkeypatch) -> None:
+    await _add(pg_sessionmaker, user_id, count=60)
+    _setting(monkeypatch, "MEMORY_LEXICAL_MAX_ROWS", "20")
+    stmt, params = lexical_statement(
+        "quibblex",
+        limit=5,
+        ownership=sm_repo._ownership_clause(user_id),
+        filters=sm_repo._and_not_hidden_sql(),
+    )
+    params |= sm_repo._ownership_clause_params(user_id)
+
+    async with pg_sessionmaker() as session:
+        explain = text(f"EXPLAIN (ANALYZE, VERBOSE, FORMAT JSON) {stmt.text}")
+        value = (await session.execute(explain, params)).scalar()
+    root = (json.loads(value) if isinstance(value, str) else value)[0]["Plan"]
+
+    nodes, inner = [root], []
+    while nodes:
+        node = nodes.pop()
+        nodes.extend(node.get("Plans", []))
+        if node is not root and node["Node Type"] == "Limit":
+            inner.append(node)
+    (capped,) = inner
+    assert (root["Node Type"], capped["Actual Rows"]) == ("Limit", 20)
+    assert "ts_rank_cd" in json.dumps(root) and "ts_rank_cd" not in json.dumps(capped)
+
+
+_SLEEPING = text(
+    "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+    "AND state = 'active' AND pid <> pg_backend_pid() AND query LIKE '%pg_sleep(30)%'"
+)
+
+
+async def _until_sleeping(sm, expected: int) -> None:
+    async with asyncio.timeout(15):
+        while True:
+            async with sm() as session:
+                if (await session.execute(_SLEEPING)).scalar() == expected:
+                    return
+            await asyncio.sleep(0.05)
+
+
+@pytest.mark.parametrize("stop", ["cancel", "maximum"])
+async def test_a_stopped_recall_ends_its_statement_on_the_server(
+    pg_sessionmaker, user_id, stop, monkeypatch
+) -> None:
+    def sleeps(*_args: Any, **_kwargs: Any) -> tuple[Any, dict[str, Any]]:
+        return text("SELECT 1 AS id, 1.0 AS rank FROM pg_sleep(30)"), {}
+
+    monkeypatch.setattr(sm_repo, "lexical_statement", sleeps)
+    monkeypatch.setattr(sm_repo, "_RECALL_SIDE_LEG_TIMEOUT_MS", 60_000)
+    monkeypatch.setenv("MEMORY_EMBEDDING_PROVIDER", "none")
+    _setting(monkeypatch, "MEMORY_RECALL_MAX_MS", "5000" if stop == "maximum" else "0")
+
+    task = asyncio.create_task(
+        recall_mod.recall(pg_sessionmaker, user_id=user_id, query="quibblex")
+    )
+    await _until_sleeping(pg_sessionmaker, 1)
+    if stop == "cancel":
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    else:
+        assert await asyncio.wait_for(task, 20) == []
+
+    await _until_sleeping(pg_sessionmaker, 0)

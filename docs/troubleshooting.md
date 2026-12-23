@@ -149,6 +149,12 @@ time each count their own wait, so a wait can be longer than `request_ms`.
 - If `pool_wait_ms` is high, raise `MEMORY_DB_POOL_SIZE` or `MEMORY_DB_MAX_OVERFLOW`. The wait
   for a new connection also holds the time to connect. SQLite reports 0 for both pool fields.
 - If `executor_wait_ms` is high, raise `MEMORY_RECALL_EXECUTOR_WORKERS`.
+- If `lexical_ms` is high on PostgreSQL, set `memoryLexicalMaxRows` or `memoryLexicalMaxTerms`.
+- To bound the time of each recall, set `memoryRecallMaxMs`. To stop a recall that no client waits
+  for, set `memoryRecallStopOnDisconnect`.
+
+All four settings are off by default. See
+[Limits of the work of one recall](how-it-works.md#limits-of-the-work-of-one-recall).
 
 A request that only repeats a saved block writes no line. A request that a setting or a consent
 stops writes no line either.

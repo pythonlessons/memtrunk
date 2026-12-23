@@ -45,7 +45,7 @@ from typing import Any, Literal, NamedTuple, cast
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from ..shared import recall_timing
+from ..shared import recall_limits, recall_timing
 from ..shared.platform.logs import logger
 from ..shared.platform.engine import get_memory_sessionmaker
 from ..retrieval.recall import recall
@@ -217,8 +217,8 @@ _NOTE_SYSTEM_ARMS: frozenset[MemoryNoteArm] = frozenset({"note_system", "note_sy
 # construction; so is any leg that reaches the claude pool without going through recall; and
 # mechanism_note_armed()'s boolean is DERIVED from this same value (== "note_system") rather than
 # tracked as a second, independently-settable flag, so the placement verdict and the
-# usage-accounting arm can never disagree with each other. Reads are safe across the deadline
-# wrapper: asyncio.wait_for awaits its coroutine in the CALLING task on 3.11+, so a set inside
+# usage-accounting arm can never disagree with each other. Reads are safe across the recall time
+# limit: asyncio.timeout runs its body in the CALLING task, so a set inside
 # _build_recalled_memory is visible to the route.
 _NOTE_ARM: ContextVar[MemoryNoteArm] = ContextVar(
     "memtrunk_memory_mechanism_note_arm", default="off"
@@ -562,7 +562,7 @@ def filter_new_rows(rows: list[dict[str, Any]], seen_ids: set[Any]) -> list[dict
     return new_rows
 
 
-@recall_timing.lined("hop")
+@recall_limits.limited("hop", lambda **_: None)
 async def run_hop(
     sm: async_sessionmaker[AsyncSession],
     *,

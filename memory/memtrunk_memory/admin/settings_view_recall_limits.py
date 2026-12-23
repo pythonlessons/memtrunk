@@ -5,9 +5,16 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+from ..shared import recall_limits
 from ..shared.runtime_config import effective_recall_deadline_ms
 
-_EFFECTIVE: dict[str, Callable[[], Any]] = {"memoryRecallDeadlineMs": effective_recall_deadline_ms}
+_EFFECTIVE: dict[str, Callable[[], Any]] = {
+    "memoryRecallDeadlineMs": effective_recall_deadline_ms,
+    "memoryRecallMaxMs": recall_limits.recall_max_ms,
+    "memoryRecallStopOnDisconnect": recall_limits.recall_stop_on_disconnect,
+    "memoryLexicalMaxTerms": recall_limits.lexical_max_terms,
+    "memoryLexicalMaxRows": recall_limits.lexical_max_rows,
+}
 
 
 def recall_limit_values() -> dict[str, Any]:

@@ -20,6 +20,7 @@ from pydantic_settings import SettingsConfigDict
 from sqlalchemy.engine import URL, make_url
 
 from .settings_recall_content import RecallContentSettings
+from .settings_recall_limits import RecallLimitSettings
 
 _MEMORY_DATABASE_SUFFIX = "_memory"
 _DATABASE_QUERY_KEYS = ("database", "dbname")
@@ -180,7 +181,7 @@ def parse_service_auth_tokens(raw: str) -> dict[str, str]:
     return tokens
 
 
-class MemorySettings(RecallContentSettings):
+class MemorySettings(RecallContentSettings, RecallLimitSettings):
     model_config = SettingsConfigDict(env_prefix="", extra="ignore", hide_input_in_errors=True)
 
     @field_validator("*", mode="before")

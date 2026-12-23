@@ -36,6 +36,7 @@ from .knob_defaults_recall import (
     SWITCH_KNOB_DEFAULTS,
 )
 from .knob_defaults_recall_content import RECALL_CONTENT_KNOB_DEFAULTS
+from .knob_defaults_recall_limits import RECALL_LIMIT_KNOB_DEFAULTS
 
 # The order of the groups is the key order of the merged dict.
 KNOB_DEFAULT_GROUPS: tuple[dict[str, Any], ...] = (
@@ -55,6 +56,7 @@ KNOB_DEFAULT_GROUPS: tuple[dict[str, Any], ...] = (
     GUARDRAIL_KNOB_DEFAULTS,
     QUEUE_KNOB_DEFAULTS,
     RECALL_CONTENT_KNOB_DEFAULTS,
+    RECALL_LIMIT_KNOB_DEFAULTS,
 )
 
 MEMORY_KNOB_DEFAULTS: dict[str, Any] = {
