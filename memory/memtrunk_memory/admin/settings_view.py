@@ -54,7 +54,6 @@ from ..ingestion.summarizer import (
     effective_summary_max_chars,
 )
 from ..injection.injection import effective_injection_max_chars
-from ..injection.live_sessions import memory_live_sessions_enabled
 from ..injection.loop_reading import loop_reading_enabled
 from ..injection.pack_density import effective_packer_mode
 from ..observability.injection_signal_worker import (
@@ -124,6 +123,7 @@ from ..shared.runtime_config import (
     subagent_turn_facts_spend_share_pct,
     subagent_turn_facts_user_ids,
 )
+from .settings_view_recall_content import recall_content_status, recall_content_values
 
 
 def masked_embedder_endpoints(raw: list[Any] | None) -> list[dict[str, Any]]:
@@ -444,10 +444,7 @@ def setting_status(server: dict[str, Any]) -> dict[str, dict[str, Any]]:
             "effective": agent_report_enabled(),
             "inherited": server.get("memoryAgentReportedEnabled") is None,
         },
-        "memoryLiveSessionsEnabled": {
-            "effective": memory_live_sessions_enabled(),
-            "inherited": server.get("memoryLiveSessionsEnabled") is None,
-        },
+        **recall_content_status(server),
         "memoryInjectionSignalBatchSize": {
             "effective": effective_injection_signal_batch_size(),
             "inherited": server.get("memoryInjectionSignalBatchSize") is None,
@@ -790,7 +787,7 @@ def memory_settings_view(server: dict[str, Any]) -> dict[str, Any]:
     view["memoryMaxPerSession"] = effective_max_per_session()
     view["memoryInjectionMaxChars"] = effective_injection_max_chars()
     view["memoryAgentReportedEnabled"] = agent_report_enabled()
-    view["memoryLiveSessionsEnabled"] = memory_live_sessions_enabled()
+    view.update(recall_content_values())
     # A stored value outside [0.80, 1.0] reads as off, so report what the recall injection uses.
     view["memoryInblockDedupThreshold"] = inblock_dedup_threshold()
     # A stored action the sweep cannot read does not archive, and a stored day count outside

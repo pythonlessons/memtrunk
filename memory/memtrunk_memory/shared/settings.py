@@ -16,9 +16,10 @@ from urllib.parse import unquote, urlsplit
 
 from pydantic import Field, SecretStr, ValidationInfo, field_validator, model_validator
 from pydantic_core import PydanticUseDefault
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import SettingsConfigDict
 from sqlalchemy.engine import URL, make_url
 
+from .settings_recall_content import RecallContentSettings
 
 _MEMORY_DATABASE_SUFFIX = "_memory"
 _DATABASE_QUERY_KEYS = ("database", "dbname")
@@ -179,7 +180,7 @@ def parse_service_auth_tokens(raw: str) -> dict[str, str]:
     return tokens
 
 
-class MemorySettings(BaseSettings):
+class MemorySettings(RecallContentSettings):
     model_config = SettingsConfigDict(env_prefix="", extra="ignore", hide_input_in_errors=True)
 
     @field_validator("*", mode="before")
@@ -707,12 +708,6 @@ class MemorySettings(BaseSettings):
     # effect only with the row cap above 0. Env only.
     memory_injection_row_cap_exempt_rows: Annotated[int, Field(ge=0)] = 0
     memory_agent_reported_enabled: bool = True
-    # Live-session awareness: a session sees a short status line for its OWN other live
-    # sessions (same userId only — never cross-user) — short session id, workspace/branch,
-    # last-activity age, and a structural tool/category focus, never prompt text or raw
-    # content. Default OFF. Admin-tunable via the memoryLiveSessionsEnabled server setting;
-    # this env field is only its "off unless an admin opts in" floor.
-    memory_live_sessions_enabled: bool = False
     # --- memory: bounded evidence-loop ("loop reading")
     # at the answer stage --- deploy-time floor for memory/injection/loop_reading.py: the
     # admin-tunable memoryLoopReadingEnabled server setting can only raise this

@@ -1,6 +1,6 @@
-"""The knob defaults live in one module for each topic, and ``knob_defaults`` composes them.
+"""Checks on how ``knob_defaults`` is put together from its topic modules.
 
-A dict merge keeps only the last value of a repeated key, so a duplicate would pass silently.
+A later group of a dict union overrides an earlier one without an error, so repeats need a test.
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ from memtrunk_memory.shared import (
     knob_defaults_ingest,
     knob_defaults_lifecycle,
     knob_defaults_recall,
+    knob_defaults_recall_content,
 )
 
 
@@ -32,6 +33,7 @@ def test_no_key_is_in_two_groups() -> None:
         knob_defaults_ingest,
         knob_defaults_lifecycle,
         knob_defaults_recall,
+        knob_defaults_recall_content,
     ],
 )
 def test_every_group_of_a_topic_module_is_composed(module: ModuleType) -> None:

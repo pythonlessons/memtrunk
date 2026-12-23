@@ -51,6 +51,7 @@ from ..shared.platform.engine import get_memory_sessionmaker
 from ..shared.platform.logs import logger, safe_exc_text
 from ..shared.platform.periodic import await_pending_tasks
 from ..shared.principal import PrincipalView
+from ..shared.recall_content import recall_raw_turns_enabled
 from ..shared.project_scope import (
     ProjectInjectScope,
     expand_project_scope,
@@ -175,8 +176,11 @@ async def _principal(request: RequestStateCarrier, user_id: str) -> PrincipalVie
 
 
 async def _synthesized_only_for(user_id: str) -> bool:
-    """Whether *user_id*'s model access is set up, from when raw conversation turns are never
-    injected. Fails open to today's behaviour, so a lookup error can only inject as before."""
+    """Whether *user_id*'s model access is set up, from when raw conversation turns are not
+    injected, unless ``memoryRecallRawTurnsEnabled`` keeps them. Fails open to today's behaviour,
+    so a lookup error can only inject as before."""
+    if recall_raw_turns_enabled():
+        return False
     try:
         async with get_memory_sessionmaker()() as session:
             return await summarizer_config.inject_ready(session, user_id)
@@ -820,10 +824,11 @@ async def _persist_recall_query(
 def _own_recall_keys(
     agent_id: str | None, session_id: str | None, pin_key: str | None
 ) -> tuple[str | None, None]:
-    """An own-recall child's ledger key and no parent key. With the split off the key equals the
-    session id, and the child leaves it for ``<session_id>:<agent_id>``. With the split on the
-    gateway already built that key."""
-    if session_id and pin_key == session_id:
+    """An own-recall child's ledger key and no parent key. With the split on the gateway already
+    built ``<session_id>:<agent_id>``. Any other key is shared, the session id included, and the
+    child leaves it for that form."""
+    own = pin_key != session_id and (pin_key or "").endswith(f":{agent_id}")
+    if session_id and pin_key and not own:
         pin_key = f"{session_id}:{agent_id}"
     return pin_key, None
 

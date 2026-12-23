@@ -40,6 +40,8 @@ _COLD_GATES_CLOSED: dict[str, bool] = {
     "memorySynthesisEnabled": False,
     "memoryDigestPitfallEnabled": False,
     "memoryAdminAccess": False,
+    "memoryRecallRawTurnsEnabled": False,
+    "memoryAgentReportedRecallEnabled": False,
 }
 
 _cache: dict[str, Any] | None = None

@@ -22,6 +22,8 @@ TRI_STATE_GATES = (
     "memoryDedupSweepEnabled",
     "memorySynthesisEnabled",
     "memoryDigestPitfallEnabled",
+    "memoryRecallRawTurnsEnabled",
+    "memoryAgentReportedRecallEnabled",
 )
 ENV_SEEDED_GATE = "memoryLedgerEnabled"
 ALL_GATES = (*LITERAL_GATES, *TRI_STATE_GATES, ENV_SEEDED_GATE)

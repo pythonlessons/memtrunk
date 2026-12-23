@@ -61,6 +61,7 @@ from .knob_spec import (
     Knob,
     KnobKind,
 )
+from .knob_registry_recall_content import RECALL_CONTENT_KNOBS
 
 KNOBS: tuple[Knob, ...] = (
     Knob(
@@ -862,6 +863,7 @@ KNOBS: tuple[Knob, ...] = (
         lo=60,
         hi=86_400,
     ),
+    *RECALL_CONTENT_KNOBS,
 )
 
 KNOBS_BY_KEY: dict[str, Knob] = {knob.key: knob for knob in KNOBS}
