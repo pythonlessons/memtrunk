@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -178,6 +179,11 @@ async def _facade_delete_null_project() -> None:
         await session.commit()
 
 
+async def _organization_loss() -> None:
+    async with get_memory_sessionmaker()() as session, session.begin():
+        await api.upsert_principal(session, replace(_principal(ERASED), orgId=None))
+
+
 ERASES: dict[str, Callable[[], Awaitable[Any]]] = {
     "erase_sessions": _erase_sessions,
     "delete_project": _delete_project,
@@ -185,6 +191,7 @@ ERASES: dict[str, Callable[[], Awaitable[Any]]] = {
     "facade_purge": _facade_purge,
     "principal_delete": _principal_delete,
     "principal_prune": _principal_prune,
+    "organization_loss": _organization_loss,
     "remove_session_memory": _remove_session_memory,
     "session_memory_delete_by_project": _facade_delete_project,
     "session_memory_delete_null_project": _facade_delete_null_project,
@@ -213,6 +220,19 @@ async def test_the_next_turn_after_an_erase_replays_nothing_of_the_user(db_sessi
     await _delete_project()
 
     assert not _found(_text(await _ask(READER, "pooled", later=True)), {"bee"})
+
+
+@pytest.mark.parametrize("org_id, kept", [(ORG, True), ("org-2", False), (None, False)])
+async def test_a_principal_push_clears_only_when_the_organization_changes(db_session, org_id, kept):
+    await _setup(db_session)
+    await _hold_pooled()
+
+    async with get_memory_sessionmaker()() as session, session.begin():
+        pushed = replace(_principal(READER), orgId=org_id, role="other")
+        assert await api.upsert_principal(session, pushed) is True
+
+    reply = _text(await _ask(READER, "pooled", later=True))
+    assert bool(_found(reply, {"bee"})) is kept
 
 
 async def test_an_equal_pin_key_under_two_users_keeps_the_other_ledger(db_session):

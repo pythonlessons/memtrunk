@@ -10,6 +10,7 @@ from typing import AbstractSet
 from ..repositories import principals
 from ..shared.platform.engine import get_memory_sessionmaker
 from ..shared.platform.logs import logger
+from ..shared.principal import same_organization
 from ..shared.project_scope import (
     expand_project_scope,
     inject_state_for_project,
@@ -46,11 +47,10 @@ async def _share_members(
 
     * *user_id* must itself hold an active row for *project* AND have a principal — sharing is
       symmetric, so a non-member neither gives nor receives.
-    * A candidate must be in the caller's OWN org. Defense in depth: the join already
-      checks the same org, and the row fetch that reads the eligibility flags carries
-      ``orgId`` — so this check is free and is the line that holds if the join-time
-      check has a bug. Strict equality, null included: two null-org (personal) users have
-      no org boundary between them to violate, and each still had to join the pool by hand.
+    * A candidate must be in the caller's OWN org (``same_organization``). A person without an
+      org is pooled with nobody, in either direction. The join checks the same rule, but a pool
+      row outlives an org change and an older version stored rows of people without an org, so
+      this check is the one that decides.
     * A candidate must be ``enabled``: a disabled account's memories are not pooled into
       anyone's recall.
     * A candidate must pass ``is_share_eligible`` on their OWN gates — the additive-never-
@@ -74,7 +74,7 @@ async def _share_members(
             for member_id in members
             if member_id != user_id
             and (member := mirrored.get(member_id)) is not None
-            and member.orgId == caller.orgId
+            and same_organization(member.orgId, caller.orgId)
             and member.enabled
         ]
         scopes = await principals.get_inject_scopes_for_users(db, candidates)

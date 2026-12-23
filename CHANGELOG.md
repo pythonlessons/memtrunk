@@ -6,6 +6,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- Project sharing needs an organization. Two people share project memory only when both belong to the same organization, and a person without one shares with nobody. See [Project sharing](memory/README.md#project-sharing).
+  - The manual join answers a person without an organization with status 400 and the text `Project memory sharing needs an organization. You do not belong to one.` The automatic join does not add that person. A leave always works.
+  - Recall ignores a stored pool row of a person without an organization. Such a row no longer refuses the join of other people.
+  - The member list of the overview follows the sharing rule. `projectShareMemberIds` names only members of the same organization, and a caller with `can_read_all` still gets every stored member.
+  - A principal push that takes a user out of their organization clears the saved recall blocks that hold rows of that user.
+- The chunk backfill now honors `memoryEnrichmentThrottleMs`. It waits after each memory that it splits. The admin default of this setting is 200 ms, and chunk vectors are on by default, so a default install now waits 200 ms for each of these memories. The pause is off when the admin key and `MEMORY_ENRICHMENT_THROTTLE_MS` are both 0.
+
 ### Added
 
 - The setting `memoryEnrichmentRescanMinutes` (`MEMORY_ENRICHMENT_RESCAN_MINUTES`, default 0, at most 1440) makes an idle enrichment tick cheaper. With a value above 0, the worker keeps a turn id in memory and searches the backlog only above it. The default runs the same statements as before. The section [The enrichment tick](memory/README.md#the-enrichment-tick) gives the rules and the one case that waits for the next full search.
@@ -19,12 +28,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The embedder `/healthz` answer has the new field `embedderState`: `loaded`, `loading`, `failed` or `disabled`. The other fields do not change. The embedder service version is 1.13.0.
 - The scale benchmark waits up to 120 seconds while the embedder service loads its model or tries a failed load again.
 
-### Changed
-
-- The chunk backfill now honors `memoryEnrichmentThrottleMs`. It waits after each memory that it splits. The admin default of this setting is 200 ms, and chunk vectors are on by default, so a default install now waits 200 ms for each of these memories. The pause is off when the admin key and `MEMORY_ENRICHMENT_THROTTLE_MS` are both 0.
-
 ### Fixed
 
+- A manual leave of a project pool lasts. The automatic join no longer adds the person to that pool again. A new manual join does. `project_share_leave` of `memtrunk_memory.api` stores this mark too.
 - Info lines use at most half of the size limit of the warm service log. Before, many info lines could push out a later warning.
 - Each `recall()` now records its own stage times in the recall metrics. Before, two calls inside one `collect_stages()` block recorded the sum in the second split.
 - The extension contract in `shared/extensions.py` now names the erase guard. An add-on hook that stores user text after a slow call checks its sources with it, so an erase during the call leaves no erased text behind. No runtime behavior changes.

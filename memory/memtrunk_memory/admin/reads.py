@@ -40,10 +40,10 @@ from ..repositories.embed_worker_state import (
 )
 from ..repositories.label_stat import label_aggregate, label_aggregate_v2
 from ..repositories.memory_project_share import (
-    list_members as project_share_list_members,
+    list_shared_projects_for_user as project_share_list_for_user,
 )
 from ..repositories.memory_project_share import (
-    list_shared_projects_for_user as project_share_list_for_user,
+    other_members as project_share_other_members,
 )
 from ..repositories.project_memory_sources import list_for_user as project_sources_list_for_user
 from ..repositories.recall_stat import health_aggregate as recall_health_aggregate
@@ -362,10 +362,9 @@ async def overview(actor: MemoryActor, call: AdminCall) -> AdminResult:
             await project_sources_list_for_user(session, subject_id)
         )
         shared_projects = await project_share_list_for_user(session, subject_id)
-        member_ids = {
-            proj: [m for m in await project_share_list_members(session, proj) if m != subject_id]
-            for proj in sorted(shared_projects)
-        }
+        member_ids = await project_share_other_members(
+            session, subject_id, shared_projects, same_org_only=not actor.can_read_all
+        )
         on_session = partial(_fail_open, nested_in=session)
         memory_health = await on_session(
             "memory health",
