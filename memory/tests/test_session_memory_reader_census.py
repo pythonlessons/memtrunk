@@ -167,6 +167,9 @@ CLASSIFIED: dict[str, dict[str, tuple[str, ...]]] = {
         "owned_extent": _HIDDEN,
         "owned_page": _HIDDEN,
     },
+    f"{REPOS}lexical_query.py": {
+        "lexical_statement": _LEG,
+    },
     f"{REPOS}label_stat.py": {
         "delete_memory_labels_for_project": _PURGE,
     },
