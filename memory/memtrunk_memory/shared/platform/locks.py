@@ -25,20 +25,50 @@ async def try_advisory_lock(key: int) -> AsyncIterator[bool]:
     only; the periodic sweepers that use it are duplicate-tolerant.
 
     Runs on the DIRECT engine: a session-level advisory lock held across statements needs a
-    stable backend that PgBouncer transaction pooling does not give.
+    stable backend that PgBouncer transaction pooling does not give. Behind such a pooler, set
+    ``MEMORY_DATABASE_DIRECT_URL``. Without it, the lock can stay held on the pooler after the
+    release, and later passes then skip.
     """
     engine = get_direct_engine()
     if engine.dialect.name != "postgresql":
         yield True
         return
     async with engine.connect() as conn:
-        result = await conn.execute(text("SELECT pg_try_advisory_lock(:k)"), {"k": key})
-        acquired = bool(result.scalar())
+        acquired = False
         try:
+            result = await conn.execute(text("SELECT pg_try_advisory_lock(:k)"), {"k": key})
+            acquired = bool(result.scalar())
+            # The lock belongs to the session, so it survives the commit. An open transaction can
+            # keep PostgreSQL from removing dead rows for as long as the caller works.
+            await conn.commit()
             yield acquired
         finally:
             if acquired:
-                await conn.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": key})
+                await _unlock(conn, key)
+
+
+async def _unlock(conn: AsyncConnection, key: int) -> None:
+    """Release the lock. When that fails, close the connection, which releases it too.
+
+    A connection that goes back to the pool with the lock would keep it for its whole life.
+    """
+    if conn.invalidated:  # a cancel closed the connection, and the lock went with it
+        return
+    try:
+        result = await conn.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": key})
+        released = bool(result.scalar())
+    except BaseException as exc:
+        await conn.invalidate()
+        if not isinstance(exc, Exception):
+            raise
+        logger.warn(f"Advisory unlock failed, its connection is closed: {type(exc).__name__}")
+        return
+    if not released:
+        logger.warn(
+            "An advisory release found no lock on its connection. The lock can still be held, so "
+            "later passes can skip. Behind a transaction pooler, set MEMORY_DATABASE_DIRECT_URL to "
+            "a direct connection."
+        )
 
 
 # Frozen: blake2b-hashed into the advisory key, so renaming the label makes a process on the old
