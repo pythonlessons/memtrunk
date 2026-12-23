@@ -83,7 +83,11 @@ def store_events(monkeypatch):
             source_origins=frozenset(),
         )
         await facts_stage._store(
-            lambda: RecordingSession(events), job, facts=[{"content": "x"}], procedures=["p"]
+            lambda: RecordingSession(events),
+            job,
+            facts=[{"content": "x"}],
+            procedures=["p"],
+            shown=[],
         )
         return events
 

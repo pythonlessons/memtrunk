@@ -208,7 +208,7 @@ async def _insert_ok(sm, row, **_kw):
 
 
 async def _no_known_facts(sm, **kw):
-    return []
+    return [], []
 
 
 async def _sources_hold(*_args):

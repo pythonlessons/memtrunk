@@ -10,7 +10,7 @@ allows one attempt per run, so a failed extraction is not repeated.
 """
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -141,7 +141,7 @@ async def extract_report_facts(
     if not await eligible():
         return "ineligible"
     turn = {"ts": job.ts, "role": "assistant", "content": job.content}
-    known_facts = await _known_facts_for_digest(
+    known_facts, shown = await _known_facts_for_digest(
         sm, user_id=job.user_id, turns=[turn], project=job.project
     )
     prompt = _digest_user_prompt(_render_turn(turn), _observation_date([turn]), known_facts)
@@ -192,7 +192,7 @@ async def extract_report_facts(
     if not await eligible():
         return "ineligible"
     try:
-        changed = await _store(sm, job, facts=facts, procedures=procedures)
+        changed = await _store(sm, job, facts=facts, procedures=procedures, shown=shown)
     except (report_repository.RunChangedError, SourceErasedError):
         return "ineligible"
     logger.info(f"[{_LABEL}] report mined: kept={len(facts) + len(procedures)} changed={changed}")
@@ -205,12 +205,13 @@ async def _store(
     *,
     facts: list[dict[str, Any]],
     procedures: list[str],
+    shown: list[Mapping[Any, Any]],
 ) -> int:
     """Write both tiers in one transaction that opens after the paid call.
 
     The consent check takes the owner-row lock after both writes and just before the commit, so
     the lock never spans the embed or the adjudicator call. A withdrawn consent rolls back. So
-    does an erased report row, which raises ``SourceErasedError``.
+    does an erased report row or an erased row of *shown*, which raises ``SourceErasedError``.
     """
     async with sm() as session, session.begin():
         await _apply_worker_statement_timeout(
@@ -249,5 +250,5 @@ async def _store(
             "project": job.project,
             "sessionId": job.session_id,
         }
-        await require_sources(session, job.user_id, [report])
+        await require_sources(session, job.user_id, [report, *shown])
         return changed

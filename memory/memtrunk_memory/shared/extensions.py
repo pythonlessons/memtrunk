@@ -28,9 +28,9 @@ A hook that can store a part calls ``repositories.erase_guard.surviving`` instea
 ids of the rows that remain. For captured turns (``memory_capture_turn``), call
 ``repositories.erase_guard.surviving_turns`` with ``(userId, id)`` pairs.
 
-The identity columns are ``ts``, ``role``, ``content``, ``project``, ``sessionId`` and
-``sessionContentId``. The check compares each one that a row carries. The ``id`` alone is not
-enough, because SQLite can give a deleted id to a new row.
+The identity columns are ``ts``, ``role``, ``content``, ``project``, ``sessionId``,
+``sessionContentId`` and ``enrichedAt``. The check compares each one that a row carries. The
+``id`` alone is not enough, because SQLite can give a deleted id to a new row.
 
 On PostgreSQL the guard takes a shared lock of the user and never waits. On SQLite it takes the
 write lock. Call it before any ``repositories.graph.upsert_entities``. Commit soon after the call,
@@ -43,9 +43,19 @@ The hooks:
   ``session_memory`` row ``digest_id`` and the turns that the hook reads. Set
   ``after_digest_timeout_s``, because without it the timeout is zero.
 * ``inblock_dropped``: each row in ``drops`` carries ``id`` and every identity column except
-  ``sessionContentId``. Pass the rows as they are. A shared recall can hold the row of another
-  user, so call the guard for each owner with ``row["userId"]``. Core copies the stored
-  ``content`` into the row. If a selection provider changed a compared value, the check fails.
+  ``sessionContentId`` and ``enrichedAt``. Pass the rows as they are. A shared recall can hold
+  the row of another user, so call the guard for each owner with ``row["userId"]``. Core copies
+  the stored ``content`` into the row. If a selection provider changed a compared value, the
+  check fails.
+* ``inblock_dropped`` also has an owner of the event, the ``user_id`` of the evidence. A hook can
+  store the row of another owner under this user, and the check of that owner does not see an
+  erase of this user. Such a hook reads ``userId`` and ``ts`` of the ``memory_injection_event``
+  row ``event_id`` before its slow call. In the write transaction it calls
+  ``repositories.erase_guard.require_no_erase(session, evidence.user_id)``. Then it stores
+  nothing unless that row still has both values. A session erase of its session and a project
+  delete of its project remove the row in their own transaction. A user purge removes it late,
+  after it drains ``session_memory``. So this check does not stop a write while a purge of this
+  user runs.
 * ``dedup_labels``: no own check is necessary. Core checks the sources in the same transaction
   and rolls it back. This holds only for writes through the session that the hook receives.
 

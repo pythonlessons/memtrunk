@@ -21,12 +21,17 @@ from sqlalchemy import select
 from memtrunk_memory import api, hooks_cli
 from memtrunk_memory.ingestion import consolidation
 from memtrunk_memory.injection import inblock_dedup_step, recall_injection
-from memtrunk_memory.repositories import erase_guard
-from memtrunk_memory.repositories.erase_guard import SourceErasedError, require_sources, surviving
+from memtrunk_memory.repositories import erase_guard, purge
+from memtrunk_memory.repositories.erase_guard import (
+    SourceErasedError,
+    require_no_erase,
+    require_sources,
+    surviving,
+)
 from memtrunk_memory.retrieval.recall import recall
 from memtrunk_memory.shared import extensions
 from memtrunk_memory.shared.extensions import InblockDropEvidence, MemoryExtension
-from memtrunk_memory.shared.models import SessionMemory
+from memtrunk_memory.shared.models import MemoryInjectionEvent, SessionMemory
 from memtrunk_memory.shared.platform import engine
 from memtrunk_memory.shared.platform.engine import (
     get_memory_sessionmaker,
@@ -279,12 +284,69 @@ async def test_a_reused_id_passes_only_a_check_of_the_id_alone(sm, monkeypatch, 
     assert await leaks(sm) == ([] if check == "row" else ["session_memory.content"])
 
 
+ASKING = "s-asking"
+
+
+def _event_owner_hook(sm: Sessionmaker, model_call: Hook, *, guard: bool) -> MemoryExtension:
+    """A hook that stores the row of another owner under the owner of the event."""
+
+    async def hook(evidence: InblockDropEvidence) -> None:
+        columns = (MemoryInjectionEvent.userId, MemoryInjectionEvent.ts)
+        statement = select(*columns).where(MemoryInjectionEvent.id == evidence.event_id)
+        async with sm() as session:
+            before = (await session.execute(statement)).one()
+        await model_call()
+        async with sm() as session, session.begin():
+            if guard:
+                await require_no_erase(session, evidence.user_id)
+                if (await session.execute(statement)).one_or_none() != before:
+                    return
+            for drop in evidence.drops:
+                if (owner := drop.row["userId"]) != evidence.user_id:
+                    await require_sources(session, owner, [drop.row])
+                    await _note(session, drop.row, evidence.user_id)
+
+    return MemoryExtension(inblock_dropped=hook)
+
+
+@pytest.mark.parametrize("guard", [True, False], ids=["guarded", "unguarded"])
+@pytest.mark.parametrize("kind", [None, *ERASES])
+async def test_an_inblock_hook_that_stores_for_the_event_owner(
+    sm, monkeypatch, kind: str | None, guard: bool
+) -> None:
+    """Each erase of the event owner removes the event, so the event check sees it."""
+    rows = await _recall_two_sessions(sm, monkeypatch)
+    async with sm() as session, session.begin():
+        event = MemoryInjectionEvent(
+            id=1, ts=TS, userId=USER, sessionId=ASKING, project=PROJECT, outcome="injected"
+        )
+        session.add(event)
+
+    async def model_call() -> None:
+        if kind is not None:
+            await erase(sm, kind, session_id=ASKING)
+
+    _register(monkeypatch, _event_owner_hook(sm, model_call, guard=guard))
+
+    await _drop(rows)
+
+    stored_for_the_owner = [(USER, f"{ERASED_TEXT} Copy 1.")]
+    assert await _notes(sm) == ([] if guard and kind else stored_for_the_owner)
+
+
+def test_a_purge_drains_the_memories_before_the_injection_events() -> None:
+    """The contract says that the event check does not cover a purge that runs."""
+    order = purge.PURGE_TABLES
+    assert order.index("session_memory") < order.index("memory_injection_event")
+
+
 def test_the_contract_names_the_guard() -> None:
     _, heading, section = (extensions.__doc__ or "").partition("Erase safety for hooks")
     assert heading
     names = set(re.findall(r"``([a-z_]+(?:\.\w+)+)", section))
 
     assert "repositories.erase_guard.require_sources" in names
+    assert "repositories.erase_guard.require_no_erase" in names
     for name in names:
         assert pkgutil.resolve_name(f"memtrunk_memory.{name}")
     for column in erase_guard._IDENTITY:

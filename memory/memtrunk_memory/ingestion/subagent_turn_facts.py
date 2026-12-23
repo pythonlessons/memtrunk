@@ -55,7 +55,7 @@ import asyncio
 import hashlib
 import re
 import time
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Final
 
@@ -423,6 +423,7 @@ async def _write(
     arm: str,
     prompt_hash: str,
     cost_usd: float,
+    shown: list[Mapping[Any, Any]],
 ) -> bool:
     """Write the claims and the ledger row in one transaction that opens after the paid call.
 
@@ -431,7 +432,7 @@ async def _write(
     takes the owner-row lock after the writes and just before the commit, so the lock never spans
     the embed or the adjudicator call. The planning, with its embed and adjudicator call, runs
     inside this transaction, as it does in the report facts stage. A withdrawn consent rolls back
-    everything, ledger row included. So does an erased report row.
+    everything, ledger row included. So does an erased report row or an erased row of *shown*.
     """
     try:
         async with sm() as session, session.begin():
@@ -477,7 +478,7 @@ async def _write(
                 "project": job.project,
                 "sessionId": job.session_id,
             }
-            await require_sources(session, job.user_id, [report])
+            await require_sources(session, job.user_id, [report, *shown])
     except _MarkerTaken:
         return False
     return True
@@ -531,7 +532,7 @@ async def run_subagent_turn_facts(
         await _record_skipped(job, sm, mode=mode, arm=arm, prompt_hash=prompt_hash)
         return "no_turns"
     windows = make_windows(turns)[:MAX_WINDOWS]
-    known_facts = await _known_facts_for_digest(
+    known_facts, shown = await _known_facts_for_digest(
         sm, user_id=job.user_id, turns=windows[0], project=job.project
     )
     prompts = [
@@ -587,6 +588,7 @@ async def run_subagent_turn_facts(
             arm=arm,
             prompt_hash=prompt_hash,
             cost_usd=sum(prices),
+            shown=shown,
         )
     except (report_repository.RunChangedError, SourceErasedError):
         return "ineligible"

@@ -345,7 +345,7 @@ async def test_the_digest_writes_only_graph_rows_after_the_shared_lock(sql_log, 
         return 0
 
     async def no_facts(sm, **_kw):
-        return []
+        return [], []
 
     async def nothing_to_check(*_args):
         return None
