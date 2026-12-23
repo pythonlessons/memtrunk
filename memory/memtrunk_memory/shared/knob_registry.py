@@ -61,6 +61,7 @@ from .knob_spec import (
     Knob,
     KnobKind,
 )
+from .knob_registry_enrichment import ENRICHMENT_KNOBS
 from .knob_registry_recall_content import RECALL_CONTENT_KNOBS
 
 KNOBS: tuple[Knob, ...] = (
@@ -121,19 +122,7 @@ KNOBS: tuple[Knob, ...] = (
         lo=1,
         hi=5000,
     ),
-    # The sole merge="max" knob: the stricter pause wins whichever side it came
-    # from, so a deploy-time floor can't be lowered from the UI. NOT tri-state — its raw
-    # stored 0 IS the operator's choice, which is why the settings view reports its
-    # effective value additively in settingStatus instead of overwriting the raw key.
-    Knob(
-        key="memoryEnrichmentThrottleMs",
-        settings_attr="memory_enrichment_throttle_ms",
-        kind="int",
-        lo=0,
-        hi=10_000,
-        merge="max",
-        tri_state=False,
-    ),
+    *ENRICHMENT_KNOBS,
     # Retrieval pool + budget shape. FIVE of the seven are optional=True, i.e. their
     # stored 0/0.0 is a value in its own right rather than "inherit the env default":
     # a recency prior of 0.0, complementarity off, no multi-hop cap swap, no query

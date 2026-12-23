@@ -27,7 +27,6 @@ from sqlalchemy import (
     and_,
     any_,
     bindparam,
-    case,
     delete,
     false,
     func,
@@ -45,14 +44,11 @@ from sqlalchemy import (
 from sqlalchemy import cast as sql_cast
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import aliased, defer, load_only
-from sqlalchemy.sql.expression import FunctionElement
-from sqlalchemy.types import Integer, NullType
+from sqlalchemy.types import NullType
 
 from ..shared import extensions
 from ..shared.fts_terms import FtsQuery, TermStats, build_fts_query, term_stats
-from ..shared.platform import clock
 from ..shared.models import (
     FTS5_AVAILABLE,
     IMPORTED_SIDECHAIN_AGENT_ID,
@@ -62,23 +58,34 @@ from ..shared.models import (
     MEMORY_TIERS,
     MemoryCaptureTurn,
     MemoryConcept,
-    MemoryPrincipalProject,
     SessionMemory,
     SessionMemoryArchive,
     SessionMemoryChunk,
 )
-from ..shared.platform.vector_type import VECTOR_DIM
-from ..shared.zstd_codec import compress_text
+from ..shared.platform import clock
 from ..shared.platform.logs import logger
+from ..shared.platform.vector_type import VECTOR_DIM
 from ..shared.runtime_config import get_settings, int_setting, str_setting
 from ..shared.vector_scan import scan_top_k
-from .graph import delete_memory_mentions, reconcile_entities
-from .session_scan import (
-    get_idle_working_sessions as get_idle_working_sessions,
-    get_material_working_sessions as get_material_working_sessions,
+from ..shared.zstd_codec import compress_text
+from .enrichment_backlog import (  # noqa: F401 - callers and tests import these from here
+    _ARCHIVED_TURN,
+    _content_floor,
+    _enrichable_turn_conditions,
+    _unenriched_conditions,
+    get_unenriched,
+    get_unenriched_for_sessions,
+    get_unenriched_project_pairs,
 )
+from .graph import delete_memory_mentions, reconcile_entities
 from .principals import hard_off_exists
 from .session_memory_archive import consenting_owners
+from .session_scan import (
+    get_idle_working_sessions as get_idle_working_sessions,
+)
+from .session_scan import (
+    get_material_working_sessions as get_material_working_sessions,
+)
 from .subagent_turn_fact_run import delete_runs_of_reports
 
 
@@ -610,278 +617,6 @@ async def insert_memories(
 async def insert_concepts(session: AsyncSession, rows: list[dict[str, Any]]) -> None:
     """Bulk-append memory-concept link rows (caller commits)."""
     session.add_all([MemoryConcept(**row) for row in rows])
-
-
-class _ByteLength(FunctionElement[int]):
-    """The byte length of a text value. PostgreSQL ``octet_length`` reads the stored size without
-    detoasting. SQLite lacks ``octet_length`` before 3.43, so it measures the BLOB cast."""
-
-    type = Integer()
-    inherit_cache = True
-
-
-@compiles(_ByteLength)
-def _compile_byte_length(element: _ByteLength, compiler: Any, **kw: Any) -> str:
-    return f"octet_length({compiler.process(element.clauses, **kw)})"
-
-
-@compiles(_ByteLength, "sqlite")
-def _compile_byte_length_sqlite(element: _ByteLength, compiler: Any, **kw: Any) -> str:
-    return f"length(CAST({compiler.process(element.clauses, **kw)} AS BLOB))"
-
-
-def _content_floor(min_content_chars: int) -> ColumnElement[bool]:
-    """``length(content) >= min_content_chars`` for a capture turn, without detoasting a long one.
-
-    PostgreSQL ``length()`` detoasts the whole value, and ``octet_length()`` does not. UTF-8 takes
-    at most 4 bytes for a character, so a value of ``4 * N`` bytes or more holds N characters or
-    more. Only a shorter value needs ``length()``. One CASE keeps the row estimate of a plain
-    filter, which an OR would not.
-    """
-    content = MemoryCaptureTurn.content
-    long_by_bytes = _ByteLength(content) >= 4 * min_content_chars
-    return case((long_by_bytes, min_content_chars), else_=func.length(content)) >= min_content_chars
-
-
-async def get_unenriched_project_pairs(
-    sm: async_sessionmaker[AsyncSession],
-    *,
-    user_ids: Collection[str] | None = None,
-    min_content_chars: int = 0,
-) -> list[tuple[str, str]]:
-    """Distinct (userId, project) pairs present in the unenriched backlog.
-
-    Exists for a caller that must resolve a per-project policy this layer cannot express —
-    the inject tri-state's nearest-explicit-ancestor cascade, whose owner is outside
-    this repository layer and which this layer may never import. The caller resolves these
-    keys and hands the effectively-off ones back to ``get_unenriched`` as *exclude_pairs*.
-    NULL projects are dropped: a global row belongs to no project and is never disable-able.
-
-    *user_ids* restricts the scan to those owners (None: every owner). The caller passes the
-    owners that can resolve a project OFF at all, so the scan does not read the backlog of the
-    others. *min_content_chars* applies the length floor of :func:`_unenriched_conditions`
-    (0 = disabled). A turn under it can never enrich, so a pair that holds only such turns needs
-    no exclusion, and reading those turns is what makes the scan slow on a session with many
-    short turns. Both narrowings keep the scan complete for the pairs the selection can reach.
-    The scan has no capture-time cutoff. The priority lane reads only recent turns
-    (``captured_since``), so the scan covers a superset of the lane rows. That superset makes
-    the exclusions complete.
-    """
-    if user_ids is not None and not user_ids:
-        return []
-    stmt = (
-        select(MemoryCaptureTurn.userId, MemoryCaptureTurn.project)
-        .outerjoin(SessionMemory, SessionMemory.sessionContentId == MemoryCaptureTurn.id)
-        .where(SessionMemory.id.is_(None), ~_ARCHIVED_TURN, MemoryCaptureTurn.project.is_not(None))
-        .distinct()
-    )
-    if user_ids is not None:
-        stmt = stmt.where(MemoryCaptureTurn.userId.in_(user_ids))
-    if min_content_chars > 0:
-        stmt = stmt.where(_content_floor(min_content_chars))
-    async with sm() as session:
-        return [(row[0], cast(str, row[1])) for row in (await session.execute(stmt)).all()]
-
-
-# A capture turn whose memory the retention sweep archived. The turn outlives the memory (the
-# capture window is its own), and enrichment asks only "is there a live memory row for this turn".
-# Without this clause the turn would enrich into a second live row, and the next sweep would
-# archive and delete that row again, once per capture window.
-_ARCHIVED_TURN = (
-    select(SessionMemoryArchive.id)
-    .where(SessionMemoryArchive.sessionContentId == MemoryCaptureTurn.id)
-    .exists()
-)
-
-
-def _unenriched_conditions(
-    exclude_pairs: Collection[tuple[str, str]] | None,
-    min_content_chars: int = 0,
-) -> list[ColumnElement[bool]]:
-    """The enrichment-eligibility predicate shared by both selection legs.
-
-    It is the anti-join on "has no ``SessionMemory`` row yet", which the caller's ``FROM`` must
-    supply, plus every rule of :func:`_enrichable_turn_conditions`.
-    """
-    return [
-        SessionMemory.id.is_(None),
-        *_enrichable_turn_conditions(exclude_pairs, min_content_chars),
-    ]
-
-
-def _enrichable_turn_conditions(
-    exclude_pairs: Collection[tuple[str, str]] | None,
-    min_content_chars: int = 0,
-) -> list[ColumnElement[bool]]:
-    """The eligibility rules of a capture turn, without the "has no memory row yet" rule.
-
-    A caller that only counts turns states that rule itself, as a ``NOT EXISTS`` over the turn id.
-
-    Extracted so the priority lane cannot drift from the FIFO backlog on WHICH rows are
-    enrichable: a lane that skipped either opt-out filter would enrich exactly the rows a
-    user disabled memory for, and would do it on the fast path. The two legs differ only in
-    ORDERING and in the live-session restriction — never in eligibility. Callers keep their
-    own FROM/join, so the emitted SQL of ``get_unenriched`` is unchanged by the extraction.
-
-    *min_content_chars* (0 = disabled) drops turns too short to ever become
-    a usable memory. It is a PARAMETER rather than a constant read here because the floor is
-    memory-domain policy and this repository layer may import only ``shared`` — same
-    arrangement as *exclude_pairs*, which the caller likewise resolves and hands down.
-    Filtering in the QUERY is load-bearing, not a style choice: eligibility is an anti-join
-    on "has no SessionMemory row yet", so a worker-side skip would leave every short row unenriched
-    forever, re-selected on every tick and permanently occupying the batch limit — the same
-    starvation the per-project opt-out is query-level to avoid.
-    """
-    disabled_project = (
-        select(MemoryPrincipalProject.userId)
-        .where(
-            MemoryPrincipalProject.userId == MemoryCaptureTurn.userId,
-            MemoryPrincipalProject.project == MemoryCaptureTurn.project,
-            MemoryPrincipalProject.injectDisabled.is_(True),
-        )
-        .exists()
-    )
-    conditions: list[ColumnElement[bool]] = [~_ARCHIVED_TURN, ~disabled_project]
-    if min_content_chars > 0:
-        conditions.append(_content_floor(min_content_chars))
-    if exclude_pairs:
-        conditions.append(
-            or_(
-                MemoryCaptureTurn.project.is_(None),
-                ~or_(
-                    *(
-                        and_(MemoryCaptureTurn.userId == user, MemoryCaptureTurn.project == project)
-                        for user, project in exclude_pairs
-                    )
-                ),
-            )
-        )
-    return conditions
-
-
-async def get_unenriched(
-    sm: async_sessionmaker[AsyncSession],
-    *,
-    limit: int = 100,
-    exclude_pairs: Collection[tuple[str, str]] | None = None,
-    min_content_chars: int = 0,
-) -> list[dict[str, Any]]:
-    """Oldest-first page of MemoryCaptureTurn rows with no matching SessionMemory yet,
-    excluding rows whose (userId, project) the user has disabled memory for
-    and rows shorter than *min_content_chars* (0 = disabled).
-
-    Anti-join via LEFT OUTER JOIN ... WHERE NULL for the enrichment cursor, plus two
-    per-project opt-out filters (see :func:`_unenriched_conditions`) — all portable across
-    sqlite/postgresql. Excluding at the query level (not a per-row skip in the worker) keeps
-    disabled rows from permanently occupying the batch limit and starving newer rows.
-
-    This is the enrichment worker's BACKLOG leg, and its plan is load-bearing: a plain
-    ordered anti-join whose ``LIMIT`` short-circuits on ``ts``. The priority lane
-    is a SEPARATE query (:func:`get_unenriched_for_sessions`) unioned in Python for
-    exactly that reason — folding liveness in as a computed-boolean ``ORDER BY`` term would
-    give the sort an unindexable leading key, materialise the whole candidate set, and run
-    the memory pool's statement_timeout out on a path whose failure handler returns 0.
-
-    Returns id, ts, userId, sessionId, role, content, project, originClass, sessionKind, agentId —
-    everything the enrichment pipeline needs to embed + concept-tag, plus the capture-time
-    provenance pair and the agent id it copies onto the memory row.
-    """
-    stmt = (
-        select(MemoryCaptureTurn)
-        .outerjoin(SessionMemory, SessionMemory.sessionContentId == MemoryCaptureTurn.id)
-        .where(*_unenriched_conditions(exclude_pairs, min_content_chars))
-        .order_by(MemoryCaptureTurn.ts.asc(), MemoryCaptureTurn.id.asc())
-        .limit(limit)
-    )
-    async with sm() as session:
-        rows = list((await session.scalars(stmt)).all())
-    return [
-        {
-            "id": r.id,
-            "ts": r.ts,
-            "userId": r.userId,
-            "sessionId": r.sessionId,
-            "role": r.role,
-            "content": r.content,
-            "project": r.project,
-            "originClass": r.originClass,
-            "sessionKind": r.sessionKind,
-            "agentId": r.agentId,
-        }
-        for r in rows
-    ]
-
-
-async def get_unenriched_for_sessions(
-    sm: async_sessionmaker[AsyncSession],
-    *,
-    session_ids: Sequence[str],
-    limit: int,
-    exclude_pairs: Collection[tuple[str, str]] | None = None,
-    min_content_chars: int = 0,
-    captured_since: str | None = None,
-) -> list[dict[str, Any]]:
-    """The enrichment worker's PRIORITY lane: up to *limit* unenriched rows
-    belonging to the currently-live *session_ids*, interleaved round-robin across them.
-
-    Same eligibility predicate as :func:`get_unenriched` (shared, see
-    :func:`_unenriched_conditions`) plus ``sessionId IN :session_ids``, which is what makes
-    this cheap — the restriction is served by ``ix_memory_capture_turn_sessionId`` over a
-    handful of ids, instead of ranking the whole unenriched backlog.
-
-    FAIRNESS is expressed entirely in the RANKING key, never as a skip predicate — the
-    lesson carried over from consolidation_jobs._CANDIDATE_CTE (whose shape this
-    mirrors: ``ROW_NUMBER() OVER (PARTITION BY ... ORDER BY ...)``, then ``ORDER BY rn``,
-    then ``LIMIT``, with no ``rn <=`` filter). Round 1 takes every live session's oldest
-    pending row before any session's second row, so one hot session cannot monopolise the
-    lane, and a session with less work simply leaves its slots to the others rather than
-    holding a reserved share. There is deliberately NO cross-tick "served last tick" state:
-    that is the WHERE-clause skip that lesson removed, and here it would be worse still —
-    enrichment consumes its rows permanently, so a skipped session's rows would sit out a
-    tick for nothing.
-
-    *captured_since* (an ISO ``ts`` string, None = unbounded) adds ``ts >= captured_since``.
-    A live session keeps old turns that never enrich, and without the bound each tick would
-    read them again. They stay reachable through the backlog leg. The cascade pair scan needs
-    no matching bound, because it reads the whole backlog of every user with an OFF key.
-
-    Returns the same ten fields as :func:`get_unenriched`, so the two legs union directly.
-    """
-    if not session_ids or limit <= 0:
-        return []
-    session_conditions: list[ColumnElement[bool]] = [MemoryCaptureTurn.sessionId.in_(session_ids)]
-    if captured_since is not None:
-        session_conditions.append(MemoryCaptureTurn.ts >= captured_since)
-    ranked = (
-        select(
-            MemoryCaptureTurn.id,
-            MemoryCaptureTurn.ts,
-            MemoryCaptureTurn.userId,
-            MemoryCaptureTurn.sessionId,
-            MemoryCaptureTurn.role,
-            MemoryCaptureTurn.content,
-            MemoryCaptureTurn.project,
-            MemoryCaptureTurn.originClass,
-            MemoryCaptureTurn.sessionKind,
-            MemoryCaptureTurn.agentId,
-            func.row_number()
-            .over(
-                partition_by=MemoryCaptureTurn.sessionId,
-                order_by=(MemoryCaptureTurn.ts.asc(), MemoryCaptureTurn.id.asc()),
-            )
-            .label("rn"),
-        )
-        .outerjoin(SessionMemory, SessionMemory.sessionContentId == MemoryCaptureTurn.id)
-        .where(*session_conditions, *_unenriched_conditions(exclude_pairs, min_content_chars))
-        .subquery()
-    )
-    stmt = (
-        select(*(column for column in ranked.c if column.key != "rn"))
-        .order_by(ranked.c.rn.asc(), ranked.c.ts.asc(), ranked.c.id.asc())
-        .limit(limit)
-    )
-    async with sm() as session:
-        return [dict(row) for row in (await session.execute(stmt)).mappings()]
 
 
 _TERM_COUNTS_PER_STATEMENT: Final = 500

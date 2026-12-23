@@ -19,6 +19,7 @@ from pydantic_core import PydanticUseDefault
 from pydantic_settings import SettingsConfigDict
 from sqlalchemy.engine import URL, make_url
 
+from .settings_enrichment import EnrichmentTickSettings
 from .settings_recall_content import RecallContentSettings
 
 _MEMORY_DATABASE_SUFFIX = "_memory"
@@ -180,7 +181,7 @@ def parse_service_auth_tokens(raw: str) -> dict[str, str]:
     return tokens
 
 
-class MemorySettings(RecallContentSettings):
+class MemorySettings(RecallContentSettings, EnrichmentTickSettings):
     model_config = SettingsConfigDict(env_prefix="", extra="ignore", hide_input_in_errors=True)
 
     @field_validator("*", mode="before")
@@ -487,12 +488,6 @@ class MemorySettings(RecallContentSettings):
     # and any admin override down at runtime; enrichment.py's _BATCH_HARD_CAP_MAX (64)
     # is the absolute ceiling neither this default nor a UI value may exceed.
     memory_enrichment_batch_hard_cap: int = 24
-    # Duty-cycle throttle: pause this long between per-row embeds inside a batch
-    # so the enrichment worker can't monopolize a small host's only core while a
-    # backlog drains. 0 = off (right for >=2 vCPU); 150 is the recommended start
-    # for a 1-vCPU deploy (caps enrichment at ~6-7 rows/s and leaves the proxy
-    # responsive).
-    memory_enrichment_throttle_ms: int = 0
     # Retention sweep (delete_old) runs every Nth enrichment tick rather than every
     # tick — deletes are far cheaper to batch than to run every 10s.
     memory_sweep_every_n_ticks: int = 360

@@ -40,8 +40,6 @@ from ..ingestion.dedup_sweep import (
     sweep_enabled,
 )
 from ..ingestion.enrichment import (
-    effective_live_share_pct,
-    effective_live_window_sec,
     effective_min_content_chars,
     effective_reembed_stall_warn_ticks,
     effective_throttle_ms,
@@ -123,6 +121,7 @@ from ..shared.runtime_config import (
     subagent_turn_facts_spend_share_pct,
     subagent_turn_facts_user_ids,
 )
+from .settings_view_enrichment import enrichment_status, enrichment_values
 from .settings_view_recall_content import recall_content_status, recall_content_values
 
 
@@ -445,6 +444,7 @@ def setting_status(server: dict[str, Any]) -> dict[str, dict[str, Any]]:
             "inherited": server.get("memoryAgentReportedEnabled") is None,
         },
         **recall_content_status(server),
+        **enrichment_status(server),
         "memoryInjectionSignalBatchSize": {
             "effective": effective_injection_signal_batch_size(),
             "inherited": server.get("memoryInjectionSignalBatchSize") is None,
@@ -629,17 +629,9 @@ def setting_status(server: dict[str, Any]) -> dict[str, dict[str, Any]]:
             "effective": effective_reembed_stall_warn_ticks(),
             "inherited": server.get("memoryReembedStallWarnTicks") is None,
         },
-        "memoryEnrichmentLiveSharePct": {
-            "effective": effective_live_share_pct(),
-            "inherited": server.get("memoryEnrichmentLiveSharePct") is None,
-        },
         "memoryMinContentChars": {
             "effective": effective_min_content_chars(),
             "inherited": server.get("memoryMinContentChars") is None,
-        },
-        "memoryEnrichmentLiveWindowSec": {
-            "effective": effective_live_window_sec(),
-            "inherited": server.get("memoryEnrichmentLiveWindowSec") is None,
         },
         "memoryConsolidationWindowChars": {
             "effective": effective_consolidation_window_chars(),
@@ -788,6 +780,7 @@ def memory_settings_view(server: dict[str, Any]) -> dict[str, Any]:
     view["memoryInjectionMaxChars"] = effective_injection_max_chars()
     view["memoryAgentReportedEnabled"] = agent_report_enabled()
     view.update(recall_content_values())
+    view.update(enrichment_values())
     # A stored value outside [0.80, 1.0] reads as off, so report what the recall injection uses.
     view["memoryInblockDedupThreshold"] = inblock_dedup_threshold()
     # A stored action the sweep cannot read does not archive, and a stored day count outside
@@ -883,12 +876,6 @@ def memory_settings_view(server: dict[str, Any]) -> dict[str, Any]:
     # until pinned) is replaced with the resolved provider gate.
     view["memoryReembedStallWarnTicks"] = effective_reembed_stall_warn_ticks()
     view["memoryEmbedderEnabled"] = effective_embedder_provider() != "none"
-    # The priority-lane pair, same overwrite for the same reason: both tri-state, so
-    # the raw row is null until an admin pins one. The share's stored 0 is a real "lane off"
-    # and survives the overwrite verbatim (optional_int_setting returns it); the window has
-    # no storable 0 at all (its lo=2 floor), so there is nothing for the overwrite to lose.
-    view["memoryEnrichmentLiveSharePct"] = effective_live_share_pct()
-    view["memoryEnrichmentLiveWindowSec"] = effective_live_window_sec()
     # The capture floor, same overwrite for the same reason: tri-state, and
     # its stored 0 ("keep every turn") survives verbatim through optional_int_setting.
     view["memoryMinContentChars"] = effective_min_content_chars()

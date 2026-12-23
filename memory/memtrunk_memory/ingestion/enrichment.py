@@ -24,25 +24,6 @@ from typing import Any
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-# Absolute on purpose: relatively importing the top-level metrics module from inside a
-# memory/ subpackage can silently resolve to a memory-local `metrics`.
-from ..shared.platform import metrics
-
-from ..shared.platform.invalidation import (
-    SESSION_CONTENT_DOMAIN,
-    publish_invalidation,
-    register_handler,
-)
-from ..shared.platform.locks import try_advisory_lock
-from ..shared.platform.logs import logger
-from ..shared.platform.periodic import (
-    run_periodic,
-    start_periodic,
-    stop_periodic,
-    touch_heartbeat,
-)
-from ..shared.platform.clock import now_iso
-from ..shared.text_scrub import scrub_secrets_text
 from ..clients.embedder_client import (
     Embedder,
     EmbedFailureKind,
@@ -59,6 +40,24 @@ from ..repositories.erase_guard import (
     surviving_turns,
 )
 from ..shared.chunking import chunking_enabled, split_into_chunks
+
+# Absolute on purpose: relatively importing the top-level metrics module from inside a
+# memory/ subpackage can silently resolve to a memory-local `metrics`.
+from ..shared.platform import metrics
+from ..shared.platform.clock import now_iso
+from ..shared.platform.invalidation import (
+    SESSION_CONTENT_DOMAIN,
+    publish_invalidation,
+    register_handler,
+)
+from ..shared.platform.locks import try_advisory_lock
+from ..shared.platform.logs import logger
+from ..shared.platform.periodic import (
+    run_periodic,
+    start_periodic,
+    stop_periodic,
+    touch_heartbeat,
+)
 from ..shared.runtime_config import (
     MEMORY_RETENTION_DAYS_MAX,
     bool_setting,
@@ -70,6 +69,8 @@ from ..shared.runtime_config import (
     retention_action,
     server_settings,
 )
+from ..shared.text_scrub import scrub_secrets_text
+from .backlog_cursor import _cascade_disabled_pairs
 from .concepts import extract_concepts
 
 _task: asyncio.Task[None] | None = None
@@ -464,42 +465,6 @@ def _score_importance(row: dict[str, Any]) -> float:
     return min(score, 1.0)
 
 
-async def _cascade_disabled_pairs(
-    sm: async_sessionmaker[AsyncSession], *, min_content_chars: int = 0
-) -> set[tuple[str, str]]:
-    """The (userId, project) pairs in the unenriched backlog whose inject state resolves OFF
-    through the ancestor cascade — the enrichment exclusions ``get_unenriched``'s
-    exact-key anti-join cannot see, because a descendant of a disabled root has no row of
-    its own.
-
-    Resolved HERE rather than in the repository because the repository
-    cannot express the cascade. One query per tick at most, and none at all in the common case:
-    with no explicit-OFF key anywhere, nothing can resolve off (the root default is ON), so the
-    backlog scan is skipped entirely. With one, the scan reads only the backlog of the users
-    that own an explicit-OFF key, and only turns of at least *min_content_chars* (the floor the
-    selection applies, so a turn it cannot select needs no exclusion).
-
-    Fails CLOSED: an error propagates. A dropped exclusion would enrich the turns of a project the
-    user switched off. The caller holds back the enrichment of the tick instead. A failure that
-    repeats shows as a selection stall.
-    """
-    from ..repositories.session_memory import get_unenriched_project_pairs  # noqa: PLC0415
-    from ..repositories.principals import get_inject_scopes_by_user  # noqa: PLC0415
-    from ..shared.project_scope import inject_state_for_project  # noqa: PLC0415
-
-    async with sm() as session:
-        scopes = await get_inject_scopes_by_user(session)
-    if not (off_users := {user_id for user_id, (_on, off) in scopes.items() if off}):
-        return set()
-    return {
-        (user_id, project)
-        for user_id, project in await get_unenriched_project_pairs(
-            sm, user_ids=off_users, min_content_chars=min_content_chars
-        )
-        if not inject_state_for_project(project, *scopes[user_id])
-    }
-
-
 def _reset_enrich_selection_stall() -> None:
     """Zero the consecutive enrichment-SELECTION-failure streak: a tick where neither lane's
     query raised, whether or not either found rows (a drained backlog is success, not a
@@ -665,8 +630,8 @@ async def enrich_batch(sm: async_sessionmaker[AsyncSession]) -> int:
     is logged and returns 0 rather than propagating. Directly unit-testable —
     not just reachable through the background loop.
     """
-    from ..repositories.session_memory import insert_concepts, insert_memories  # noqa: PLC0415
     from ..repositories.graph import link_mentions, upsert_entities  # noqa: PLC0415
+    from ..repositories.session_memory import insert_concepts, insert_memories  # noqa: PLC0415
     from ..shared.entities import extract_entity_mentions  # noqa: PLC0415
 
     rows = await _select_batch_rows(sm, batch=await _current_batch_size(sm))

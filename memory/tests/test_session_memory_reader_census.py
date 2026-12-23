@@ -110,6 +110,7 @@ CANDIDATE_LEGS = ("lexical_search", "dense_search", "dense_search_chunks", "conc
 PKG = "memory/memtrunk_memory/"
 REPOS = f"{PKG}repositories/"
 SM = f"{REPOS}session_memory.py"
+BACKLOG = f"{REPOS}enrichment_backlog.py"
 
 _GATED = ("isLatest-gated", "carries the isLatest predicate")
 _LEG = ("final-gate-protected", "candidate leg; fetch_memories gates it")
@@ -183,15 +184,7 @@ CLASSIFIED: dict[str, dict[str, tuple[str, ...]]] = {
         "_other_project_sessions": ("archive-or-purge", "erasure scope check"),
         "remove": ("archive-or-purge", "erasure by lineage closure"),
     },
-    SM: {
-        "_chunk_project_orm": _LEG,
-        "_chunk_project_sql": _LEG,
-        "_build_dense_search_sql": _LEG,
-        "lexical_search": _LEG,
-        "dense_search": _LEG,
-        "dense_search_chunks": _LEG,
-        "concept_search": _LEG,
-        "_term_stats": ("hidden-excluded", "term counts that rank live rows skip hidden rows"),
+    BACKLOG: {
         "get_unenriched_project_pairs": (
             "other-tier-only",
             "capture turns that own no memory row yet",
@@ -212,6 +205,16 @@ CLASSIFIED: dict[str, dict[str, tuple[str, ...]]] = {
             "capture turns that own no memory row yet",
             "_unenriched_conditions",
         ),
+    },
+    SM: {
+        "_chunk_project_orm": _LEG,
+        "_chunk_project_sql": _LEG,
+        "_build_dense_search_sql": _LEG,
+        "lexical_search": _LEG,
+        "dense_search": _LEG,
+        "dense_search_chunks": _LEG,
+        "concept_search": _LEG,
+        "_term_stats": ("hidden-excluded", "term counts that rank live rows skip hidden rows"),
         "fetch_embedding_stale": _WORKER,
         "mark_embed_failure": ("writer-only", "writes counters on held rows"),
         "fetch_chunk_stale": _WORKER,
