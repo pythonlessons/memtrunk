@@ -586,7 +586,8 @@ async def test_a_sweep_moves_the_restatements_of_a_loser(
     sm, monkeypatch, loser_session: str
 ) -> None:
     await _two_facts(sm, monkeypatch, second_session=loser_session)
-    await say(sm, monkeypatch, S3, TWO)
+    # The same words in capitals fold into the second fact without an adjudicator.
+    await say(sm, monkeypatch, S3, TWO.upper())
     assert (await shapes(sm))[TWO] == ("semantic", True, None)
     (third,) = [r for r in await derived(sm) if r.tier == "restated"]
     assert third.supersededBy == (await row(sm, TWO)).id
