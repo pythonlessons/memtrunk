@@ -2,7 +2,7 @@
 
 Every tool runs as the caller and nothing in the arguments can name another user. Six tools use only
 the caller's memory. ``recall`` can also return rows of other users when project sharing is on
-(``_expand_share_scope`` in ``injection/recall_injection.py``).
+(``_expand_share_scope`` in ``injection/share_scope.py``).
 A tool that ran but was refused for a domain reason (a consent opt-out, an oversize payload) is a
 normal result with ``isError: true`` so the model can read why. The gateway owns the JSON-RPC
 protocol, the caller's authentication and the folding of ``project`` to its canonical form.
