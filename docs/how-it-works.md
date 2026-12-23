@@ -362,7 +362,7 @@ environment. No default sets a limit, so a recall works as before until you chan
 - PostgreSQL joins the plain words of a query with AND. So a long query often matches nothing, but
   the search still reads the index entries of each word.
 - `memoryLexicalMaxTerms` keeps the first distinct words that are not English stop words. A query
-  of stop words only keeps its first words. Fewer plain words can only widen the match.
+  with no such word goes through unchanged. Fewer plain words can only widen the match.
 - With the term cap on, the words are joined with AND. Quotes, `or` and a minus sign lose their
   meaning, and the search leaves out an excluded word or phrase.
 - `memoryLexicalMaxRows` ranks the matching rows that the database stored last. The filters for

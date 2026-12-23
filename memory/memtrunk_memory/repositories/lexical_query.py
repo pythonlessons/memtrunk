@@ -33,20 +33,19 @@ _STOP_WORDS: Final = STOP_WORDS | {"just", "now"}
 
 
 def _first_words(query: str, max_terms: int) -> str:
-    """The first *max_terms* distinct words of *query* that are not stop words, or the first words
-    when each one is a stop word.
+    """The first *max_terms* distinct words of *query* that are not stop words.
 
     A word keeps its text, so PostgreSQL reads it as it does in the full query. An excluded word
-    is left out. A query with no other word comes back unchanged.
+    is left out. A query with no other word comes back unchanged, because PostgreSQL drops its
+    stop words itself.
     """
     spaced = _EXCLUDED_PHRASE.sub(" ", query.lower()).replace('"', " ")
     # Strip first. A minus sign that a quote or a bracket hides would else exclude the word.
     stripped = (word.strip(_EDGE_PUNCTUATION) for word in spaced.split())
     words = dict.fromkeys(word for word in stripped if not word.startswith("-"))
     tokens = {word: tokenize(word) for word in words}
-    searchable = [word for word, parts in tokens.items() if parts]
-    content = [word for word in searchable if not _STOP_WORDS.issuperset(tokens[word])]
-    return " ".join((content or searchable)[:max_terms]) or query
+    content = [word for word, parts in tokens.items() if not _STOP_WORDS.issuperset(parts)]
+    return " ".join(content[:max_terms]) or query
 
 
 def lexical_statement(
