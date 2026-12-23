@@ -1,6 +1,6 @@
 [project]
 name = "memtrunk"
-version = "0.9.0"
+version = "0.9.1"
 description = "MemTrunk: self-hosted long-term memory for coding agents, with an MCP server and an optional ONNX embedder service."
 readme = "README.md"
 license = "Apache-2.0"

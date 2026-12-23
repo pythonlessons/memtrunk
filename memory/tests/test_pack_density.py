@@ -537,7 +537,7 @@ async def test_the_mcp_call_renders_in_pack_order_and_k_keeps_the_top_of_it(
         return True
 
     async def scope(*_args: Any, **_kwargs: Any) -> Any:
-        return SimpleNamespace(effective_project=None)
+        return SimpleNamespace(effective_project=None, scoped_user_id="u")
 
     async def persist(**kwargs: Any) -> None:
         persisted.append(kwargs)
@@ -572,7 +572,7 @@ async def test_the_mcp_call_without_a_gate_keeps_time_order(
         return True
 
     async def scope(*_args: Any, **_kwargs: Any) -> Any:
-        return SimpleNamespace(effective_project=None)
+        return SimpleNamespace(effective_project=None, scoped_user_id="u")
 
     async def recalled(*_args: Any, **_kwargs: Any) -> list[dict[str, Any]]:
         return rows

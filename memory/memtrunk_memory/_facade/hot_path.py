@@ -10,6 +10,7 @@ from ..injection.ledger import (
     reset_owner,
     strip_directives,
 )
+from ..injection.ledger_erase import RowSources
 from ..injection.live_sessions import (
     build_live_sessions_deadlined,
     execute_service_live_sessions,
@@ -95,6 +96,7 @@ __all__: list[str] = [
     "LiveSessionsServiceResponse",
     "RecallServiceRequest",
     "RecallServiceResponse",
+    "RowSources",
     "SiblingFacts",
     "WireFormatError",
     "WorkspaceFacts",

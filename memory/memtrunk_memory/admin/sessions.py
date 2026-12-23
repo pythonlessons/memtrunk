@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from ..injection.ledger import reset_owner
+from ..injection.ledger_erase import erasing
 from ..repositories.session_erasure import (
     SessionErasureConflict,
     inventory,
@@ -11,7 +11,6 @@ from ..repositories.session_erasure import (
 )
 from ..shared import extensions
 from ..shared.platform.engine import get_memory_sessionmaker
-from ..shared.platform.logs import logger
 from .envelope import AdminCall, AdminResult, MemoryActor, MemoryAdminError
 
 
@@ -39,7 +38,11 @@ async def erase_sessions(actor: MemoryActor, call: AdminCall) -> AdminResult:
     await extensions.erasure_provider().before_erasure(actor.user_id)
     project = _project(call.body["project"])
     try:
-        async with get_memory_sessionmaker()() as session, session.begin():
+        async with (
+            erasing(actor.user_id, unchanged=SessionErasureConflict),
+            get_memory_sessionmaker()() as session,
+            session.begin(),
+        ):
             deleted = await remove(
                 session, user_id=actor.user_id, project=project, session_ids=call.body["sessionIds"]
             )
@@ -48,8 +51,4 @@ async def erase_sessions(actor: MemoryActor, call: AdminCall) -> AdminResult:
             )
     except SessionErasureConflict as exc:
         raise MemoryAdminError(409, {"conflictCount": exc.count}) from exc
-    try:
-        reset_owner(user_id=actor.user_id)
-    except Exception:
-        logger.error("Local memory ledger invalidation failed", exc_info=True)
     return AdminResult({"deleted": deleted, "spansOtherProjects": sorted(spans_other_projects)})
