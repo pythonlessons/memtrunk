@@ -25,6 +25,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The embedder logs a warning at startup when `MEMORY_EMBEDDER_AUTH_TOKEN` has a character that is not ASCII. Every guarded route refuses every request with such a token. The warning never shows the value.
 - A slow reranker load no longer delays the embedder load. `/rerank` requests share one load and hold no thread while they wait, and each shared load runs on a thread of its own.
 - A log call on a worker thread now hands the entry to the event loop of each `/logs/stream` reader with a thread-safe call. A closed loop or a full queue does not break the log call.
+- A digest that fails or waits for a retry now counts its model calls against the daily spend caps. This covers a stall, the time limit of a session, a cancel, a refused reply and a server error. Before, these calls did not count, so a user could pass a cap. A call that never got a connection to the server counts as zero.
+- A write that rolls back now keeps the spend of its duplicate check call. This covers a digest, the facts of an agent report, the turn facts of a subagent and the fact mining of digests. Before, the rollback could remove this spend.
 
 ## [0.9.1] - 2026-12-23
 

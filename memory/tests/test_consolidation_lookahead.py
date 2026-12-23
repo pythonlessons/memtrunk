@@ -406,9 +406,9 @@ async def test_the_prefetch_meter_is_its_own_not_the_meter_of_the_creator() -> N
     )
     with spend_meter_scope() as creator:
         prefetch = consolidation._start_digest_prefetch(item, RateLimiter(), asyncio.Semaphore(1))
-        ready = await prefetch.task
+        await prefetch.task
     assert creator.attempts == 0
-    assert (ready.meter.attempts, ready.meter.known_subtotal) == (1, 0.25)
+    assert (prefetch.meter.attempts, prefetch.meter.known_subtotal) == (1, 0.25)
 
 
 async def test_a_lookahead_run_stores_what_the_sequential_run_stores(

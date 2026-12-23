@@ -536,3 +536,107 @@ async def test_stop_warns_when_the_final_flush_cannot_write_the_spend(fence_db, 
     await digest_spend.stop_buffering()
     assert any("discarded unwritten spend for 1 bucket" in message for message in warnings)
     assert await _cost(fence_db) == 0.0
+
+
+# --- charging sessions ------------------------------------------------------------------------
+
+
+async def test_a_charge_on_a_charging_session_waits_for_the_close_and_counts_until_then(fence_db):
+    async with digest_spend.charging_session(fence_db.sm) as session:
+        await _charge(fence_db, 0.5, session=session)
+        await _charge(fence_db, 0.25, session=session)
+        assert not session.in_transaction()
+        assert await _stored(fence_db) is None
+        assert await _cost(fence_db) == 0.75
+        assert not await _reserve(fence_db, 0.5, 1.0)
+    assert await _stored(fence_db) == (0.75, 2)
+    assert await _cost(fence_db) == 0.75
+    assert digest_spend._deferred == {}
+
+
+async def test_a_rollback_of_a_charging_session_keeps_the_charge(fence_db):
+    with pytest.raises(LookupError):
+        async with digest_spend.charging_session(fence_db.sm) as session, session.begin():
+            await _charge(fence_db, 0.5, session=session)
+            raise LookupError("the store failed")
+    assert await _stored(fence_db) == (0.5, 1)
+    assert digest_spend._deferred == {}
+
+
+async def test_a_charging_session_with_the_buffer_on_charges_the_buffer(fence_db, monkeypatch):
+    _stop_the_loop(monkeypatch)
+    digest_spend.start_buffering(fence_db.sm)
+    async with digest_spend.charging_session(fence_db.sm) as session:
+        await _charge(fence_db, 0.5, session=session)
+        assert digest_spend._pending == {(USER, DAY): (0.5, 1)}
+        assert digest_spend._deferred == {}
+    assert await _cost(fence_db) == 0.5
+
+
+async def test_a_failed_write_of_a_held_charge_keeps_the_error_of_the_body(fence_db, monkeypatch):
+    write = AsyncMock(side_effect=OSError("disk"))
+    monkeypatch.setattr(digest_spend, "_upsert", write)
+    with pytest.raises(LookupError):
+        async with digest_spend.charging_session(fence_db.sm) as session:
+            await _charge(fence_db, 0.5, session=session)
+            await _charge(fence_db, 0.25, session=session)
+            raise LookupError("the store failed")
+    assert write.await_count == 2
+    assert digest_spend._deferred == {}
+    assert await _cost(fence_db) == 0.0
+
+
+def _gated_upsert(monkeypatch) -> tuple[asyncio.Event, asyncio.Event]:
+    """Hold each upsert between the two events."""
+    entered, release = asyncio.Event(), asyncio.Event()
+    real = digest_spend._upsert
+
+    async def upsert(*args: Any) -> None:
+        entered.set()
+        await release.wait()
+        await real(*args)
+
+    monkeypatch.setattr(digest_spend, "_upsert", upsert)
+    return entered, release
+
+
+async def _held_write(fence_db, entered: asyncio.Event) -> asyncio.Task[None]:
+    """Start a session that holds two charges, and wait until it writes the first one."""
+    running = asyncio.create_task(_two_held_charges(fence_db))
+    waiter = asyncio.create_task(entered.wait())
+    await asyncio.wait({running, waiter}, return_when=asyncio.FIRST_COMPLETED)
+    waiter.cancel()
+    assert entered.is_set(), f"the session ended before its write: {running}"
+    return running
+
+
+async def _two_held_charges(fence_db) -> None:
+    async with digest_spend.charging_session(fence_db.sm) as session:
+        await _charge(fence_db, 0.5, session=session)
+        await _charge(fence_db, 0.25, session=session)
+
+
+async def test_a_cancel_during_the_write_of_held_charges_loses_none(fence_db, monkeypatch):
+    entered, release = _gated_upsert(monkeypatch)
+    running = await _held_write(fence_db, entered)
+    running.cancel()
+    await asyncio.sleep(0)
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await running
+    assert await _stored(fence_db) == (0.75, 2)
+    assert digest_spend._deferred == {}
+
+
+async def test_a_second_cancel_during_the_write_still_releases_the_held_charges(
+    fence_db, monkeypatch
+):
+    entered, _release = _gated_upsert(monkeypatch)
+    running = await _held_write(fence_db, entered)
+    for _ in range(2):
+        running.cancel()
+        await asyncio.sleep(0)
+    with pytest.raises(asyncio.CancelledError):
+        await running
+    assert digest_spend._deferred == {}
+    assert await _stored(fence_db) is None

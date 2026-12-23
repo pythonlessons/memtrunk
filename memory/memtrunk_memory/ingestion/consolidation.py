@@ -895,13 +895,13 @@ class _ProgressRelay:
 class _DigestResult:
     digest: dict[str, Any]
     served: Summarizer
-    meter: SpendMeter
 
 
 @dataclass(frozen=True, slots=True)
 class _DigestPrefetch:
     task: asyncio.Task[_DigestResult]
     relay: _ProgressRelay
+    meter: SpendMeter
 
 
 def _start_digest_prefetch(
@@ -913,11 +913,12 @@ def _start_digest_prefetch(
     The task takes one of the batch-wide *slots* around the call only, so starting a prefetch
     never blocks the caller.
 
-    The task opens its own spend meter, because a task keeps the context of its creator and the
-    meter of the job does not exist yet. ``_digest_and_store`` absorbs it into the meter of the
-    job, which gives the charge of the sequential run."""
+    The prefetch owns a spend meter from its start, and the job of *item* uses it as its own
+    meter. So the call is charged like the call of a sequential job, also when it fails or when
+    no job uses it."""
     promotable, _ = _split_promotable(item.turns)
     relay = _ProgressRelay()
+    meter = SpendMeter()
 
     async def _digest_call(s: Summarizer) -> dict[str, Any]:
         await limiter.acquire()
@@ -925,13 +926,57 @@ def _start_digest_prefetch(
 
     async def _run() -> _DigestResult:
         async with slots:
-            with spend_meter_scope() as meter:
+            with spend_meter_scope(meter):
                 digest, served = await _run_with_failover_served(
                     item.candidates, "digest", _digest_call
                 )
-        return _DigestResult(digest, served, meter)
+        return _DigestResult(digest, served)
 
-    return _DigestPrefetch(asyncio.create_task(_run()), relay)
+    return _DigestPrefetch(asyncio.create_task(_run()), relay, meter)
+
+
+async def _add_digest_spend(
+    sm: async_sessionmaker[AsyncSession],
+    meter: SpendMeter,
+    *,
+    user_id: str,
+    bucket_day: str,
+    cost_usd: float,
+) -> None:
+    """Add the spend of the attempts of *meter* to the daily spend. Never raises."""
+    from ..repositories import digest_spend  # noqa: PLC0415
+
+    meter.settled = True
+    try:
+        await digest_spend.add_daily_cost(
+            sm, user_id=user_id, bucket_day=bucket_day, cost_usd=cost_usd
+        )
+    except Exception as exc:  # noqa: BLE001 - a charge failure must not change the job outcome
+        logger.warn(f"[MemoryConsolidation] spend accounting failed: {type(exc).__name__}")
+
+
+async def _charge_failed_digest(
+    sm: async_sessionmaker[AsyncSession], meter: SpendMeter, item: _Runnable, *, bucket_day: str
+) -> None:
+    """Charge the calls of a digest that stored nothing, one time. No call, or only calls that
+    cost nothing, add nothing."""
+    if not meter.settled and (cost := meter.charge(item.est, llm_served=False)) > 0:
+        await _add_digest_spend(
+            sm, meter, user_id=item.job["userId"], bucket_day=bucket_day, cost_usd=cost
+        )
+
+
+async def _drop_prefetch(
+    sm: async_sessionmaker[AsyncSession],
+    prefetch: _DigestPrefetch,
+    item: _Runnable,
+    *,
+    bucket_day: str,
+) -> None:
+    """End the call ahead of *item*, then charge what no job charged."""
+    prefetch.task.cancel()
+    await asyncio.wait({prefetch.task})
+    await _charge_failed_digest(sm, prefetch.meter, item, bucket_day=bucket_day)
 
 
 def _mean_importance(prior: list[dict[str, Any]], digest_importance: float | None) -> float | None:
@@ -964,7 +1009,8 @@ async def _synthesize(
     leaves exactly the arrangement without synthesis — the windows, standing.
 
     The call is charged as soon as it RETURNS, before the empty-reply check, because an
-    empty reply is still a call that spent money.
+    empty reply is still a call that spent money. A call that raises is charged with the digest
+    that it belongs to.
     """
     try:
 
@@ -1171,6 +1217,7 @@ async def _digest_and_store(
     """
     user_id, session_id, job_id = job["userId"], job["sessionId"], job["id"]
     from ..repositories import consolidation_jobs  # noqa: PLC0415
+    from ..repositories.digest_spend import charging_session  # noqa: PLC0415
     from ..repositories.session_memory import (  # noqa: PLC0415
         get_standing_session_digests,
         promote_and_stamp,
@@ -1208,8 +1255,6 @@ async def _digest_and_store(
             prefetched.relay.bind(_step)
             ready = await prefetched.task
             digest, served = ready.digest, ready.served
-            if (meter := current_spend_meter()) is not None:
-                meter.absorb(ready.meter)
         if (meter := current_spend_meter()) is not None:
             meter.served_llm = _is_llm_summarizer(served)
     promotable = covered_turns(promotable, digest)
@@ -1247,7 +1292,7 @@ async def _digest_and_store(
 
     await discard_if_memory_off(sm, user_id)
     digest_id: int | None = None
-    async with sm() as session:
+    async with charging_session(sm) as session:
         await _apply_worker_statement_timeout(session, statement_timeout_ms)
         if digest_text:
             # Event time of everything distilled from this episode: the episode ends at
@@ -1743,16 +1788,25 @@ async def _process_claimed_job(
     prefetched: _DigestPrefetch | None = None,
 ) -> bool:
     """Digest and store one admitted job in the digest pass; return True if consolidated."""
-    from ..repositories import consolidation_jobs, digest_spend  # noqa: PLC0415
+    from ..repositories import consolidation_jobs  # noqa: PLC0415
 
     job, turns, project, candidates, has_llm, est, synthesis_candidates = item
     gate_defer_sec = float(cfg["consolidationGateDeferSec"])
     gate_defer_max_sec = float(cfg["consolidationGateDeferMaxSec"])
     fault_alert_threshold = int(cfg["consolidationFaultDeferAlertThreshold"])
+    meter = SpendMeter() if prefetched is None else prefetched.meter
+
+    async def _charge_failed() -> None:
+        """Charge the paid calls of this item before its job goes back to the queue."""
+        if prefetched is None:
+            await _charge_failed_digest(sm, meter, item, bucket_day=bucket_day)
+        else:
+            await _drop_prefetch(sm, prefetched, item, bucket_day=bucket_day)
 
     async with semaphore:
         off_now, off_error = await memory_off_verdict(sm, {job["userId"]})
         if off_now or off_error is not None:
+            await _charge_failed()
             await _release_memory_gate_job(
                 sm,
                 job,
@@ -1771,7 +1825,7 @@ async def _process_claimed_job(
             try:
                 async with ceiling_cm, stall_cm:
                     await progress.start("start")
-                    with spend_meter_scope() as meter:
+                    with spend_meter_scope(meter):
                         measurement = await _digest_and_store(
                             sm,
                             job=job,
@@ -1795,10 +1849,12 @@ async def _process_claimed_job(
                     raise _ItemCeilingExceeded from exc
                 raise
         except asyncio.CancelledError:
+            await _charge_failed()
             with contextlib.suppress(Exception):
                 await consolidation_jobs.release(sm, job["id"], reason="cancelled")
             raise
         except _ItemStalled:
+            await _charge_failed()
             if (streak := _defer_streak(job, "stalled")) < _STALL_MAX_FREE_DEFERS:
                 await consolidation_jobs.release(
                     sm,
@@ -1817,9 +1873,11 @@ async def _process_claimed_job(
             await _counted_consolidation_fail(sm, job, project, "stalled", cfg=cfg)
             return False
         except _ItemCeilingExceeded:
+            await _charge_failed()
             await _counted_consolidation_fail(sm, job, project, "item_ceiling_exceeded", cfg=cfg)
             return False
         except Exception as exc:  # noqa: BLE001 — a per-item failure
+            await _charge_failed()
             dead_threshold = int(cfg["consolidationDeadLetterThreshold"])
             if (
                 isinstance(exc, SummarizerUnavailableError)
@@ -1885,21 +1943,16 @@ async def _process_claimed_job(
             )
             return False
 
-        if has_llm:
-            try:
-                await digest_spend.add_daily_cost(
-                    sm,
-                    user_id=job["userId"],
-                    bucket_day=bucket_day,
-                    cost_usd=meter.charge(
-                        est,
-                        llm_served=has_llm if meter.served_llm is None else meter.served_llm,
-                    ),
-                )
-            except Exception as exc:  # noqa: BLE001 — a charge failure must not fail the digest
-                logger.warn(
-                    f"[MemoryConsolidation] spend accounting failed: {type(exc).__name__}"
-                )
+        # A digest without an LLM candidate can still hold the attempts of a failed synthesis.
+        if has_llm or meter.attempts:
+            llm_served = has_llm if meter.served_llm is None else meter.served_llm
+            await _add_digest_spend(
+                sm,
+                meter,
+                user_id=job["userId"],
+                bucket_day=bucket_day,
+                cost_usd=meter.charge(est, llm_served=llm_served),
+            )
         if isinstance(discarded, SourceErasedError):
             logger.info(
                 f"[MemoryConsolidation] digest discarded, a source was erased "
@@ -2012,12 +2065,15 @@ async def _process_user_group(
                 outcomes.append(consolidated)
                 closed = closed or not consolidated
             finally:
+                # A job that was cancelled before its digest started charged nothing.
                 if (used := prefetches.pop(index, None)) is not None:
-                    used.task.cancel()
+                    await _drop_prefetch(sm, used, item, bucket_day=bucket_day)
     finally:
         for prefetch in prefetches.values():
             prefetch.task.cancel()
         await asyncio.gather(*(p.task for p in prefetches.values()), return_exceptions=True)
+        for index, prefetch in prefetches.items():
+            await _charge_failed_digest(sm, prefetch.meter, group[index], bucket_day=bucket_day)
     return outcomes
 
 
@@ -2373,11 +2429,13 @@ async def ingest_facts(
     call joins whatever larger atomic unit the caller is building (one digest's full
     write, or one consolidation group) — and a failure anywhere in this function
     propagates instead of being swallowed, so the caller's rollback covers it too.
-    `adjudicate()`'s own DB touches join the SAME *session* too, with no remaining
-    exception: it is threaded straight through to `adjudicate(sm, ..., session=session)`
+    `adjudicate()`'s own DB touches join the SAME *session* too, with one exception:
+    it is threaded straight through to `adjudicate(sm, ..., session=session)`
     below, which threads it on into `digest_spend.get_daily_cost`/`add_daily_cost` and
     `resolve_summarizer_for_user` — so every DB touch this function reaches, including the
-    adjudicator's own spend-cap/resolver calls, is part of the one shared transaction.
+    adjudicator's own spend-cap/resolver calls, is part of the one shared transaction. The
+    exception is the charge on a session from `digest_spend.charging_session`, which is written
+    after that session closes, so a rollback keeps it.
     When *session* is omitted (default), unchanged: every write commits on its own, and a
     failure is logged and swallowed (fail-open per user batch). A failure while planning
     writes nothing and returns 0. A failure while applying returns the planned count.
@@ -2658,6 +2716,8 @@ async def consolidate_episodic_to_semantic(
     if not digests:
         return 0
 
+    from ..repositories.digest_spend import charging_session  # noqa: PLC0415
+
     by_scope: dict[tuple[str, str | None], list[dict[str, Any]]] = {}
     for digest in digests:
         if digest.get("tier") == "agent_reported" or digest.get("role") == "agent_reported":
@@ -2676,7 +2736,7 @@ async def consolidate_episodic_to_semantic(
             facts = [f for f in facts if _keep_claim(f, gate_on=gate_on)]
             if not facts:
                 continue
-            async with sm() as session:
+            async with charging_session(sm) as session:
                 group_changed = await ingest_facts(
                     sm,
                     user_id=user_id,

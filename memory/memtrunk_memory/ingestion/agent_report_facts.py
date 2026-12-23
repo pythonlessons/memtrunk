@@ -17,6 +17,7 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..repositories import agent_report as report_repository
+from ..repositories.digest_spend import charging_session
 from ..repositories.erase_guard import SourceErasedError, require_sources
 from ..shared.models import MEMORY_NON_PROMOTABLE_ORIGIN_CLASSES
 from ..shared.platform.logs import logger
@@ -212,7 +213,7 @@ async def _store(
     the lock never spans the embed or the adjudicator call. A withdrawn consent rolls back. So
     does an erased report row, which raises ``SourceErasedError``.
     """
-    async with sm() as session, session.begin():
+    async with charging_session(sm) as session, session.begin():
         await _apply_worker_statement_timeout(
             session, int(_queue_settings()["consolidationStatementTimeoutMs"])
         )

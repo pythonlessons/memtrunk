@@ -63,6 +63,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..repositories import agent_report as report_repository
 from ..repositories import attempt_fence, subagent_turn_fact_run
+from ..repositories.digest_spend import charging_session
 from ..repositories.erase_guard import SourceErasedError, require_sources
 from ..repositories.session_memory import fetch_assistant_turns_by_ids, insert_memories
 from ..shared.models import MEMORY_NON_PROMOTABLE_ORIGIN_CLASSES
@@ -434,7 +435,7 @@ async def _write(
     everything, ledger row included. So does an erased report row.
     """
     try:
-        async with sm() as session, session.begin():
+        async with charging_session(sm) as session, session.begin():
             await _apply_worker_statement_timeout(
                 session, int(_queue_settings()["consolidationStatementTimeoutMs"])
             )

@@ -16,7 +16,9 @@ statements compile and run on asyncpg:
   against writers and other cleanups without a deadlock;
 * an erase that commits while a worker waits for a model call leaves no erased text, and the
   advisory lock of the erase orders it against the writers. The scenarios are in
-  erase_race_support.py.
+  erase_race_support.py;
+* a digest keeps the spend of its adjudicator call after a commit and after a rollback, one time.
+  The scenario is in test_failed_digest_spend.py.
 """
 
 # ruff: noqa: F811 -- the imported fixtures are requested by name
@@ -58,6 +60,7 @@ from memtrunk_memory.shared.models import (
     SessionMemoryChunk,
 )
 from tests import erase_race_support as race
+from tests import test_failed_digest_spend as spend
 from tests.capture_support import insert_capture_turns
 from tests.test_memory_retention_batches import (
     MODES,
@@ -543,3 +546,12 @@ async def test_a_writer_that_another_erase_turned_away_stores_on_its_next_run_on
     assert (await writer, waited) == (0, [False])
     assert await enrichment.enrich_batch(erase_bed) == 2
     assert await race.leaks(erase_bed) == []
+
+
+@pytest.mark.parametrize("outcome", ["commit", "rollback"])
+async def test_a_digest_charges_its_adjudicator_call_once_on_postgresql(
+    erase_bed, monkeypatch, outcome: str
+) -> None:
+    await spend.digest_transaction(erase_bed, monkeypatch, outcome)
+
+    assert await spend.stored_spend(erase_bed) == (spend.DIGEST_COST + spend.ADJUDICATOR_COST, 2)

@@ -26,6 +26,7 @@ class RecordingSession:
 
     def __init__(self, events: list[str]) -> None:
         self.events = events
+        self.info: dict[str, object] = {}
 
     @asynccontextmanager
     async def begin(self):
