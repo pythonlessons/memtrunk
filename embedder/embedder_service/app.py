@@ -6,7 +6,8 @@ byte-identical to the earlier in-gateway sidecar so the gateway's RemoteEmbedder
 
   - POST /embed    -> {embeddings, model, dim}
   - POST /rerank   -> {scores}
-  - GET  /healthz  -> {status, embedder, reranker, rerankerEnabled, model, dim, rerankerModel, version}
+  - GET  /healthz  -> {status, embedder, embedderState, reranker, rerankerEnabled, model, dim,
+                       rerankerModel, version}
   - GET    /config -> {embedderOnnxBatchSize, source, ...Min, ...Max, rerankerEnabled,
                        rerankerOverride, rerankerLoaded}  (bearer-gated)
   - POST   /config -> same payload, after installing a runtime override (bearer-gated)
@@ -26,7 +27,9 @@ loads the reranker model or releases it with no restart.
 The embedder never loads on the event loop. Startup loads it before the service accepts
 requests. If that load fails, one shared background load retries it after the cooldown.
 `/healthz` and `/metrics` report the current state, start that load and do not wait for it.
-`/embed` waits for it. Neither probe loads the reranker.
+`embedderState` in `/healthz` is `loaded`, `loading`, `failed` or `disabled`. A disabled
+embedder starts no load. `/embed` waits for the load. Neither probe loads the reranker. Requests
+that wait for the reranker share one load too. Each shared load runs on a thread of its own.
 
 Auth mirrors the client seam — when
 MEMORY_EMBEDDER_AUTH_TOKEN is set every non-healthz request must carry it as a
@@ -39,14 +42,17 @@ samples.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import hmac
 import json
 import re
 import secrets
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
-from typing import Any
+from functools import partial
+from typing import Any, Generic, TypeVar
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
@@ -59,8 +65,11 @@ from .config import ONNX_BATCH_SIZE_MAX, ONNX_BATCH_SIZE_MIN, get_settings
 from .logging_ import bind_request_id, get_request_id, logger, reset_request_id
 from .models import (
     Embedder,
+    EmbedderState,
     ModelConfigError,
+    Reranker,
     apply_reranker_override,
+    embedder_load_state,
     get_embedder,
     get_reranker,
     is_embedder_loaded,
@@ -171,45 +180,56 @@ def _config_payload() -> dict[str, Any]:
     }
 
 
-def _log_load_error(task: asyncio.Task[Embedder | None]) -> None:
-    """Log an error that `get_embedder` raised. A probe starts the load and reads no result."""
+_Model = TypeVar("_Model")
+
+
+def _log_load_error(role: str, task: asyncio.Task[Any]) -> None:
+    """Log an error that a model factory raised. A probe starts a load and reads no result."""
     if not task.cancelled() and (exc := task.exception()):
-        logger.error(f"[embedder] embedder load failed: {type(exc).__name__}: {exc}")
+        logger.error(f"[embedder] {role} load failed: {type(exc).__name__}: {exc}")
 
 
-class _EmbedderLoad:
-    """The one shared load of the embedder, off the event loop.
+async def _on_own_thread(load: Callable[[], _Model]) -> _Model:
+    """Run `load` on a new thread, so a full default executor cannot delay it."""
+    executor = ThreadPoolExecutor(max_workers=1)
+    try:
+        # run_in_executor drops the context, and the log lines of a load carry the request id.
+        context = contextvars.copy_context()
+        return await asyncio.get_running_loop().run_in_executor(executor, context.run, load)
+    finally:
+        executor.shutdown(wait=False)
 
-    A task belongs to one event loop, so each app holds its own instance."""
 
-    def __init__(self) -> None:
-        self._task: asyncio.Task[Embedder | None] | None = None
+class _SharedLoad(Generic[_Model]):
+    """The one shared load of one model role, off the event loop.
 
-    def _start(self) -> asyncio.Task[Embedder | None]:
+    A task belongs to one event loop, so each app holds its own instances."""
+
+    def __init__(self, role: str) -> None:
+        self._role = role
+        self._task: asyncio.Task[_Model] | None = None
+
+    def start(self, load: Callable[[], _Model]) -> asyncio.Task[_Model]:
+        """Join the load that runs, or start `load`."""
         if self._task is None or self._task.done():
-            self._task = asyncio.create_task(asyncio.to_thread(get_embedder))
-            self._task.add_done_callback(_log_load_error)
+            self._task = asyncio.create_task(_on_own_thread(load))
+            self._task.add_done_callback(partial(_log_load_error, self._role))
         return self._task
 
-    def ready(self) -> bool:
-        """For a probe: True when the model is loaded. Else start the load and do not wait."""
-        if is_embedder_loaded():
-            return True
-        self._start()
-        return False
-
-    async def wait(self) -> Embedder | None:
-        """The embedder, or None when it is unavailable. Waits for the shared load."""
-        if is_embedder_loaded():
-            return get_embedder()  # returns at once, without the model lock
+    async def wait(self, load: Callable[[], _Model]) -> _Model:
         # A cancelled request must not cancel the load that other requests wait for.
-        return await asyncio.shield(self._start())
+        return await asyncio.shield(self.start(load))
 
 
 @asynccontextmanager
 async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.started_at = time.monotonic()
     settings = get_settings()
+    if not settings.memory_embedder_auth_token.isascii():
+        logger.warn(
+            "[embedder] MEMORY_EMBEDDER_AUTH_TOKEN has a character that is not ASCII, so every "
+            "guarded route refuses every request"
+        )
     app.state.pool = WorkerPool(settings.embedder_workers, settings.embedder_max_queue)
     # Warm both singletons now so the first request never pays a cold ONNX load,
     # and a misconfigured model fails the container at startup (restart policy +
@@ -287,15 +307,26 @@ def create_app() -> FastAPI:
     metrics = _MetricsRegistry()
     app.state.metrics = metrics
     app.add_middleware(_RequestTelemetryMiddleware, metrics=metrics)
-    embedder_load = _EmbedderLoad()
+    embedder_load: _SharedLoad[Embedder | None] = _SharedLoad("embedder")
+    reranker_load: _SharedLoad[Reranker | None] = _SharedLoad("reranker")
+
+    def probe_embedder() -> EmbedderState:
+        """The state for a probe. Start the load if the model can still come, and do not wait."""
+        # Read before the start, so a probe after a failed load still reports the failure.
+        state = embedder_load_state()
+        if state in ("loading", "failed"):
+            embedder_load.start(get_embedder)
+        return state
 
     @app.get("/healthz")
     async def healthz() -> dict[str, Any]:
         settings = get_settings()
-        embedder_ok = embedder_load.ready()
+        state = probe_embedder()
+        embedder_ok = state == "loaded"
         return {
             "status": "ok" if embedder_ok else "degraded",
             "embedder": embedder_ok,
+            "embedderState": state,
             "reranker": is_reranker_loaded(),
             "rerankerEnabled": reranker_enabled(),
             "model": settings.memory_embedding_model,
@@ -306,7 +337,10 @@ def create_app() -> FastAPI:
 
     @app.post("/embed", dependencies=[Depends(_require_token)])
     async def embed(body: EmbedRequest, request: Request) -> dict[str, Any]:
-        embedder = await embedder_load.wait()
+        # A loaded model returns at once, without the model lock.
+        embedder = (
+            get_embedder() if is_embedder_loaded() else await embedder_load.wait(get_embedder)
+        )
         if embedder is None:
             raise HTTPException(status_code=503, detail="embedder unavailable")
         try:
@@ -336,7 +370,11 @@ def create_app() -> FastAPI:
     async def rerank(body: RerankRequest, request: Request) -> dict[str, Any]:
         # A load or a retry takes the model lock. Run it off the event loop unless the
         # model is already loaded, so a slow load never stalls the other routes.
-        reranker = get_reranker() if is_reranker_loaded() else await asyncio.to_thread(get_reranker)
+        reranker = None
+        if is_reranker_loaded():
+            reranker = get_reranker()
+        elif reranker_enabled():
+            reranker = await reranker_load.wait(get_reranker)
         if reranker is None:
             raise HTTPException(status_code=503, detail="reranker unavailable")
         try:
@@ -462,7 +500,7 @@ def create_app() -> FastAPI:
     @app.get("/metrics", dependencies=[Depends(_require_token)])
     async def metrics_endpoint() -> PlainTextResponse:
         body = metrics.render(
-            embedder_ready=embedder_load.ready(),
+            embedder_ready=probe_embedder() == "loaded",
             reranker_ready=is_reranker_loaded(),
         )
         return PlainTextResponse(body, media_type=_PROM_CONTENT_TYPE)

@@ -6,6 +6,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- The embedder `/healthz` answer has the new field `embedderState`: `loaded`, `loading`, `failed` or `disabled`. The other fields do not change. The embedder service version is 1.13.0.
+- The scale benchmark waits up to 120 seconds while the embedder service loads its model or tries a failed load again.
+
+### Fixed
+
+- The embedder downloads a pinned model again when its local snapshot is partial. It loads a snapshot only when the model file and the four tokenizer files exist. If the hub is offline and a file is absent, the load fails and the log names the file.
+- The embedder logs a warning at startup when `MEMORY_EMBEDDER_AUTH_TOKEN` has a character that is not ASCII. Every guarded route refuses every request with such a token. The warning never shows the value.
+- A slow reranker load no longer delays the embedder load. `/rerank` requests share one load and hold no thread while they wait, and each shared load runs on a thread of its own.
+- A log call on a worker thread now hands the entry to the event loop of each `/logs/stream` reader with a thread-safe call. A closed loop or a full queue does not break the log call.
+
 ## [0.9.1] - 2026-12-23
 
 ### Fixed

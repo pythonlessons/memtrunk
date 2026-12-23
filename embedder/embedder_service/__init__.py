@@ -30,9 +30,12 @@ from __future__ import annotations
 # `none`, so a default service loads no reranker and answers /rerank with 503.
 # Bumped 1.10.0 -> 1.11.0: POST /config accepts `rerankerEnabled` to load or release the
 # reranker at runtime. GET/POST/DELETE /config report `rerankerEnabled`, `rerankerOverride`
-# and `rerankerLoaded`. /healthz adds `rerankerEnabled` and never loads a model.
+# and `rerankerLoaded`. /healthz adds `rerankerEnabled`. It never loads the reranker, but a
+# probe can start the embedder load.
 # Bumped 1.11.0 -> 1.12.0: POST /config accepts an explicit `rerankerEnabled: null` that
 # clears only the reranker override and follows the env provider again.
-EMBEDDER_SERVICE_VERSION = "1.12.0"
+# Bumped 1.12.0 -> 1.13.0: /healthz adds `embedderState`, which is `loaded`, `loading`,
+# `failed` or `disabled`.
+EMBEDDER_SERVICE_VERSION = "1.13.0"
 
 __all__ = ["EMBEDDER_SERVICE_VERSION"]

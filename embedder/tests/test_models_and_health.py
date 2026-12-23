@@ -6,6 +6,7 @@ from __future__ import annotations
 import importlib.metadata as importlib_metadata
 import re
 import sys
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from types import ModuleType
 
@@ -19,6 +20,34 @@ from embedder_service.logging_ import logger
 from embedder_service.workers import QueueFull
 
 _COMMIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+_TOKENIZER_FILES = (
+    "config.json",
+    "tokenizer.json",
+    "tokenizer_config.json",
+    "special_tokens_map.json",
+)
+_PINNED_SPECS = {
+    "embedder": models._CUSTOM_EMBEDDING_MODELS["hotchpotch/bekko-embedding-v1-a25m-quint8"],
+    "reranker": models._CUSTOM_RERANKER_MODELS["cross-encoder/ms-marco-TinyBERT-L2-v2"],
+}
+
+
+def _snapshot_dir(cache_dir: Path, spec: Mapping[str, object]) -> Path:
+    repo = str(spec["hf"]).replace("/", "--")
+    return cache_dir / f"models--{repo}" / "snapshots" / str(spec["revision"])
+
+
+def _write_files(snapshot: Path, names: Iterable[str]) -> None:
+    for name in names:
+        path = snapshot / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"x")
+
+
+def _fake_hub(monkeypatch: pytest.MonkeyPatch, download: Callable[..., str]) -> None:
+    hub_mod = ModuleType("huggingface_hub")
+    hub_mod.snapshot_download = download  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "huggingface_hub", hub_mod)
 
 
 def _FakeTextEmbeddingModule(constructed: dict[str, object]) -> ModuleType:
@@ -74,45 +103,94 @@ class TestHfRevisionPins:
     def test_resolve_pinned_hf_snapshot_uses_existing_local_snapshot_without_hub_call(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        spec = models._CUSTOM_EMBEDDING_MODELS["hotchpotch/bekko-embedding-v1-a25m-quint8"]
-        snap = (
-            tmp_path
-            / f"models--{spec['hf'].replace('/', '--')}"
-            / "snapshots"
-            / spec["revision"]
-        )
-        model_path = snap / spec["model_file"]
-        model_path.parent.mkdir(parents=True)
-        model_path.write_bytes(b"onnx")
-
-        hub_mod = ModuleType("huggingface_hub")
+        spec = _PINNED_SPECS["embedder"]
+        snap = _snapshot_dir(tmp_path, spec)
+        _write_files(snap, [spec["model_file"], *_TOKENIZER_FILES])
 
         def _fail_download(**kwargs: object) -> str:
             raise AssertionError(f"unexpected snapshot_download call: {kwargs}")
 
-        hub_mod.snapshot_download = _fail_download  # type: ignore[attr-defined]
-        monkeypatch.setitem(sys.modules, "huggingface_hub", hub_mod)
+        _fake_hub(monkeypatch, _fail_download)
 
         resolved = models._resolve_pinned_hf_snapshot(spec, str(tmp_path))
         assert resolved == str(snap)
+
+    @pytest.mark.parametrize("role", ["embedder", "reranker"])
+    def test_a_partial_download_asks_the_hub_again(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, role: str
+    ) -> None:
+        spec = _PINNED_SPECS[role]
+        snap = _snapshot_dir(tmp_path, spec)
+        calls: list[dict[str, object]] = []
+
+        def _download(**kwargs: object) -> str:
+            calls.append(kwargs)
+            if len(calls) == 1:
+                _write_files(snap, [spec["model_file"], "config.json"])
+                raise OSError("connection reset")
+            _write_files(snap, [spec["model_file"], *_TOKENIZER_FILES])
+            return str(snap)
+
+        _fake_hub(monkeypatch, _download)
+        with pytest.raises(OSError, match="connection reset"):
+            models._resolve_pinned_hf_snapshot(spec, str(tmp_path))
+
+        assert models._resolve_pinned_hf_snapshot(spec, str(tmp_path)) == str(snap)
+        assert len(calls) == 2
+        assert all((snap / name).is_file() for name in (spec["model_file"], *_TOKENIZER_FILES))
+        assert models._resolve_pinned_hf_snapshot(spec, str(tmp_path)) == str(snap)
+        assert len(calls) == 2
+
+    @pytest.mark.parametrize("absent", ["model_file", *_TOKENIZER_FILES])
+    @pytest.mark.parametrize("role", ["embedder", "reranker"])
+    def test_a_snapshot_with_an_absent_file_is_downloaded(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, role: str, absent: str
+    ) -> None:
+        spec = _PINNED_SPECS[role]
+        files = {"model_file": spec["model_file"], **{name: name for name in _TOKENIZER_FILES}}
+        del files[absent]
+        _write_files(_snapshot_dir(tmp_path, spec), files.values())
+        downloaded = tmp_path / "downloaded"
+        _write_files(downloaded, [spec["model_file"], *_TOKENIZER_FILES])
+        _fake_hub(monkeypatch, lambda **kwargs: str(downloaded))
+
+        resolved = models._resolve_pinned_hf_snapshot(spec, str(tmp_path))
+
+        assert resolved == str(downloaded)
+
+    @pytest.mark.parametrize("absent", ["model_file", *_TOKENIZER_FILES])
+    def test_a_partial_snapshot_from_an_unreachable_hub_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, absent: str
+    ) -> None:
+        spec = _PINNED_SPECS["embedder"]
+        files = {"model_file": spec["model_file"], **{name: name for name in _TOKENIZER_FILES}}
+        absent_file = files.pop(absent)
+        snap = _snapshot_dir(tmp_path, spec)
+        _write_files(snap, files.values())
+        _fake_hub(monkeypatch, lambda **kwargs: str(snap))
+
+        with pytest.raises(FileNotFoundError, match=re.escape(absent_file)):
+            models._resolve_pinned_hf_snapshot(spec, str(tmp_path))
 
     def test_resolve_pinned_hf_snapshot_downloads_pinned_revision_when_missing(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         spec = models._CUSTOM_EMBEDDING_MODELS["Xenova/all-MiniLM-L6-v2-int8"]
         calls: list[dict[str, object]] = []
+        downloaded = tmp_path / "downloaded"
+        _write_files(downloaded, [spec["model_file"], *_TOKENIZER_FILES])
         hub_mod = ModuleType("huggingface_hub")
 
         def _fake_download(**kwargs: object) -> str:
             calls.append(kwargs)
-            return "/tmp/downloaded-snapshot"
+            return str(downloaded)
 
         hub_mod.snapshot_download = _fake_download  # type: ignore[attr-defined]
         monkeypatch.setitem(sys.modules, "huggingface_hub", hub_mod)
         monkeypatch.setenv("HF_HUB_OFFLINE", "1")
 
         resolved = models._resolve_pinned_hf_snapshot(spec, str(tmp_path))
-        assert resolved == "/tmp/downloaded-snapshot"
+        assert resolved == str(downloaded)
         assert calls == [
             {
                 "repo_id": spec["hf"],
@@ -376,4 +454,4 @@ class TestRequestIdMetricsAndErrorLogging:
 def test_package_metadata_and_service_version() -> None:
     meta = importlib_metadata.metadata("memtrunk-embedder")
     assert meta["License-Expression"] == "Apache-2.0"
-    assert EMBEDDER_SERVICE_VERSION == "1.12.0"
+    assert EMBEDDER_SERVICE_VERSION == "1.13.0"

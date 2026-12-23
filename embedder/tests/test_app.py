@@ -230,6 +230,33 @@ class TestServiceAuth:
         # os.environ holds a byte that is not UTF-8 as a lone surrogate.
         self._refused(monkeypatch, "s\udce9cret", b"Bearer s3cret")
 
+    def _startup_log(self, monkeypatch, configured: str) -> list[dict]:
+        monkeypatch.setenv("MEMORY_EMBEDDER_AUTH_TOKEN", configured)
+        get_settings.cache_clear()
+        logger.clear()
+        with _client():
+            return logger.get_history()
+
+    @pytest.mark.parametrize("configured", ["Qz7\u00e9Xv9", "Qz7\udce9Xv9"])
+    def test_a_non_ascii_token_is_reported_once_and_never_written(
+        self, monkeypatch, configured: str
+    ) -> None:
+        history = self._startup_log(monkeypatch, configured)
+
+        warnings = [entry["message"] for entry in history if entry["level"] == "WARN"]
+        assert len(warnings) == 1
+        assert "MEMORY_EMBEDDER_AUTH_TOKEN" in warnings[0]
+        assert "every guarded route refuses every request" in warnings[0]
+        for part in ("Qz7", "Xv9", "\u00e9", "\udce9", "\\xe9", "\\udce9"):
+            assert not any(part in entry["message"] for entry in history), ascii(part)
+
+    @pytest.mark.parametrize("configured", ["s3cret", ""])
+    def test_an_ascii_or_empty_token_brings_no_warning(self, monkeypatch, configured: str) -> None:
+        history = self._startup_log(monkeypatch, configured)
+
+        assert history
+        assert not [entry for entry in history if entry["level"] == "WARN"]
+
     def test_healthz_stays_open_for_container_healthchecks(self, monkeypatch) -> None:
         monkeypatch.setenv("MEMORY_EMBEDDER_AUTH_TOKEN", "s3cret")
         get_settings.cache_clear()

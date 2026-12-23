@@ -163,6 +163,16 @@ _CUSTOM_EMBEDDING_MODELS: dict[str, dict[str, Any]] = {
 }
 
 
+# fastembed reads an absent config.json or special_tokens_map.json as empty. A partial snapshot
+# would then load with other token settings and no error.
+_TOKENIZER_FILES = (
+    "config.json",
+    "tokenizer.json",
+    "tokenizer_config.json",
+    "special_tokens_map.json",
+)
+
+
 def _resolve_pinned_hf_snapshot(spec: Mapping[str, Any], cache_dir: str) -> str:
     """Resolve an immutable commit-SHA snapshot directory for a custom HF model."""
     revision = spec.get("revision")
@@ -171,14 +181,15 @@ def _resolve_pinned_hf_snapshot(spec: Mapping[str, Any], cache_dir: str) -> str:
     hf_repo = str(spec["hf"])
     model_file = str(spec["model_file"])
     local_snapshot = Path(cache_dir) / f"models--{hf_repo.replace('/', '--')}" / "snapshots" / revision
-    if (local_snapshot / model_file).is_file():
+    required = (model_file, *_TOKENIZER_FILES)
+    if all((local_snapshot / name).is_file() for name in required):
         return str(local_snapshot)
 
     # Lazy import keeps huggingface_hub off module-import path and respects offline tests.
     from huggingface_hub import snapshot_download  # noqa: PLC0415
 
     local_only = os.environ.get("HF_HUB_OFFLINE", "").strip().lower() in {"1", "true", "yes", "on"}
-    return str(
+    snapshot = Path(
         snapshot_download(
             repo_id=hf_repo,
             revision=revision,
@@ -187,6 +198,10 @@ def _resolve_pinned_hf_snapshot(spec: Mapping[str, Any], cache_dir: str) -> str:
             local_files_only=local_only,
         )
     )
+    # With the hub offline or down, huggingface_hub can return a partial local folder.
+    if absent := [name for name in required if not (snapshot / name).is_file()]:
+        raise FileNotFoundError(f"the snapshot of {hf_repo} has no {', '.join(absent)}")
+    return str(snapshot)
 
 
 def _register_custom_embedding_model(name: str) -> None:
@@ -331,6 +346,7 @@ class ModelConfigError(ValueError):
 
 
 Role = Literal["embedding", "reranker"]
+EmbedderState = Literal["loaded", "loading", "failed", "disabled"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -500,6 +516,7 @@ class FastEmbedReranker:
 
 _embedder: Embedder | None = None
 _embedder_loaded = False
+_embedder_building = False
 _embedder_last_error: str | None = None
 _embedder_retry_after = 0.0
 _embedder_lock = threading.Lock()
@@ -520,7 +537,8 @@ def get_embedder() -> Embedder | None:
     is NOT latched forever — after `_MODEL_RETRY_COOLDOWN_SEC`, subsequent calls
     retry construction so transient download/cache failures recover without restart.
     """
-    global _embedder, _embedder_loaded, _embedder_last_error, _embedder_retry_after
+    global _embedder, _embedder_loaded, _embedder_building
+    global _embedder_last_error, _embedder_retry_after
     if _embedder_loaded:
         return _embedder
     with _embedder_lock:
@@ -540,6 +558,7 @@ def get_embedder() -> Embedder | None:
         if time.monotonic() < _embedder_retry_after:
             return None
         try:
+            _embedder_building = True
             _embedder = FastEmbedEmbedder()
             _embedder_loaded = True
             _embedder_last_error = None
@@ -552,6 +571,8 @@ def get_embedder() -> Embedder | None:
             _embedder_last_error = f"{type(exc).__name__}: {exc}"
             _embedder_retry_after = time.monotonic() + _MODEL_RETRY_COOLDOWN_SEC
             logger.error(f"[embedder] embedder unavailable: {exc}", exc_info=True)
+        finally:
+            _embedder_building = False
         return _embedder
 
 
@@ -650,6 +671,16 @@ def is_embedder_loaded() -> bool:
     return _embedder_loaded and _embedder is not None
 
 
+def embedder_load_state() -> EmbedderState:
+    """Where the embedder load stands. Reads state only and never loads a model."""
+    # One read of the flag: a load on another thread can end between two reads.
+    if _embedder_loaded:
+        return "disabled" if _embedder is None else "loaded"
+    if _embedder_building or _embedder_last_error is None:
+        return "loading"
+    return "failed"
+
+
 def embedder_load_error() -> str | None:
     return _embedder_last_error
 
@@ -672,10 +703,12 @@ def loaded_reranker_model() -> str | None:
 def reset_model_singletons() -> None:
     """Reset both lazy singletons so the next call rebuilds from current settings.
     The test suite's autouse fixtures call this (via the alias below)."""
-    global _embedder, _embedder_loaded, _embedder_last_error, _embedder_retry_after
+    global _embedder, _embedder_loaded, _embedder_building
+    global _embedder_last_error, _embedder_retry_after
     global _reranker, _reranker_loaded, _reranker_last_error, _reranker_retry_after
     _embedder = None
     _embedder_loaded = False
+    _embedder_building = False
     _embedder_last_error = None
     _embedder_retry_after = 0.0
     _reranker = None
@@ -712,6 +745,7 @@ __all__ = [
     "ALLOWED_MODELS",
     "AllowedModel",
     "Embedder",
+    "EmbedderState",
     "Reranker",
     "FakeEmbedder",
     "FakeReranker",
@@ -721,6 +755,7 @@ __all__ = [
     "allowed_model_names",
     "apply_reranker_override",
     "embedder_load_error",
+    "embedder_load_state",
     "get_embedder",
     "get_reranker",
     "is_embedder_loaded",
