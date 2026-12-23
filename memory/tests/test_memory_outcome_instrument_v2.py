@@ -30,7 +30,7 @@ from memtrunk_memory.shared.models import (
 )
 from memtrunk_memory.repositories import injection_event
 from memtrunk_memory.repositories import session_memory
-from memtrunk_memory.injection import injection, loop_reading, recall_injection
+from memtrunk_memory.injection import hop_render, injection, loop_reading, recall_injection
 from memtrunk_memory.observability import injection_signal_worker as worker
 from memtrunk_memory.repositories import label_stat, purge, recall_stat, session_erasure
 from memtrunk_memory.shared import ledger_gate
@@ -287,7 +287,7 @@ class TestSharedAccessors:
     def test_render_helpers_have_one_shared_home(self) -> None:
         from memtrunk_memory.shared import render_text
 
-        assert loop_reading.rendered_row_content is render_text.rendered_row_content
+        assert hop_render.rendered_row_content is render_text.rendered_row_content
         assert injection.rendered_row_content is render_text.rendered_row_content
         assert worker.rendered_row_content is render_text.rendered_row_content
         assert not hasattr(injection, "escape_forged_tags")

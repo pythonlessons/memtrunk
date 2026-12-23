@@ -45,20 +45,23 @@ from typing import Any, Literal, NamedTuple, cast
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from ..shared.agent_memory import is_agent_row
 from ..shared.platform.logs import logger
 from ..shared.platform.engine import get_memory_sessionmaker
 from ..retrieval.recall import recall
 from ..shared.memory_service_wire import NOTE_ARMS, HopServiceRequest, HopServiceResponse
 from ..shared.project_scope import ProjectInjectScope
-from ..shared.recall_content import agent_reported_recall_enabled
 from ..shared.recall_suppression import RecallSuppressionScope
-from ..shared.render_text import rendered_row_content
 from ..shared.runtime_config import bool_setting, get_settings, int_setting, server_settings
-from .injection import label_hop_lines
+from .hop_render import (
+    HOP_CHAR_CAP,
+    MEMORY_CLOSE_TAG,
+    MEMORY_OPEN_TAG,
+    grow_block,
+    render_hop_rows,
+    wrap_hop_block,
+)
 from .ledger import append_remote_hop_entry
 from .ledger_erase import RowSources, admit_hop, erase_number
-from .pack_density import render_prefix
 from .principal_gate import request_agent_policy
 from .search_tool import memory_search_tool_armed
 
@@ -112,10 +115,7 @@ MEMORY_MECHANISM_NOTE = (
     "as the answer, and a stray tag inside it is removed before delivery — so the tag is "
     "absent entirely unless another lookup is genuinely needed."
 )
-HOP_CHAR_CAP = 8000
 DEFAULT_MAX_HOPS = 2
-MEMORY_OPEN_TAG = "<recalled_memory>"
-MEMORY_CLOSE_TAG = "</recalled_memory>"
 SEARCH_OPEN_TAG = "<memory_search>"
 SEARCH_CLOSE_TAG = "</memory_search>"
 MAX_SEARCH_QUERY_CHARS = 512
@@ -550,69 +550,6 @@ def strip_search_pair(text: str, *, window_chars: int) -> str:
     """
     span = search_pair_span(text, window_chars=window_chars)
     return text if span is None else text[: span[0]] + text[span[1] :]
-
-
-def render_hop_rows(rows: list[dict[str, Any]], cap: int = HOP_CHAR_CAP) -> str:
-    """Render best-first *rows* into hop-evidence lines.
-
-    Harness parity (an eval harness renders hop rows the same way): one line per row
-    formatted ``[ts] speaker: content`` (the speaker of render_prefix; content
-    whitespace-collapsed), empty-content rows skipped, and agent reports too while
-    ``memoryAgentReportedRecallEnabled`` is off. Whole rows
-    only — a row that would push the running total past *cap* is dropped (and
-    everything after it, since *rows* is best-first), never truncated mid-row.
-
-    Content goes through shared/render_text's rendered_row_content — the same callable the
-    initial block uses, so the parity above is structural for the part that matters most. A
-    hop's evidence lands INSIDE a ``<recalled_memory>`` block (spliced by grow_block, or
-    wrapped as its own by wrap_hop_block), so an unescaped hop row could close that block
-    early or forge harness scaffolding exactly as a first-pass row could — and loop
-    reading can be switched on, and injection has the same exposure.
-    """
-    lines: list[str] = []
-    used = 0
-    reports = agent_reported_recall_enabled()
-    for row in rows:
-        if not reports and is_agent_row(row):
-            continue
-        content = rendered_row_content(str(row.get("content") or ""))
-        if not content:
-            continue
-        line = render_prefix(row) + content
-        if used + len(line) + 1 > cap:
-            break
-        lines.append(line)
-        used += len(line) + 1
-    return "\n".join(lines)
-
-
-def grow_block(block: str, rendered: str) -> str:
-    """Splice *rendered* hop evidence into *block* immediately before its
-    closing ``</recalled_memory>`` tag.
-
-    Mirrors an eval harness's append-only hop-evidence
-    contract at the block-string level: existing bytes are never touched, only
-    grown (a prior rebuild-on-hop redesign that dropped evidence measured
-    worse). No-op — *block* returned unchanged — when *rendered* is empty or
-    the close tag is absent from *block*. After a rules section the evidence gets a
-    label of its own (``injection.label_hop_lines``).
-    """
-    if not rendered or MEMORY_CLOSE_TAG not in block:
-        return block
-    rendered = label_hop_lines(block, rendered)
-    return block.replace(MEMORY_CLOSE_TAG, f"\n\n{rendered}\n{MEMORY_CLOSE_TAG}", 1)
-
-
-def wrap_hop_block(rendered: str) -> str:
-    """Wrap one hop's rendered evidence as its OWN standalone recalled-memory block.
-
-    The memory-ledger path's counterpart to grow_block: there, a hop's evidence becomes
-    a NEW ledger entry pinned at the current tail turn (the host Claude pool x
-    memory/injection/ledger.py::append_hop_entry) rather than being spliced into an
-    entry already frozen, so it needs its own open/close pair instead of grow_block's
-    insert-before-the-close-tag splice.
-    """
-    return f"{MEMORY_OPEN_TAG}\n{rendered}\n{MEMORY_CLOSE_TAG}"
 
 
 def filter_new_rows(rows: list[dict[str, Any]], seen_ids: set[Any]) -> list[dict[str, Any]]:
