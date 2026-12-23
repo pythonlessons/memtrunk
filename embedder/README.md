@@ -29,7 +29,8 @@ stable HTTP contract that the memory service's remote embedder and reranker clie
 
 `/embed`, `/rerank`, `/logs*`, `/stats`, `/metrics` and `/config` require `Authorization: Bearer <MEMORY_EMBEDDER_AUTH_TOKEN>`
 when that env var is set (constant-time compare); unset means an open
-compose-internal service. `/healthz` is always open.
+compose-internal service. `/healthz` is always open. Use only ASCII characters in the token, because
+with any other character every guarded route refuses every request and startup logs a warning.
 
 The embedder model never loads on the event loop. Startup loads it before the service accepts
 requests. A failed load can be tried again after a cooldown of 5 seconds. The next request to

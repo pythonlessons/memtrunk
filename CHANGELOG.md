@@ -9,6 +9,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - The embedder downloads a pinned model again when its local snapshot is partial. It uses the local snapshot only when the model file and the four tokenizer files exist.
+- The embedder logs a warning at startup when `MEMORY_EMBEDDER_AUTH_TOKEN` has a character that is not ASCII. Every guarded route refuses every request with such a token. The warning never shows the value.
 
 ## [0.9.1] - 2026-12-23
 

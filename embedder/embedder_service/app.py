@@ -210,6 +210,11 @@ class _EmbedderLoad:
 async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.started_at = time.monotonic()
     settings = get_settings()
+    if not settings.memory_embedder_auth_token.isascii():
+        logger.warn(
+            "[embedder] MEMORY_EMBEDDER_AUTH_TOKEN has a character that is not ASCII, so every "
+            "guarded route refuses every request"
+        )
     app.state.pool = WorkerPool(settings.embedder_workers, settings.embedder_max_queue)
     # Warm both singletons now so the first request never pays a cold ONNX load,
     # and a misconfigured model fails the container at startup (restart policy +
