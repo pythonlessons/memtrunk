@@ -19,6 +19,7 @@ from pydantic_core import PydanticUseDefault
 from pydantic_settings import SettingsConfigDict
 from sqlalchemy.engine import URL, make_url
 
+from .settings_access import AccessSettings
 from .settings_recall_content import RecallContentSettings
 
 _MEMORY_DATABASE_SUFFIX = "_memory"
@@ -180,7 +181,7 @@ def parse_service_auth_tokens(raw: str) -> dict[str, str]:
     return tokens
 
 
-class MemorySettings(RecallContentSettings):
+class MemorySettings(AccessSettings, RecallContentSettings):
     model_config = SettingsConfigDict(env_prefix="", extra="ignore", hide_input_in_errors=True)
 
     @field_validator("*", mode="before")
@@ -916,16 +917,8 @@ class MemorySettings(RecallContentSettings):
     # Below this many in-window survivors the filter falls back to the
     # unfiltered slice — a wrong/over-tight window must never empty recall.
     memory_temporal_min_results: int = 3
-    # --- memory: access-reinforcement ---
-    # Scoring weight of the access-based retrieval-strength bonus in the
-    # time-aware stage (agentmemory's sigma term). 0.0 (default) = inert —
-    # counters still record so the signal accumulates for when it's enabled.
-    memory_access_weight: float = 0.0
     memory_row_class_raw_weight: float = Field(default=1.0, ge=0.0, le=1.0, allow_inf_nan=False)
     memory_row_class_doc_weight: float = Field(default=1.0, ge=1.0, le=3.0, allow_inf_nan=False)
-    # Derived rows accessed within this many days are exempt from confidence
-    # decay ("memories that keep getting used stop decaying"). <=0 disables.
-    memory_decay_access_grace_days: int = 14
     # --- memory: session-vote join ---
     # When >=memory_session_vote_min of the top-3 recalled rows share one
     # sessionId, pull up to memory_session_vote_extra additional high-importance

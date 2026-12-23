@@ -61,6 +61,7 @@ from .knob_spec import (
     Knob,
     KnobKind,
 )
+from .knob_registry_access import ACCESS_KNOBS
 from .knob_registry_recall_content import RECALL_CONTENT_KNOBS
 
 KNOBS: tuple[Knob, ...] = (
@@ -598,9 +599,6 @@ KNOBS: tuple[Knob, ...] = (
     # int/float_setting lo>=1 here would make a stored 0 unrepresentable, and for the tick
     # cadence it would silently invert the very guard that also protects the modulo from a
     # ZeroDivisionError.
-    #
-    # hi=1.0 mirrors memoryRecencyWeight: _access_strength() (time_aware.py) is bounded
-    # [0, 1] by construction, so the weighted term it multiplies can never itself exceed 1.0.
     Knob(
         key="memoryRowClassRawWeight",
         settings_attr="memory_row_class_raw_weight",
@@ -617,25 +615,7 @@ KNOBS: tuple[Knob, ...] = (
         hi=3.0,
         optional=True,
     ),
-    Knob(
-        key="memoryAccessWeight",
-        settings_attr="memory_access_weight",
-        kind="float",
-        lo=0.0,
-        hi=1.0,
-        optional=True,
-    ),
-    # hi=3650 (10 years) is a judgement call, not a derived ceiling: the grace window is a
-    # plain datetime subtraction with no structural limit, so any bound is a sanity cap
-    # rather than a proof — kept generous so no live deployment's grace period is excluded.
-    Knob(
-        key="memoryDecayAccessGraceDays",
-        settings_attr="memory_decay_access_grace_days",
-        kind="int",
-        lo=0,
-        hi=3650,
-        optional=True,
-    ),
+    *ACCESS_KNOBS,
     # hi=1_000_000 is a judgement call mirroring memoryDedupSweepDailySpendCapUsd's own
     # generous ceiling: there's no structural cap on a tick-cadence divisor either, and one
     # sweep every ~2 years at a 15-minute tick is already past any real deployment's horizon.

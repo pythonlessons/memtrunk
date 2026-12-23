@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any, Protocol
 
-from ..shared.runtime_config import get_settings
+from ..shared.access_mode import effective_candidate_scorer_provider
 
 
 class CandidateScorer(Protocol):
@@ -29,10 +29,6 @@ class FakeCandidateScorer:
         question_type: str | None,
     ) -> list[float]:
         return [float(index) for index in range(len(rows))]
-
-
-def effective_candidate_scorer_provider() -> str:
-    return get_settings().memory_candidate_scorer_provider
 
 
 def get_candidate_scorer() -> CandidateScorer | None:

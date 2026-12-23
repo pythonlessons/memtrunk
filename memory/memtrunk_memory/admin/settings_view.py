@@ -27,7 +27,6 @@ from ..ingestion.agent_report import enabled as agent_report_enabled
 from ..ingestion.consolidation import (
     contamination_shadow_enabled,
     effective_consolidation_window_chars,
-    effective_decay_access_grace_days,
     effective_decay_every_n_ticks,
     effective_known_facts_k,
     fact_quality_gate_enabled,
@@ -64,7 +63,6 @@ from ..repositories.embedder_health import list_all as embedder_health_list_all
 from ..repositories.session_memory import effective_hnsw_ef_search, effective_hnsw_iterative_scan
 from ..retrieval.query_construction import effective_query_max_chars
 from ..retrieval.recall import (
-    effective_access_weight,
     effective_chunk_recall_discount,
     effective_chunk_recall_fanout,
     effective_complementarity_beta,
@@ -123,6 +121,7 @@ from ..shared.runtime_config import (
     subagent_turn_facts_spend_share_pct,
     subagent_turn_facts_user_ids,
 )
+from .settings_view_access import access_status, access_values
 from .settings_view_recall_content import recall_content_status, recall_content_values
 
 
@@ -605,14 +604,7 @@ def setting_status(server: dict[str, Any]) -> dict[str, dict[str, Any]]:
             "effective": effective_row_class_doc_weight(),
             "inherited": server.get("memoryRowClassDocWeight") is None,
         },
-        "memoryAccessWeight": {
-            "effective": effective_access_weight(),
-            "inherited": server.get("memoryAccessWeight") is None,
-        },
-        "memoryDecayAccessGraceDays": {
-            "effective": effective_decay_access_grace_days(),
-            "inherited": server.get("memoryDecayAccessGraceDays") is None,
-        },
+        **access_status(server),
         "memoryDecayEveryNTicks": {
             "effective": effective_decay_every_n_ticks(),
             "inherited": server.get("memoryDecayEveryNTicks") is None,
@@ -867,8 +859,7 @@ def memory_settings_view(server: dict[str, Any]) -> dict[str, Any]:
     # optional_float_setting / optional_int_setting returns that stored zero verbatim.
     view["memoryRowClassRawWeight"] = effective_row_class_raw_weight()
     view["memoryRowClassDocWeight"] = effective_row_class_doc_weight()
-    view["memoryAccessWeight"] = effective_access_weight()
-    view["memoryDecayAccessGraceDays"] = effective_decay_access_grace_days()
+    view.update(access_values())
     view["memoryDecayEveryNTicks"] = effective_decay_every_n_ticks()
     # Doc-capture size/count promotion, same overwrite pattern: both are tri-state, and
     # unlike the decay/access-scoring knobs above neither has a legitimate stored 0 to protect
