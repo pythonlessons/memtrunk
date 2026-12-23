@@ -398,6 +398,10 @@ environment. No default sets a limit, so a recall works as before until you chan
 - The log then has the warning `[memory] recall shed: got no place in`, with the time in
   milliseconds. The timing line has `busy=1`, and `place_wait_ms` shows the wait.
 - With no wait limit, no maximum time and no deadline, a recall waits until a place is free.
+- Set both settings together. In a load test with 50 recalls at once, 2 CPUs for the database and the
+  service, and a maximum time of 6 seconds, almost no recall returned a result without a limit. Two
+  places and a wait of 2 seconds gave the most results. Six places gave none. So start with one place
+  for each CPU, and change the number with your own load.
 - A larger number of places acts at the next start or end of a recall. A smaller number stops no
   running recall. A recall that started while the limit was 0 does not count.
 
