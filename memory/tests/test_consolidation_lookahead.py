@@ -439,8 +439,8 @@ async def test_with_known_facts_on_the_batch_runs_as_it_runs_with_a_lookahead_of
         groups.append(1)
         return []
 
-    async def stored_facts(*_: Any, **__: Any) -> list[str]:
-        return ["The user keeps bees."]
+    async def stored_facts(*_: Any, **__: Any) -> tuple[list[str], list[Any]]:
+        return ["The user keeps bees."], []
 
     monkeypatch.setattr(consolidation, "_known_facts_for_digest", stored_facts)
     peaks: list[int] = []

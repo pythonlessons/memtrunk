@@ -33,7 +33,7 @@ import pytest
 import pytest_asyncio
 from sqlalchemy import func, select, text, update
 
-from memtrunk_memory.ingestion import enrichment
+from memtrunk_memory.ingestion import consolidation, enrichment
 from memtrunk_memory.repositories import graph, purge, session_erasure
 from memtrunk_memory.repositories.session_memory import (
     delete_by_project,
@@ -486,6 +486,25 @@ async def test_a_digest_discards_after_an_erase_inside_the_adjudicator_call_on_p
 
     assert await race.leaks(erase_bed) == []
     assert await _count(erase_bed, MemoryRelation) == 0
+
+
+async def test_a_digest_discards_after_an_erase_of_a_shown_fact_on_postgresql(
+    erase_bed, monkeypatch
+) -> None:
+    await race.seed(erase_bed, "digest", session_id=race.KEPT, text=race.KEPT_TEXT)
+    await race.seed_fact(erase_bed)
+    model = race.PromptModel(lambda: race.erase(erase_bed, "session"))
+    race.install(monkeypatch, model, "digest")
+
+    assert await consolidation.consolidate_working_to_episodic(erase_bed) == 0
+
+    assert race.FACT in model.prompts[0]
+    assert await race.leaks(erase_bed) == []
+
+    assert await consolidation.consolidate_working_to_episodic(erase_bed) == 1
+
+    assert race.FACT not in model.prompts[1]
+    assert await race.leaks(erase_bed) == []
 
 
 @pytest.mark.parametrize("kind", race.ERASES)
