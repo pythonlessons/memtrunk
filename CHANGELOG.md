@@ -6,6 +6,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Nine opt-in settings change the content of the recall block and of the live-sessions block. Each one has an admin key and an environment variable, a stored value wins, and every default keeps the output as it was. The section [Optional settings for the blocks](docs/how-it-works.md#optional-settings-for-the-blocks) describes them.
+- `memoryRecallRawTurnsEnabled` keeps captured turns in the recall block for a user with a full summarizer setup.
+- `memoryRenderDirectiveRulesEnabled` moves rows of the types `constraint`, `convention`, `security` and `workflow` to a first section, and the header gets one sentence that says recalled facts win over assumptions. `memoryRenderCurrencyEnabled` marks the newest line of each section that has two or more rows with `(most recent)`.
+- `memoryInjectionMaxRows` caps the rows of the block (0 means no cap, at most 200). A row that a time window or a session vote added passes and does not count.
+- `memoryAgentReportedRecallEnabled` lets reports of the user's own subagents take part in recall, in `memory_search` hops and in `memory_recall`, in their own last section. A report needs the agent-memory consent of the user, and in local mode the setting alone decides. A teammate's report never shows. `memoryAgentReportedRecallWeight` and `memoryAgentReportedMinScore` set the weight and the relevance floor of a report. A host that calls `run_hop` itself must pass `agent_reports` from the loop context to get reports in hops.
+- `memoryLiveSessionsSameProject` lists only live activity in the project of the request, and `memoryLiveSessionsShortPath` shows only the last part of a workspace path.
+
+### Fixed
+
+- A subagent with its own recall now gets its own ledger key for every shared key, when the request has a session id. Before, the service replaced only a key that equals the session id. With another shared key, a subagent reset the saved blocks of its parent, and the parent lost its prompt cache.
+- In the live-sessions block, a scope that the caller sends can now only narrow the project switches that the service read. Before, an empty scope after a failed read could show a switched-off project.
+
 ## [0.9.0] - 2026-12-22
 
 ### Added

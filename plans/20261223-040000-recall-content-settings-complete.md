@@ -1,0 +1,39 @@
+# Completion report: settings for the content of the recall block
+
+**Plan:** `20261222-213000-recall-content-settings-plan.md`
+**Branch:** feat/recall-block-settings
+**Risk:** HIGH. The owner merges the pull request.
+**Test gate:** targeted. The full suite and the PostgreSQL tests are left to the CI of the pull request.
+
+## Result
+
+- Nine opt-in settings exist. With every default, the output stays the same.
+- With the settings on, 19 recall blocks and the session cases equal fixed files byte for byte.
+- An own-recall subagent leaves every shared ledger key when the request has a session id.
+- In the live-sessions block, a scope that the caller sends only narrows the stored project switches.
+- Four large files gave up code first. No large file grew.
+
+## Decisions
+
+- Recall of agent reports has its own setting. `memoryAgentReportedEnabled` still controls the ingest only.
+- A teammate's report never shows, and the admin recall never returns reports.
+- A report from before the consent start stays out. Recall uses the same start as the ingest.
+- A report that the gate rejects takes no place of another row. Reports have their own searches when the setting is on.
+- The same-project filter drops a session when one workspace key belongs to another project.
+- Hop lines get the label of recalled conversations when the rules section ends the block.
+
+## Evidence
+
+- A comparison over 300 random stores with default settings found no difference from `6b4a00f`. It covered the recall reply, the ledger replay, hops, `memory_recall`, live sessions and the count of SELECT statements.
+- The last targeted runs gave 3581 passed and 17 skipped in 25 files, and 209 passed in 7 files. Both ended with exit 0.
+- `ruff` and `mypy` pass.
+- Each guard has a mutant that makes a test fail.
+- Three reviews covered the parts and the whole change. The fixes for their findings are in the change.
+
+## Known limits
+
+- With recall of agent reports on, a recall runs up to two more searches. The cost on PostgreSQL is not measured.
+- Each report search holds at most `memoryRecallCandidates` hits. Reports from before the consent start can push a newer report out.
+- Chunk rows of long reports take places in the dense search, as before.
+- The label of the first section, the header sentence and the marker are outside the character budget.
+- An unlinked second clone with the same repository identity stays in the same-project list.

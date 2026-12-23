@@ -16,6 +16,7 @@ number lives in `pyproject.toml`.
 - [Run the service](#run-the-service)
 - [Lock files](#lock-files)
 - [Configuration](#configuration)
+  - [Recall block content](#recall-block-content)
   - [Subagent turn facts](#subagent-turn-facts)
 - [The local engine](#the-local-engine)
   - [The embedding provider](#the-embedding-provider)
@@ -191,6 +192,15 @@ recall hook stops its work three seconds after Python starts, and the consolidat
 The MCP tool runs its enrichment in the background, so most tool calls do not wait for it. A recall
 call waits for it for at most two seconds.
 A hook with `--url` does not enrich, because the service has its own worker.
+
+### Recall block content
+
+Nine opt-in settings change what the recall block and the live-sessions block show. They keep
+captured turns, give typed rules their own section, mark the newest rows, cap the row count, let
+agent reports take part and narrow the live-sessions block. Each one has an admin key and an
+environment variable, and every default keeps the output. The section
+[Optional settings for the blocks](https://github.com/pythonlessons/memtrunk/blob/main/docs/how-it-works.md#optional-settings-for-the-blocks)
+lists them.
 
 ### Subagent turn facts
 

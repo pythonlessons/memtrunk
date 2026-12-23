@@ -223,6 +223,89 @@ the gate off, it gets about 150 rows within the same budget.
 The local engine is what the hooks and `memtrunk mcp` run. An explicit value of a setting wins over
 the local engine default. The HTTP service keeps the settings class defaults.
 
+### Optional settings for the blocks
+
+Nine settings change what the recall block and the live-sessions block show. Each one has an admin
+key and an environment variable. A value that the admin settings hold wins over the environment. A
+master admin sets an admin key with `PUT /v1/admin/settings` and a body of the form
+`{"updates": {...}}`. With every default, the output of both blocks stays the same.
+
+The recall block is the text that reaches the model. The recall hook adds it to the prompt, and the
+MCP tool `memory_recall` returns it in `formatted`.
+
+| Admin key | Environment variable | Default | Effect of a change |
+|---|---|---|---|
+| `memoryRecallRawTurnsEnabled` | `MEMORY_RECALL_RAW_TURNS_ENABLED` | `false` | Keeps captured turns in the block for a user with a full summarizer setup |
+| `memoryRenderDirectiveRulesEnabled` | `MEMORY_RENDER_DIRECTIVE_RULES_ENABLED` | `false` | Moves typed rules to a first section and adds one sentence to the header |
+| `memoryRenderCurrencyEnabled` | `MEMORY_RENDER_CURRENCY_ENABLED` | `false` | Marks the newest line of each section that has two or more rows with `(most recent)` |
+| `memoryInjectionMaxRows` | `MEMORY_INJECTION_MAX_ROWS` | 0, which means no cap | Caps the rows of the block, at most 200 |
+
+- **Raw turns.** By default, the recall route of a gateway drops captured turns for a user with a
+  full summarizer setup. That setup is a stored candidate for each of the tasks digest, facts,
+  adjudicator and synthesis, or a saved instance fallback that the user can use. `memory_recall` and
+  the recall hook do not drop captured turns, so this setting does not change them.
+- **Typed rules.** These are the rows of the types `constraint`, `convention`, `security` and
+  `workflow`. The new header sentence says that recalled facts win over assumptions. The header gets
+  it even when no row moves.
+- **The first section.** Its label tells the model to follow its rows. An agent report never moves
+  there. With project sharing on, a typed row of a teammate can move there. It then has the weight
+  of a rule. Turn this setting on only when you trust each member of the pool.
+- **The marker.** The recall sets it before the typed rules move. With both settings on, a marked
+  rule keeps its marker in the first section, so that section can hold more than one.
+- **The row cap.** A row that a time window or a session vote added passes and does not count. The
+  cap keeps the first rows of the packer order. With the gate on and `MEMORY_PACKER_MODE=density`,
+  that is the density order. With the gate off and no `max_chars`, the `items` of `memory_recall`
+  can list more rows than the block shows.
+- The label of the first section, the header sentence and the marker are outside the character
+  budget.
+- The typed-rules setting, the marker setting and the row cap do not change the lines of a
+  `memory_search` hop. When the first section is the last section of a block, the added lines of a
+  hop get the label of recalled conversations.
+
+**Agent reports.** An agent report is the text that memory keeps about a finished subagent run.
+
+| Admin key | Environment variable | Default | Effect of a change |
+|---|---|---|---|
+| `memoryAgentReportedRecallEnabled` | `MEMORY_AGENT_REPORTED_RECALL_ENABLED` | `false` | Lets reports of the user's own subagents take part in recall |
+| `memoryAgentReportedRecallWeight` | `MEMORY_AGENT_REPORTED_RECALL_WEIGHT` | 1.0 | Multiplies the score of a report, from 0 to 1 |
+| `memoryAgentReportedMinScore` | `MEMORY_AGENT_REPORTED_MIN_SCORE` | 0.0 | Keeps out a report below this relevance, from 0 to 1 |
+
+- With the first setting on, reports take part in the recall block, in `memory_search` hops and in
+  `memory_recall`. The block shows them in their own last section.
+- A `memory_recall` call with `tiers` returns no report. The tool does not offer the tier
+  `agent_reported` in that list. A client that sends this tier anyway can get reports, under the
+  same rules.
+- A report needs the agent-memory consent of the user, and reports from before the consent start
+  stay out. In local mode, with authentication off, the setting alone decides.
+- A teammate's report never shows. The admin recall route `GET /v1/admin/recall` never returns
+  reports.
+- Each hop reads the setting and the consent again. A host that calls `run_hop` itself must pass
+  `agent_reports` from the loop context, or the hop shows no report.
+- The relevance of a report is the sigmoid of its rerank score, else its dense score. A report with
+  neither stays out, also at a minimum of 0. With the reranker off, this is true for a report that
+  only the lexical or the concept search found. With no embedding model too, no report passes.
+- A weight of 0 ranks a report last and does not remove it. A later limit can still cut it.
+- The setting `memoryAgentReportedEnabled` is different. It controls the ingest of reports only.
+
+**Live-sessions block.** This block lists the other active sessions of the same user. It is off by
+default, and the admin key `memoryLiveSessionsEnabled` turns it on. A gateway host asks the memory
+service for it. The hooks do not build it.
+
+| Admin key | Environment variable | Default | Effect of a change |
+|---|---|---|---|
+| `memoryLiveSessionsSameProject` | `MEMORY_LIVE_SESSIONS_SAME_PROJECT` | `false` | Lists only activity in the project of the request |
+| `memoryLiveSessionsShortPath` | `MEMORY_LIVE_SESSIONS_SHORT_PATH` | `false` | Shows only the last part of the workspace path |
+
+- With the same-project setting on, linked path and git keys count as one project. A session stays
+  out when no key of its workspace belongs to the request project. This is true also for a
+  directory without a link.
+- A session also stays out when one key of its workspace is a git key or a linked directory of
+  another project.
+- When another key belongs to the request project, a directory without a link is no evidence of
+  another project. So an unlinked second clone with the same repository identity stays in, and its
+  path and branch show.
+- With the same-project setting on, a request with no project lists only activity with no project.
+
 ## Where the data lives
 
 The hooks use the database `~/.memtrunk/memtrunk.db`. The model cache is `~/.memtrunk/models`.
