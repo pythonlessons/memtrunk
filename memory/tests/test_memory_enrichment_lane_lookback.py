@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from memtrunk_memory.ingestion import enrichment
+from memtrunk_memory.ingestion import backlog_cursor, enrichment
 from memtrunk_memory.repositories import session_memory
 from memtrunk_memory.repositories.session_memory import get_unenriched_for_sessions
 from memtrunk_memory.shared.models import MemoryPrincipalProject, SessionMemoryArchive
@@ -210,6 +210,15 @@ _DISABLED_IDS = {2, 3, 4}
 
 @pytest.mark.usefixtures("db_engine")
 class TestDisabledProjectInvariant:
+    @pytest.fixture(autouse=True)
+    def _no_second_check(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Test the pair scan alone. The second check of the switches would hide a gap in it."""
+
+        async def keep_all(_sm: Any, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            return rows
+
+        monkeypatch.setattr(backlog_cursor, "drop_switched_off", keep_all)
+
     async def _select(self) -> set[int]:
         rows = await enrichment._select_batch_rows(get_memory_sessionmaker(), batch=10)
         assert rows is not None

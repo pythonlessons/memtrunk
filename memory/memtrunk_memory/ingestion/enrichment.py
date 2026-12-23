@@ -608,7 +608,7 @@ async def _select_batch_rows(
         )
         live_ids = {row["id"] for row in live_rows}
         rows = live_rows + [row for row in backlog_rows if row["id"] not in live_ids]
-        rows = await backlog_cursor.drop_switched_off(sm, search, rows)
+        rows = await backlog_cursor.drop_switched_off(sm, rows)
     except Exception as exc:  # noqa: BLE001
         backlog_cursor.clear()
         logger.warn(f"[MemoryEnrichment] fetch of unenriched rows failed: {_brief(exc)}")

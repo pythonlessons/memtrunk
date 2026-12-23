@@ -16,6 +16,7 @@ from memtrunk_memory.shared.models import SessionMemory
 from memtrunk_memory.shared.platform.engine import get_memory_sessionmaker
 from memtrunk_memory.shared.principal import PrincipalSnapshot, ProjectStateSnapshot
 from tests.test_enrichment_backlog_cursor import (  # noqa: F401
+    _ENV,
     _SHORT,
     _STEP,
     _boom,
@@ -30,6 +31,7 @@ from tests.test_enrichment_backlog_cursor import (  # noqa: F401
     _worker,
     clock,
 )
+from tests.settings_support import reset_settings_caches
 
 
 @pytest.mark.parametrize("name", ["first_enrichable_turn_id", "_read_rules"])
@@ -155,16 +157,21 @@ async def test_a_cursor_cleared_during_the_search_stays_cleared(
 
 
 @pytest.mark.parametrize("leg", ["get_unenriched_for_sessions", "get_unenriched"])
+@pytest.mark.parametrize("with_cursor", [True, False], ids=["cursor", "default"])
 async def test_a_turn_that_commits_after_the_pair_scan_keeps_the_opt_out(
-    clock: _Clock, monkeypatch: pytest.MonkeyPatch, leg: str
+    clock: _Clock, monkeypatch: pytest.MonkeyPatch, with_cursor: bool, leg: str
 ) -> None:
     monkeypatch.setattr(enrichment, "effective_live_share_pct", lambda: 50)
     await _project("/off", injectDisabled=True)
-    await _turn(1, project="/off/sub")
+    if with_cursor:
+        await _turn(1, project="/off/sub")
+    else:  # an older turn of the pair would keep the pair in the scan
+        monkeypatch.delenv(_ENV)
+        reset_settings_caches()
     await _turn(2, ts=_recent(), session_id="live")
     await _enrich(2)
     await _settle(clock)
-    assert _cursor() == 2
+    assert _cursor() == (2 if with_cursor else 0)
     real = getattr(session_memory, leg)
 
     async def commit_first(*args: Any, **kwargs: Any) -> Any:

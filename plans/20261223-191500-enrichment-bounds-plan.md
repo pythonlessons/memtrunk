@@ -25,7 +25,7 @@ The chunk backfill has no new setting. It now waits for the existing `memoryEnri
 - The cursor stays behind the ids of the last five minutes, because a transaction can commit a lower id late.
 - A change of the content floor, of the project switches or of a user record clears the cursor. So does the rescan time, a restart and an error of a selection query.
 - An error of a query that only moves the cursor leaves the cursor, and the tick goes on.
-- With the cursor on, the tick reads the switches again for the selected turns.
+- Each tick reads the switches again for the selected turns, with the cursor on or off.
 - A turn that commits more than five minutes late can wait for the next full search.
 - The order of the backlog and the live lane stay the same.
 
@@ -37,7 +37,7 @@ The chunk backfill has no new setting. It now waits for the existing `memoryEnri
 
 ## Acceptance criteria
 
-- With default settings, the statements are the same as before.
+- With default settings, an idle tick sends the same statements as before. A tick that selects turns also reads the project switches once more.
 - With the cursor on, a tick with nothing to do reads only new turns. A plan on PostgreSQL shows it.
 - A test for each rule of the cursor fails when the rule is removed.
 - The backfill waits after each memory when the pause is set.

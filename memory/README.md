@@ -255,7 +255,8 @@ A hook with `--url` does not enrich, because the service has its own worker.
 ### The enrichment tick
 
 The worker of the service turns captured turns into memories. On each tick it selects turns that
-have no memory row. Two settings bound its work.
+have no memory row. It then reads the recall switches again and drops each turn of a project that is
+switched off. Two settings bound its work.
 
 | Admin key | Environment variable | Default | Effect |
 |---|---|---|---|
@@ -280,8 +281,6 @@ that id can be enriched, so the search of the backlog starts above it.
 - It also searches again after a change of `memoryMinContentChars`, of a per-project recall switch,
   of a user record that the host pushes or of the record of a `migrate-from-gateway` copy. A copy
   that fails leaves no record, so restart the service after it.
-- With the id in use, the worker reads the recall switches again after it selects the turns. It
-  drops each turn of a project that is switched off.
 - A turn can become enrichable again because its memory row or its archive row was deleted. The
   worker does not see this until the next search of the whole inbox. The retention of captured
   turns can delete the turn before that.

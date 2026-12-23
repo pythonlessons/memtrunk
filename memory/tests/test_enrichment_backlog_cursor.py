@@ -203,7 +203,7 @@ _BACKLOG_SQL = (
 )
 
 
-async def test_the_default_runs_the_statements_of_a_tick_with_no_cursor(
+async def test_the_default_adds_only_the_second_check_of_the_switches(
     db_engine: Any, monkeypatch: pytest.MonkeyPatch, clock: _Clock
 ) -> None:
     monkeypatch.delenv(_ENV)
@@ -215,8 +215,13 @@ async def test_the_default_runs_the_statements_of_a_tick_with_no_cursor(
     for _ in range(2):
         with _statements(db_engine) as seen:
             assert await _tick() == {2}
-        assert seen == [_SCOPES_SQL, _PAIRS_SQL, _BACKLOG_SQL]
+        assert seen == [_SCOPES_SQL, _PAIRS_SQL, _BACKLOG_SQL, _SCOPES_SQL]
         clock.now += _STEP
+
+    await _enrich(2)
+    with _statements(db_engine) as seen:
+        assert await _tick() == set()
+    assert seen == [_SCOPES_SQL, _PAIRS_SQL, _BACKLOG_SQL]
 
     assert backlog_cursor._state == backlog_cursor._State()
 

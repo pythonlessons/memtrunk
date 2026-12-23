@@ -17,8 +17,8 @@ rules are the content floor, the inject rows of ``memory_principal_project``, th
 a switch that goes off and on again inside one tick. The exclusion pairs follow from the inject
 rows, so the rules hold the rows and not the pairs.
 
-The pair scan does not read behind the cursor. So the tick checks the switches of the selected
-turns again.
+The pair scan cannot name the pair of a turn that commits after it. So each tick checks the switches
+of the selected turns again, with the cursor on or off.
 
 The cursor cannot see a turn that becomes enrichable again because its memory row or its archive
 row was deleted. The next rescan finds that turn.
@@ -158,14 +158,15 @@ async def advance(
 
 
 async def drop_switched_off(
-    sm: async_sessionmaker[AsyncSession], search: Search, rows: list[dict[str, Any]]
+    sm: async_sessionmaker[AsyncSession], rows: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
-    """*rows* without the turns of a project that is off now. With the cursor off, all *rows*.
+    """*rows* without the turns of a project that is off now.
 
-    A turn can commit after the pair scan. When the older turns of its pair are behind the cursor,
-    the scan did not name the pair. An error propagates, and the caller then selects nothing.
+    A turn can commit after the pair scan. The scan did not name its pair when the pair has no
+    other waiting turn, or when those turns are behind the cursor. An error propagates, and the
+    caller then selects nothing.
     """
-    if search.rules is None or not rows:
+    if not rows:
         return rows
     async with sm() as session:
         scopes = await get_inject_scopes_by_user(session)
