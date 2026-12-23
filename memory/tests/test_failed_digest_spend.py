@@ -44,6 +44,7 @@ from tests.erase_race_support import (
     AGENT,
     CONSENT,
     ERASED,
+    KEPT,
     PROJECT,
     TS,
     USER,
@@ -51,8 +52,11 @@ from tests.erase_race_support import (
     add_row,
     allow_deep,
     configure,
+    erase,
+    seed_fact,
     seed_turns,
 )
+from tests.erase_race_support import FACT as SHOWN_FACT
 from tests.settings_support import reset_settings_caches
 
 GATEWAY = "http://gateway.test"
@@ -156,6 +160,7 @@ class Server:
     def __init__(self, **replies: list[Reply]) -> None:
         self.replies = replies
         self.calls: list[str] = []
+        self.bodies: list[str] = []
 
     async def __call__(self, request: httpx.Request) -> httpx.Response:
         system = str(json.loads(request.content).get("system"))
@@ -166,6 +171,7 @@ class Server:
         else:
             kind = "digest"
         self.calls.append(kind)
+        self.bodies.append(request.content.decode())
         queue = self.replies[kind]
         return await (queue.pop(0) if len(queue) > 1 else queue[0])()
 
@@ -440,6 +446,34 @@ async def test_an_erased_digest_charges_each_call_once(sm, monkeypatch) -> None:
     cost, count = await _digest_case(sm, monkeypatch, "erased")
 
     assert await stored_spend(sm) == (cost, count)
+
+
+async def test_a_digest_discarded_for_an_erased_shown_fact_charges_each_call_once(
+    sm, monkeypatch
+) -> None:
+    async def erase_then_answer() -> httpx.Response:
+        await erase(sm, "session", session_id=ERASED)
+        return await digest()()
+
+    server = Server(digest=[erase_then_answer, digest()], adjudicator=[VERDICT_REPLY])
+    install(monkeypatch, server, "digest", "adjudicator")
+    await seed_fact(sm, session_id=ERASED)
+    await seed(sm, KEPT)
+    await stored_candidate(sm, monkeypatch)
+
+    assert await tick(sm) == 0
+
+    assert server.calls == ["digest", "adjudicator"]
+    assert SHOWN_FACT in server.bodies[0]
+    assert await jobs(sm) == [("pending", None)]
+    assert await stored_spend(sm) == (DIGEST_COST + ADJUDICATOR_COST, 2)
+
+    assert await tick(sm) == 1
+
+    assert server.calls == ["digest", "adjudicator"] * 2
+    assert SHOWN_FACT not in server.bodies[2]
+    assert await jobs(sm) == [("done", None)]
+    assert await stored_spend(sm) == (2 * (DIGEST_COST + ADJUDICATOR_COST), 4)
 
 
 async def test_the_second_adjudicator_call_of_a_digest_sees_the_first_charge(
