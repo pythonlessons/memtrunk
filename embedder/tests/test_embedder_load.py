@@ -25,6 +25,18 @@ from embedder_service.logging_ import logger
 # Ends a wait that only broken code reaches, so it is no performance threshold.
 _GIVE_UP_SEC = 30.0
 
+_HEALTH_KEYS = {
+    "status",
+    "embedder",
+    "embedderState",
+    "reranker",
+    "rerankerEnabled",
+    "model",
+    "dim",
+    "rerankerModel",
+    "version",
+}
+
 
 class _Build:
     """Stands in for a model class, `FastEmbedEmbedder` by default. The first `failures` builds raise. A later build off
@@ -106,6 +118,12 @@ async def _until_healthy(client: httpx.AsyncClient) -> None:
     async with asyncio.timeout(_GIVE_UP_SEC):
         while not (await client.get("/healthz")).json()["embedder"]:
             await asyncio.sleep(0.005)
+
+
+async def _health(client: httpx.AsyncClient) -> tuple[str, bool, str]:
+    body = (await client.get("/healthz")).json()
+    assert set(body) == _HEALTH_KEYS
+    return body["status"], body["embedder"], body["embedderState"]
 
 
 def _embed(client: httpx.AsyncClient) -> asyncio.Task[httpx.Response]:
@@ -426,3 +444,72 @@ async def test_a_log_line_of_a_load_keeps_the_request_id(
         assert build.off_loop()
         loaded = [e for e in logger.get_history() if "embedder loaded" in e["message"]]
         assert [entry.get("requestId") for entry in loaded] == ["rid-load-1"]
+
+
+async def test_healthz_tells_a_failed_load_from_a_running_one(
+    monkeypatch: pytest.MonkeyPatch, clock: list[float]
+) -> None:
+    build = _Build()
+    async with _service(monkeypatch, build) as client:
+        # In the cooldown a probe calls the factory, and the factory builds nothing.
+        for _ in range(2):
+            assert await _health(client) == ("degraded", False, "failed")
+            await _until_load_ends()
+        assert len(build.threads) == 1
+
+        clock[0] += 10
+        # This probe reads the state first and then starts the next try.
+        assert await _health(client) == ("degraded", False, "failed")
+        await _until(lambda: len(build.threads) == 2)
+        assert await _health(client) == ("degraded", False, "loading")
+
+        build.release.set()
+        await _until_load_ends()
+        assert await _health(client) == ("ok", True, "loaded")
+        assert len(build.threads) == 2
+
+
+async def test_healthz_reports_a_retry_that_fails_as_failed(
+    monkeypatch: pytest.MonkeyPatch, clock: list[float]
+) -> None:
+    build = _Build(failures=2)
+    build.release.set()
+    async with _service(monkeypatch, build) as client:
+        clock[0] += 10
+        assert await _health(client) == ("degraded", False, "failed")
+        await _until_load_ends()
+        assert len(build.threads) == 2
+        assert await _health(client) == ("degraded", False, "failed")
+        await _until_load_ends()
+
+        clock[0] += 10
+        assert await _health(client) == ("degraded", False, "failed")
+        await _until_load_ends()
+        assert await _health(client) == ("ok", True, "loaded")
+        assert len(build.threads) == 3
+
+
+async def test_a_disabled_embedder_starts_no_load(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MEMORY_EMBEDDING_PROVIDER", "none")
+    get_settings.cache_clear()
+    app = app_module.create_app()
+    transport = httpx.ASGITransport(app=app)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=transport, base_url="http://test") as client,
+    ):
+        loads = _spy(monkeypatch, "get_embedder")
+
+        assert await _health(client) == ("degraded", False, "disabled")
+        assert 'model_ready{role="embedder"} 0' in (await client.get("/metrics")).text
+
+        assert asyncio.all_tasks() == {asyncio.current_task()}
+        assert loads == []
+
+
+def test_the_state_is_loading_until_a_load_ends() -> None:
+    assert models.embedder_load_state() == "loading"
+    models.get_embedder()
+    assert models.embedder_load_state() == "loaded"
+    models.reset_model_singletons()
+    assert models.embedder_load_state() == "loading"

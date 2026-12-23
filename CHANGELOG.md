@@ -6,6 +6,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- The embedder `/healthz` answer has the new field `embedderState`: `loaded`, `loading`, `failed` or `disabled`. The other fields do not change. The embedder service version is 1.13.0.
+- The scale benchmark waits up to 120 seconds while the embedder service loads its model or tries a failed load again.
+
 ### Fixed
 
 - The embedder downloads a pinned model again when its local snapshot is partial. It uses the local snapshot only when the model file and the four tokenizer files exist.

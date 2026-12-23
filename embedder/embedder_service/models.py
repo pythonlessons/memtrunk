@@ -341,6 +341,7 @@ class ModelConfigError(ValueError):
 
 
 Role = Literal["embedding", "reranker"]
+EmbedderState = Literal["loaded", "loading", "failed", "disabled"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -510,6 +511,7 @@ class FastEmbedReranker:
 
 _embedder: Embedder | None = None
 _embedder_loaded = False
+_embedder_building = False
 _embedder_last_error: str | None = None
 _embedder_retry_after = 0.0
 _embedder_lock = threading.Lock()
@@ -530,7 +532,8 @@ def get_embedder() -> Embedder | None:
     is NOT latched forever — after `_MODEL_RETRY_COOLDOWN_SEC`, subsequent calls
     retry construction so transient download/cache failures recover without restart.
     """
-    global _embedder, _embedder_loaded, _embedder_last_error, _embedder_retry_after
+    global _embedder, _embedder_loaded, _embedder_building
+    global _embedder_last_error, _embedder_retry_after
     if _embedder_loaded:
         return _embedder
     with _embedder_lock:
@@ -550,6 +553,7 @@ def get_embedder() -> Embedder | None:
         if time.monotonic() < _embedder_retry_after:
             return None
         try:
+            _embedder_building = True
             _embedder = FastEmbedEmbedder()
             _embedder_loaded = True
             _embedder_last_error = None
@@ -562,6 +566,8 @@ def get_embedder() -> Embedder | None:
             _embedder_last_error = f"{type(exc).__name__}: {exc}"
             _embedder_retry_after = time.monotonic() + _MODEL_RETRY_COOLDOWN_SEC
             logger.error(f"[embedder] embedder unavailable: {exc}", exc_info=True)
+        finally:
+            _embedder_building = False
         return _embedder
 
 
@@ -660,6 +666,17 @@ def is_embedder_loaded() -> bool:
     return _embedder_loaded and _embedder is not None
 
 
+def embedder_load_state() -> EmbedderState:
+    """Where the embedder load stands. Reads state only and never loads a model."""
+    if is_embedder_loaded():
+        return "loaded"
+    if _embedder_loaded:
+        return "disabled"
+    if _embedder_building or _embedder_last_error is None:
+        return "loading"
+    return "failed"
+
+
 def embedder_load_error() -> str | None:
     return _embedder_last_error
 
@@ -682,10 +699,12 @@ def loaded_reranker_model() -> str | None:
 def reset_model_singletons() -> None:
     """Reset both lazy singletons so the next call rebuilds from current settings.
     The test suite's autouse fixtures call this (via the alias below)."""
-    global _embedder, _embedder_loaded, _embedder_last_error, _embedder_retry_after
+    global _embedder, _embedder_loaded, _embedder_building
+    global _embedder_last_error, _embedder_retry_after
     global _reranker, _reranker_loaded, _reranker_last_error, _reranker_retry_after
     _embedder = None
     _embedder_loaded = False
+    _embedder_building = False
     _embedder_last_error = None
     _embedder_retry_after = 0.0
     _reranker = None
@@ -722,6 +741,7 @@ __all__ = [
     "ALLOWED_MODELS",
     "AllowedModel",
     "Embedder",
+    "EmbedderState",
     "Reranker",
     "FakeEmbedder",
     "FakeReranker",
@@ -731,6 +751,7 @@ __all__ = [
     "allowed_model_names",
     "apply_reranker_override",
     "embedder_load_error",
+    "embedder_load_state",
     "get_embedder",
     "get_reranker",
     "is_embedder_loaded",

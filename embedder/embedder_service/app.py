@@ -6,7 +6,8 @@ byte-identical to the earlier in-gateway sidecar so the gateway's RemoteEmbedder
 
   - POST /embed    -> {embeddings, model, dim}
   - POST /rerank   -> {scores}
-  - GET  /healthz  -> {status, embedder, reranker, rerankerEnabled, model, dim, rerankerModel, version}
+  - GET  /healthz  -> {status, embedder, embedderState, reranker, rerankerEnabled, model, dim,
+                       rerankerModel, version}
   - GET    /config -> {embedderOnnxBatchSize, source, ...Min, ...Max, rerankerEnabled,
                        rerankerOverride, rerankerLoaded}  (bearer-gated)
   - POST   /config -> same payload, after installing a runtime override (bearer-gated)
@@ -26,8 +27,9 @@ loads the reranker model or releases it with no restart.
 The embedder never loads on the event loop. Startup loads it before the service accepts
 requests. If that load fails, one shared background load retries it after the cooldown.
 `/healthz` and `/metrics` report the current state, start that load and do not wait for it.
-`/embed` waits for it. Neither probe loads the reranker. Requests that wait for the reranker
-share one load too. Each shared load runs on a thread of its own.
+`embedderState` in `/healthz` is `loaded`, `loading`, `failed` or `disabled`. A disabled
+embedder starts no load. `/embed` waits for the load. Neither probe loads the reranker. Requests
+that wait for the reranker share one load too. Each shared load runs on a thread of its own.
 
 Auth mirrors the client seam — when
 MEMORY_EMBEDDER_AUTH_TOKEN is set every non-healthz request must carry it as a
@@ -63,9 +65,11 @@ from .config import ONNX_BATCH_SIZE_MAX, ONNX_BATCH_SIZE_MIN, get_settings
 from .logging_ import bind_request_id, get_request_id, logger, reset_request_id
 from .models import (
     Embedder,
+    EmbedderState,
     ModelConfigError,
     Reranker,
     apply_reranker_override,
+    embedder_load_state,
     get_embedder,
     get_reranker,
     is_embedder_loaded,
@@ -306,20 +310,23 @@ def create_app() -> FastAPI:
     embedder_load: _SharedLoad[Embedder | None] = _SharedLoad("embedder")
     reranker_load: _SharedLoad[Reranker | None] = _SharedLoad("reranker")
 
-    def embedder_ready() -> bool:
-        """For a probe: True when the model is loaded. Else start the load and do not wait."""
-        if is_embedder_loaded():
-            return True
-        embedder_load.start(get_embedder)
-        return False
+    def probe_embedder() -> EmbedderState:
+        """The state for a probe. Start the load if the model can still come, and do not wait."""
+        # Read before the start, so a probe after a failed load still reports the failure.
+        state = embedder_load_state()
+        if state in ("loading", "failed"):
+            embedder_load.start(get_embedder)
+        return state
 
     @app.get("/healthz")
     async def healthz() -> dict[str, Any]:
         settings = get_settings()
-        embedder_ok = embedder_ready()
+        state = probe_embedder()
+        embedder_ok = state == "loaded"
         return {
             "status": "ok" if embedder_ok else "degraded",
             "embedder": embedder_ok,
+            "embedderState": state,
             "reranker": is_reranker_loaded(),
             "rerankerEnabled": reranker_enabled(),
             "model": settings.memory_embedding_model,
@@ -491,7 +498,7 @@ def create_app() -> FastAPI:
     @app.get("/metrics", dependencies=[Depends(_require_token)])
     async def metrics_endpoint() -> PlainTextResponse:
         body = metrics.render(
-            embedder_ready=embedder_ready(),
+            embedder_ready=probe_embedder() == "loaded",
             reranker_ready=is_reranker_loaded(),
         )
         return PlainTextResponse(body, media_type=_PROM_CONTENT_TYPE)

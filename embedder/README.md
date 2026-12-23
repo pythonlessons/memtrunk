@@ -20,7 +20,7 @@ stable HTTP contract that the memory service's remote embedder and reranker clie
 |--------|------|---------|
 | POST | `/embed` | `{texts}` → `{embeddings, model, dim}` |
 | POST | `/rerank` | `{query, documents}` → `{scores}` |
-| GET | `/healthz` | `{status, embedder, reranker, rerankerEnabled, model, dim, rerankerModel, version}` (open, for container probes, never waits for a model load) |
+| GET | `/healthz` | `{status, embedder, embedderState, reranker, rerankerEnabled, model, dim, rerankerModel, version}` (open, for container probes, never waits for a model load) |
 | GET | `/logs` | `{logs: [...]}` — ring-buffer history (bearer-gated) |
 | GET | `/logs/stream` | SSE of live log entries (bearer-gated) |
 | GET | `/stats` | Process, cgroup, worker and inference self-report (bearer-gated) |
@@ -36,9 +36,17 @@ The embedder model never loads on the event loop. Startup loads it before the se
 requests. A failed load can be tried again after a cooldown of 5 seconds. The next request to
 `/healthz`, `/metrics` or `/embed` then starts one shared load in the background.
 
+`/healthz` reports the load in `embedderState`:
+
+| `embedderState` | `embedder` | `status` | Meaning |
+|-----|-----|-----|-----|
+| `loaded` | `true` | `ok` | The model is in memory. |
+| `loading` | `false` | `degraded` | A load runs, or no load has ended yet. |
+| `failed` | `false` | `degraded` | The last load failed. A probe after the cooldown starts the next try and still answers `failed`. |
+| `disabled` | `false` | `degraded` | `MEMORY_EMBEDDING_PROVIDER` is `none`. No load starts. |
+
 - `/healthz` and `/metrics` do not wait. While the model is not loaded, `/healthz` answers `200`
-  with `status: "degraded"` and `embedder: false`. `/metrics` reports the embedder as not ready.
-  A later probe reports the loaded model.
+  and `/metrics` reports the embedder as not ready. A later probe reports the loaded model.
 - `/embed` waits for the shared load. It answers `503` if the model is still unavailable. A client
   that disconnects does not stop the load.
 - `/rerank` requests that find no loaded reranker share one load in the same way.

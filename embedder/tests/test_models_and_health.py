@@ -436,4 +436,4 @@ class TestRequestIdMetricsAndErrorLogging:
 def test_package_metadata_and_service_version() -> None:
     meta = importlib_metadata.metadata("memtrunk-embedder")
     assert meta["License-Expression"] == "Apache-2.0"
-    assert EMBEDDER_SERVICE_VERSION == "1.12.0"
+    assert EMBEDDER_SERVICE_VERSION == "1.13.0"
