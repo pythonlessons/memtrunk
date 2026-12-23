@@ -502,6 +502,8 @@ _HTTP_ENTRYPOINTS = frozenset(
     {
         _PACKAGE_ROOT / "app.py",
         _PACKAGE_ROOT / "auth.py",
+        _PACKAGE_ROOT / "request_body.py",
+        _PACKAGE_ROOT / "routes_recall.py",
     }
 )
 

@@ -63,6 +63,7 @@ from .knob_spec import (
 )
 from .knob_registry_dense_scan import DENSE_SCAN_KNOBS
 from .knob_registry_recall_content import RECALL_CONTENT_KNOBS
+from .knob_registry_recall_limits import RECALL_LIMIT_KNOBS
 
 KNOBS: tuple[Knob, ...] = (
     Knob(
@@ -207,14 +208,7 @@ KNOBS: tuple[Knob, ...] = (
         hi=20_000,
         optional=True,
     ),
-    Knob(
-        key="memoryRecallDeadlineMs",
-        settings_attr="memory_recall_deadline_ms",
-        kind="int",
-        lo=0,
-        hi=60_000,
-        optional=True,
-    ),
+    *RECALL_LIMIT_KNOBS,
     # The session-vote block plus the temporal k-boost. Both vote counters stop at 5
     # because the vote join reads a hardcoded rows[:3] / rows[:5] window, and 5 is the
     # widest of the two: no corpus can supply a 6th vote, so every value above it is one

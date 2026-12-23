@@ -112,7 +112,6 @@ from ..shared.runtime_config import (
     agent_report_facts_enabled,
     archive_export_enabled,
     effective_injection_event_sweep_interval_sec,
-    effective_recall_deadline_ms,
     get_settings,
     inactive_retention_days,
     inblock_dedup_threshold,
@@ -124,6 +123,7 @@ from ..shared.runtime_config import (
 )
 from .settings_view_dense_scan import dense_scan_status, dense_scan_values
 from .settings_view_recall_content import recall_content_status, recall_content_values
+from .settings_view_recall_limits import recall_limit_status, recall_limit_values
 
 
 def masked_embedder_endpoints(raw: list[Any] | None) -> list[dict[str, Any]]:
@@ -482,10 +482,7 @@ def setting_status(server: dict[str, Any]) -> dict[str, dict[str, Any]]:
             "effective": effective_query_max_chars(),
             "inherited": server.get("memoryQueryMaxChars") is None,
         },
-        "memoryRecallDeadlineMs": {
-            "effective": effective_recall_deadline_ms(),
-            "inherited": server.get("memoryRecallDeadlineMs") is None,
-        },
+        **recall_limit_status(server),
         "memorySessionVote": {
             "effective": effective_session_vote(),
             "inherited": server.get("memorySessionVote") is None,
@@ -807,7 +804,7 @@ def memory_settings_view(server: dict[str, Any]) -> dict[str, Any]:
     view["memoryComplementarityBeta"] = effective_complementarity_beta()
     view["memoryMultihopMaxPerSession"] = effective_multihop_max_per_session()
     view["memoryQueryMaxChars"] = effective_query_max_chars()
-    view["memoryRecallDeadlineMs"] = effective_recall_deadline_ms()
+    view.update(recall_limit_values())
     # The session-vote block + temporal k-boost, same overwrite for the same reason.
     # memoryTemporalKBoost can legitimately hold a stored 0 and the overwrite stays safe
     # because optional_int_setting returns that 0 verbatim; memorySessionVote's stored
