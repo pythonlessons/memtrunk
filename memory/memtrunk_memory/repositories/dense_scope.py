@@ -6,9 +6,16 @@ the walk. For a narrow scope that walk visits many rows and still misses near ro
 A capped count estimates the rows of the scope through btree indexes. The count only picks a plan.
 It ignores most filters and does not need to be exact. Each search statement keeps every filter,
 so a wrong count can cost time and can never show a row of another scope.
+
+The count costs three round trips. A scope above the cap rarely gets small again, so the process
+remembers such a scope for ``_WIDE_TTL_SEC`` and does not count it. It never remembers a narrow
+scope, because an import can make that one large at once.
 """
 
 from __future__ import annotations
+
+import time
+from typing import Final
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -26,6 +33,34 @@ from .sql_filters import (
 
 # A tier filter with more names than this holds most rows of an owner, so it narrows too little.
 _MAX_COUNTED_TIERS = 2
+
+_WIDE_TTL_SEC: Final = 300.0
+_WIDE_MAX_SCOPES: Final = 2048
+# The scopes above the cap, each with the time until which the process trusts that.
+_wide_until: dict[tuple[object, ...], float] = {}
+
+
+def reset_for_testing() -> None:
+    _wide_until.clear()
+
+
+def _scope_key(
+    cap: int,
+    user_id: str | list[str],
+    project: str | list[str] | None,
+    tier_filter: list[str] | None,
+) -> tuple[object, ...]:
+    return (
+        cap,
+        *(tuple(part) if isinstance(part, list) else part for part in (user_id, project)),
+        None if tier_filter is None else tuple(tier_filter),
+    )
+
+
+def _remember_wide(key: tuple[object, ...]) -> None:
+    if len(_wide_until) >= _WIDE_MAX_SCOPES:
+        _wide_until.clear()
+    _wide_until[key] = time.monotonic() + _WIDE_TTL_SEC
 
 
 def _capped_count_sql(where: str) -> str:
@@ -75,6 +110,9 @@ async def prefer_exact_scan(
     """
     if not (cap := dense_exact_max_rows()):
         return False
+    key = _scope_key(cap, user_id, project, tier_filter)
+    if _wide_until.get(key, 0.0) > time.monotonic():
+        return False
     statement = text(_build_scope_count_sql(user_id, project, tier_filter))
     params = {
         "count_limit": cap + 1,
@@ -83,7 +121,7 @@ async def prefer_exact_scan(
     }
     try:
         async with session.begin_nested():
-            return bool((await session.execute(statement, params)).scalar())
+            fits = bool((await session.execute(statement, params)).scalar())
     except Exception as exc:  # noqa: BLE001 — a failed count must never fail the search
         # The message of a database error holds the bound values, so only the type goes to the log.
         logger.warn(
@@ -91,3 +129,6 @@ async def prefer_exact_scan(
             f"{type(exc).__name__}"
         )
         return False
+    if not fits:
+        _remember_wide(key)
+    return fits

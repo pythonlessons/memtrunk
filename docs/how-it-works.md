@@ -235,7 +235,8 @@ miss near rows. So the dense search picks one of two plans.
   indexes and stops at the cap.
 - A scope at or below the cap gets an exact scan. PostgreSQL reads the rows of the scope and sorts
   them by distance, so the result holds the true nearest rows.
-- A larger scope uses the vector index.
+- A larger scope uses the vector index. The process remembers this for five minutes and does not count
+  the scope again in that time.
 - If the count fails, the search uses the vector index.
 
 The cap is the admin setting `memoryDenseExactMaxRows`, or the variable

@@ -181,6 +181,68 @@ async def test_a_failed_count_uses_the_index_and_logs_no_bound_value(no_gucs, mo
     assert "secret-project-name" not in logged[0]
 
 
+async def test_a_wide_scope_is_counted_again_only_after_its_time(no_gucs, monkeypatch) -> None:
+    now = 1000.0
+    monkeypatch.setattr(dense_scope.time, "monotonic", lambda: now)
+    session = _ScopeSession(False)
+
+    await _dense(session)
+    now += dense_scope._WIDE_TTL_SEC - 1
+    await _dense(session)
+    assert [sql.count("count(*)") for sql in session.sql] == [2, 0, 0]
+    now += 1
+    await _dense(session)
+
+    assert len(session.sql) == 5 and no_gucs == [True] * 3
+
+
+async def test_a_narrow_scope_and_a_failed_count_are_counted_each_time(no_gucs) -> None:
+    for answer in (True, RuntimeError()):
+        session = _ScopeSession(answer)
+        await _dense(session)
+        await _dense(session)
+        assert session.savepoints == 2
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        {"user_id": "u2"},
+        {"user_id": ["u1", "u2"]},
+        {"project": "/other"},
+        {"project": ["/p"]},
+        {"project": []},
+        {"project": None},
+        {"tier_filter": ["semantic"]},
+        {"tier_filter": None},
+    ],
+)
+async def test_a_remembered_scope_says_nothing_about_another_one(other: dict[str, Any]) -> None:
+    scope: dict[str, Any] = {"user_id": "u1", "project": "/p", "tier_filter": ["working"]}
+    assert not await prefer_exact_scan(_ScopeSession(False), **scope)
+
+    assert not await prefer_exact_scan(_ScopeSession(True), **scope)
+    assert await prefer_exact_scan(_ScopeSession(True), **scope | other)
+
+
+async def test_a_new_cap_counts_a_remembered_scope_again() -> None:
+    scope: dict[str, Any] = {"user_id": "u1", "project": "/p", "tier_filter": None}
+    assert not await prefer_exact_scan(_ScopeSession(False), **scope)
+    _store({_KEY: 9000})
+
+    assert await prefer_exact_scan(_ScopeSession(True), **scope)
+
+
+async def test_the_remembered_scopes_have_a_size_limit(monkeypatch) -> None:
+    monkeypatch.setattr(dense_scope, "_WIDE_MAX_SCOPES", 3)
+    for number in range(10):
+        await prefer_exact_scan(
+            _ScopeSession(False), user_id=f"u{number}", project=None, tier_filter=None
+        )
+
+    assert 0 < len(dense_scope._wide_until) <= 3
+
+
 async def test_a_cancel_of_the_count_ends_the_search(no_gucs) -> None:
     session = _ScopeSession(asyncio.CancelledError())
 
