@@ -32,6 +32,8 @@ class SpendMeter:
     # Set by the one call site that learns which candidate served; None = no outcome observed,
     # so its caller keeps its own basis.
     served_llm: bool | None = None
+    # Set when the owner of the meter added its attempts to the daily spend.
+    settled: bool = False
     basis_attempts: Counter[SpendBasis] = field(default_factory=Counter)
 
     def begin_attempt(self) -> None:
@@ -172,13 +174,25 @@ def current_spend_meter() -> SpendMeter | None:
 
 
 @contextmanager
-def spend_meter_scope() -> Iterator[SpendMeter]:
-    meter = SpendMeter()
+def spend_meter_scope(meter: SpendMeter | None = None) -> Iterator[SpendMeter]:
+    """Record the calls of this context into *meter*, or into a new meter.
+
+    When an exception leaves the scope of a new meter, the enclosing meter takes its attempts,
+    because the code that would charge the new meter does not run. The owner of a given *meter*
+    charges it.
+    """
+    outer = _ACTIVE_METER.get() if meter is None else None
+    meter = SpendMeter() if meter is None else meter
     token = _ACTIVE_METER.set(meter)
     try:
         yield meter
+    except BaseException:
+        if outer is not None:
+            outer.absorb(meter)
+        raise
     finally:
         _ACTIVE_METER.reset(token)
+
 
 @dataclass(frozen=True, slots=True)
 class SpendSummary:

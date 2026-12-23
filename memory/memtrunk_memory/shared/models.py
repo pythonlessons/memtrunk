@@ -1631,8 +1631,8 @@ class DigestSpendDaily(MemoryBase):
     consolidation worker's per-user daily digest budget (dailyDigestSpendCapUsd). The
     worker pre-flight reads today's accumulated cost before resolving/invoking any
     summarizer and skips a user over cap (a lookup error is treated as over-cap —
-    err toward NOT spending); on a successful LLM digest it upsert-increments the
-    estimated cost here. Rows hold only a running $ estimate + a digest count — never
+    err toward NOT spending); it upsert-increments the estimated cost of its paid
+    calls here, also for a digest that stored nothing. Rows hold only a running $ estimate + a digest count — never
     prompt/credential content. Composite PK (userId, bucketDay) is the ON CONFLICT
     DO UPDATE target. Additive and expand-safe for blue-green.
     """
