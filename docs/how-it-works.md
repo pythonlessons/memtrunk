@@ -343,6 +343,9 @@ environment. No default sets a limit, so a recall works as before until you chan
   the timing line has `deadline=1`.
 - The stopped recall writes no injection event and no recall count.
 - The limit does not end model work that already runs on a recall thread.
+- It does not limit how many recalls run at the same time. On an overloaded server, all recalls can
+  reach the limit, and then none returns a result. Set it above the normal time of a recall under
+  load.
 
 **Stop on disconnect.**
 
