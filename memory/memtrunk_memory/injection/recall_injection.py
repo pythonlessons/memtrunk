@@ -31,7 +31,6 @@ from ..repositories import (
     recall_stat,
     summarizer_config,
 )
-from ..repositories.session_memory import record_access
 from ..retrieval.query_construction import (
     build_recall_query,
     effective_query_max_chars,
@@ -104,6 +103,7 @@ from .loop_reading import (
 )
 from .loop_context import LedgerHopTarget, LoopReadingContext, build_loop_context
 from .loop_context import loop_to_wire as _loop_to_wire
+from .mcp_recall_record import _persist_mcp_recall
 from .placement import tail_user_index
 from .principal_gate import open_principal, request_agent_policy
 from .recall_query_record import build_record, capture_requested, mirror_consents
@@ -1504,7 +1504,8 @@ async def _build_recalled_memory(
                 agent_scoped_readmit=_agent_scoped_readmit(requester_agent_id, subagent_recall),
                 recall_completed=False,
             )
-        scope = await _recall_scope(request, user_id, project)
+        with recall_timing.stage(recall_timing.SCOPE):
+            scope = await _recall_scope(request, user_id, project)
         start = time.perf_counter()
         request_now = now_iso()
         outcome = await _execute_scoped_recall(
@@ -1517,16 +1518,17 @@ async def _build_recalled_memory(
             requester_agent_id=requester_agent_id,
             agent_scoped_readmit=_agent_scoped_readmit(requester_agent_id, subagent_recall),
         )
-        selection = await _select_and_render_block(
-            outcome=outcome,
-            scope=scope,
-            user_id=user_id,
-            attribution_session_id=attribution_session_id,
-            query_text=query_text,
-            raw_query=raw_query,
-            question_type=question_type,
-            request_now=request_now,
-        )
+        with recall_timing.stage(recall_timing.SELECT):
+            selection = await _select_and_render_block(
+                outcome=outcome,
+                scope=scope,
+                user_id=user_id,
+                attribution_session_id=attribution_session_id,
+                query_text=query_text,
+                raw_query=raw_query,
+                question_type=question_type,
+                request_now=request_now,
+            )
         return _record_and_schedule_recall_persistence(
             request=request,
             scope=scope,
@@ -1548,10 +1550,12 @@ async def _build_recalled_memory(
         )
     except Exception as exc:  # noqa: BLE001 — memory injection must never break the proxy
         arm_mechanism_note(eligible=False)
+        recall_timing.mark_outcome(failed=True)
         logger.warn(f"[memory] injection recall failed for user_id={user_id}: {type(exc).__name__}")
         return None
 
 
+@recall_timing.lined("block")
 async def build_recalled_memory_deadlined(
     request: RequestStateCarrier,
     get_query_text: Callable[[], str],
@@ -1628,6 +1632,7 @@ async def build_recalled_memory_deadlined(
         # behind it. Re-resolving a scope here to keep the note would spend exactly the latency
         # the shed exists to bound.
         arm_mechanism_note(eligible=False)
+        recall_timing.mark_outcome(deadline=True)
         logger.warn(f"[memory] recall shed: exceeded {deadline_ms}ms deadline")
         if on_shed is not None:
             on_shed()
@@ -1728,94 +1733,6 @@ _MCP_ITEM_FIELDS = (
     "knowledgeType",
     "sessionId",
 )
-
-
-async def _persist_mcp_recall(
-    *,
-    user_id: str,
-    session_id: str | None,
-    project: str | None,
-    rows: list[dict[str, Any]],
-    rendered_ids: list[int],
-    rendered_chars: list[int],
-    block_chars: int,
-    stamp_iso: str,
-    agent_policy: AgentRecallPolicy = NO_AGENT_ROWS,
-) -> None:
-    """Best-effort recall telemetry for one MCP recall, each write in its own transaction.
-
-    Mirrors the proxy path's three writes so the usefulness judge, half-life decay and
-    suppression gates see an MCP recall exactly like an injected one: the per-recall stat,
-    the injection event (only for a session-scoped, non-empty recall — an event with no
-    session can never join to captured content), and the access-count bump.
-    """
-    top_relevance = low_confidence_alert.top_relevance(rows)
-    if not rows:
-        outcome = "empty"
-    elif top_relevance is None:
-        outcome = "unscored"
-    else:
-        outcome = "injected"
-    try:
-        async with get_memory_sessionmaker()() as db:
-            await recall_stat.record_summary(
-                db,
-                user_id=user_id,
-                project=project,
-                top_relevance=top_relevance,
-                tiers=[row.get("tier", "episodic") for row in rows],
-                outcome=outcome,
-                low_confidence_floor=server_settings().get(
-                    "memoryLowConfidenceFloor", low_confidence_floor_default()
-                ),
-            )
-            await db.commit()
-    except Exception as exc:  # noqa: BLE001 — best-effort, never breaks the tool call
-        logger.debug(f"[memory] mcp recall-summary persist failed: {type(exc).__name__}")
-    if session_id and rows:
-        try:
-            async with get_memory_sessionmaker()() as db:
-                await injection_event.record(
-                    db,
-                    ts=stamp_iso,
-                    correlation_id=get_request_id(),
-                    user_id=user_id,
-                    session_id=session_id,
-                    agent_id=None,
-                    parent_agent_id=None,
-                    project=project,
-                    outcome=outcome,
-                    top_relevance=top_relevance,
-                    row_count=len(rows),
-                    injected_chars=block_chars,
-                    candidate_ids=[row["id"] for row in rows],
-                    candidate_scores=[row.get("score") for row in rows],
-                    candidate_dense_scores=[row.get("denseScore") for row in rows],
-                    rendered_ids=rendered_ids,
-                    pool_ids=[],
-                    config_fingerprint=(
-                        f"{effective_recall_config_fingerprint()}"
-                        f"{agent_policy.fingerprint_suffix()};"
-                        f"maxChars={effective_injection_max_chars()};surface=mcp"
-                    ),
-                    rendered_chars=(
-                        rendered_chars
-                        if rendered_ids and get_settings().memory_outcome_v2_enabled
-                        else None
-                    ),
-                )
-                await db.commit()
-        except Exception as exc:  # noqa: BLE001 — best-effort, never breaks the tool call
-            logger.debug(f"[memory] mcp injection-event persist failed: {type(exc).__name__}")
-    if rows:
-        try:
-            await record_access(
-                get_memory_sessionmaker(),
-                memory_ids=[row["id"] for row in rows],
-                stamp_iso=stamp_iso,
-            )
-        except Exception as exc:  # noqa: BLE001 — best-effort, never breaks the tool call
-            logger.debug(f"[memory] mcp access-count bump failed: {type(exc).__name__}")
 
 
 def _selection_field(
@@ -1921,6 +1838,7 @@ def _mcp_k(k: int) -> int:
     return max(1, min(k, get_settings().memory_mcp_max_k))
 
 
+@recall_timing.lined("mcp")
 async def execute_mcp_recall(
     *,
     user_id: str,

@@ -1,4 +1,4 @@
-"""Per-stage latency decomposition for ``recall.py::recall``.
+"""Per-stage latency decomposition for ``recall.py::recall``, and one log line for each recall.
 
 recall() was already timed end-to-end in two places — the eval harness's
 boundary (``recall_ms`` / ``latency_ms``) and ``metrics.record_recall`` — but one
@@ -15,9 +15,19 @@ under a fail-open deadline:
 
 - **Nothing here raises into recall().** ``stage()`` swallows its own
   bookkeeping errors (the timed block's own exception still propagates
-  untouched), and with no collector active every call is a no-op.
-- **Nothing here does I/O.** It is ``perf_counter()`` arithmetic into a dict —
-  no DB work, no round trip, no allocation past one small object per recall.
+  untouched), and with no collector active ``stage()`` reads no clock.
+- **Nothing here does I/O beyond one log call.** It is ``perf_counter()`` arithmetic
+  into a dict — no DB work and no round trip. ``recall_line`` logs once per request.
+
+COLLECTORS. Each ``recall()`` records into its own collector (``collect_recall``), so
+the ring buffer gets one split per call. ``recall_line`` sits on each entry point and
+collects the whole request. A collector adds its numbers to the enclosing one on the
+way out, so a caller of ``collect_stages()`` reads the sum of all calls inside it.
+
+THE LINE is ``[memory] recall timing <entry> name=number ...``. It holds numbers and a
+fixed label only: no query, memory text, user, session, project or error text. It is
+written when a ``recall()`` ran, or when the request failed, hit its deadline or was
+cancelled.
 
 CONCURRENCY SEMANTICS — read this before summing anything. recall() runs its
 lexical leg and its dense leg inside ONE ``asyncio.gather``, so each leg's
@@ -34,15 +44,22 @@ block's own wall time is recorded separately as ``gather_wall``. Only
 happened INSIDE ``gather_wall`` and must never be added to that identity. The
 three dense sub-stages are sequential within their own leg, so they do sum to
 roughly the dense leg's own in-flight time.
+
+``pool_wait`` and ``executor_wait`` happen INSIDE other stages. Never add them to a
+sum. Concurrent calls each add their own wait, so a wait can exceed ``request``.
 """
 
 from __future__ import annotations
 
+import asyncio
+import functools
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Coroutine, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Any
+from typing import Any, Literal, TypeVar, cast
+
+from .platform.logs import logger
 
 # The whole recall() call, so a reader can see how much of it the named stages
 # actually account for.
@@ -70,25 +87,68 @@ STAGES = (TOTAL, GATHER_WALL, *CONCURRENT_STAGES, *SEQUENTIAL_STAGES)
 GATE_SCORE = "gate_score"
 RENDER = "render"
 MCP_STAGES = (GATE_SCORE, RENDER)
+# Stages that only the log line reads. They stay out of ``STAGES`` for the same reason.
+REQUEST = "request"
+SCOPE = "scope"
+SELECT = "select"
+POOL_WAIT = "pool_wait"
+EXECUTOR_WAIT = "executor_wait"
+# The fields of the log line, in their fixed order.
+LINE_STAGES = (REQUEST, SCOPE, *STAGES, *MCP_STAGES, SELECT, POOL_WAIT, EXECUTOR_WAIT)
+# Line name to collector attribute. No line name holds "failed" or "skipped", so a log search for
+# either word does not find a healthy recall.
+LINE_NUMBERS = {
+    "recalls": "recalls",
+    "pool_checkouts": "pool_checkouts",
+    "rows": "rows",
+    "dense_skip": "dense_skipped",
+    "rerank_fail": "rerank_failed",
+    "fail": "failed",
+    "deadline": "deadline",
+    "cancel": "cancelled",
+}
+
+Entry = Literal["block", "hop", "mcp", "admin", "recall"]
+
+_T = TypeVar("_T")
+_AsyncFunc = TypeVar("_AsyncFunc", bound=Callable[..., Coroutine[Any, Any, Any]])
 
 
 class RecallStageTimings:
-    """One recall() call's per-stage durations in milliseconds, plus the two
-    fail-open degradations that silently change what a measurement MEANS.
+    """The per-stage durations in milliseconds, the counts and the outcome flags of one collector.
 
     ``add`` accumulates rather than overwrites: a stage entered twice in one call
     reads as its total, never as its last visit.
     """
 
-    __slots__ = ("durations", "dense_skipped", "rerank_failed")
+    __slots__ = ("durations", *LINE_NUMBERS.values())
 
     def __init__(self) -> None:
         self.durations: dict[str, float] = {}
+        self.recalls = 0
+        self.pool_checkouts = 0
+        self.rows = 0
         self.dense_skipped = False
         self.rerank_failed = False
+        self.failed = False
+        self.deadline = False
+        self.cancelled = False
 
     def add(self, stage_name: str, duration_ms: float) -> None:
         self.durations[stage_name] = self.durations.get(stage_name, 0.0) + duration_ms
+
+    def absorb(self, inner: RecallStageTimings) -> None:
+        """Add the durations and counts of *inner* to this collector, and keep each set flag."""
+        for stage_name, duration_ms in inner.durations.items():
+            self.add(stage_name, duration_ms)
+        self.recalls += inner.recalls
+        self.pool_checkouts += inner.pool_checkouts
+        self.rows += inner.rows
+        self.dense_skipped |= inner.dense_skipped
+        self.rerank_failed |= inner.rerank_failed
+        self.failed |= inner.failed
+        self.deadline |= inner.deadline
+        self.cancelled |= inner.cancelled
 
     def as_row(self) -> dict[str, Any]:
         """snake_case shape for the eval harness's JSONL rows — every stage in
@@ -109,29 +169,107 @@ class RecallStageTimings:
 
 
 _current: ContextVar[RecallStageTimings | None] = ContextVar("recall_stage_timings", default=None)
+_in_line: ContextVar[bool] = ContextVar("recall_in_line", default=False)
+
+
+@contextmanager
+def _activate(timings: RecallStageTimings) -> Iterator[None]:
+    token = _current.set(timings)
+    try:
+        yield
+    finally:
+        _current.reset(token)
+
+
+def _absorb(outer: RecallStageTimings | None, inner: RecallStageTimings) -> None:
+    if outer is None:
+        return
+    try:
+        outer.absorb(inner)
+    except Exception:  # noqa: BLE001 — instrumentation must never break recall
+        pass
 
 
 @contextmanager
 def collect_stages() -> Iterator[RecallStageTimings]:
     """Yield the collector every ``stage()`` inside this block records into,
-    creating one unless an enclosing block already did — in which case both see
-    the same object, which is how a caller that opens this around ``recall()``
-    (the eval harness) reads recall()'s own split without recall() growing a
-    parameter for it.
+    creating one unless an enclosing block already did. A caller that opens this
+    around ``recall()`` (the eval harness) reads recall()'s split without recall()
+    growing a parameter for it.
 
-    Reuse also means a nested recall (the eval harness's evidence-loop hops)
-    accumulates into whichever collector is outermost; wrap the one call whose
-    split you want to read.
+    A ``recall()`` inside the block adds its numbers when it ends, so several calls
+    read as their sum. Wrap the one call whose split you want to read.
     """
     if (existing := _current.get()) is not None:
         yield existing
         return
     timings = RecallStageTimings()
-    token = _current.set(timings)
-    try:
+    with _activate(timings):
         yield timings
+
+
+@contextmanager
+def collect_recall() -> Iterator[RecallStageTimings]:
+    """Yield a new collector for one ``recall()``, and add it to the enclosing one on the way out,
+    also after an error or a cancel."""
+    outer = _current.get()
+    timings = RecallStageTimings()
+    timings.recalls = 1
+    try:
+        with _activate(timings):
+            yield timings
     finally:
-        _current.reset(token)
+        _absorb(outer, timings)
+
+
+@contextmanager
+def recall_line(entry: Entry) -> Iterator[None]:
+    """Log one timing line for the recalls of this block. A block inside another one does nothing."""
+    if _in_line.get():
+        yield
+        return
+    outer = _current.get()
+    timings = RecallStageTimings()
+    marker = _in_line.set(True)
+    started = time.perf_counter()
+    try:
+        with _activate(timings):
+            yield
+    except asyncio.CancelledError:
+        timings.cancelled = True
+        raise
+    except Exception:
+        timings.failed = True
+        raise
+    finally:
+        _in_line.reset(marker)
+        try:
+            timings.add(REQUEST, (time.perf_counter() - started) * 1000)
+            _absorb(outer, timings)
+            if timings.recalls or timings.failed or timings.deadline or timings.cancelled:
+                logger.info(_render_line(entry, timings))
+        except Exception:  # noqa: BLE001 — instrumentation must never break recall
+            pass
+
+
+def _render_line(entry: Entry, timings: RecallStageTimings) -> str:
+    durations = (f"{name}_ms={timings.durations.get(name, 0.0):.2f}" for name in LINE_STAGES)
+    numbers = (f"{name}={int(getattr(timings, attr))}" for name, attr in LINE_NUMBERS.items())
+    return " ".join(["[memory] recall timing", entry, *durations, *numbers])
+
+
+def lined(entry: Entry) -> Callable[[_AsyncFunc], _AsyncFunc]:
+    """Run the decorated coroutine function inside ``recall_line(entry)``."""
+
+    def decorate(func: _AsyncFunc) -> _AsyncFunc:
+        @functools.wraps(func)
+        async def run(*args: Any, **kwargs: Any) -> Any:
+            with recall_line(entry):
+                return await func(*args, **kwargs)
+
+        return cast(_AsyncFunc, run)
+
+    return decorate
 
 
 @contextmanager
@@ -152,6 +290,54 @@ def stage(stage_name: str) -> Iterator[None]:
             timings.add(stage_name, (time.perf_counter() - started) * 1000)
         except Exception:  # noqa: BLE001 — instrumentation must never break recall
             pass
+
+
+@contextmanager
+def queue_wait(call: Callable[[], _T]) -> Iterator[Callable[[], _T]]:
+    """Yield *call* for a thread pool, and record the time until it starts as ``EXECUTOR_WAIT``.
+
+    The collector is written when the block ends, on the caller's thread. A call that never
+    started, for example after a cancel, waited for the whole block. With no open collector,
+    *call* comes back unchanged."""
+    if (timings := _current.get()) is None:
+        yield call
+        return
+    started: float | None = None
+
+    def start() -> _T:
+        nonlocal started
+        started = time.perf_counter()
+        return call()
+
+    submitted = time.perf_counter()
+    try:
+        yield start
+    finally:
+        try:
+            began = time.perf_counter() if started is None else started
+            timings.add(EXECUTOR_WAIT, (began - submitted) * 1000)
+        except Exception:  # noqa: BLE001 — instrumentation must never break recall
+            pass
+
+
+def count_pool_checkout() -> None:
+    """Count one connection that the pool handed out. A no-op when no collector is active."""
+    try:
+        if (timings := _current.get()) is not None:
+            timings.pool_checkouts += 1
+    except Exception:  # noqa: BLE001 — instrumentation must never break recall
+        pass
+
+
+def mark_outcome(*, failed: bool = False, deadline: bool = False) -> None:
+    """Flag on the active collector that a recall failed or hit its deadline. Sticky."""
+    try:
+        if (timings := _current.get()) is None:
+            return
+        timings.failed = timings.failed or failed
+        timings.deadline = timings.deadline or deadline
+    except Exception:  # noqa: BLE001 — instrumentation must never break recall
+        pass
 
 
 def mark_degraded(*, dense_skipped: bool = False, rerank_failed: bool = False) -> None:
@@ -182,8 +368,22 @@ __all__ = [
     "GATE_SCORE",
     "RENDER",
     "MCP_STAGES",
+    "REQUEST",
+    "SCOPE",
+    "SELECT",
+    "POOL_WAIT",
+    "EXECUTOR_WAIT",
+    "LINE_STAGES",
+    "LINE_NUMBERS",
+    "Entry",
     "RecallStageTimings",
     "collect_stages",
+    "collect_recall",
+    "recall_line",
+    "lined",
     "stage",
+    "queue_wait",
+    "count_pool_checkout",
+    "mark_outcome",
     "mark_degraded",
 ]

@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import math
 from collections.abc import Collection, Mapping
+from contextlib import suppress
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -1222,6 +1223,7 @@ def _share_authorized_rows(
     ]
 
 
+@recall_timing.lined("recall")
 async def recall(
     sm: async_sessionmaker[AsyncSession],
     *,
@@ -1368,7 +1370,7 @@ async def recall(
         # Resolved ONCE per call and handed to every leg and join, so no later leg re-admits a
         # row an earlier one excluded.
         subagent_working_before, digested_raw_before = _age_exclusion_cutoffs(now)
-        with recall_timing.collect_stages() as timings, recall_timing.stage(recall_timing.TOTAL):
+        with recall_timing.collect_recall() as timings, recall_timing.stage(recall_timing.TOTAL):
             rows = await _recall_candidates(
                 sm,
                 user_id=user_id,
@@ -1560,16 +1562,14 @@ async def recall(
                 )
             if agents is not None:
                 final = await label_agent_rows(sm, final, owner=agents.owner)
-        # Guarded independently of record_recall_stages' own guard: this call sits
-        # inside recall's fail-open except, so an unguarded raise here would discard a
-        # perfectly good result set and report "recall failed" — a metric turning into
-        # an outage of the thing it measures.
-        try:
+            timings.rows = len(final)
+        # Guarded independently of record_recall_stages' own guard: a raise here would discard a
+        # good result set through the fail-open except below.
+        with suppress(Exception):
             memory_metrics.record_recall_stages(user_id=_metrics_user_id(user_id), timings=timings)
-        except Exception:  # noqa: BLE001 — a metric must never cost the recall result
-            pass
         return [{k: v for k, v in row.items() if k not in _INTERNAL_ROW_KEYS} for row in final]
     except Exception as exc:  # noqa: BLE001 — recall is best-effort, never fatal
+        recall_timing.mark_outcome(failed=True)
         logger.warn(
             f"[memory] recall failed for user_id={user_id} (query_len={len(query)}): "
             f"{type(exc).__name__}"

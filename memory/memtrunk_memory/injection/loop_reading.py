@@ -45,6 +45,7 @@ from typing import Any, Literal, NamedTuple, cast
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from ..shared import recall_timing
 from ..shared.platform.logs import logger
 from ..shared.platform.engine import get_memory_sessionmaker
 from ..retrieval.recall import recall
@@ -561,6 +562,7 @@ def filter_new_rows(rows: list[dict[str, Any]], seen_ids: set[Any]) -> list[dict
     return new_rows
 
 
+@recall_timing.lined("hop")
 async def run_hop(
     sm: async_sessionmaker[AsyncSession],
     *,
@@ -653,6 +655,7 @@ async def run_hop(
             sources.agent_starts = hop_starts(policy, new_rows, rendered or "")
         return rendered
     except Exception as exc:  # noqa: BLE001
+        recall_timing.mark_outcome(failed=True)
         logger.warn(f"loop-reading hop recall failed: {exc}")
         return None
 
