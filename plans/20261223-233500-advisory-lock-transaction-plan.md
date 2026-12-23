@@ -13,7 +13,7 @@
 - The transaction ends right after the lock is taken. The lock belongs to the session, so it stays until the release.
 - The same connection stays checked out until the release.
 - A failed or cancelled release closes the connection. PostgreSQL then releases the lock.
-- Behind a transaction pooler, the lock needs `MEMORY_DATABASE_DIRECT_URL`. The two other session-level uses, the worker lock and the listener, already need it. A release that finds no lock logs a warning that names the setting.
+- Behind a transaction pooler, the lock needs `MEMORY_DATABASE_DIRECT_URL`. The two other session-level uses, the worker lock and the listener, already need it. Without it, the lock can stay held on a server connection of the pooler, and the passes then skip. A release that finds no lock logs a warning that names the setting.
 
 ## Acceptance criteria
 

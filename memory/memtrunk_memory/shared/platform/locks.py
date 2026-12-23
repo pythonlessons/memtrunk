@@ -26,7 +26,8 @@ async def try_advisory_lock(key: int) -> AsyncIterator[bool]:
 
     Runs on the DIRECT engine: a session-level advisory lock held across statements needs a
     stable backend that PgBouncer transaction pooling does not give. Behind such a pooler, set
-    ``MEMORY_DATABASE_DIRECT_URL``, because the lock is lost when its transaction ends.
+    ``MEMORY_DATABASE_DIRECT_URL``. Without it, the lock can stay held on the pooler after the
+    release, and later passes then skip.
     """
     engine = get_direct_engine()
     if engine.dialect.name != "postgresql":
@@ -51,6 +52,8 @@ async def _unlock(conn: AsyncConnection, key: int) -> None:
 
     A connection that goes back to the pool with the lock would keep it for its whole life.
     """
+    if conn.invalidated:  # a cancel closed the connection, and the lock went with it
+        return
     try:
         result = await conn.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": key})
         released = bool(result.scalar())
@@ -62,8 +65,9 @@ async def _unlock(conn: AsyncConnection, key: int) -> None:
         return
     if not released:
         logger.warn(
-            "An advisory lock was lost before its release. Behind a transaction pooler, set "
-            "MEMORY_DATABASE_DIRECT_URL to a direct connection."
+            "An advisory release found no lock on its connection. The lock can still be held, so "
+            "later passes can skip. Behind a transaction pooler, set MEMORY_DATABASE_DIRECT_URL to "
+            "a direct connection."
         )
 
 

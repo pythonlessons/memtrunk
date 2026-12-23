@@ -41,6 +41,13 @@ def key() -> int:
     return int.from_bytes(os.urandom(7), "big")
 
 
+@pytest.fixture
+def warnings(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    seen: list[str] = []
+    monkeypatch.setattr(locks.logger, "warn", seen.append)
+    return seen
+
+
 @pytest_asyncio.fixture(autouse=True)
 async def _direct_engine(monkeypatch: pytest.MonkeyPatch):
     for name in ("MEMORY_DATABASE_URL", "MEMORY_DATABASE_DIRECT_URL"):
@@ -77,11 +84,38 @@ async def test_the_holder_has_no_open_transaction(outside, key: int) -> None:
     assert await _can_take(outside, key) is True
 
 
-async def test_a_second_caller_gets_no_lock_and_releases_none(outside, key: int) -> None:
+async def test_a_second_caller_gets_no_lock_and_releases_none(
+    outside, key: int, warnings: list[str]
+) -> None:
     async with locks.try_advisory_lock(key):
         async with locks.try_advisory_lock(key) as second:
             assert second is False
         assert await _can_take(outside, key) is False
+    assert warnings == []
+
+
+async def test_a_failed_commit_leaves_no_lock(outside, key: int) -> None:
+    def refuse(_conn) -> None:
+        raise LookupError
+
+    engine = db_engine.get_direct_engine().sync_engine
+    event.listen(engine, "commit", refuse)
+    try:
+        with pytest.raises(LookupError):
+            async with locks.try_advisory_lock(key):
+                pass
+    finally:
+        event.remove(engine, "commit", refuse)
+    assert await _can_take(outside, key) is True
+
+
+async def test_a_connection_that_a_cancel_closed_needs_no_release(
+    key: int, warnings: list[str]
+) -> None:
+    async with db_engine.get_direct_engine().connect() as connection:
+        await connection.invalidate()
+        await locks._unlock(connection, key)
+    assert warnings == []
 
 
 @pytest.mark.parametrize("ending", ["error", "cancel"])
@@ -106,11 +140,8 @@ async def test_a_block_that_does_not_finish_releases_the_lock(outside, key: int,
 
 @pytest.mark.parametrize("failure", [RuntimeError, asyncio.CancelledError])
 async def test_a_failed_release_leaves_no_lock_on_a_pooled_connection(
-    outside, key: int, monkeypatch: pytest.MonkeyPatch, failure: type[BaseException]
+    outside, key: int, warnings: list[str], failure: type[BaseException]
 ) -> None:
-    warnings: list[str] = []
-    monkeypatch.setattr(locks.logger, "warn", warnings.append)
-
     def refuse(_conn, _cursor, statement, *_args) -> None:
         if "pg_advisory_unlock" in statement:
             raise failure
@@ -134,25 +165,24 @@ async def test_a_failed_release_leaves_no_lock_on_a_pooled_connection(
             await asyncio.sleep(0.05)
 
 
-async def test_a_connection_that_breaks_during_the_work_raises_nothing(outside, key: int) -> None:
+async def test_a_connection_that_breaks_during_the_work_raises_nothing(
+    outside, key: int, warnings: list[str]
+) -> None:
     async with locks.try_advisory_lock(key):
-        await outside.execute(
+        ended = await outside.execute(
             text(
-                "SELECT pg_terminate_backend(pid) FROM pg_locks "
+                "SELECT pg_terminate_backend(pid, 5000) FROM pg_locks "
                 "WHERE locktype = 'advisory' AND granted AND objid = (:k & 4294967295)::oid"
             ),
             {"k": key},
         )
+        assert ended.scalars().all() == [True]
+    assert len(warnings) == 1
     async with locks.try_advisory_lock(key) as again:
         assert again is True
 
 
-async def test_a_lock_that_the_connection_lost_gives_a_warning(
-    key: int, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    warnings: list[str] = []
-    monkeypatch.setattr(locks.logger, "warn", warnings.append)
-
+async def test_a_release_that_finds_no_lock_gives_a_warning(key: int, warnings: list[str]) -> None:
     async with db_engine.get_direct_engine().connect() as connection:
         await locks._unlock(connection, key)
 
