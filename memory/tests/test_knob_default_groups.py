@@ -17,6 +17,7 @@ from memtrunk_memory.shared import (
     knob_defaults_lifecycle,
     knob_defaults_recall,
     knob_defaults_recall_content,
+    knob_defaults_recall_limits,
 )
 
 
@@ -34,6 +35,7 @@ def test_no_key_is_in_two_groups() -> None:
         knob_defaults_lifecycle,
         knob_defaults_recall,
         knob_defaults_recall_content,
+        knob_defaults_recall_limits,
     ],
 )
 def test_every_group_of_a_topic_module_is_composed(module: ModuleType) -> None:

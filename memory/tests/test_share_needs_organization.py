@@ -136,7 +136,12 @@ def test_only_two_equal_organizations_match(left, right, same):
         ("org-1", "org-1", True),
     ],
 )
-async def test_recall_pools_only_members_of_one_organization(db_session, ann_org, bob_org, pooled):
+@pytest.mark.parametrize("max_ms", ["0", "60000"], ids=["no limit", "limit"])
+async def test_recall_pools_only_members_of_one_organization(
+    db_session, monkeypatch, ann_org, bob_org, pooled, max_ms
+):
+    monkeypatch.setenv("MEMORY_RECALL_MAX_MS", max_ms)
+    get_memory_settings.cache_clear()
     await _people(ann=ann_org, bob=bob_org)
     await _stored_rows(ANN, BOB)
     await _seed_one_row_each(db_session)

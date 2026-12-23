@@ -320,6 +320,60 @@ service for it. The hooks do not build it.
   path and branch show.
 - With the same-project setting on, a request with no project lists only activity with no project.
 
+### Limits of the work of one recall
+
+Four opt-in settings limit what one recall can cost, for example on a small server. Each one has an
+admin key and an environment variable. A value that the admin settings hold wins over the
+environment. No default sets a limit, so a recall works as before until you change one.
+
+| Admin key | Environment variable | Default | Effect of a change |
+|---|---|---|---|
+| `memoryRecallMaxMs` | `MEMORY_RECALL_MAX_MS` | 0, which means no limit | Stops a recall at this time in milliseconds, at most 60000 |
+| `memoryRecallStopOnDisconnect` | `MEMORY_RECALL_STOP_ON_DISCONNECT` | `false` | Cancels a recall or a hop when the client closes the connection |
+| `memoryLexicalMaxTerms` | `MEMORY_LEXICAL_MAX_TERMS` | 0, which means no cap | Searches for the first words of the query only, at most 200 |
+| `memoryLexicalMaxRows` | `MEMORY_LEXICAL_MAX_ROWS` | 0, which means no cap | Ranks the newest matching rows only, at most 100000 |
+
+**The maximum time.**
+
+- It bounds the recall block, a `memory_search` hop, `memory_recall`, the admin recall and a direct
+  `recall()` call of a host application.
+- A shorter deadline of the caller still wins.
+- A recall that reaches the limit returns nothing. The block and the hop are empty,
+  `memory_recall` returns no items and the admin recall returns no rows. The request goes on.
+- The reply of `POST /v1/recall` sets `shed`. The log has the warning `[memory] recall shed`, and
+  the timing line has `deadline=1`.
+- The stopped recall writes no injection event and no recall count.
+- The limit does not end model work that already runs on a recall thread.
+- It does not limit how many recalls run at the same time. On an overloaded server, all recalls can
+  reach the limit, and then none returns a result. Set it above the normal time of a recall under
+  load.
+
+**Stop on disconnect.**
+
+- It acts on `POST /v1/recall` and `POST /v1/hop` of the memory service. `POST /mcp` does not
+  change, because its tools can write.
+- A recall that the service cancels writes no new recalled block, no injection event and no recall
+  count. The request counts with status 499.
+- A subagent can copy the saved blocks of its parent before the recall runs. A cancel or the
+  maximum time keeps that copy.
+- When the recall is already done as the client closes, its writes stay.
+- With the setting off, a recall also finishes after its client left. It stays in the saved blocks,
+  and the next request of that session replays it. With the setting on, the service cancels it. So a
+  client that gives up early and then retries runs the recall again.
+
+**The lexical caps** act on PostgreSQL only.
+
+- PostgreSQL joins the plain words of a query with AND. So a long query often matches nothing, but
+  the search still reads the index entries of each word.
+- `memoryLexicalMaxTerms` keeps the first distinct words that are not English stop words. A query
+  with no such word goes through unchanged. Fewer plain words can only widen the match.
+- With the term cap on, the words are joined with AND. Quotes, `or` and a minus sign lose their
+  meaning, and the search leaves out an excluded word or phrase.
+- `memoryLexicalMaxRows` ranks the matching rows that the database stored last. The filters for
+  owner, project, tier, role, age and hidden rows run before the cap.
+- With the row cap on, an older row that ranks higher can drop out. A cap below the number of
+  results that the search asks for gives way to that number.
+
 ## Where the data lives
 
 The hooks use the database `~/.memtrunk/memtrunk.db`. The model cache is `~/.memtrunk/models`.

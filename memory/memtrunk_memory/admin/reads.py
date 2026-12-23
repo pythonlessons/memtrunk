@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import math
 from collections import defaultdict
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from functools import partial
 from typing import Any, TypeVar
 
@@ -89,7 +89,7 @@ from ..retrieval.recall import (
     recall,
 )
 from ..retrieval.rerank import effective_rerank_max_chars
-from ..shared import recall_timing
+from ..shared import recall_limits, recall_timing
 from ..shared.knob_store import knob_snapshot
 from ..shared.models import MemoryRecallTotal
 from ..shared.runtime_config import low_confidence_floor_default
@@ -153,26 +153,33 @@ async def recall_rows(actor: MemoryActor, call: AdminCall) -> AdminResult:
     subject_id = resolve_subject(actor, query["userId"])
     tiers = query["tiers"]
     tier_list = [t.strip() for t in tiers.split(",") if t.strip()] if tiers else None
-    project = query["project"]
-    scoped_project: str | list[str] | None = project
     # Opened after the gates above, so a refused request writes no line.
     with recall_timing.recall_line("admin"):
-        if project is not None:
-            async with get_memory_sessionmaker()() as session:
-                links = await _links(session, subject_id)
-            scoped_project = expand_project_scope(links, project)
-        rows = await recall(
-            get_memory_sessionmaker(),
-            user_id=subject_id,
-            query=query["query"],
-            k=query["k"],
-            tiers=tier_list,
-            project=scoped_project,
-            # An explicit project-less query keeps its documented cross-project scope. Narrowing
-            # applies only to requests whose project FAILED to resolve. This one asked for no scope.
-            cross_project=scoped_project is None,
-        )
+        work = partial(_subject_recall, subject_id, query, tier_list)
+        rows = await recall_limits.within_recall_time(work, list)
     return AdminResult({"rows": rows})
+
+
+async def _subject_recall(
+    subject_id: str, query: Mapping[str, Any], tiers: list[str] | None
+) -> list[dict[str, Any]]:
+    project = query["project"]
+    scoped_project: str | list[str] | None = project
+    if project is not None:
+        async with get_memory_sessionmaker()() as session:
+            links = await _links(session, subject_id)
+        scoped_project = expand_project_scope(links, project)
+    return await recall(
+        get_memory_sessionmaker(),
+        user_id=subject_id,
+        query=query["query"],
+        k=query["k"],
+        tiers=tiers,
+        project=scoped_project,
+        # An explicit project-less query keeps its documented cross-project scope. Narrowing
+        # applies only to requests whose project FAILED to resolve. This one asked for no scope.
+        cross_project=scoped_project is None,
+    )
 
 
 async def browse_memories(actor: MemoryActor, call: AdminCall) -> AdminResult:

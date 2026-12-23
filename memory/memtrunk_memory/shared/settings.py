@@ -20,6 +20,7 @@ from pydantic_settings import SettingsConfigDict
 from sqlalchemy.engine import URL, make_url
 
 from .settings_recall_content import RecallContentSettings
+from .settings_recall_limits import RecallLimitSettings
 
 _MEMORY_DATABASE_SUFFIX = "_memory"
 _DATABASE_QUERY_KEYS = ("database", "dbname")
@@ -180,7 +181,7 @@ def parse_service_auth_tokens(raw: str) -> dict[str, str]:
     return tokens
 
 
-class MemorySettings(RecallContentSettings):
+class MemorySettings(RecallContentSettings, RecallLimitSettings):
     model_config = SettingsConfigDict(env_prefix="", extra="ignore", hide_input_in_errors=True)
 
     @field_validator("*", mode="before")
@@ -255,7 +256,7 @@ class MemorySettings(RecallContentSettings):
     periodic_prune_max_batches_per_tick: Annotated[int, Field(gt=0)] = 20
 
     # Fail-open per-request recall deadline (ms); 0 = off. The default is 6000. When > 0 the
-    # inline recall/injection await is bounded by asyncio.wait_for — past the
+    # inline recall/injection await is bounded by asyncio.timeout — past the
     # deadline recall is abandoned and the request proceeds with NO injection
     # (byte-identical to memory-off), incrementing the leak-free shed counter.
     memory_recall_deadline_ms: int = 6000

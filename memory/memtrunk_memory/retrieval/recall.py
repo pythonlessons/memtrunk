@@ -53,7 +53,7 @@ from ..clients.embedder_client import (
 # `metrics` above is the Prometheus module; this is the tenant-keyed in-process
 # ring buffer — distinct bound names so neither shadows the other.
 from ..observability import recall_metrics as memory_metrics
-from ..shared import recall_timing
+from ..shared import recall_limits, recall_timing
 from ..shared._recall_executor import run_on_recall_executor
 from ..shared.agent_memory import is_agent_row
 from ..shared.chunking import chunking_enabled
@@ -1223,7 +1223,7 @@ def _share_authorized_rows(
     ]
 
 
-@recall_timing.lined("recall")
+@recall_limits.limited("recall", lambda **_: [])
 async def recall(
     sm: async_sessionmaker[AsyncSession],
     *,

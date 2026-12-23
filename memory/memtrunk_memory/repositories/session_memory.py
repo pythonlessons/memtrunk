@@ -73,6 +73,7 @@ from ..shared.platform.logs import logger
 from ..shared.runtime_config import get_settings, int_setting, str_setting
 from ..shared.vector_scan import scan_top_k
 from .graph import delete_memory_mentions, reconcile_entities
+from .lexical_query import lexical_statement
 from .session_scan import (
     get_idle_working_sessions as get_idle_working_sessions,
     get_material_working_sessions as get_material_working_sessions,
@@ -1055,16 +1056,14 @@ async def lexical_search(
         dialect = session.get_bind().dialect.name
 
         if dialect == "postgresql":
-            stmt = text(
-                "SELECT id, ts_rank_cd(content_tsv, websearch_to_tsquery('english', :q)) AS rank "
-                f"FROM session_memory WHERE {_ownership_clause(user_id)} "
-                "AND content_tsv @@ websearch_to_tsquery('english', :q)"
+            filters = (
                 f"{_tier_sql(tier_filter)}{_project_sql(project)}{_role_sql(role_filter)}"
                 f"{_age_exclusion_sql(subagent_working_before, digested_raw_before)}"
-                f"{_and_not_hidden_sql()} "
-                "ORDER BY rank DESC LIMIT :limit"
+                f"{_and_not_hidden_sql()}"
             )
-            params: dict[str, Any] = {"q": query, "limit": limit}
+            stmt, params = lexical_statement(
+                query, limit=limit, ownership=_ownership_clause(user_id), filters=filters
+            )
             params.update(_ownership_clause_params(user_id))
             params.update(_project_sql_params(project))
             params.update(_role_sql_params(role_filter))
