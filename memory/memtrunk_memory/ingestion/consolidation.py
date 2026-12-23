@@ -948,8 +948,10 @@ async def _add_digest_spend(
 
     meter.settled = True
     try:
-        await digest_spend.add_daily_cost(
-            sm, user_id=user_id, bucket_day=bucket_day, cost_usd=cost_usd
+        await digest_spend.finish_despite_cancel(
+            digest_spend.add_daily_cost(
+                sm, user_id=user_id, bucket_day=bucket_day, cost_usd=cost_usd
+            )
         )
     except Exception as exc:  # noqa: BLE001 - a charge failure must not change the job outcome
         logger.warn(f"[MemoryConsolidation] spend accounting failed: {type(exc).__name__}")
@@ -1031,13 +1033,16 @@ async def _synthesize(
         from ..repositories import digest_spend  # noqa: PLC0415
 
         try:
-            await digest_spend.add_daily_cost(
-                sm,
-                user_id=user_id,
-                bucket_day=bucket_day,
-                cost_usd=meter.charge(
-                    _estimate_synthesis_cost_usd(summaries), llm_served=_is_llm_summarizer(served)
-                ),
+            await digest_spend.finish_despite_cancel(
+                digest_spend.add_daily_cost(
+                    sm,
+                    user_id=user_id,
+                    bucket_day=bucket_day,
+                    cost_usd=meter.charge(
+                        _estimate_synthesis_cost_usd(summaries),
+                        llm_served=_is_llm_summarizer(served),
+                    ),
+                )
             )
         except Exception as exc:  # noqa: BLE001 — a charge failure must not fail the roll-up
             logger.warn(
@@ -1797,11 +1802,17 @@ async def _process_claimed_job(
     meter = SpendMeter() if prefetched is None else prefetched.meter
 
     async def _charge_failed() -> None:
-        """Charge the paid calls of this item before its job goes back to the queue."""
-        if prefetched is None:
-            await _charge_failed_digest(sm, meter, item, bucket_day=bucket_day)
-        else:
-            await _drop_prefetch(sm, prefetched, item, bucket_day=bucket_day)
+        """Charge the paid calls of this item before its job goes back to the queue. A cancel
+        during the charge stops the caller, so the job goes back here."""
+        try:
+            if prefetched is None:
+                await _charge_failed_digest(sm, meter, item, bucket_day=bucket_day)
+            else:
+                await _drop_prefetch(sm, prefetched, item, bucket_day=bucket_day)
+        except asyncio.CancelledError:
+            with contextlib.suppress(Exception):
+                await consolidation_jobs.release(sm, job["id"], reason="cancelled")
+            raise
 
     async with semaphore:
         off_now, off_error = await memory_off_verdict(sm, {job["userId"]})

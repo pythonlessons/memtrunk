@@ -706,11 +706,15 @@ async def test_a_sent_call_with_no_reply_is_charged(
 # --- the calls that start ahead of their job -------------------------------------------------
 
 
-async def _two_sessions(sm: Sessionmaker, monkeypatch: pytest.MonkeyPatch) -> list[asyncio.Task]:
-    """Two sessions of one user with a lookahead of 2. Returns the list of the calls ahead."""
-    await api.set_memory_settings({"consolidationLookahead": 2, "memoryKnownFactsEnabled": False})
-    for session_id in ("s-first", "s-second"):
-        await seed(sm, session_id)
+async def _sessions_ahead(
+    sm: Sessionmaker, monkeypatch: pytest.MonkeyPatch, count: int = 2
+) -> list[asyncio.Task]:
+    """*count* sessions of one user with that lookahead. Returns the list of the calls ahead."""
+    await api.set_memory_settings(
+        {"consolidationLookahead": count, "memoryKnownFactsEnabled": False}
+    )
+    for number in range(count):
+        await seed(sm, f"s-{number}")
     ahead: list[asyncio.Task] = []
     real_start = consolidation._start_digest_prefetch
 
@@ -731,7 +735,7 @@ def _by_lane(ahead: list[asyncio.Task], *, inline: Reply, early: Reply) -> Reply
 
 
 async def test_a_call_ahead_that_its_job_stores_is_charged_once(sm, monkeypatch) -> None:
-    ahead = await _two_sessions(sm, monkeypatch)
+    ahead = await _sessions_ahead(sm, monkeypatch)
     early = digest(ADJUDICATOR_COST)
     install(monkeypatch, Server(digest=[_by_lane(ahead, inline=digest(), early=early)]), "digest")
 
@@ -742,7 +746,7 @@ async def test_a_call_ahead_that_its_job_stores_is_charged_once(sm, monkeypatch)
 
 
 async def test_a_failed_call_ahead_is_charged(sm, monkeypatch) -> None:
-    ahead = await _two_sessions(sm, monkeypatch)
+    ahead = await _sessions_ahead(sm, monkeypatch)
     refused = answer(NOT_A_DIGEST, ADJUDICATOR_COST)
     install(monkeypatch, Server(digest=[_by_lane(ahead, inline=digest(), early=refused)]), "digest")
 
@@ -752,15 +756,7 @@ async def test_a_failed_call_ahead_is_charged(sm, monkeypatch) -> None:
     assert await stored_spend(sm) == (DIGEST_COST + 2 * ADJUDICATOR_COST, 2)
 
 
-@pytest.mark.parametrize("state", ["answered", "in-flight"])
-async def test_a_call_ahead_of_a_job_that_the_memory_gate_stops_is_charged(
-    sm, monkeypatch, state: str
-) -> None:
-    ahead = await _two_sessions(sm, monkeypatch)
-    reached = asyncio.Event()
-    early = signalling(reached, digest(ADJUDICATOR_COST)) if state == "answered" else held(reached)
-    server = Server(digest=[_by_lane(ahead, inline=after(reached, digest()), early=early)])
-    install(monkeypatch, server, "digest")
+def close_the_gate_after_the_first_store(monkeypatch: pytest.MonkeyPatch) -> None:
     stored: list[int] = []
     real_store = consolidation._digest_and_store
 
@@ -774,6 +770,18 @@ async def test_a_call_ahead_of_a_job_that_the_memory_gate_stops_is_charged(
 
     monkeypatch.setattr(consolidation, "_digest_and_store", store)
     monkeypatch.setattr(consolidation, "memory_off_verdict", gate)
+
+
+@pytest.mark.parametrize("state", ["answered", "in-flight"])
+async def test_a_call_ahead_of_a_job_that_the_memory_gate_stops_is_charged(
+    sm, monkeypatch, state: str
+) -> None:
+    ahead = await _sessions_ahead(sm, monkeypatch)
+    reached = asyncio.Event()
+    early = signalling(reached, digest(ADJUDICATOR_COST)) if state == "answered" else held(reached)
+    server = Server(digest=[_by_lane(ahead, inline=after(reached, digest()), early=early)])
+    install(monkeypatch, server, "digest")
+    close_the_gate_after_the_first_store(monkeypatch)
     returned = spend_at_each_return(sm, monkeypatch)
 
     assert await tick(sm) == 1
@@ -785,7 +793,7 @@ async def test_a_call_ahead_of_a_job_that_the_memory_gate_stops_is_charged(
 
 
 async def test_a_call_ahead_that_no_job_used_is_charged(sm, monkeypatch) -> None:
-    ahead = await _two_sessions(sm, monkeypatch)
+    ahead = await _sessions_ahead(sm, monkeypatch)
     paid, entered = asyncio.Event(), asyncio.Event()
     early = signalling(paid, digest(ADJUDICATOR_COST))
     inline = after(paid, held(entered))
@@ -800,8 +808,33 @@ async def test_a_call_ahead_that_no_job_used_is_charged(sm, monkeypatch) -> None
     assert await stored_spend(sm) == (DIGEST_ESTIMATE + ADJUDICATOR_COST, 2)
 
 
+async def test_every_call_ahead_that_no_job_used_is_charged(sm, monkeypatch) -> None:
+    ahead = await _sessions_ahead(sm, monkeypatch, 3)
+    paid, entered = asyncio.Event(), asyncio.Event()
+    answered: list[int] = []
+
+    async def early() -> httpx.Response:
+        response = await digest(ADJUDICATOR_COST)()
+        answered.append(1)
+        if len(answered) == 2:
+            paid.set()
+        return response
+
+    inline = after(paid, held(entered))
+    install(monkeypatch, Server(digest=[_by_lane(ahead, inline=inline, early=early)]), "digest")
+
+    running = asyncio.create_task(tick(sm))
+    await entered.wait()
+    running.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await running
+
+    assert len(ahead) == 2
+    assert await stored_spend(sm) == (DIGEST_ESTIMATE + 2 * ADJUDICATOR_COST, 3)
+
+
 async def test_a_call_ahead_of_a_job_cancelled_at_its_gate_is_charged(sm, monkeypatch) -> None:
-    ahead = await _two_sessions(sm, monkeypatch)
+    ahead = await _sessions_ahead(sm, monkeypatch)
     paid, at_the_gate = asyncio.Event(), asyncio.Event()
     early = signalling(paid, digest(ADJUDICATOR_COST))
     server = Server(digest=[_by_lane(ahead, inline=after(paid, digest()), early=early)])
@@ -879,3 +912,156 @@ async def test_a_failed_charge_write_leaves_the_job_outcome_and_no_held_charge(
     assert await stored_spend(sm) is None
     assert digest_spend._deferred == {}
     assert digest_spend._pending == {}
+
+
+# --- a cancel or a deadline during the write of a charge --------------------------------------
+
+
+def hold_a_charge_write(
+    monkeypatch: pytest.MonkeyPatch, nth: int = 1, then: Callable[[], None] | None = None
+) -> tuple[asyncio.Event, asyncio.Event]:
+    """Hold the *nth* write of a charge between the two events. *then* runs while it is held."""
+    entered, release = asyncio.Event(), asyncio.Event()
+    real = digest_spend._upsert
+    writes: list[int] = []
+
+    async def upsert(*args: Any) -> None:
+        writes.append(1)
+        if len(writes) == nth:
+            entered.set()
+            if then is not None:
+                then()
+            await release.wait()
+        await real(*args)
+
+    monkeypatch.setattr(digest_spend, "_upsert", upsert)
+    return entered, release
+
+
+async def cancel_during_the_write(
+    sm: Sessionmaker, entered: asyncio.Event, release: asyncio.Event
+) -> None:
+    """Run one tick and cancel it while a charge write is held."""
+    running = asyncio.create_task(tick(sm))
+    waiter = asyncio.create_task(entered.wait())
+    await asyncio.wait({running, waiter}, return_when=asyncio.FIRST_COMPLETED)
+    waiter.cancel()
+    assert entered.is_set(), f"the tick ended before a charge write: {running}"
+    running.cancel()
+    await asyncio.sleep(0)
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await running
+
+
+async def _a_digest_with_a_charge_after_its_commit(
+    sm: Sessionmaker, monkeypatch: pytest.MonkeyPatch
+) -> AsyncMock:
+    """A digest that holds an adjudicator charge. One counted failure would dead-letter its job.
+    Returns the mock of the notification."""
+    server = Server(digest=[digest()], adjudicator=[VERDICT_REPLY])
+    install(monkeypatch, server, "digest", "adjudicator")
+    await seed(sm)
+    await stored_candidate(sm, monkeypatch)
+    real_settings = consolidation._queue_settings
+    monkeypatch.setattr(
+        consolidation,
+        "_queue_settings",
+        lambda: {**real_settings(), "consolidationDeadLetterThreshold": 1},
+    )
+    event = AsyncMock()
+    monkeypatch.setattr(consolidation, "emit_memory_event", event)
+    return event
+
+
+async def test_a_cancel_after_the_commit_leaves_the_job_done(sm, monkeypatch) -> None:
+    event = await _a_digest_with_a_charge_after_its_commit(sm, monkeypatch)
+    entered, release = hold_a_charge_write(monkeypatch)
+
+    await cancel_during_the_write(sm, entered, release)
+
+    assert await jobs(sm) == [("done", None)]
+    event.assert_not_awaited()
+    assert await stored_spend(sm) == (DIGEST_COST + ADJUDICATOR_COST, 2)
+
+
+@pytest.mark.parametrize(
+    ("delay", "free_stalls"),
+    [(STALL_SEC, 2), (STALL_SEC, 0), (CEILING_SEC, 2)],
+    ids=["stall", "counted-stall", "ceiling"],
+)
+async def test_a_deadline_after_the_commit_leaves_the_job_done(
+    sm, monkeypatch, delay: float, free_stalls: int
+) -> None:
+    expire = deadlines(monkeypatch)
+    event = await _a_digest_with_a_charge_after_its_commit(sm, monkeypatch)
+    monkeypatch.setattr(consolidation, "_STALL_MAX_FREE_DEFERS", free_stalls)
+    returned = spend_at_each_return(sm, monkeypatch)
+    entered, release = hold_a_charge_write(monkeypatch, then=expire(delay))
+
+    running = asyncio.create_task(tick(sm))
+    await entered.wait()
+    for _ in range(3):
+        await asyncio.sleep(0)
+    release.set()
+    await running
+
+    assert len(returned) == 1
+    assert await jobs(sm) == [("done", None)]
+    event.assert_not_awaited()
+    assert await stored_spend(sm) == (DIGEST_COST + ADJUDICATOR_COST, 2)
+
+
+async def test_a_cancel_during_the_charge_of_a_stored_digest_keeps_the_charge(
+    sm, monkeypatch
+) -> None:
+    install(monkeypatch, Server(digest=[digest()]), "digest")
+    await seed(sm)
+    entered, release = hold_a_charge_write(monkeypatch)
+
+    await cancel_during_the_write(sm, entered, release)
+
+    assert await jobs(sm) == [("done", None)]
+    assert await stored_spend(sm) == (DIGEST_COST, 1)
+
+
+async def test_a_cancel_during_the_charge_of_a_failed_digest_releases_the_job(
+    sm, monkeypatch
+) -> None:
+    install(monkeypatch, Server(digest=[http_error(503)]), "digest")
+    await seed(sm)
+    entered, release = hold_a_charge_write(monkeypatch)
+
+    await cancel_during_the_write(sm, entered, release)
+
+    assert await jobs(sm) == [("pending", None)]
+    assert await stored_spend(sm) == (DIGEST_ESTIMATE, 1)
+
+
+async def test_a_cancel_during_the_charge_of_a_gated_call_ahead_releases_the_job(
+    sm, monkeypatch
+) -> None:
+    ahead = await _sessions_ahead(sm, monkeypatch)
+    paid = asyncio.Event()
+    early = signalling(paid, digest(ADJUDICATOR_COST))
+    server = Server(digest=[_by_lane(ahead, inline=after(paid, digest()), early=early)])
+    install(monkeypatch, server, "digest")
+    close_the_gate_after_the_first_store(monkeypatch)
+    entered, release = hold_a_charge_write(monkeypatch, nth=2)
+
+    await cancel_during_the_write(sm, entered, release)
+
+    assert await jobs(sm) == [("done", None), ("pending", None)]
+    assert await stored_spend(sm) == (DIGEST_COST + ADJUDICATOR_COST, 2)
+
+
+async def test_a_cancel_during_the_synthesis_charge_keeps_the_charge(sm, monkeypatch) -> None:
+    server = Server(digest=[digest(), digest(ADJUDICATOR_COST)])
+    install(monkeypatch, server, "digest", "synthesis")
+    await _with_a_prior_digest(sm, monkeypatch)
+    entered, release = hold_a_charge_write(monkeypatch)
+
+    await cancel_during_the_write(sm, entered, release)
+
+    assert await jobs(sm) == [("pending", None)]
+    assert await stored_spend(sm) == (DIGEST_COST + ADJUDICATOR_COST, 2)

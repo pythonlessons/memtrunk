@@ -3,8 +3,8 @@
 The durable, cross-instance spend counter behind the
 consolidation worker's per-user daily digest budget. ``get_daily_cost`` is the
 pre-flight read (raises on a DB error so the caller can fail toward NOT spending);
-``add_daily_cost`` upsert-increments the estimated cost of one successful LLM digest
-into its (userId, bucketDay) bucket. Rows hold only a running $ estimate + a count —
+``add_daily_cost`` upsert-increments the estimated cost of the paid calls of one operation
+into its (userId, bucketDay) bucket, also when that operation stored nothing. Rows hold only a running $ estimate + a count —
 never prompt/credential content.
 
 ``reserve_daily_cost`` / ``adjust_daily_cost`` are the transaction components of the
@@ -28,7 +28,7 @@ no session. So a rollback keeps the charge. The cap reads count it while it wait
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Coroutine
 from contextlib import asynccontextmanager, suppress
 from typing import Any
 
@@ -144,8 +144,9 @@ async def add_daily_cost(
     cost_usd: float,
     session: AsyncSession | None = None,
 ) -> None:
-    """Upsert-increment one successful digest's estimated cost into its (userId, bucketDay)
+    """Upsert-increment the estimated cost of one operation into its (userId, bucketDay)
     bucket (costUsd += cost, digestCount += 1), mirroring compression_estimate.record_estimate.
+    The operation can be a digest, a failed digest or one synthesis or adjudicator call.
 
     While buffering is on (`start_buffering`) the charge only joins the in-process total. The
     call returns at once and touches neither the database nor *session*. `flush_pending` writes it.
@@ -188,6 +189,22 @@ async def _write_held(sm: async_sessionmaker[AsyncSession], held: _Charges) -> N
             _release(*held.pop(0))
 
 
+async def finish_despite_cancel(write: Coroutine[Any, Any, None]) -> None:
+    """Run *write* to its end, also when the caller is cancelled. The cancel then goes on.
+
+    Use it for a charge, which a cancel must not remove. A second cancel ends the write.
+    """
+    task = asyncio.ensure_future(write)
+    try:
+        await asyncio.shield(task)
+    except asyncio.CancelledError:
+        try:
+            await task
+        except Exception as exc:  # noqa: BLE001 - a failed write must not replace the cancel
+            logger.warn(f"[DigestSpend] spend accounting failed: {type(exc).__name__}")
+        raise
+
+
 @asynccontextmanager
 async def charging_session(sm: async_sessionmaker[AsyncSession]) -> AsyncIterator[AsyncSession]:
     """A session like ``sm()`` whose charges a rollback cannot remove.
@@ -204,12 +221,7 @@ async def charging_session(sm: async_sessionmaker[AsyncSession]) -> AsyncIterato
             yield session
     finally:
         if held:
-            writer = asyncio.ensure_future(_write_held(sm, held))
-            try:
-                await asyncio.shield(writer)
-            except asyncio.CancelledError:
-                await writer
-                raise
+            await finish_despite_cancel(_write_held(sm, held))
 
 
 async def flush_pending(sm: async_sessionmaker[AsyncSession]) -> None:
@@ -368,6 +380,7 @@ __all__ = [
     "adjust_daily_cost",
     "add_daily_cost",
     "charging_session",
+    "finish_despite_cancel",
     "flush_pending",
     "get_daily_cost",
     "reserve_daily_cost",

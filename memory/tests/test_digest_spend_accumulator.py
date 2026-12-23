@@ -640,3 +640,21 @@ async def test_a_second_cancel_during_the_write_still_releases_the_held_charges(
         await running
     assert digest_spend._deferred == {}
     assert await _stored(fence_db) is None
+
+
+async def test_a_failed_write_does_not_replace_the_cancel_of_its_caller(caplog):
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def write() -> None:
+        entered.set()
+        await release.wait()
+        raise OSError("disk")
+
+    running = asyncio.create_task(digest_spend.finish_despite_cancel(write()))
+    await entered.wait()
+    running.cancel()
+    await asyncio.sleep(0)
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await running
+    assert "OSError" in caplog.text
