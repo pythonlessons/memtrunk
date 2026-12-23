@@ -108,6 +108,9 @@ _REFUSALS = (
     LLMNoGenerationTransient,
 )
 
+# The request never reached a server, so it billed nothing: a known zero too.
+_NO_CONNECTION = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|\n+")
 _WORD_RE = re.compile(r"\w+")
 
@@ -1403,9 +1406,9 @@ class ApiSummarizer:
             )
         except LLMError as exc:
             llm_call_log.finish(call, ok=False)
-            self._record_attempt_cost(
-                meter, exc.cost or UNKNOWN_COST, refused=isinstance(exc, _REFUSALS)
-            )
+            unsent = isinstance(exc.__cause__, _NO_CONNECTION)
+            cost = Cost(0.0, CostBasis.NOT_BILLED) if unsent else exc.cost or UNKNOWN_COST
+            self._record_attempt_cost(meter, cost, refused=unsent or isinstance(exc, _REFUSALS))
             raise summarizer_error(exc)
         llm_call_log.finish(call, body=completion.body, truncated=completion.truncated)
         record_served_model(completion.body.get("model"))
