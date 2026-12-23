@@ -276,12 +276,24 @@ MCP tool `memory_recall` returns it in `formatted`.
   not offer that tier. A client that sends it anyway can get reports, under the same rules.
 - A report needs the agent-memory consent of the user, and reports from before the consent start
   stay out. In local mode, with authentication off, the setting alone decides.
-- A saved block that holds a report is not sent again after the consent or the setting ends, or after
-  the consent starts again. See [Saved recall blocks and erases](../memory/README.md#saved-recall-blocks-and-erases).
+- Before each replay of a [saved block](../memory/README.md#saved-recall-blocks-and-erases) that
+  holds a report, recall checks the consent and the setting. It does not send the block while one of
+  them is off, or when the consent has a new start.
+- A normal request that fails this check drops all saved blocks of its session, and the next prompt
+  runs the recall again. A side request sends nothing from such blocks and changes nothing.
+- The consent or the setting can go off and on again with no normal request in between. If the consent
+  keeps the same start, the block is then sent again. A new recall gives the same report.
+- The consent comes from the database on each request. The setting comes from a settings cache in
+  each process, and that cache has no expiry time. On PostgreSQL, a memory service reloads it on a
+  notice from the process that stores the setting. A process sends that notice when it is a memory
+  service, or when its `MEMTRUNK_PROCESS_ROLE` is not `all`. Without a notice, as on SQLite or after
+  a lost notice, a process keeps the old value until it loads its settings again, at the latest at a
+  restart.
 - A teammate's report never shows. The admin recall route `GET /v1/admin/recall` never returns
   reports.
 - Each hop reads the setting and the consent again. A host that calls `run_hop` itself must pass
-  `agent_reports` from the loop context and a `sources` object, or the hop shows no report.
+  `agent_reports` from the loop context and a `sources` object, or the hop shows no report. While
+  the first setting is on, `append_hop_entry` refuses a save without `sources`.
 - The relevance of a report is the sigmoid of its rerank score, else its dense score. A report with
   neither stays out, also at a minimum of 0. With the reranker off, this is true for a report that
   only the lexical or the concept search found. With no embedding model too, no report passes.
