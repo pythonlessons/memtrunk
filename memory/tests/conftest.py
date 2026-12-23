@@ -108,6 +108,7 @@ def _isolate_settings_cache() -> Iterator[None]:
     - the once-only log note of the selection health block
     - the injection-signal scorer's adaptive batch size and quarantine tracking
     - the unflushed recall totals
+    - the rows that the daily access write knows as stamped
     - the standalone-service flag and the service's last embedder-dimension verdict
     - the enrichment worker's adaptive batch size, so no test starts at a size that an earlier
       test shrank
@@ -123,6 +124,7 @@ def _isolate_settings_cache() -> Iterator[None]:
     from memtrunk_memory.injection import live_sessions, local_selection
     from memtrunk_memory.observability import injection_signal_worker, recall_totals
     from memtrunk_memory.repositories.session_memory import reset_hnsw_capability_for_testing
+    from memtrunk_memory.retrieval import access_write
     from memtrunk_memory import service_workers
     from memtrunk_memory.shared import gateway_policy, knob_store, selection_health
     from memtrunk_memory.shared._recall_executor import reset_recall_executor_for_testing
@@ -145,6 +147,7 @@ def _isolate_settings_cache() -> Iterator[None]:
         selection_health.reset_for_testing()
         injection_signal_worker._reset_state()
         recall_totals.reset_for_testing()
+        access_write.reset_for_testing()
         reset_recall_executor_for_testing()
 
     reset()

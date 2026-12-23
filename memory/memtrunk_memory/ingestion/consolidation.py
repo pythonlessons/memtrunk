@@ -47,6 +47,7 @@ from ..repositories.erase_guard import SourceErasedError, require_sources, shown
 from ..repositories.events import emit_memory_event
 from ..repositories.session_memory import is_statement_timeout
 from ..shared import extensions
+from ..shared.access_mode import access_grace_cutoffs
 from ..shared.models import (
     MEMORY_NON_PROMOTABLE_ORIGIN_CLASSES,
     MEMORY_NON_PROMOTABLE_SESSION_KINDS,
@@ -2604,11 +2605,7 @@ async def decay_derived_memories(sm: async_sessionmaker[AsyncSession]) -> int:
 
     week_ago_iso = (datetime.now(UTC) - timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
     grace_days = effective_decay_access_grace_days()
-    access_cutoff = (
-        (datetime.now(UTC) - timedelta(days=grace_days)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
-        if grace_days > 0
-        else None
-    )
+    access_cutoff = access_grace_cutoffs(grace_days)[1] if grace_days > 0 else None
     try:
         rows = await get_decayable_derived(
             sm,

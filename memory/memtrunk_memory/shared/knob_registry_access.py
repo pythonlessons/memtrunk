@@ -29,4 +29,12 @@ ACCESS_KNOBS: tuple[Knob, ...] = (
         hi=3650,
         optional=True,
     ),
+    # No static inert reason: two different conditions stop the daily write. The settings view
+    # reports the one that applies.
+    Knob(
+        key="memoryAccessWriteDaily",
+        settings_attr="memory_access_write_daily",
+        kind="bool",
+        exit_key="memoryAccessWeight",
+    ),
 )

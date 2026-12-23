@@ -18,3 +18,6 @@ class AccessSettings(BaseSettings):
     # Derived rows accessed within this many days are exempt from confidence
     # decay ("memories that keep getting used stop decaying"). <=0 disables.
     memory_decay_access_grace_days: int = 14
+    # True writes accessCount and lastAccessedAt of a row at most once for each UTC day. It has no
+    # effect while memory_access_weight is above 0 or a candidate scorer is active.
+    memory_access_write_daily: bool = False

@@ -36,6 +36,7 @@ from ..retrieval.query_construction import (
     effective_query_max_chars,
     is_multi_hop_shaped,
 )
+from ..retrieval.access_write import write_access
 from ..retrieval.agent_recall import NO_AGENT_ROWS, AgentRecallPolicy
 from ..retrieval.recall import effective_recall_config_fingerprint, recall
 from ..retrieval.temporal import parse_time_window
@@ -1343,10 +1344,6 @@ def _record_and_schedule_recall_persistence(
 
     _schedule(_persist_recall_summary)
     if result_ids and not recall_result.abstain and not refused:
-        from ..repositories.session_memory import (  # noqa: PLC0415 — resolve at call time so session_memory.record_access patches reach _bump
-            record_access,
-        )
-
         access_ids = (
             selection.access_ids
             if selection.access_ids is not None
@@ -1355,7 +1352,7 @@ def _record_and_schedule_recall_persistence(
 
         async def _bump() -> None:
             try:
-                await record_access(
+                await write_access(
                     get_memory_sessionmaker(),
                     memory_ids=access_ids,
                     stamp_iso=request_now,

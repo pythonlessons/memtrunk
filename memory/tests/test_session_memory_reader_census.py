@@ -151,6 +151,10 @@ CLASSIFIED: dict[str, dict[str, tuple[str, ...]]] = {
             "renderedIds were rendered; text needs the exclusion",
         ),
     },
+    f"{REPOS}access_stamp.py": {
+        "ids_stamped_since": _VECTORS,
+        "stamp_ids_older_than": ("writer-only", "bumps the access counters of rendered rows"),
+    },
     f"{REPOS}agent_report.py": {
         "source_turns": _WORKING,
         "persist": _IDS,

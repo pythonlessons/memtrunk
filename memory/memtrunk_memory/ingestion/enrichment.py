@@ -41,6 +41,7 @@ from ..shared.platform.periodic import (
     stop_periodic,
     touch_heartbeat,
 )
+from ..shared.access_mode import access_grace_cutoffs
 from ..shared.platform.clock import now_iso
 from ..shared.text_scrub import scrub_secrets_text
 from ..clients.embedder_client import (
@@ -1368,9 +1369,8 @@ async def _sweep_live_memory(sm: async_sessionmaker[AsyncSession]) -> int:
             f"int in [1, {MEMORY_RETENTION_DAYS_MAX}]; re-save a valid value to resume sweeping"
         )
         return 0
-    # Access grace: anything recalled within the window survives the
-    # sweep regardless of creation date — recency of USE, not of writing.
-    grace_iso = (datetime.now(UTC) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    # Access grace: a recent recall keeps a row, whatever the creation date of the row.
+    grace_iso, access_iso = access_grace_cutoffs(days)
     mode = server.get("memoryRetentionMode")
     if mode is None:
         mode = "active-days"
@@ -1396,7 +1396,7 @@ async def _sweep_live_memory(sm: async_sessionmaker[AsyncSession]) -> int:
                 delete_old,
                 cutoff_iso=grace_iso,
                 limit=_SWEEP_BATCH,
-                grace_cutoff_iso=grace_iso,
+                grace_cutoff_iso=access_iso,
                 require_digest=require_digest,
                 archive=archive,
             ),
@@ -1418,7 +1418,7 @@ async def _sweep_live_memory(sm: async_sessionmaker[AsyncSession]) -> int:
                     project=project,
                     cutoff_iso=cutoff_iso,
                     limit=_SWEEP_BATCH,
-                    grace_cutoff_iso=grace_iso,
+                    grace_cutoff_iso=access_iso,
                     require_digest=require_digest,
                     archive=archive,
                 ),

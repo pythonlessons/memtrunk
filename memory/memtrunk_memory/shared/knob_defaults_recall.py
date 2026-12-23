@@ -140,6 +140,7 @@ RETRIEVAL_KNOB_DEFAULTS: dict[str, Any] = {
     "memoryRowClassDocWeight": None,
     "memoryAccessWeight": None,
     "memoryDecayAccessGraceDays": None,
+    "memoryAccessWriteDaily": None,
     "memoryDecayEveryNTicks": None,
 }
 

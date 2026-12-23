@@ -319,6 +319,37 @@ service for it. The hooks do not build it.
   path and branch show.
 - With the same-project setting on, a request with no project lists only activity with no project.
 
+### Writes of the access fields
+
+Each recall that shows memories records the access of each shown row. It adds 1 to `accessCount`
+and writes `lastAccessedAt`. Decay and retention read `lastAccessedAt`. A derived memory that was
+used inside `memoryDecayAccessGraceDays` (14 days by default) does not decay. The retention sweep
+keeps a turn that was used inside `memoryRetentionDays`.
+
+The setting `memoryAccessWriteDaily` (env `MEMORY_ACCESS_WRITE_DAILY`) is `false` by default. With
+`true`, a row is written at most once for each UTC day. The gain is fewer writes. The table has many
+indexes, and one update of a row can write to all of them.
+
+With the setting on:
+
+- `accessCount` counts the days with an access, not the recalls. The archive, the export and the
+  candidate features of an injection event show this number.
+- `lastAccessedAt` holds the time of the write, which is the first one of the day.
+- The grace cutoffs of decay and retention move back to the start of their UTC day. Each row that
+  exact stamps keep also stays. A row can stay up to one day longer.
+- Each process remembers the rows that have the stamp of the day. A recall that shows only such
+  rows opens no database connection for the write.
+- A row that another transaction holds is not waited for. The next recall tries again.
+
+The setting has no effect while `memoryAccessWeight` is above 0 or a candidate scorer is active. The
+ranking then needs the exact values, so each recall writes. The `settingStatus` field of
+`GET /v1/admin/settings` shows the reason.
+
+Use the same value in each process that shares the database. A process with the setting off compares
+daily stamps with the exact cutoff. The same applies for a short time after you turn the setting off
+or raise the access weight. A daily stamp can lag the last access by less than one day. A decay run
+or a sweep can then treat a row as unused up to one day too early.
+
 ## Where the data lives
 
 The hooks use the database `~/.memtrunk/memtrunk.db`. The model cache is `~/.memtrunk/models`.
