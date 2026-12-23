@@ -17,6 +17,7 @@ from sqlalchemy.types import Integer
 from ..shared.models import (
     MemoryCaptureTurn,
     MemoryDataMigration,
+    MemoryPrincipal,
     MemoryPrincipalProject,
     SessionMemory,
     SessionMemoryArchive,
@@ -75,6 +76,13 @@ async def data_copy_records(session: AsyncSession) -> tuple[tuple[str, str], ...
     stmt = select(MemoryDataMigration.sourceFingerprint, MemoryDataMigration.verifiedAt).order_by(
         MemoryDataMigration.sourceFingerprint
     )
+    return tuple((row[0], row[1]) for row in (await session.execute(stmt)).all())
+
+
+async def principal_versions(session: AsyncSession) -> tuple[tuple[str, int], ...]:
+    """``(userId, version)`` of each mirrored user. The version rises with each change of the
+    mirror, so a switch that goes off and on again still shows."""
+    stmt = select(MemoryPrincipal.userId, MemoryPrincipal.version).order_by(MemoryPrincipal.userId)
     return tuple((row[0], row[1]) for row in (await session.execute(stmt)).all())
 
 

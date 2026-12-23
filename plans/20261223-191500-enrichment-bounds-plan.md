@@ -23,7 +23,10 @@ The chunk backfill has no new setting. It now waits for the existing `memoryEnri
 - The cursor is a turn id in the memory of the process. A new turn always gets a higher id, also an imported turn with an old date.
 - The cursor never passes a turn that the worker can still enrich.
 - The cursor stays behind the ids of the last five minutes, because a transaction can commit a lower id late.
-- A change of the content floor or of the project switches clears the cursor. So does the rescan time, a restart and an error.
+- A change of the content floor, of the project switches or of a user record clears the cursor. So does the rescan time, a restart and an error of a selection query.
+- An error of a query that only moves the cursor leaves the cursor, and the tick goes on.
+- With the cursor on, the tick reads the switches again for the selected turns.
+- A turn that commits more than five minutes late can wait for the next full search.
 - The order of the backlog and the live lane stay the same.
 
 ## Files

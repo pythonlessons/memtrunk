@@ -529,8 +529,8 @@ async def _select_batch_rows(
     """The tick's selection: the priority lane's rows first, then the FIFO backlog filling
     the rest of *batch*. None means the BACKLOG leg raised and there is nothing to enrich
     this tick (the lane alone is not enough to proceed — the backlog leg is the one that
-    must keep draining). It also means the inject-cascade exclusions could not be resolved, and
-    enrichment then waits: it never selects without them.
+    must keep draining). It also means the inject-cascade exclusions could not be resolved, or
+    checked again after the legs, and enrichment then waits: it never selects without them.
 
     Two queries unioned here rather than one query ordered by liveness, deliberately: a
     computed-boolean ``ORDER BY "sessionId" = ANY(:live) DESC, ts`` has an unindexable
@@ -605,6 +605,9 @@ async def _select_batch_rows(
             min_content_chars=min_content_chars,
             after_id=after_id,
         )
+        live_ids = {row["id"] for row in live_rows}
+        rows = live_rows + [row for row in backlog_rows if row["id"] not in live_ids]
+        rows = await backlog_cursor.drop_switched_off(sm, search, rows)
     except Exception as exc:  # noqa: BLE001
         backlog_cursor.clear()
         logger.warn(f"[MemoryEnrichment] fetch of unenriched rows failed: {_brief(exc)}")
@@ -613,8 +616,7 @@ async def _select_batch_rows(
     if not stalled:
         _reset_enrich_selection_stall()
 
-    live_ids = {row["id"] for row in live_rows}
-    return (live_rows + [row for row in backlog_rows if row["id"] not in live_ids])[:batch]
+    return rows[:batch]
 
 
 def _lost_insert_race(exc: Exception) -> bool:
@@ -1018,6 +1020,7 @@ async def _backfill_chunks(
     )
     chunked = 0
     for row in rows:
+        touch_heartbeat(_WORKER_NAME)
         texts = split_into_chunks(
             row["content"] or "", target_chars=target_chars, overlap_chars=overlap_chars
         )

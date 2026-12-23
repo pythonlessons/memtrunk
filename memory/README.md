@@ -271,12 +271,17 @@ that id can be enriched, so the search of the backlog starts above it.
 - A new turn is found at once, also an imported turn with an old date.
 - The id never passes the highest turn id that the worker saw five minutes ago or earlier. A
   transaction can commit a lower id late.
+- A turn that commits more than five minutes late can be below the id. It then waits for the next
+  search of the whole inbox.
 - The search for turns of live sessions does not use the id.
 - The worker searches the whole inbox again after the rescan time, after a restart and after an
-  error in the selection.
-- It also searches again after a change of `memoryMinContentChars`, of a per-project recall switch
-  or of the record of a `migrate-from-gateway` copy. A copy that fails leaves no record, so restart
-  the service after it.
+  error in the selection. An error of a query that only moves the id does not count. The worker
+  then logs a warning, keeps the id and goes on.
+- It also searches again after a change of `memoryMinContentChars`, of a per-project recall switch,
+  of a user record that the host pushes or of the record of a `migrate-from-gateway` copy. A copy
+  that fails leaves no record, so restart the service after it.
+- With the id in use, the worker reads the recall switches again after it selects the turns. It
+  drops each turn of a project that is switched off.
 - A turn can become enrichable again because its memory row or its archive row was deleted. The
   worker does not see this until the next search of the whole inbox. The retention of captured
   turns can delete the turn before that.

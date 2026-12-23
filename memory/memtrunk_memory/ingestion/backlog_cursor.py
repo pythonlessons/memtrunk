@@ -7,10 +7,18 @@ search starts above it.
 
 The cursor moves to the turn before the first enrichable one. It never passes a highest turn id
 that the process saw at least ``SETTLE_SECONDS`` ago, because a transaction can commit a lower id
-late. It returns to 0 when the rescan time ends, when the rules of eligibility change and when the
-selection fails. The rules are the content floor, the inject rows of ``memory_principal_project``
-and the records of a data copy, which can add lower ids. The exclusion pairs follow from the
-inject rows, so the rules hold the rows and not the pairs.
+late. A turn that commits more than five minutes late can be behind the cursor. It then waits for
+the next full search.
+
+The cursor returns to 0 when the rescan time ends, when the rules of eligibility change and when a
+selection query fails. A query that only moves the cursor can also fail. The cursor then stays. The
+rules are the content floor, the inject rows of ``memory_principal_project``, the version of each
+``memory_principal`` row and the records of a data copy, which can add lower ids. The versions show
+a switch that goes off and on again inside one tick. The exclusion pairs follow from the inject
+rows, so the rules hold the rows and not the pairs.
+
+The pair scan does not read behind the cursor. So the tick checks the switches of the selected
+turns again.
 
 The cursor cannot see a turn that becomes enrichable again because its memory row or its archive
 row was deleted. The next rescan finds that turn.
@@ -21,7 +29,7 @@ from __future__ import annotations
 import time
 from collections.abc import Collection, Hashable
 from dataclasses import dataclass
-from typing import Final
+from typing import Any, Final
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -29,8 +37,11 @@ from ..repositories.enrichment_backlog import (
     data_copy_records,
     first_enrichable_turn_id,
     highest_turn_id,
+    principal_versions,
 )
 from ..repositories.principals import get_inject_scopes_by_user
+from ..shared.platform.logs import logger
+from ..shared.project_scope import inject_state_for_project
 from ..shared.runtime_config import get_settings, optional_int_setting
 
 SETTLE_SECONDS: Final = 300
@@ -86,8 +97,9 @@ async def _read_rules(sm: async_sessionmaker[AsyncSession], min_content_chars: i
     async with sm() as session:
         scopes = await get_inject_scopes_by_user(session)
         copies = await data_copy_records(session)
+        versions = await principal_versions(session)
     rows = frozenset((user, frozenset(on), frozenset(off)) for user, (on, off) in scopes.items())
-    return min_content_chars, rows, copies
+    return min_content_chars, rows, copies, versions
 
 
 async def begin_search(sm: async_sessionmaker[AsyncSession], *, min_content_chars: int) -> Search:
@@ -118,24 +130,51 @@ async def advance(
     """Move the cursor and return the turn id above which this tick searches.
 
     A change of the rules during the search keeps the start of this tick, because the exclusion
-    pairs cover only the turns above it.
+    pairs cover only the turns above it. A query that fails keeps the start too, and the cursor
+    stays.
     """
     if search.upto_id <= search.after_id:
         return search.after_id
-    first = await first_enrichable_turn_id(
-        sm,
-        after_id=search.after_id,
-        upto_id=search.upto_id,
-        exclude_pairs=exclude_pairs,
-        min_content_chars=search.min_content_chars,
-    )
-    if await _read_rules(sm, search.min_content_chars) != search.rules:
+    try:
+        first = await first_enrichable_turn_id(
+            sm,
+            after_id=search.after_id,
+            upto_id=search.upto_id,
+            exclude_pairs=exclude_pairs,
+            min_content_chars=search.min_content_chars,
+        )
+        rules = await _read_rules(sm, search.min_content_chars)
+    except Exception as exc:  # noqa: BLE001 — the tick does not need the new cursor
+        cause = getattr(exc, "orig", None) or exc
+        logger.warn(f"[MemoryEnrichment] cursor query failed: {type(cause).__name__}: {cause}")
+        return search.after_id
+    if rules != search.rules:
         clear()
         return search.after_id
     after_id = search.upto_id if first is None else first - 1
     if _state.rules == search.rules:
         _state.after_id = after_id
     return after_id
+
+
+async def drop_switched_off(
+    sm: async_sessionmaker[AsyncSession], search: Search, rows: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """*rows* without the turns of a project that is off now. With the cursor off, all *rows*.
+
+    A turn can commit after the pair scan. When the older turns of its pair are behind the cursor,
+    the scan did not name the pair. An error propagates, and the caller then selects nothing.
+    """
+    if search.rules is None or not rows:
+        return rows
+    async with sm() as session:
+        scopes = await get_inject_scopes_by_user(session)
+    return [
+        row
+        for row in rows
+        if row["project"] is None
+        or inject_state_for_project(row["project"], *scopes.get(row["userId"], (set(), set())))
+    ]
 
 
 async def _cascade_disabled_pairs(
@@ -164,7 +203,6 @@ async def _cascade_disabled_pairs(
     repeats shows as a selection stall.
     """
     from ..repositories.session_memory import get_unenriched_project_pairs  # noqa: PLC0415
-    from ..shared.project_scope import inject_state_for_project  # noqa: PLC0415
 
     async with sm() as session:
         scopes = await get_inject_scopes_by_user(session)

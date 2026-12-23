@@ -235,6 +235,8 @@ async def test_an_idle_tick_reads_only_the_turns_above_the_cursor(
     with _statements(db_engine) as seen:
         assert await _tick() == set()
 
+    # One read for the rules and one for the pair scan. A tick with no row reads no more.
+    assert seen.count(_SCOPES_SQL) == 2
     pairs, backlog = (sql for sql in seen if "FROM memory_capture_turn LEFT OUTER JOIN" in sql)
     assert "(memory_capture_turn.id > 3 OR memory_capture_turn.ts >= '" in pairs
     assert "AND memory_capture_turn.id > 3 ORDER BY" in backlog
@@ -391,11 +393,10 @@ async def _boom(*_args: Any, **_kwargs: Any) -> Any:
     ("target", "name"),
     [
         (enrichment, "_cascade_disabled_pairs"),
-        (backlog_cursor, "first_enrichable_turn_id"),
         (session_memory, "get_unenriched_for_sessions"),
         (session_memory, "get_unenriched"),
     ],
-    ids=["exclusions", "cursor", "live-lane", "backlog"],
+    ids=["exclusions", "live-lane", "backlog"],
 )
 async def test_an_error_in_the_selection_clears_the_cursor(
     clock: _Clock, monkeypatch: pytest.MonkeyPatch, target: Any, name: str
@@ -414,8 +415,10 @@ async def test_an_error_in_the_selection_clears_the_cursor(
 
     with monkeypatch.context() as broken:
         broken.setattr(target, name, _boom)
-        await enrichment._select_batch_rows(get_memory_sessionmaker(), batch=10)
+        rows = await enrichment._select_batch_rows(get_memory_sessionmaker(), batch=10)
 
+    # Only a failed live lane leaves the tick with a selection.
+    assert (rows is None) == (name != "get_unenriched_for_sessions")
     assert await _tick() == {1}
 
 
@@ -566,7 +569,9 @@ async def test_the_chunk_backfill_pauses_after_each_memory_that_it_splits(
             chunks.append(await session.scalar(select(func.count(SessionMemoryChunk.id))))
         pauses.append(1)
 
+    beats: list[str] = []
     monkeypatch.setattr(enrichment, "_throttle_pause", pause)
+    monkeypatch.setattr(enrichment, "touch_heartbeat", beats.append)
     monkeypatch.setenv("MEMORY_CHUNK_MIN_CONTENT_CHARS", "10")
     monkeypatch.setenv("MEMORY_CHUNK_TARGET_CHARS", "20")
     monkeypatch.setenv("MEMORY_CHUNK_OVERLAP_CHARS", "0")
@@ -603,6 +608,7 @@ async def test_the_chunk_backfill_pauses_after_each_memory_that_it_splits(
 
     assert written == 2
     assert len(pauses) == 2
+    assert beats == [enrichment._WORKER_NAME] * 2
     # Each pause comes after the write of its memory.
     assert chunks[0] > 0 and chunks[1] > chunks[0]
 
@@ -614,11 +620,13 @@ async def test_the_chunk_backfill_pauses_after_each_memory_that_it_splits(
         await session.execute(delete(SessionMemoryChunk))
         await session.commit()
     pauses.clear()
+    beats.clear()
     assert (
         await enrichment._backfill_chunks(get_memory_sessionmaker(), embedder=embedder, model=model)
         == 0
     )
     assert len(pauses) == 2
+    assert beats == [enrichment._WORKER_NAME] * 2
 
 
 @pytest.mark.parametrize(
