@@ -130,10 +130,11 @@ def test_healthz_stays_byte_identical() -> None:
     assert body == {
         "status": "ok",
         "embedder": True,
+        "embedderState": "loaded",
         "reranker": True,
         "rerankerEnabled": True,
         "model": get_settings().memory_embedding_model,
         "dim": get_settings().memory_embedding_dim,
         "rerankerModel": None,
-        "version": "1.12.0",
+        "version": "1.13.0",
     }

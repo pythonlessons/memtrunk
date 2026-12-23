@@ -96,6 +96,7 @@ MEASURED_FIELDS: Final = frozenset(
 )
 _LOCAL_HOSTS: Final = frozenset({"localhost", "127.0.0.1", "::1"})
 _HTTP_TIMEOUT_SEC: Final = 30.0
+_LOAD_WAIT_LIMIT_SEC: Final = 120.0
 
 _FIRST: Final = (
     "Marek Livia Tomas Ines Anton Selma Jorin Petra Oskar Wanda Daven Mirela Kasper Neve Teodor "
@@ -451,6 +452,26 @@ def require_local_postgres(url: str) -> None:
             )
 
 
+def _health_after_load(url: str) -> dict[str, Any]:
+    """The health answer once no model load is pending. Each probe can start the next try, so a
+    failed load can still recover."""
+    deadline, waiting = time.monotonic() + _LOAD_WAIT_LIMIT_SEC, False
+    while True:
+        health = httpx.get(f"{url}/healthz", timeout=_HTTP_TIMEOUT_SEC).json()
+        state = health.get("embedderState")
+        if health.get("embedder") or state not in ("loading", "failed"):
+            return health
+        if time.monotonic() >= deadline:
+            raise BenchmarkError(
+                f"the embedder service loaded no embedding model in {_LOAD_WAIT_LIMIT_SEC:.0f} s, "
+                f"last state: {state}"
+            )
+        if not waiting:
+            print("scale_bench: waiting for the embedder service to load", file=sys.stderr)
+            waiting = True
+        time.sleep(1.0)
+
+
 def check_embedder_service(*, reranker: bool) -> EmbedderService:
     """Fail loudly when the embedder, or in the ``on`` arm the reranker, cannot be reached before
     the run starts. The per-call checks then prove that each recall used them."""
@@ -476,7 +497,7 @@ def check_embedder_service(*, reranker: bool) -> EmbedderService:
                     f"with HTTP {rerank.status_code}. Start the embedder with "
                     "MEMORY_RERANKER_PROVIDER=onnx."
                 )
-        health = httpx.get(f"{url}/healthz", timeout=_HTTP_TIMEOUT_SEC).json()
+        health = _health_after_load(url)
     except (httpx.HTTPError, ValueError) as exc:
         what = "reranker" if reranker else "embedder service"
         raise BenchmarkError(

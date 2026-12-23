@@ -12,6 +12,7 @@ import asyncio
 import sys
 import traceback
 from collections import deque
+from contextlib import suppress
 from contextvars import ContextVar, Token
 from datetime import datetime, timezone
 from typing import Any
@@ -52,11 +53,17 @@ def reset_request_id(token: Token[str | None]) -> None:
     _request_id_var.reset(token)
 
 
+def _offer(q: asyncio.Queue[dict[str, Any]], entry: dict[str, Any]) -> None:
+    """Put the entry on the queue. A full queue drops it."""
+    with suppress(asyncio.QueueFull):
+        q.put_nowait(entry)
+
+
 class Logger:
     def __init__(self, max_history: int = _RING_BUFFER_SIZE) -> None:
         self.debug_enabled = False
         self._history: deque[dict[str, Any]] = deque(maxlen=max_history)
-        self._subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
+        self._subscribers: dict[asyncio.Queue[dict[str, Any]], asyncio.AbstractEventLoop] = {}
 
     def get_history(self) -> list[dict[str, Any]]:
         return list(self._history)
@@ -65,12 +72,13 @@ class Logger:
         self._history.clear()
 
     def subscribe(self) -> asyncio.Queue[dict[str, Any]]:
+        """A queue of new entries for the running event loop."""
         q: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=_SUBSCRIBER_QUEUE_SIZE)
-        self._subscribers.add(q)
+        self._subscribers[q] = asyncio.get_running_loop()
         return q
 
     def unsubscribe(self, q: asyncio.Queue[dict[str, Any]]) -> None:
-        self._subscribers.discard(q)
+        self._subscribers.pop(q, None)
 
     @staticmethod
     def _format(args: tuple[Any, ...]) -> str:
@@ -108,11 +116,11 @@ class Logger:
         if rid := _request_id_var.get():
             entry["requestId"] = rid
         self._history.append(entry)
-        for q in list(self._subscribers):
-            try:
-                q.put_nowait(entry)
-            except asyncio.QueueFull:
-                pass
+        # Model loads and inference log from worker threads, and an asyncio queue is not
+        # thread-safe. Every thread takes this path, so the entries keep their order.
+        for q, loop in list(self._subscribers.items()):
+            with suppress(RuntimeError):  # the loop is closed
+                loop.call_soon_threadsafe(_offer, q, entry)
         color = _LEVEL_COLORS.get(level, _COLORS["reset"])
         console_time = timestamp.replace("T", " ")[:19]
         line = (
