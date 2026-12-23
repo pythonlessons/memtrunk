@@ -107,6 +107,7 @@ from .loop_context import loop_to_wire as _loop_to_wire
 from .placement import tail_user_index
 from .principal_gate import open_principal, request_agent_policy
 from .recall_query_record import build_record, capture_requested, mirror_consents
+from .report_consent import block_starts, replayable
 from .search_tool import (
     arm_memory_search_tool,
     memory_search_tool_armed,
@@ -446,7 +447,12 @@ class _LedgerContext:
 
 
 def _ledger_context(
-    *, user_id: str, pin_key: str | None, parent_pin_key: str | None, messages: Any
+    *,
+    user_id: str,
+    pin_key: str | None,
+    parent_pin_key: str | None,
+    messages: Any,
+    policy: AgentRecallPolicy,
 ) -> _LedgerContext | None:
     """The ledger context for this request, or None when the ledger is not armed
     (knob off, no pin key, an unusable body, or no user turn to pin an entry to).
@@ -472,6 +478,9 @@ def _ledger_context(
     ``subagentSessionSplit`` is off — both correctly skip seeding, the first because
     there is no parent to inherit from and the second because parent and child already
     share one ledger.
+
+    A ledger whose agent reports *policy* no longer lets replay is reset too, also a ledger that
+    was just seeded, so this request runs its own recall.
     """
     if pin_key is None:
         return None
@@ -495,6 +504,9 @@ def _ledger_context(
                 messages=messages,
             )
             seeded = ledger is not None
+        if ledger is not None and not replayable(ledger, policy):
+            reset_ledger(user_id=user_id, pin_key=pin_key)
+            ledger, seeded = None, False
         return _LedgerContext(
             user_id=user_id,
             pin_key=pin_key,
@@ -560,7 +572,12 @@ async def _persist_seeded_event(
 
 
 def _side_request_replay(
-    *, user_id: str, pin_key: str | None, parent_pin_key: str | None, messages: Any
+    *,
+    user_id: str,
+    pin_key: str | None,
+    parent_pin_key: str | None,
+    messages: Any,
+    policy: AgentRecallPolicy,
 ) -> tuple[LedgerEntry, ...]:
     """The ledger entries a side-request fork replays, with NO write of any kind.
 
@@ -580,7 +597,8 @@ def _side_request_replay(
     byte-identical.
 
     An invalid, absent or expired ledger — own or parent's — replays nothing for THIS request
-    and is left exactly as found. Never raises: any unexpected shape degrades to no replay.
+    and is left exactly as found. So is a ledger whose agent reports *policy* does not let replay.
+    Never raises: any unexpected shape degrades to no replay.
     """
     if pin_key is None:
         return ()
@@ -588,12 +606,12 @@ def _side_request_replay(
         if not memory_ledger_enabled() or not isinstance(messages, list):
             return ()
         ledger = peek_ledger(user_id=user_id, pin_key=pin_key)
-        if ledger is not None and validate_ledger(ledger, messages):
+        if ledger and validate_ledger(ledger, messages) and replayable(ledger, policy):
             return tuple(ledger.entries)
         if parent_pin_key is None or parent_pin_key == pin_key:
             return ()
         parent = peek_ledger(user_id=user_id, pin_key=parent_pin_key)
-        if parent is not None and validate_ledger(parent, messages):
+        if parent and validate_ledger(parent, messages) and replayable(parent, policy):
             return tuple(parent.entries)
         return ()
     except Exception as exc:  # noqa: BLE001 — a fork degrades to no replay, never raises
@@ -720,6 +738,10 @@ def _ledger_memory(
         ledger = latch_eager_recall(user_id=ctx.user_id, pin_key=ctx.pin_key, messages=ctx.messages)
         if not block:
             recall_metrics.record_empty_recall_latch(user_id=ctx.user_id)
+    # A request that started before the consent ended can save a report here meanwhile.
+    if ledger is not None and not replayable(ledger, scope.agent_policy):
+        reset_ledger(user_id=ctx.user_id, pin_key=ctx.pin_key)
+        ledger, ephemeral = None, block
     entries = tuple(ledger.entries) if ledger is not None else ()
     # Nothing to ship — but a note-armed request keeps going anyway, for the loop context alone:
     # it is what arms the delivery scrub over the grammar the ``system`` note already
@@ -889,6 +911,7 @@ async def _check_recall_gates_and_fork_replay(
                 pin_key=pin_key,
                 parent_pin_key=parent_pin_key,
                 messages=messages,
+                policy=await request_agent_policy(request, user_id),
             ),
         )
     return True, None
@@ -1176,7 +1199,8 @@ def _record_and_schedule_recall_persistence(
         rendered_ids=selection.rendered_ids,
         scope_user_id=scope.scoped_user_id,
     )
-    sources = RowSources(owners, since)
+    starts = block_starts(scope.agent_policy, selection.delivery_rows, selection.rendered_ids)
+    sources = RowSources(owners, since, starts)
     # The one gate for the ledger path and the path without a ledger.
     if refused := ledger_erase.is_stale(user_id, sources):
         no_drops = replace(selection.inblock, drops=())
@@ -1420,7 +1444,11 @@ async def _build_recalled_memory(
     if subagent_recall.own:
         pin_key, parent_pin_key = _own_recall_keys(agent_id, session_id, pin_key)
     ledger_ctx = _ledger_context(
-        user_id=user_id, pin_key=pin_key, parent_pin_key=parent_pin_key, messages=messages
+        user_id=user_id,
+        pin_key=pin_key,
+        parent_pin_key=parent_pin_key,
+        messages=messages,
+        policy=await request_agent_policy(request, user_id),
     )
     raw_query = get_query_text()
     if not raw_query and ledger_ctx is None and not mechanism_note_armed():

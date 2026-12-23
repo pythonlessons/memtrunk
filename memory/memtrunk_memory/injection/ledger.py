@@ -85,6 +85,8 @@ class SessionLedger:
     # The users whose rows the entries hold, beside the user of the ledger key.
     owners: set[str] = field(default_factory=set)
     unknown_owners: bool = False
+    # The consent start of each agent report in the entries. None is the start in local mode.
+    agent_starts: set[str | None] = field(default_factory=set)
     updated_at: float = field(default_factory=time.monotonic)
 
 
@@ -327,6 +329,7 @@ def append_entry(
             ledger.unknown_owners = True
         else:
             ledger.owners.update(sources.owners)
+        ledger.agent_starts.update(sources.agent_starts)
         ledger.messages_len_at_write = messages_len
         ledger.anchor_hash = anchor_hash
         ledger.updated_at = time.monotonic()
@@ -476,7 +479,9 @@ def seed_from_parent(
         entry=entry,
         messages_len=len(messages),
         anchor_hash=canonical_turn_hash(messages[0]),
-        sources=RowSources(None if parent.unknown_owners else parent.owners, since),
+        sources=RowSources(
+            None if parent.unknown_owners else parent.owners, since, parent.agent_starts
+        ),
     ):
         return None
     seeded = ensure_ledger(user_id=user_id, pin_key=pin_key)

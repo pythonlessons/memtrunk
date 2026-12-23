@@ -11,6 +11,7 @@ import pytest
 
 from memtrunk_memory.api import ADMIN_OPERATIONS, MemoryActor, memory_admin_call
 from memtrunk_memory.injection import recall_injection
+from memtrunk_memory.injection.ledger_erase import RowSources
 from memtrunk_memory.injection.loop_reading import execute_service_hop, run_hop
 from memtrunk_memory.repositories import memory_project_share, principals
 from memtrunk_memory.retrieval import recall as recall_mod
@@ -403,6 +404,7 @@ async def test_a_hop_in_the_process_follows_the_same_rule(asked, expected) -> No
                 now=None,
                 seen_ids=set(),
                 agent_reports=asked,
+                sources=RowSources(),
             )
         )
 

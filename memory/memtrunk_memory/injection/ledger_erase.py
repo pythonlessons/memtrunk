@@ -56,10 +56,11 @@ class RowSources:
     """Whose rows a block holds, and the erase number from before the first read of those rows.
 
     ``owners`` None means that the owners are unknown. ``since`` None means that the writer took
-    no number."""
+    no number. ``agent_starts`` holds the consent start of each agent report in the block."""
 
     owners: Collection[str] | None = None
     since: int | None = None
+    agent_starts: Collection[str | None] = ()
 
 
 def locked(func: Callable[P, R]) -> Callable[P, R]:
@@ -165,6 +166,7 @@ def _empty(ledger: SessionLedger) -> None:
     """In place, because a request in flight can hold a reference to *ledger*."""
     ledger.entries.clear()
     ledger.seen_ids.clear()
+    ledger.agent_starts.clear()
     ledger.eager_recall_done = False
 
 

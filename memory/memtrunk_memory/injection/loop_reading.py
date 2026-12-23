@@ -63,6 +63,7 @@ from .hop_render import (
 from .ledger import append_remote_hop_entry
 from .ledger_erase import RowSources, admit_hop, erase_number
 from .principal_gate import request_agent_policy
+from .report_consent import hop_starts
 from .search_tool import memory_search_tool_armed
 
 # Both directives name their own provenance and stay PRESENCE-NEUTRAL about the block —
@@ -608,7 +609,8 @@ async def run_hop(
     fallback rule, so a hop re-admits the same rows the eager recall may and no others.
     *agent_reports* only asks for agent reports. The hop reads the setting and the consent of the
     requesting user again, so it can show fewer reports than the eager recall and never more
-    people. False, the default, shows none.
+    people. False, the default, shows none. A hop without *sources* shows none either, because the
+    save could not record the consent of a report.
 
     *question_type* is the INITIAL recall's type, not a fresh classification of this
     hop's *query*: the hop query is a fragment the model asked for in service of the
@@ -621,7 +623,7 @@ async def run_hop(
     try:
         since = erase_number()
         policy = None
-        if agent_reports:
+        if agent_reports and sources is not None:
             caller = user_id if isinstance(user_id, str) else user_id[0]
             policy = await request_agent_policy(SimpleNamespace(state=SimpleNamespace()), caller)
         rows = await recall(
@@ -646,7 +648,10 @@ async def run_hop(
         new_rows = filter_new_rows(rows, seen_ids)
         if not new_rows:
             return None
-        return render_hop_rows(new_rows) or None
+        rendered = render_hop_rows(new_rows) or None
+        if sources is not None and policy is not None:
+            sources.agent_starts = hop_starts(policy, new_rows, rendered or "")
+        return rendered
     except Exception as exc:  # noqa: BLE001
         logger.warn(f"loop-reading hop recall failed: {exc}")
         return None
