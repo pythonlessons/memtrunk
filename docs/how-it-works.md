@@ -223,6 +223,31 @@ the gate off, it gets about 150 rows within the same budget.
 The local engine is what the hooks and `memtrunk mcp` run. An explicit value of a setting wins over
 the local engine default. The HTTP service keeps the settings class defaults.
 
+### The plan of a dense search
+
+This section applies to PostgreSQL. SQLite always compares the prompt with every row of the scope.
+
+The vector index covers the rows of all users. PostgreSQL walks the index and then drops the rows of
+other users and projects. For a small user or a narrow project, this walk can take long and can
+miss near rows. So the dense search picks one of two plans.
+
+- Before the search, a capped count estimates how many rows the scope holds. The count reads btree
+  indexes and stops at the cap.
+- A scope at or below the cap gets an exact scan. PostgreSQL reads the rows of the scope and sorts
+  them by distance, so the result holds the true nearest rows.
+- A larger scope uses the vector index.
+- If the count fails, the search uses the vector index.
+
+The cap is the admin setting `memoryDenseExactMaxRows`, or the variable
+`MEMORY_DENSE_EXACT_MAX_ROWS`. The default is 8000 and the range is 0 to 100000. With 0, no count
+runs and each search uses the vector index. The count only picks the plan. Both plans keep every
+filter of the search.
+
+The same choice serves the dense search of a recall, the nearest facts of the duplicate check and
+the known facts of a digest. The two fact searches read the latest semantic and procedural rows.
+Above the cap, they use the smaller index `ix_session_memory_facts_hnsw_half`, which holds only
+these rows. The chunk search does not use the cap.
+
 ### Optional settings for the blocks
 
 Nine settings change what the recall block and the live-sessions block show. Each one has an admin

@@ -78,6 +78,7 @@ from .dense_query import (
     _build_top_known_facts_sql,
 )
 from .dense_query import _half_precision_scan_exprs as _half_precision_scan_exprs
+from .dense_scope import prefer_exact_scan
 from .graph import delete_memory_mentions, reconcile_entities
 from .session_scan import (
     get_idle_working_sessions as get_idle_working_sessions,
@@ -961,7 +962,12 @@ async def dense_search(
         dialect = session.get_bind().dialect.name
 
         if dialect == "postgresql":
-            await _apply_hnsw_scan_gucs(session)
+            if not (
+                exact := await prefer_exact_scan(
+                    session, user_id=user_id, project=project, tier_filter=tier_filter
+                )
+            ):
+                await _apply_hnsw_scan_gucs(session)
             if tier_filter == ["agent_reported"]:  # the report search of recall is a side search
                 await _apply_side_leg_statement_timeout(session)
             stmt = text(
@@ -973,6 +979,7 @@ async def dense_search(
                     role_filter=role_filter,
                     subagent_working_before=subagent_working_before,
                     digested_raw_before=digested_raw_before,
+                    exact=exact,
                 )
             )
             dense_params: dict[str, Any] = {
@@ -2214,9 +2221,16 @@ async def nearest_semantic_facts(
     async def _query(s: AsyncSession) -> list[dict[str, Any]]:
         dialect = s.get_bind().dialect.name
         if dialect == "postgresql":
-            await _apply_hnsw_scan_gucs(s)
+            if not (
+                exact := await prefer_exact_scan(
+                    s, user_id=user_id, project=project, tier_filter=tier_filter
+                )
+            ):
+                await _apply_hnsw_scan_gucs(s)
             stmt = text(
-                _build_nearest_semantic_facts_sql(VECTOR_DIM, tier_filter, project, user_id=user_id)
+                _build_nearest_semantic_facts_sql(
+                    VECTOR_DIM, tier_filter, project, user_id=user_id, exact=exact
+                )
             )
             params: dict[str, Any] = {
                 "qvec": _pgvector_literal(query_vector),
@@ -2320,8 +2334,18 @@ async def top_known_facts(
     async with sm() as session:
         dialect = session.get_bind().dialect.name
         if dialect == "postgresql":
-            await _apply_hnsw_scan_gucs(session)
-            stmt = text(_build_top_known_facts_sql(VECTOR_DIM, project, user_id=user_id))
+            if not (
+                exact := await prefer_exact_scan(
+                    session,
+                    user_id=user_id,
+                    project=project,
+                    tier_filter=list(_SEMANTIC_PROCEDURAL_TIERS),
+                )
+            ):
+                await _apply_hnsw_scan_gucs(session)
+            stmt = text(
+                _build_top_known_facts_sql(VECTOR_DIM, project, user_id=user_id, exact=exact)
+            )
             params: dict[str, Any] = {
                 "qvec": _pgvector_literal(query_vector),
                 "user_id": user_id,

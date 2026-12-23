@@ -2,7 +2,7 @@
 
 This page lists the changes that need action when you upgrade.
 
-- **The memory database has six new migrations since 0.8.0.** The new head is `0024_recall_total`.
+- **The memory database has seven new migrations since 0.8.0.** The new head is `0025_facts_hnsw_index`.
   They add tables and indexes, drop one duplicate index and change no stored row.
   - On PostgreSQL, the memory service does not migrate when it starts. Run
     `memtrunk-memory db upgrade` before you start the new version. The Docker Compose stack runs
@@ -13,9 +13,15 @@ This page lists the changes that need action when you upgrade.
   - `0022_subagent_turn_fact_run` creates the table for the runs of the subagent turn facts stage.
   - `0023_hidden_row_marker_index` adds an index for the count of hidden rows.
   - `0024_recall_total` creates the table for the recall totals.
+  - `0025_facts_hnsw_index` adds a vector index for the latest semantic and procedural rows. Its
+    build takes longer than a build of the other indexes. On a synthetic test database with 59,000
+    fact rows, it took 125 seconds and the index had 70 MB. The build does not block writes. A
+    fast build needs a `maintenance_work_mem` that holds the whole graph.
+  - After `0025_facts_hnsw_index`, a new or changed fact row is also written to this second vector
+    index, so such a write costs more.
   - PostgreSQL builds and drops these indexes with `CONCURRENTLY`, so writes to the tables
-    continue. On a large table a build can take a long time, and it adds CPU and disk load. No
-    measurement of the build time exists yet.
+    continue. On a large table a build can take a long time, and it adds CPU and disk load. Only
+    the vector index of `0025_facts_hnsw_index` has a measured build time.
   - A build also waits for older transactions. If a lock wait is longer than 30 seconds, the
     command fails. End the long transaction and run the command again. The new run removes the
     invalid index that a failed build left.

@@ -6,8 +6,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- On PostgreSQL, the dense search now uses an exact scan for a narrow scope. This is on by default, and the results of narrow scopes get better. A capped count of the rows picks the plan, and a scope above the cap uses the vector index as before. The same choice serves recall, the nearest facts of the duplicate check and the known facts of a digest. See [The plan of a dense search](docs/how-it-works.md#the-plan-of-a-dense-search).
+
 ### Added
 
+- The setting `memoryDenseExactMaxRows` (env `MEMORY_DENSE_EXACT_MAX_ROWS`, default 8000, from 0 to 100000) is the cap of the exact scan. The value 0 restores the former search.
+- Revision `0025_facts_hnsw_index` adds `ix_session_memory_facts_hnsw_half`, a partial vector index over the latest semantic and procedural rows. The two fact searches can use it for a scope above the cap. It builds with `CONCURRENTLY`. See the [upgrade notes](docs/upgrading.md#upgrade-notes).
 - Nine opt-in settings change the content of the recall block and of the live-sessions block. Each one has an admin key and an environment variable, a stored value wins, and every default keeps the output as it was. The section [Optional settings for the blocks](docs/how-it-works.md#optional-settings-for-the-blocks) describes them.
 - `memoryRecallRawTurnsEnabled` keeps captured turns in the recall block for a user with a full summarizer setup.
 - `memoryRenderDirectiveRulesEnabled` moves rows of the types `constraint`, `convention`, `security` and `workflow` to a first section, and the header gets one sentence that says recalled facts win over assumptions. `memoryRenderCurrencyEnabled` marks the newest line of each section that has two or more rows with `(most recent)`.

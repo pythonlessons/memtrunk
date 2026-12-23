@@ -19,6 +19,7 @@ from pydantic_core import PydanticUseDefault
 from pydantic_settings import SettingsConfigDict
 from sqlalchemy.engine import URL, make_url
 
+from .settings_dense_scan import DenseScanSettings
 from .settings_recall_content import RecallContentSettings
 
 _MEMORY_DATABASE_SUFFIX = "_memory"
@@ -180,7 +181,7 @@ def parse_service_auth_tokens(raw: str) -> dict[str, str]:
     return tokens
 
 
-class MemorySettings(RecallContentSettings):
+class MemorySettings(RecallContentSettings, DenseScanSettings):
     model_config = SettingsConfigDict(env_prefix="", extra="ignore", hide_input_in_errors=True)
 
     @field_validator("*", mode="before")
@@ -646,26 +647,6 @@ class MemorySettings(RecallContentSettings):
     # embedder tail-drop part of the kept window. An operator seeing that moves this
     # DOWN (~1400 is the code-dense equivalent), not up.
     memory_query_max_chars: Annotated[int, Field(ge=0)] = 2000
-    # --- dense-leg HNSW scan tuning --- pgvector applies an HNSW index scan
-    # FIRST and the row filters (here `"userId"`) AFTER, so a per-tenant dense query
-    # silently returns far fewer than its LIMIT, most of all for a tenant that holds a
-    # small share of the rows. A higher ef_search alone is NOT enough for such a tenant,
-    # and a very high one costs a large tenant latency for nothing. Both values
-    # are f-string-interpolated into a `SET LOCAL` (Postgres SET rejects bind
-    # parameters), so both are constrained here and re-checked at the interpolation
-    # site: the int by Field(ge=1, le=1000), the mode by this Literal plus the
-    # HNSW_ITERATIVE_SCAN_MODES whitelist in memory/repositories/session_memory.py.
-    # 1..1000 is pgvector's own accepted range for hnsw.ef_search: an out-of-range
-    # value is rejected by Postgres inside the savepoint on EVERY recall, leaving the
-    # scan silently untuned behind one warn per recall — so it fails fast at boot.
-    memory_hnsw_ef_search: Annotated[int, Field(ge=1, le=1000)] = 100
-    # `relaxed_order` rather than `strict_order` because the dense leg's output is
-    # re-ranked downstream anyway (RRF fusion + cross-encoder), so exact distance
-    # ordering inside the scan buys nothing. `off` (pgvector's own default) disables
-    # the second GUC entirely — ef_search still applies — and is the kill switch;
-    # it is also what a pgvector < 0.8.0 server gets regardless, since the GUC does
-    # not exist there (capability-probed, never assumed).
-    memory_hnsw_iterative_scan: Literal["off", "relaxed_order", "strict_order"] = "relaxed_order"
     # The order in which the local gate hands its kept rows to the block packer. `density` puts
     # the rows with the most gate probability per charged character first, so the packer fits
     # more evidence into the budget, and the block lists the rows in that order. `score` keeps

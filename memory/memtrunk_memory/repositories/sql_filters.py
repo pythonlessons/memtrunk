@@ -135,18 +135,24 @@ def _durable_knowledge_sql(alias: str = "") -> str:
     return f"{alias}tier IN ({tiers}) OR ({typed})"
 
 
+def _own_project_sql(project: str | list[str], *, alias: str = "") -> str:
+    """The condition on the project keys of the request. An empty list means the NULL project."""
+    col = f"{alias}project"
+    if isinstance(project, str):
+        return f"{col} = :project"
+    if project:
+        return f"{col} IN (" + ", ".join(f":project_{i}" for i in range(len(project))) + ")"
+    return f"{col} IS NULL"
+
+
 def _project_sql(project: str | list[str] | None, *, alias: str = "") -> str:
     """Raw-SQL twin of _project_orm (bound params from _project_sql_params)."""
     if project is None:
         return ""
-    col = f"{alias}project"
-    if isinstance(project, str):
-        own = f"{col} = :project"
-    elif project:
-        own = f"{col} IN (" + ", ".join(f":project_{i}" for i in range(len(project))) + ")"
-    else:
-        return f" AND {col} IS NULL"
-    return f" AND ({own} OR ({col} IS NULL AND ({_durable_knowledge_sql(alias)})))"
+    own = _own_project_sql(project, alias=alias)
+    if not isinstance(project, str) and not project:
+        return f" AND {own}"
+    return f" AND ({own} OR ({alias}project IS NULL AND ({_durable_knowledge_sql(alias)})))"
 
 
 def _project_sql_params(project: str | list[str] | None) -> dict[str, str]:

@@ -61,7 +61,6 @@ from ..observability.injection_signal_worker import (
     effective_injection_signal_scan_interval_sec,
 )
 from ..repositories.embedder_health import list_all as embedder_health_list_all
-from ..repositories.session_memory import effective_hnsw_ef_search, effective_hnsw_iterative_scan
 from ..retrieval.query_construction import effective_query_max_chars
 from ..retrieval.recall import (
     effective_access_weight,
@@ -123,6 +122,7 @@ from ..shared.runtime_config import (
     subagent_turn_facts_spend_share_pct,
     subagent_turn_facts_user_ids,
 )
+from .settings_view_dense_scan import dense_scan_status, dense_scan_values
 from .settings_view_recall_content import recall_content_status, recall_content_values
 
 
@@ -444,6 +444,7 @@ def setting_status(server: dict[str, Any]) -> dict[str, dict[str, Any]]:
             "effective": agent_report_enabled(),
             "inherited": server.get("memoryAgentReportedEnabled") is None,
         },
+        **dense_scan_status(server),
         **recall_content_status(server),
         "memoryInjectionSignalBatchSize": {
             "effective": effective_injection_signal_batch_size(),
@@ -664,14 +665,6 @@ def setting_status(server: dict[str, Any]) -> dict[str, dict[str, Any]]:
         "memoryMmrLambda": {
             "effective": effective_mmr_lambda(),
             "inherited": server.get("memoryMmrLambda") is None,
-        },
-        "memoryHnswEfSearch": {
-            "effective": effective_hnsw_ef_search(),
-            "inherited": server.get("memoryHnswEfSearch") is None,
-        },
-        "memoryHnswIterativeScan": {
-            "effective": effective_hnsw_iterative_scan(),
-            "inherited": server.get("memoryHnswIterativeScan") is None,
         },
         "memoryPackerMode": {
             "effective": effective_packer_mode(),
@@ -905,8 +898,7 @@ def memory_settings_view(server: dict[str, Any]) -> dict[str, Any]:
     # MMR lambda survives verbatim (optional_float_setting); the two cadences report 0 while
     # the env switch holds the worker off.
     view["memoryMmrLambda"] = effective_mmr_lambda()
-    view["memoryHnswEfSearch"] = effective_hnsw_ef_search()
-    view["memoryHnswIterativeScan"] = effective_hnsw_iterative_scan()
+    view.update(dense_scan_values())
     view["memorySummaryMaxChars"] = effective_summary_max_chars()
     view["memoryContaminationShadowEnabled"] = contamination_shadow_enabled()
     view["memoryInjectionSignalScanIntervalSec"] = effective_injection_signal_scan_interval_sec()

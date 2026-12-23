@@ -112,6 +112,7 @@ REPOS = f"{PKG}repositories/"
 SM = f"{REPOS}session_memory.py"
 DENSE = f"{REPOS}dense_query.py"
 FILTERS = f"{REPOS}sql_filters.py"
+SCOPE = f"{REPOS}dense_scope.py"
 
 _GATED = ("isLatest-gated", "carries the isLatest predicate")
 _LEG = ("final-gate-protected", "candidate leg; fetch_memories gates it")
@@ -183,6 +184,9 @@ CLASSIFIED: dict[str, dict[str, tuple[str, ...]]] = {
         ),
         "_other_project_sessions": ("archive-or-purge", "erasure scope check"),
         "remove": ("archive-or-purge", "erasure by lineage closure"),
+    },
+    SCOPE: {
+        "_capped_count_sql": ("counter-or-admin", "a row count that picks a scan plan"),
     },
     DENSE: {
         "_build_dense_search_sql": _LEG,
@@ -476,7 +480,7 @@ def gates_is_latest(source: str) -> bool:
     A predicate position is an argument of ``where``, ``filter``, ``and_``, ``or_``, ``not_``,
     ``having`` or ``join``. A predicate helper, a function whose name ends in ``clauses``,
     ``conditions``, ``predicate``, ``filter`` or ``clause``, may return the predicate in a list. A
-    raw SQL string needs ``isLatest = true`` after a ``WHERE`` or ``AND``.
+    raw SQL string needs ``isLatest = true`` or ``isLatest IS TRUE`` after a ``WHERE`` or ``AND``.
     """
     function = _function_of(source)
     parents = _parents(function)
@@ -499,7 +503,7 @@ def gates_is_latest(source: str) -> bool:
         if (
             isinstance(node, ast.Constant)
             and isinstance(node.value, str)
-            and re.search(r"\b(where|and)\s+\"?isLatest\"?\s*=\s*(true|1)\b", node.value, re.I)
+            and re.search(r"\b(where|and)\s+\"?isLatest\"?(\s*=\s*(true|1)|\s+is\s+true)\b", node.value, re.I)
         ):
             return True
     return False
@@ -787,6 +791,9 @@ def test_the_checker_refuses_an_isLatest_mention_outside_a_predicate() -> None:
     assert not gates_is_latest(_LATEST_IN_SELECT_LIST)
     assert not gates_is_latest(_LATEST_ONLY_IN_DOCSTRING)
     assert gates_is_latest(_LATEST_IN_WHERE)
+    raw = 'def f():\n    return text(\'SELECT id FROM session_memory WHERE a AND "isLatest" IS {}\')\n'
+    assert gates_is_latest(raw.format("TRUE"))
+    assert not gates_is_latest(raw.format("FALSE"))
 
 
 def test_the_checker_counts_a_whole_entity_and_a_raw_select_of_content_as_text() -> None:

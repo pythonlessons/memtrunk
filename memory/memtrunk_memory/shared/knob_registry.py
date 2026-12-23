@@ -61,6 +61,7 @@ from .knob_spec import (
     Knob,
     KnobKind,
 )
+from .knob_registry_dense_scan import DENSE_SCAN_KNOBS
 from .knob_registry_recall_content import RECALL_CONTENT_KNOBS
 
 KNOBS: tuple[Knob, ...] = (
@@ -818,18 +819,7 @@ KNOBS: tuple[Knob, ...] = (
         hi=1.0,
         optional=True,
     ),
-    # lo=1 / hi=1000 is pgvector's own accepted hnsw.ef_search range: Postgres rejects a value
-    # outside it inside the savepoint on every recall, which leaves the scan silently untuned.
-    Knob(
-        key="memoryHnswEfSearch",
-        settings_attr="memory_hnsw_ef_search",
-        kind="int",
-        lo=1,
-        hi=1000,
-    ),
-    # A closed string set, so the bound is the Literal on MemorySettingsUpdate and the
-    # HNSW_ITERATIVE_SCAN_MODES whitelist at the SET LOCAL interpolation site rather than lo/hi.
-    Knob(key="memoryHnswIterativeScan", settings_attr="memory_hnsw_iterative_scan", kind="str"),
+    *DENSE_SCAN_KNOBS,
     # A closed string set, bound by the Literal on MemorySettingsUpdate. The resolver
     # effective_packer_mode() falls back to the env default for any other stored value.
     Knob(key="memoryPackerMode", settings_attr="memory_packer_mode", kind="str"),
