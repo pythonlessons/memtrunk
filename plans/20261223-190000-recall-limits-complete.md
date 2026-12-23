@@ -39,6 +39,7 @@ PostgreSQL 16 with 320,000 synthetic rows, 2 CPUs and the default pool of 5 and 
 ## Evidence
 
 - 17 test files on the merge commit `3db8de3`: 3649 passed, 21 skipped, exit 0. The two new files on the last code commit: 90 passed, exit 0.
+- After the merge of the organization rule for shared projects (`34c3b2a`): 29 files for recall, sharing and isolation, 3900 passed, 21 skipped, exit 0. On PostgreSQL, `test_project_share_pg.py` 3 passed and `test_nearest_semantic_facts_pg.py` 24 passed, both exit 0.
 - On PostgreSQL, a cancelled recall leaves no running lexical statement. EXPLAIN shows that the capped statement ranks at most the cap.
 - Each limit and each isolation rule has a test that fails without the rule.
 - `ruff` and `mypy` pass.
@@ -48,7 +49,7 @@ PostgreSQL 16 with 320,000 synthetic rows, 2 CPUs and the default pool of 5 and 
 Revision cycles: 2
 Reflection rows written: 2
 
-The first review found that the term cap turned a quoted flag such as `-rf` into an exclusion, and that no test proved the wait loop of the watcher. The second pass found that a question of stop words and one quoted flag lost its match. The third pass approved the code.
+The first review found that the term cap turned a quoted flag such as `-rf` into an exclusion, and that no test proved the wait loop of the watcher. The second pass found that a question of stop words and one quoted flag lost its match. The third pass approved the code. A fourth pass approved the merge with the organization rule. Its note led to a PostgreSQL test with two owners who share and one stranger.
 
 ## Known limits
 

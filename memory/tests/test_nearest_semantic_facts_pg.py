@@ -617,6 +617,30 @@ async def test_the_row_cap_ranks_the_newest_matching_rows(
     assert {memory_id for memory_id, _score in hits} == (new if newest else old)
 
 
+async def test_the_row_cap_keeps_to_the_owners_of_the_recall(
+    pg_sessionmaker, user_id, monkeypatch
+) -> None:
+    partner, stranger = f"{user_id}-partner", f"{user_id}-stranger"
+    own = await _add(pg_sessionmaker, user_id)
+    shared = await _add(pg_sessionmaker, partner)
+    await _add(pg_sessionmaker, stranger, _FREQUENT, count=20)
+    _setting(monkeypatch, "MEMORY_LEXICAL_MAX_ROWS", "10")
+
+    async def found(owners: str | list[str]) -> set[int]:
+        hits = await lexical_search(
+            pg_sessionmaker, user_id=owners, query="quibblex", limit=50, project="/p"
+        )
+        return {memory_id for memory_id, _score in hits}
+
+    try:
+        assert await found(user_id) == own
+        assert await found([user_id, partner]) == own | shared
+    finally:
+        async with pg_sessionmaker() as session, session.begin():
+            owners = SessionMemory.userId.in_([partner, stranger])
+            await session.execute(delete(SessionMemory).where(owners))
+
+
 async def test_the_row_cap_sits_below_the_ranking(pg_sessionmaker, user_id, monkeypatch) -> None:
     await _add(pg_sessionmaker, user_id, count=60)
     _setting(monkeypatch, "MEMORY_LEXICAL_MAX_ROWS", "20")
