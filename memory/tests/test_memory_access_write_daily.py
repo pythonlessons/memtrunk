@@ -25,7 +25,7 @@ from memtrunk_memory.admin import settings_view
 from memtrunk_memory.ingestion import consolidation, enrichment
 from memtrunk_memory.injection import recall_injection
 from memtrunk_memory.injection.mcp_recall_record import _persist_mcp_recall
-from memtrunk_memory.repositories import injection_event, purge, session_memory
+from memtrunk_memory.repositories import access_stamp, injection_event, purge, session_memory
 from memtrunk_memory.retrieval import access_write
 from memtrunk_memory.retrieval.time_aware import apply_time_aware
 from memtrunk_memory.shared import access_mode, knob_store
@@ -118,6 +118,15 @@ class _Sessions:
     def __call__(self) -> AsyncSession:
         self.opened += 1
         return get_memory_sessionmaker()()
+
+
+async def test_one_call_writes_more_rows_than_one_slice(db_engine, monkeypatch) -> None:
+    _daily(monkeypatch)
+    ids = await _add(*(_row(f"row {n}") for n in range(2 * access_stamp._SLICE + 1)))
+
+    await _write(ids, MORNING)
+
+    assert await _stamps(ids) == [(1, MORNING)] * len(ids)
 
 
 # ─── the two recall paths ───────────────────────────────────────────

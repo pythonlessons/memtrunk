@@ -339,16 +339,21 @@ With the setting on:
   exact stamps keep also stays. A row can stay up to one day longer.
 - Each process remembers the rows that have the stamp of the day. A recall that shows only such
   rows opens no database connection for the write.
-- A row that another transaction holds is not waited for. The next recall tries again.
+- A row that another transaction holds is not waited for. The next recall that shows the row tries
+  again.
 
 The setting has no effect while `memoryAccessWeight` is above 0 or a candidate scorer is active. The
 ranking then needs the exact values, so each recall writes. The `settingStatus` field of
 `GET /v1/admin/settings` shows the reason.
 
 Use the same value in each process that shares the database. A process with the setting off compares
-daily stamps with the exact cutoff. The same applies for a short time after you turn the setting off
-or raise the access weight. A daily stamp can lag the last access by less than one day. A decay run
-or a sweep can then treat a row as unused up to one day too early.
+daily stamps with the exact cutoff. A daily stamp can lag the last access by less than one day. So
+decay or the sweep can treat such a row as unused up to one day too early.
+
+The same applies after you turn the setting off, raise the access weight or start to use a candidate
+scorer. The rows keep their daily stamps until a later recall shows them. The effect can last for one
+grace window: `memoryRetentionDays` for the sweep, and `memoryDecayAccessGraceDays` for decay.
+`accessCount` keeps the lower counts of the daily mode.
 
 ## Where the data lives
 

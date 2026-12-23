@@ -5,7 +5,8 @@ once for each UTC day. The process remembers the rows that have the stamp of the
 that shows only such rows opens no database connection.
 
 SQLite can give the id of a deleted row to a new row. The new row can then miss its stamp until the
-next day. The stamp is advisory, so this is acceptable.
+next day. The stamp is advisory, so this is acceptable. The remembered ids belong to the one memory
+database of the process. A process that changes the database on the same day can miss stamps too.
 """
 
 from __future__ import annotations
