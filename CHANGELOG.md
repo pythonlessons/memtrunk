@@ -13,7 +13,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
-- The embedder downloads a pinned model again when its local snapshot is partial. It uses the local snapshot only when the model file and the four tokenizer files exist.
+- The embedder downloads a pinned model again when its local snapshot is partial. It loads a snapshot only when the model file and the four tokenizer files exist. If the hub is offline and a file is absent, the load fails and the log names the file.
 - The embedder logs a warning at startup when `MEMORY_EMBEDDER_AUTH_TOKEN` has a character that is not ASCII. Every guarded route refuses every request with such a token. The warning never shows the value.
 - A slow reranker load no longer delays the embedder load. `/rerank` requests share one load and hold no thread while they wait, and each shared load runs on a thread of its own.
 - A log call on a worker thread now hands the entry to the event loop of each `/logs/stream` reader with a thread-safe call. A closed loop or a full queue does not break the log call.

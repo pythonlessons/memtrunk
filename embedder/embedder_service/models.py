@@ -181,14 +181,15 @@ def _resolve_pinned_hf_snapshot(spec: Mapping[str, Any], cache_dir: str) -> str:
     hf_repo = str(spec["hf"])
     model_file = str(spec["model_file"])
     local_snapshot = Path(cache_dir) / f"models--{hf_repo.replace('/', '--')}" / "snapshots" / revision
-    if all((local_snapshot / name).is_file() for name in (model_file, *_TOKENIZER_FILES)):
+    required = (model_file, *_TOKENIZER_FILES)
+    if all((local_snapshot / name).is_file() for name in required):
         return str(local_snapshot)
 
     # Lazy import keeps huggingface_hub off module-import path and respects offline tests.
     from huggingface_hub import snapshot_download  # noqa: PLC0415
 
     local_only = os.environ.get("HF_HUB_OFFLINE", "").strip().lower() in {"1", "true", "yes", "on"}
-    return str(
+    snapshot = Path(
         snapshot_download(
             repo_id=hf_repo,
             revision=revision,
@@ -197,6 +198,10 @@ def _resolve_pinned_hf_snapshot(spec: Mapping[str, Any], cache_dir: str) -> str:
             local_files_only=local_only,
         )
     )
+    # With the hub offline or down, huggingface_hub can return a partial local folder.
+    if absent := [name for name in required if not (snapshot / name).is_file()]:
+        raise FileNotFoundError(f"the snapshot of {hf_repo} has no {', '.join(absent)}")
+    return str(snapshot)
 
 
 def _register_custom_embedding_model(name: str) -> None:

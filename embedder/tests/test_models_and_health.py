@@ -150,29 +150,47 @@ class TestHfRevisionPins:
         files = {"model_file": spec["model_file"], **{name: name for name in _TOKENIZER_FILES}}
         del files[absent]
         _write_files(_snapshot_dir(tmp_path, spec), files.values())
-        _fake_hub(monkeypatch, lambda **kwargs: "/srv/downloaded-snapshot")
+        downloaded = tmp_path / "downloaded"
+        _write_files(downloaded, [spec["model_file"], *_TOKENIZER_FILES])
+        _fake_hub(monkeypatch, lambda **kwargs: str(downloaded))
 
         resolved = models._resolve_pinned_hf_snapshot(spec, str(tmp_path))
 
-        assert resolved == "/srv/downloaded-snapshot"
+        assert resolved == str(downloaded)
+
+    @pytest.mark.parametrize("absent", ["model_file", *_TOKENIZER_FILES])
+    def test_a_partial_snapshot_from_an_unreachable_hub_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, absent: str
+    ) -> None:
+        spec = _PINNED_SPECS["embedder"]
+        files = {"model_file": spec["model_file"], **{name: name for name in _TOKENIZER_FILES}}
+        absent_file = files.pop(absent)
+        snap = _snapshot_dir(tmp_path, spec)
+        _write_files(snap, files.values())
+        _fake_hub(monkeypatch, lambda **kwargs: str(snap))
+
+        with pytest.raises(FileNotFoundError, match=re.escape(absent_file)):
+            models._resolve_pinned_hf_snapshot(spec, str(tmp_path))
 
     def test_resolve_pinned_hf_snapshot_downloads_pinned_revision_when_missing(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         spec = models._CUSTOM_EMBEDDING_MODELS["Xenova/all-MiniLM-L6-v2-int8"]
         calls: list[dict[str, object]] = []
+        downloaded = tmp_path / "downloaded"
+        _write_files(downloaded, [spec["model_file"], *_TOKENIZER_FILES])
         hub_mod = ModuleType("huggingface_hub")
 
         def _fake_download(**kwargs: object) -> str:
             calls.append(kwargs)
-            return "/tmp/downloaded-snapshot"
+            return str(downloaded)
 
         hub_mod.snapshot_download = _fake_download  # type: ignore[attr-defined]
         monkeypatch.setitem(sys.modules, "huggingface_hub", hub_mod)
         monkeypatch.setenv("HF_HUB_OFFLINE", "1")
 
         resolved = models._resolve_pinned_hf_snapshot(spec, str(tmp_path))
-        assert resolved == "/tmp/downloaded-snapshot"
+        assert resolved == str(downloaded)
         assert calls == [
             {
                 "repo_id": spec["hf"],
