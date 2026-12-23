@@ -61,6 +61,9 @@ from .knob_spec import (
     Knob,
     KnobKind,
 )
+from .knob_registry_access import ACCESS_KNOBS
+from .knob_registry_dense_scan import DENSE_SCAN_KNOBS
+from .knob_registry_enrichment import ENRICHMENT_KNOBS
 from .knob_registry_recall_content import RECALL_CONTENT_KNOBS
 from .knob_registry_recall_limits import RECALL_LIMIT_KNOBS
 
@@ -122,19 +125,7 @@ KNOBS: tuple[Knob, ...] = (
         lo=1,
         hi=5000,
     ),
-    # The sole merge="max" knob: the stricter pause wins whichever side it came
-    # from, so a deploy-time floor can't be lowered from the UI. NOT tri-state — its raw
-    # stored 0 IS the operator's choice, which is why the settings view reports its
-    # effective value additively in settingStatus instead of overwriting the raw key.
-    Knob(
-        key="memoryEnrichmentThrottleMs",
-        settings_attr="memory_enrichment_throttle_ms",
-        kind="int",
-        lo=0,
-        hi=10_000,
-        merge="max",
-        tri_state=False,
-    ),
+    *ENRICHMENT_KNOBS,
     # Retrieval pool + budget shape. FIVE of the seven are optional=True, i.e. their
     # stored 0/0.0 is a value in its own right rather than "inherit the env default":
     # a recency prior of 0.0, complementarity off, no multi-hop cap swap, no query
@@ -592,9 +583,6 @@ KNOBS: tuple[Knob, ...] = (
     # int/float_setting lo>=1 here would make a stored 0 unrepresentable, and for the tick
     # cadence it would silently invert the very guard that also protects the modulo from a
     # ZeroDivisionError.
-    #
-    # hi=1.0 mirrors memoryRecencyWeight: _access_strength() (time_aware.py) is bounded
-    # [0, 1] by construction, so the weighted term it multiplies can never itself exceed 1.0.
     Knob(
         key="memoryRowClassRawWeight",
         settings_attr="memory_row_class_raw_weight",
@@ -611,25 +599,7 @@ KNOBS: tuple[Knob, ...] = (
         hi=3.0,
         optional=True,
     ),
-    Knob(
-        key="memoryAccessWeight",
-        settings_attr="memory_access_weight",
-        kind="float",
-        lo=0.0,
-        hi=1.0,
-        optional=True,
-    ),
-    # hi=3650 (10 years) is a judgement call, not a derived ceiling: the grace window is a
-    # plain datetime subtraction with no structural limit, so any bound is a sanity cap
-    # rather than a proof — kept generous so no live deployment's grace period is excluded.
-    Knob(
-        key="memoryDecayAccessGraceDays",
-        settings_attr="memory_decay_access_grace_days",
-        kind="int",
-        lo=0,
-        hi=3650,
-        optional=True,
-    ),
+    *ACCESS_KNOBS,
     # hi=1_000_000 is a judgement call mirroring memoryDedupSweepDailySpendCapUsd's own
     # generous ceiling: there's no structural cap on a tick-cadence divisor either, and one
     # sweep every ~2 years at a 15-minute tick is already past any real deployment's horizon.
@@ -812,18 +782,7 @@ KNOBS: tuple[Knob, ...] = (
         hi=1.0,
         optional=True,
     ),
-    # lo=1 / hi=1000 is pgvector's own accepted hnsw.ef_search range: Postgres rejects a value
-    # outside it inside the savepoint on every recall, which leaves the scan silently untuned.
-    Knob(
-        key="memoryHnswEfSearch",
-        settings_attr="memory_hnsw_ef_search",
-        kind="int",
-        lo=1,
-        hi=1000,
-    ),
-    # A closed string set, so the bound is the Literal on MemorySettingsUpdate and the
-    # HNSW_ITERATIVE_SCAN_MODES whitelist at the SET LOCAL interpolation site rather than lo/hi.
-    Knob(key="memoryHnswIterativeScan", settings_attr="memory_hnsw_iterative_scan", kind="str"),
+    *DENSE_SCAN_KNOBS,
     # A closed string set, bound by the Literal on MemorySettingsUpdate. The resolver
     # effective_packer_mode() falls back to the env default for any other stored value.
     Knob(key="memoryPackerMode", settings_attr="memory_packer_mode", kind="str"),

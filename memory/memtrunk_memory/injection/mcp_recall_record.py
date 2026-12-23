@@ -6,7 +6,7 @@ from typing import Any
 
 from ..observability import low_confidence_alert
 from ..repositories import injection_event, recall_stat
-from ..repositories.session_memory import record_access
+from ..retrieval.access_write import write_access
 from ..retrieval.agent_recall import NO_AGENT_ROWS, AgentRecallPolicy
 from ..retrieval.recall import effective_recall_config_fingerprint
 from ..shared.platform.engine import get_memory_sessionmaker
@@ -95,7 +95,7 @@ async def _persist_mcp_recall(
             logger.debug(f"[memory] mcp injection-event persist failed: {type(exc).__name__}")
     if rows:
         try:
-            await record_access(
+            await write_access(
                 get_memory_sessionmaker(),
                 memory_ids=[row["id"] for row in rows],
                 stamp_iso=stamp_iso,

@@ -72,7 +72,9 @@ def test_the_revision_follows_the_hidden_row_marker_index_and_stays_the_only_hea
     script = script_dir.get_revision(_REVISION)
     assert script is not None
     assert script.down_revision == _PARENT_REVISION
-    assert script_dir.get_heads() == [_REVISION]
+    assert len(script_dir.get_heads()) == 1
+    chain = [item.revision for item in script_dir.walk_revisions()]
+    assert chain.index(_REVISION) < chain.index(_PARENT_REVISION)
 
 
 def test_the_revision_id_fits_the_version_column() -> None:

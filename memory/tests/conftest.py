@@ -108,6 +108,7 @@ def _isolate_settings_cache() -> Iterator[None]:
     - the once-only log note of the selection health block
     - the injection-signal scorer's adaptive batch size and quarantine tracking
     - the unflushed recall totals
+    - the rows that the daily access write knows as stamped
     - the standalone-service flag and the service's last embedder-dimension verdict
     - the enrichment worker's adaptive batch size, so no test starts at a size that an earlier
       test shrank
@@ -116,13 +117,16 @@ def _isolate_settings_cache() -> Iterator[None]:
     """
     from memtrunk_memory.clients.embedder_client import reset_models_for_testing
     from memtrunk_memory.ingestion import (
+        backlog_cursor,
         consolidation_throttle,
         enrichment,
         enrichment_backlog_cache,
     )
     from memtrunk_memory.injection import live_sessions, local_selection
     from memtrunk_memory.observability import injection_signal_worker, recall_totals
+    from memtrunk_memory.repositories import dense_scope
     from memtrunk_memory.repositories.session_memory import reset_hnsw_capability_for_testing
+    from memtrunk_memory.retrieval import access_write
     from memtrunk_memory import service_workers
     from memtrunk_memory.shared import gateway_policy, knob_store, selection_health
     from memtrunk_memory.shared._recall_executor import reset_recall_executor_for_testing
@@ -137,14 +141,17 @@ def _isolate_settings_cache() -> Iterator[None]:
         reset_models_for_testing()
         reset_memory_engine_for_testing()
         reset_hnsw_capability_for_testing()
+        dense_scope.reset_for_testing()
         enrichment_backlog_cache.reset_for_testing()
         consolidation_throttle.reset_for_testing()
         enrichment._reset_batch_state_for_testing()
+        backlog_cursor.reset()
         live_sessions._reset_state()
         local_selection.reset_for_testing()
         selection_health.reset_for_testing()
         injection_signal_worker._reset_state()
         recall_totals.reset_for_testing()
+        access_write.reset_for_testing()
         reset_recall_executor_for_testing()
 
     reset()

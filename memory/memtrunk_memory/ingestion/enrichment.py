@@ -24,25 +24,6 @@ from typing import Any
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-# Absolute on purpose: relatively importing the top-level metrics module from inside a
-# memory/ subpackage can silently resolve to a memory-local `metrics`.
-from ..shared.platform import metrics
-
-from ..shared.platform.invalidation import (
-    SESSION_CONTENT_DOMAIN,
-    publish_invalidation,
-    register_handler,
-)
-from ..shared.platform.locks import try_advisory_lock
-from ..shared.platform.logs import logger
-from ..shared.platform.periodic import (
-    run_periodic,
-    start_periodic,
-    stop_periodic,
-    touch_heartbeat,
-)
-from ..shared.platform.clock import now_iso
-from ..shared.text_scrub import scrub_secrets_text
 from ..clients.embedder_client import (
     Embedder,
     EmbedFailureKind,
@@ -58,7 +39,26 @@ from ..repositories.erase_guard import (
     surviving,
     surviving_turns,
 )
+from ..shared.access_mode import access_grace_cutoffs
 from ..shared.chunking import chunking_enabled, split_into_chunks
+
+# Absolute on purpose: relatively importing the top-level metrics module from inside a
+# memory/ subpackage can silently resolve to a memory-local `metrics`.
+from ..shared.platform import metrics
+from ..shared.platform.clock import now_iso
+from ..shared.platform.invalidation import (
+    SESSION_CONTENT_DOMAIN,
+    publish_invalidation,
+    register_handler,
+)
+from ..shared.platform.locks import try_advisory_lock
+from ..shared.platform.logs import logger
+from ..shared.platform.periodic import (
+    run_periodic,
+    start_periodic,
+    stop_periodic,
+    touch_heartbeat,
+)
 from ..shared.runtime_config import (
     MEMORY_RETENTION_DAYS_MAX,
     bool_setting,
@@ -70,6 +70,9 @@ from ..shared.runtime_config import (
     retention_action,
     server_settings,
 )
+from ..shared.text_scrub import scrub_secrets_text
+from . import backlog_cursor
+from .backlog_cursor import _cascade_disabled_pairs
 from .concepts import extract_concepts
 
 _task: asyncio.Task[None] | None = None
@@ -464,42 +467,6 @@ def _score_importance(row: dict[str, Any]) -> float:
     return min(score, 1.0)
 
 
-async def _cascade_disabled_pairs(
-    sm: async_sessionmaker[AsyncSession], *, min_content_chars: int = 0
-) -> set[tuple[str, str]]:
-    """The (userId, project) pairs in the unenriched backlog whose inject state resolves OFF
-    through the ancestor cascade — the enrichment exclusions ``get_unenriched``'s
-    exact-key anti-join cannot see, because a descendant of a disabled root has no row of
-    its own.
-
-    Resolved HERE rather than in the repository because the repository
-    cannot express the cascade. One query per tick at most, and none at all in the common case:
-    with no explicit-OFF key anywhere, nothing can resolve off (the root default is ON), so the
-    backlog scan is skipped entirely. With one, the scan reads only the backlog of the users
-    that own an explicit-OFF key, and only turns of at least *min_content_chars* (the floor the
-    selection applies, so a turn it cannot select needs no exclusion).
-
-    Fails CLOSED: an error propagates. A dropped exclusion would enrich the turns of a project the
-    user switched off. The caller holds back the enrichment of the tick instead. A failure that
-    repeats shows as a selection stall.
-    """
-    from ..repositories.session_memory import get_unenriched_project_pairs  # noqa: PLC0415
-    from ..repositories.principals import get_inject_scopes_by_user  # noqa: PLC0415
-    from ..shared.project_scope import inject_state_for_project  # noqa: PLC0415
-
-    async with sm() as session:
-        scopes = await get_inject_scopes_by_user(session)
-    if not (off_users := {user_id for user_id, (_on, off) in scopes.items() if off}):
-        return set()
-    return {
-        (user_id, project)
-        for user_id, project in await get_unenriched_project_pairs(
-            sm, user_ids=off_users, min_content_chars=min_content_chars
-        )
-        if not inject_state_for_project(project, *scopes[user_id])
-    }
-
-
 def _reset_enrich_selection_stall() -> None:
     """Zero the consecutive enrichment-SELECTION-failure streak: a tick where neither lane's
     query raised, whether or not either found rows (a drained backlog is success, not a
@@ -563,8 +530,8 @@ async def _select_batch_rows(
     """The tick's selection: the priority lane's rows first, then the FIFO backlog filling
     the rest of *batch*. None means the BACKLOG leg raised and there is nothing to enrich
     this tick (the lane alone is not enough to proceed — the backlog leg is the one that
-    must keep draining). It also means the inject-cascade exclusions could not be resolved, and
-    enrichment then waits: it never selects without them.
+    must keep draining). It also means the inject-cascade exclusions could not be resolved, or
+    checked again after the legs, and enrichment then waits: it never selects without them.
 
     Two queries unioned here rather than one query ordered by liveness, deliberately: a
     computed-boolean ``ORDER BY "sessionId" = ANY(:live) DESC, ts`` has an unindexable
@@ -592,10 +559,19 @@ async def _select_batch_rows(
     )
 
     min_content_chars = effective_min_content_chars()
+    lane_since = _iso_seconds_ago(_LANE_ROW_LOOKBACK_SEC)
     try:
-        exclude_pairs = await _cascade_disabled_pairs(sm, min_content_chars=min_content_chars)
+        search = await backlog_cursor.begin_search(sm, min_content_chars=min_content_chars)
+        exclude_pairs = await _cascade_disabled_pairs(
+            sm,
+            min_content_chars=min_content_chars,
+            after_id=search.after_id,
+            captured_since=lane_since,
+        )
+        after_id = await backlog_cursor.advance(sm, search, exclude_pairs)
     except Exception as exc:  # noqa: BLE001 — enrichment waits a tick rather than drop an exclusion
-        logger.warn(f"[MemoryEnrichment] inject-cascade resolution failed: {_brief(exc)}")
+        backlog_cursor.clear()
+        logger.warn(f"[MemoryEnrichment] exclusion or cursor query failed: {_brief(exc)}")
         _note_enrich_selection_stall(type(exc).__name__)
         return None
     live_rows: list[dict[str, Any]] = []
@@ -608,9 +584,10 @@ async def _select_batch_rows(
                 limit=live_cap,
                 exclude_pairs=exclude_pairs,
                 min_content_chars=min_content_chars,
-                captured_since=_iso_seconds_ago(_LANE_ROW_LOOKBACK_SEC),
+                captured_since=lane_since,
             )
         except Exception as exc:  # noqa: BLE001 — the backlog leg below still drains
+            backlog_cursor.clear()
             logger.warn(f"[MemoryEnrichment] live-lane fetch failed: {_brief(exc)}")
             _note_enrich_selection_stall(type(exc).__name__)
             stalled = True
@@ -623,17 +600,24 @@ async def _select_batch_rows(
 
     try:
         backlog_rows = await get_unenriched(
-            sm, limit=batch, exclude_pairs=exclude_pairs, min_content_chars=min_content_chars
+            sm,
+            limit=batch,
+            exclude_pairs=exclude_pairs,
+            min_content_chars=min_content_chars,
+            after_id=after_id,
         )
+        live_ids = {row["id"] for row in live_rows}
+        rows = live_rows + [row for row in backlog_rows if row["id"] not in live_ids]
+        rows = await backlog_cursor.drop_switched_off(sm, rows)
     except Exception as exc:  # noqa: BLE001
+        backlog_cursor.clear()
         logger.warn(f"[MemoryEnrichment] fetch of unenriched rows failed: {_brief(exc)}")
         _note_enrich_selection_stall(type(exc).__name__)
         return None
     if not stalled:
         _reset_enrich_selection_stall()
 
-    live_ids = {row["id"] for row in live_rows}
-    return (live_rows + [row for row in backlog_rows if row["id"] not in live_ids])[:batch]
+    return rows[:batch]
 
 
 def _lost_insert_race(exc: Exception) -> bool:
@@ -665,8 +649,8 @@ async def enrich_batch(sm: async_sessionmaker[AsyncSession]) -> int:
     is logged and returns 0 rather than propagating. Directly unit-testable —
     not just reachable through the background loop.
     """
-    from ..repositories.session_memory import insert_concepts, insert_memories  # noqa: PLC0415
     from ..repositories.graph import link_mentions, upsert_entities  # noqa: PLC0415
+    from ..repositories.session_memory import insert_concepts, insert_memories  # noqa: PLC0415
     from ..shared.entities import extract_entity_mentions  # noqa: PLC0415
 
     rows = await _select_batch_rows(sm, batch=await _current_batch_size(sm))
@@ -801,7 +785,8 @@ async def enrich_until_idle(
 
     The time is checked before each batch, so a batch that started always finishes. A batch that
     enriches nothing ends the loop. That is an empty inbox, a failed write, or a sibling process
-    that enriched the same turns first. The caller checks that enrichment is on."""
+    that enriched the same turns first. A batch whose turns all belong to switched-off projects also
+    ends it. The next call enriches the turns behind them. The caller checks that enrichment is on."""
     deadline = None if max_seconds is None else time.monotonic() + max_seconds
     total = 0
     for _ in itertools.count() if max_batches is None else range(max_batches):
@@ -1037,6 +1022,7 @@ async def _backfill_chunks(
     )
     chunked = 0
     for row in rows:
+        touch_heartbeat(_WORKER_NAME)
         texts = split_into_chunks(
             row["content"] or "", target_chars=target_chars, overlap_chars=overlap_chars
         )
@@ -1048,6 +1034,7 @@ async def _backfill_chunks(
                 f"[MemoryEnrichment] chunk embed failed for memory id={row['id']}, "
                 "retrying next tick"
             )
+            await _throttle_pause()
             continue
         try:
             async with sm() as session:
@@ -1069,6 +1056,7 @@ async def _backfill_chunks(
             logger.debug(f"[MemoryEnrichment] chunks discarded, memory id={row['id']} was erased")
         except Exception as exc:  # noqa: BLE001
             logger.warn(f"[MemoryEnrichment] chunk write failed for memory id={row['id']}: {exc}")
+        await _throttle_pause()
     return chunked
 
 
@@ -1368,9 +1356,8 @@ async def _sweep_live_memory(sm: async_sessionmaker[AsyncSession]) -> int:
             f"int in [1, {MEMORY_RETENTION_DAYS_MAX}]; re-save a valid value to resume sweeping"
         )
         return 0
-    # Access grace: anything recalled within the window survives the
-    # sweep regardless of creation date — recency of USE, not of writing.
-    grace_iso = (datetime.now(UTC) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    # Access grace: a recent recall keeps a row, whatever the creation date of the row.
+    grace_iso, access_iso = access_grace_cutoffs(days)
     mode = server.get("memoryRetentionMode")
     if mode is None:
         mode = "active-days"
@@ -1396,7 +1383,7 @@ async def _sweep_live_memory(sm: async_sessionmaker[AsyncSession]) -> int:
                 delete_old,
                 cutoff_iso=grace_iso,
                 limit=_SWEEP_BATCH,
-                grace_cutoff_iso=grace_iso,
+                grace_cutoff_iso=access_iso,
                 require_digest=require_digest,
                 archive=archive,
             ),
@@ -1418,7 +1405,7 @@ async def _sweep_live_memory(sm: async_sessionmaker[AsyncSession]) -> int:
                     project=project,
                     cutoff_iso=cutoff_iso,
                     limit=_SWEEP_BATCH,
-                    grace_cutoff_iso=grace_iso,
+                    grace_cutoff_iso=access_iso,
                     require_digest=require_digest,
                     archive=archive,
                 ),

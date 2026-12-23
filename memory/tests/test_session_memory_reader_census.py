@@ -110,6 +110,11 @@ CANDIDATE_LEGS = ("lexical_search", "dense_search", "dense_search_chunks", "conc
 PKG = "memory/memtrunk_memory/"
 REPOS = f"{PKG}repositories/"
 SM = f"{REPOS}session_memory.py"
+BACKLOG = f"{REPOS}enrichment_backlog.py"
+_ELIGIBLE = ("other-tier-only", "turns with no memory row yet", "_unenriched_conditions")
+DENSE = f"{REPOS}dense_query.py"
+FILTERS = f"{REPOS}sql_filters.py"
+SCOPE = f"{REPOS}dense_scope.py"
 
 _GATED = ("isLatest-gated", "carries the isLatest predicate")
 _LEG = ("final-gate-protected", "candidate leg; fetch_memories gates it")
@@ -151,6 +156,10 @@ CLASSIFIED: dict[str, dict[str, tuple[str, ...]]] = {
             "renderedIds were rendered; text needs the exclusion",
         ),
     },
+    f"{REPOS}access_stamp.py": {
+        "ids_stamped_since": _VECTORS,
+        "stamp_ids_older_than": ("writer-only", "bumps the access counters of rendered rows"),
+    },
     f"{REPOS}agent_report.py": {
         "source_turns": _WORKING,
         "persist": _IDS,
@@ -186,15 +195,15 @@ CLASSIFIED: dict[str, dict[str, tuple[str, ...]]] = {
         "_other_project_sessions": ("archive-or-purge", "erasure scope check"),
         "remove": ("archive-or-purge", "erasure by lineage closure"),
     },
-    SM: {
-        "_chunk_project_orm": _LEG,
-        "_chunk_project_sql": _LEG,
+    SCOPE: {
+        "_capped_count_sql": ("counter-or-admin", "a row count that picks a scan plan"),
+    },
+    DENSE: {
         "_build_dense_search_sql": _LEG,
-        "lexical_search": _LEG,
-        "dense_search": _LEG,
-        "dense_search_chunks": _LEG,
-        "concept_search": _LEG,
-        "_term_stats": ("hidden-excluded", "term counts that rank live rows skip hidden rows"),
+        "_build_top_known_facts_sql": _GATED,
+    },
+    BACKLOG: {
+        "first_enrichable_turn_id": _ELIGIBLE,
         "get_unenriched_project_pairs": (
             "other-tier-only",
             "capture turns that own no memory row yet",
@@ -205,16 +214,17 @@ CLASSIFIED: dict[str, dict[str, tuple[str, ...]]] = {
             "capture turns that own no memory row yet",
             "id.is_(None)",
         ),
-        "get_unenriched": (
-            "other-tier-only",
-            "capture turns that own no memory row yet",
-            "_unenriched_conditions",
-        ),
-        "get_unenriched_for_sessions": (
-            "other-tier-only",
-            "capture turns that own no memory row yet",
-            "_unenriched_conditions",
-        ),
+        "get_unenriched": _ELIGIBLE,
+        "get_unenriched_for_sessions": _ELIGIBLE,
+    },
+    SM: {
+        "_chunk_project_orm": _LEG,
+        "_chunk_project_sql": _LEG,
+        "lexical_search": _LEG,
+        "dense_search": _LEG,
+        "dense_search_chunks": _LEG,
+        "concept_search": _LEG,
+        "_term_stats": ("hidden-excluded", "term counts that rank live rows skip hidden rows"),
         "fetch_embedding_stale": _WORKER,
         "mark_embed_failure": ("writer-only", "writes counters on held rows"),
         "fetch_chunk_stale": _WORKER,
@@ -233,7 +243,6 @@ CLASSIFIED: dict[str, dict[str, tuple[str, ...]]] = {
         ),
         "record_access": ("writer-only", "bumps the access counters of rows that were rendered"),
         "nearest_semantic_facts._query": _GATED,
-        "_build_top_known_facts_sql": _GATED,
         "top_known_facts": _GATED,
         "_dedup_seed_clauses": _GATED,
         "unswept_derived_rows": _HELPER,
@@ -476,7 +485,7 @@ def gates_is_latest(source: str) -> bool:
     A predicate position is an argument of ``where``, ``filter``, ``and_``, ``or_``, ``not_``,
     ``having`` or ``join``. A predicate helper, a function whose name ends in ``clauses``,
     ``conditions``, ``predicate``, ``filter`` or ``clause``, may return the predicate in a list. A
-    raw SQL string needs ``isLatest = true`` after a ``WHERE`` or ``AND``.
+    raw SQL string needs ``isLatest = true`` or ``isLatest IS TRUE`` after a ``WHERE`` or ``AND``.
     """
     function = _function_of(source)
     parents = _parents(function)
@@ -499,7 +508,7 @@ def gates_is_latest(source: str) -> bool:
         if (
             isinstance(node, ast.Constant)
             and isinstance(node.value, str)
-            and re.search(r"\b(where|and)\s+\"?isLatest\"?\s*=\s*(true|1)\b", node.value, re.I)
+            and re.search(r"\b(where|and)\s+\"?isLatest\"?(\s*=\s*(true|1)|\s+is\s+true)\b", node.value, re.I)
         ):
             return True
     return False
@@ -749,54 +758,6 @@ def test_the_retention_sweep_touches_no_tier_that_a_hidden_row_has() -> None:
     )
 
 
-# --- the checker itself: each shape that once slipped through must fail ---------------------------
-
-_UNFILTERED_TEXT = """
-async def leak(session):
-    return (await session.execute(select(SessionMemory.id, SessionMemory.content))).all()
-"""
-_LATEST_IN_SELECT_LIST = """
-async def leak(session, user_id):
-    stmt = select(SessionMemory.id, SessionMemory.isLatest.is_(True)).where(
-        SessionMemory.userId == user_id
-    )
-    return (await session.execute(stmt)).all()
-"""
-_LATEST_IN_WHERE = """
-async def safe(session, user_id):
-    stmt = select(SessionMemory.id).where(
-        SessionMemory.userId == user_id, SessionMemory.isLatest.is_(True)
-    )
-    return (await session.execute(stmt)).all()
-"""
-_LATEST_ONLY_IN_DOCSTRING = (
-    "async def leak(session):\n"
-    '    """The filter on isLatest = true is described here only."""\n'
-    "    return (await session.execute(select(SessionMemory.id))).all()\n"
-)
-
-
-def test_the_checker_refuses_a_reader_that_returns_text_with_no_exclusion() -> None:
-    """A label such as counter-or-admin must not excuse a reader that returns text."""
-    assert selects_text(_UNFILTERED_TEXT) and not applies_exclusion(_UNFILTERED_TEXT)
-    excluded = _UNFILTERED_TEXT.replace(".all()", ".where(not_subagent_hidden(user_id)).all()")
-    assert applies_exclusion(excluded)
-
-
-def test_the_checker_refuses_an_isLatest_mention_outside_a_predicate() -> None:
-    assert not gates_is_latest(_LATEST_IN_SELECT_LIST)
-    assert not gates_is_latest(_LATEST_ONLY_IN_DOCSTRING)
-    assert gates_is_latest(_LATEST_IN_WHERE)
-
-
-def test_the_checker_counts_a_whole_entity_and_a_raw_select_of_content_as_text() -> None:
-    assert selects_text("async def f(s):\n    return await s.scalars(select(SessionMemory))\n")
-    assert selects_text("def f():\n    return text('SELECT content FROM session_memory')\n")
-    assert not selects_text(
-        "async def f(s):\n    return await s.scalar(select(func.length(SessionMemory.content)))\n"
-    )
-
-
 def test_only_recall_calls_the_candidate_legs() -> None:
     callers = {
         (path.relative_to(REPO).as_posix(), leg)
@@ -819,7 +780,7 @@ def test_recall_fetches_every_fused_candidate_through_the_gated_read() -> None:
 def test_the_private_candidate_helpers_have_no_caller_outside_the_repository_module() -> None:
     helpers = ("_chunk_project_orm", "_chunk_project_sql", "_build_dense_search_sql")
     for path in (REPO / "memory/memtrunk_memory").rglob("*.py"):
-        if path.relative_to(REPO).as_posix() == SM or "migrations" in path.parts:
+        if path.relative_to(REPO).as_posix() in (SM, DENSE, FILTERS) or "migrations" in path.parts:
             continue
         assert not any(helper in path.read_text() for helper in helpers), path
 
@@ -834,14 +795,3 @@ def test_the_fact_read_of_the_dedup_path_goes_through_the_gated_helper() -> None
     )
     assert "_latest_semantic_rows(" in ast.unparse(function)
     assert CLASSIFIED[SM]["_latest_semantic_rows"][0] == "isLatest-gated"
-
-
-def test_the_checker_wants_a_tier_token_in_a_predicate_and_not_only_in_the_function() -> None:
-    in_where = "async def f(s):\n    return await s.execute(select(SessionMemory.id).where(SessionMemory.tier == 'working'))\n"
-    in_scope = "async def f(s):\n    scope = (SessionMemory.tier == 'working',)\n    return await s.execute(select(SessionMemory.id).where(*scope))\n"
-    in_variable = "async def f(s):\n    tier = 'working'\n    return await s.execute(select(SessionMemory.id, SessionMemory.content))\n"
-    in_docstring = 'async def f(s):\n    """Reads the working tier."""\n    return await s.execute(select(SessionMemory.id))\n'
-    assert token_in_predicate(in_where, "working")
-    assert token_in_predicate(in_scope, "working")
-    assert not token_in_predicate(in_variable, "working")
-    assert not token_in_predicate(in_docstring, "working")

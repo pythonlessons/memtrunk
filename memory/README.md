@@ -38,7 +38,7 @@ number lives in `pyproject.toml`.
 | `memtrunk_memory/` | The package. `api.py` is its single public surface. `_facade/` holds the per-domain exports |
 | `memtrunk_memory/app.py`, `auth.py`, `roles.py`, `__main__.py` | The standalone service: FastAPI app, credentials, `MEMORY_ROLE`, the `memtrunk-memory` command |
 | `memtrunk_memory/shared/models.py` | `MemoryBase` and every ORM model |
-| `memtrunk_memory/migrations/` | Memory's own Alembic history. The head is `0024_recall_total` |
+| `memtrunk_memory/migrations/` | Memory's own Alembic history. The head is `0025_facts_hnsw_index` |
 | `Dockerfile` | The service image (hash-locked install, uid 10001, `/healthz` probe) |
 | `alembic.ini` | Alembic config. Run it from this directory |
 | `tests/` | The package's own suite and its `conftest.py` |
@@ -53,7 +53,7 @@ uv pip install -c requirements-dev.lock -e ".[dev]"
 uv pip install -e "$(git rev-parse --show-toplevel)/embedder" --no-deps
 uv pip install -e "$(git rev-parse --show-toplevel)" --no-deps
 python -m pytest -n auto --dist=worksteal -q
-python -m alembic heads        # exactly one head: 0024_recall_total
+python -m alembic heads        # exactly one head: 0025_facts_hnsw_index
 ```
 
 The two extra install lines add the sibling packages `embedder_service` and `memtrunk_benchmarks`
@@ -251,6 +251,39 @@ recall hook stops its work three seconds after Python starts, and the consolidat
 The MCP tool runs its enrichment in the background, so most tool calls do not wait for it. A recall
 call waits for it for at most two seconds.
 A hook with `--url` does not enrich, because the service has its own worker.
+
+### The enrichment tick
+
+The worker of the service turns captured turns into memories. On each tick it selects turns that
+have no memory row. It then reads the recall switches again and drops each turn of a project that is
+switched off. Two settings bound its work.
+
+| Admin key | Environment variable | Default | Effect |
+|---|---|---|---|
+| `memoryEnrichmentThrottleMs` | `MEMORY_ENRICHMENT_THROTTLE_MS` | Admin key 200, variable 0. The longer pause wins | The pause in milliseconds after each row that the worker embeds. The chunk backfill also pauses after each memory that it splits |
+| `memoryEnrichmentRescanMinutes` | `MEMORY_ENRICHMENT_RESCAN_MINUTES` | 0, at most 1440 | The minutes between two searches of the whole capture inbox |
+
+With a rescan time of 0, each tick searches the whole capture inbox. Some turns never become a
+memory, for example short turns. A tick with nothing to do reads them again each time.
+
+With a rescan time above 0, the worker keeps a turn id in the memory of its process. No turn up to
+that id can be enriched, so the search of the backlog starts above it.
+
+- A new turn is found at once, also an imported turn with an old date.
+- The id never passes the highest turn id that the worker saw five minutes ago or earlier. A
+  transaction can commit a lower id late.
+- A turn that commits more than five minutes late can be below the id. It then waits for the next
+  search of the whole inbox.
+- The search for turns of live sessions does not use the id.
+- The worker searches the whole inbox again after the rescan time, after a restart and after an
+  error in the selection. An error of a query that only moves the id does not count. The worker
+  then logs a warning, keeps the id and goes on.
+- It also searches again after a change of `memoryMinContentChars`, of a per-project recall switch,
+  of a user record that the host pushes or of the record of a `migrate-from-gateway` copy. A copy
+  that fails leaves no record, so restart the service after it.
+- A turn can become enrichable again because its memory row or its archive row was deleted. The
+  worker does not see this until the next search of the whole inbox. The retention of captured
+  turns can delete the turn before that.
 
 ### Subagent turn facts
 

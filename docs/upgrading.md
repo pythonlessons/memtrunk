@@ -14,7 +14,7 @@ This page lists the changes that need action when you upgrade.
   memory with each other. The manual join answers them with status 400, so a program that shows a
   sharing switch must show the error text or hide the switch. See
   [Project sharing](../memory/README.md#project-sharing). No migration is necessary.
-- **The memory database has six new migrations since 0.8.0.** The new head is `0024_recall_total`.
+- **The memory database has seven new migrations since 0.8.0.** The new head is `0025_facts_hnsw_index`.
   They add tables and indexes, drop one duplicate index and change no stored row.
   - On PostgreSQL, the memory service does not migrate when it starts. Run
     `memtrunk-memory db upgrade` before you start the new version. The Docker Compose stack runs
@@ -25,9 +25,20 @@ This page lists the changes that need action when you upgrade.
   - `0022_subagent_turn_fact_run` creates the table for the runs of the subagent turn facts stage.
   - `0023_hidden_row_marker_index` adds an index for the count of hidden rows.
   - `0024_recall_total` creates the table for the recall totals.
+  - `0025_facts_hnsw_index` adds a vector index for the latest semantic and procedural rows. Its
+    build takes longer than a build of the other indexes. The build does not block writes.
+    Raise `maintenance_work_mem` before you run the upgrade, for example to 512 MB, if the server
+    has the memory. A fast build needs a value that holds the whole graph.
+  - A synthetic test database with 63,000 fact rows and 2 CPUs gives an idea of the time. The index
+    had 70 MB. With searches and writes going on, the build took 13 minutes with 512 MB of
+    `maintenance_work_mem`, and 30 minutes with the PostgreSQL default of 64 MB. With no other work
+    it took 2 minutes with 400 MB. During the build, searches took about 1.4 to 4 times as long at
+    the median.
+  - After `0025_facts_hnsw_index`, a new or changed fact row is also written to this second vector
+    index, so such a write costs more.
   - PostgreSQL builds and drops these indexes with `CONCURRENTLY`, so writes to the tables
-    continue. On a large table a build can take a long time, and it adds CPU and disk load. No
-    measurement of the build time exists yet.
+    continue. On a large table a build can take a long time, and it adds CPU and disk load. Only
+    the vector index of `0025_facts_hnsw_index` has a measured build time.
   - A build also waits for older transactions. If a lock wait is longer than 30 seconds, the
     command fails. End the long transaction and run the command again. The new run removes the
     invalid index that a failed build left.
