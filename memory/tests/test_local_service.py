@@ -964,5 +964,29 @@ def test_the_service_log_stops_at_its_cap_and_says_so_once() -> None:
         logger.warning("line %d %s", number, "x" * 20)
     lines = stream.getvalue().splitlines()
     assert len(stream.getvalue()) < 600
-    assert lines[-1] == "log limit reached, later lines are dropped"
-    assert lines.count("log limit reached, later lines are dropped") == 1
+    assert lines[-1] == "log limit reached, later lines that do not fit are dropped"
+    assert lines.count("log limit reached, later lines that do not fit are dropped") == 1
+
+
+def test_info_lines_leave_half_of_the_service_log_to_warnings() -> None:
+    import io
+    import logging
+
+    stream = io.StringIO()
+    handler = service_module._CappedHandler(stream, cap_bytes=600)
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    logger = logging.getLogger("capped-info-log-test")
+    logger.propagate = False
+    logger.setLevel(logging.INFO)
+    logger.handlers = [handler]
+    for number in range(100):
+        logger.info("line %02d %s", number, "x" * 22)
+    logger.info("short")
+    logger.warning("w" * 700)
+    logger.warning("a late warning")
+    lines = stream.getvalue().splitlines()
+    assert lines[-1] == "a late warning"
+    assert lines.count("log limit for info lines reached, later info lines are dropped") == 1
+    assert "short" not in lines
+    # 31 bytes for each line. The lines that fit into half of the cap are there, and no more.
+    assert sum(len(line) + 1 for line in lines if line.startswith("line ")) == 300 // 31 * 31
