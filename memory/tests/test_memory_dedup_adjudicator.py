@@ -156,7 +156,7 @@ class _Bed:
             get_memory_sessionmaker(),
             user_id="u1",
             facts=facts,
-            source_ids=source_ids or [99],
+            source_ids=await self._one_session(source_ids or [99], project),
             event_ts=_TS,
             project=project,
         )
@@ -168,15 +168,35 @@ class _Bed:
             get_memory_sessionmaker(),
             user_id="u1",
             procedures=procedures,
-            source_ids=source_ids or [99],
+            source_ids=await self._one_session(source_ids or [99], None),
             event_ts=_TS,
         )
 
+    async def _one_session(self, ids: list[int], project: str | None) -> list[int]:
+        """Store the source rows *ids* in one session, so that a fold merges their lineage."""
+        async with get_memory_sessionmaker()() as session, session.begin():
+            for source_id in ids:
+                if await session.get(SessionMemory, source_id) is None:
+                    session.add(
+                        SessionMemory(
+                            id=source_id,
+                            userId="u1",
+                            sessionId="s-bed",
+                            project=project,
+                            ts=_TS,
+                            role="summary",
+                            tier="episodic",
+                            content="A digest of the session.",
+                            enrichedAt=_TS,
+                        )
+                    )
+        return ids
+
     async def _rows(self) -> list[SessionMemory]:
+        """Every row but the source rows of ``_one_session``."""
+        stmt = select(SessionMemory).where(SessionMemory.role != "summary")
         async with get_memory_sessionmaker()() as session:
-            return list(
-                (await session.scalars(select(SessionMemory).order_by(SessionMemory.id))).all()
-            )
+            return list((await session.scalars(stmt.order_by(SessionMemory.id))).all())
 
     async def _stub_candidate(self, monkeypatch, row: SessionMemory, similarity: float) -> None:
         """Offer exactly *row* as the sole candidate at *similarity*, at the repository seam.
@@ -208,16 +228,11 @@ class _Bed:
 
     async def _counts(self) -> tuple[int, int]:
         """(total rows, latest rows) — the two numbers every safety test brackets a call with."""
+        stored = select(func.count()).select_from(SessionMemory)
+        stored = stored.where(SessionMemory.role != "summary")
         async with get_memory_sessionmaker()() as session:
-            total = await session.scalar(select(func.count()).select_from(SessionMemory)) or 0
-            latest = (
-                await session.scalar(
-                    select(func.count())
-                    .select_from(SessionMemory)
-                    .where(SessionMemory.isLatest.is_(True))
-                )
-                or 0
-            )
+            total = await session.scalar(stored) or 0
+            latest = await session.scalar(stored.where(SessionMemory.isLatest.is_(True))) or 0
         return int(total), int(latest)
 
     def _outcomes(self) -> dict[str, float]:

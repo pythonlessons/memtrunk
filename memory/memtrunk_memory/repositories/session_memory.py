@@ -55,6 +55,7 @@ from ..shared.models import (
     MEMORY_NON_PROMOTABLE_ORIGIN_CLASSES,
     MEMORY_NON_PROMOTABLE_SESSION_KINDS,
     MEMORY_ROLES,
+    MEMORY_RESTATED_TIER,
     MEMORY_TIERS,
     MemoryCaptureTurn,
     MemoryConcept,
@@ -444,8 +445,9 @@ async def _term_stats(
     """The stats of each term of *fts_query*, counted over the rows of the owners in *user_id*.
 
     The counts leave out the hidden rows of the subagent turn-facts stage. A hidden row would
-    otherwise change the weight of a term and so change which live rows a search keeps. Only the
-    SQLite full-text path has term statistics. PostgreSQL ranks with ``ts_rank_cd``, which has none.
+    otherwise change the weight of a term and so change which live rows a search keeps. They leave
+    out the restatements too, because many copies of one fact would make its words look common.
+    Only the SQLite full-text path has term statistics. PostgreSQL ranks with ``ts_rank_cd``, which has none.
 
     A file with no row of another owner counts through the full-text index alone. Otherwise each
     count joins the table with the ownership clause of the search, so a user never learns the
@@ -454,11 +456,12 @@ async def _term_stats(
     """
     owned = _ownership_clause(user_id)
     params: dict[str, Any] = _ownership_clause_params(user_id)
+    original = f"tier != '{MEMORY_RESTATED_TIER}'"
     rows, everyone = (
         await session.execute(
             text(
                 "SELECT (SELECT count(*) FROM session_memory "
-                f"WHERE {owned} AND {_not_hidden_sql()}), "
+                f"WHERE {owned} AND {_not_hidden_sql()} AND {original}), "
                 "(SELECT count(*) FROM session_memory)"
             ),
             params,
@@ -471,7 +474,7 @@ async def _term_stats(
             "(SELECT count(*) FROM session_memory_fts JOIN session_memory sm "
             "ON sm.id = session_memory_fts.rowid "
             f"WHERE session_memory_fts MATCH :t{{i}} AND {_ownership_clause(user_id, alias='sm.')} "
-            f"AND {_not_hidden_sql('sm.')})"
+            f"AND {_not_hidden_sql('sm.')} AND sm.{original})"
         )
     document_counts: list[int] = []
     for batch in batched(fts_query.phrases, _TERM_COUNTS_PER_STATEMENT):
@@ -1017,6 +1020,7 @@ async def fetch_chunk_stale(
 
     A hidden row of the subagent turn-facts stage never gets chunks. The chunk leg of recall has
     no marker column to test, so a row without chunks is how that leg stays free of hidden rows.
+    A restatement gets chunks only after it takes the place of its fact.
 
     Oldest-first unconditionally (drain-ordering convention): unlike
     ``fetch_embedding_stale`` this has no newest-first mode — chunk backfill is
@@ -1039,6 +1043,7 @@ async def fetch_chunk_stale(
             SessionMemory.embedding.is_not(None),
             ~has_current_chunk,
             _not_hidden_marker_orm(),
+            SessionMemory.tier != MEMORY_RESTATED_TIER,
         )
         .order_by(SessionMemory.id.asc())
         .limit(limit)
@@ -2131,7 +2136,7 @@ async def reinforce_fact(
     *,
     fact_id: int,
     importance: float,
-    source_ids: list[int],
+    source_ids: list[int] | None,
     touch_iso: str,
     confidence: float | None = None,
     reinforcements: int | None = None,
@@ -2146,6 +2151,8 @@ async def reinforce_fact(
     a merely-touched stale fact look freshly observed to the recall temporal window,
     the recency prior, and injection's chronological ordering.
 
+    *source_ids* None keeps the lineage, for a claim that another row holds.
+
     *reinforcements* replaces the default ``+ 1`` increment with an ABSOLUTE count,
     for the one caller that folds several already-stored rows into one survivor (the
     retro dedup sweep): each loser carries its own corroboration count, and a bare
@@ -2153,7 +2160,6 @@ async def reinforce_fact(
     """
     values: dict[str, Any] = {
         "importance": importance,
-        "sourceIds": source_ids,
         "reinforcements": (
             SessionMemory.reinforcements + 1 if reinforcements is None else reinforcements
         ),
@@ -2161,6 +2167,8 @@ async def reinforce_fact(
     }
     if confidence is not None:
         values["confidence"] = confidence
+    if source_ids is not None:
+        values["sourceIds"] = source_ids
     await session.execute(update(SessionMemory).where(SessionMemory.id == fact_id).values(**values))
 
 
@@ -2773,9 +2781,14 @@ async def delete_by_project(session: AsyncSession, *, user_id: str, project: str
     delete runs after the parent delete. A sweep batch that deleted a memory but has not committed
     holds its row lock, and the archive row it inserted is invisible here. The parent delete waits
     for that commit, and the archive delete that follows sees the committed archive row.
+    A restatement in another project takes the place of its deleted fact.
     """
+    # Circular import: restatement imports erase_guard, which imports this module.
+    from .restatement import hand_over  # noqa: PLC0415
+
     clause = and_(SessionMemory.userId == user_id, SessionMemory.project == project)
     doomed_ids = select(SessionMemory.id).where(clause)
+    await hand_over(session, user_id, doomed_ids)
     await delete_runs_of_reports(session, user_id, doomed_ids)
     touched = await delete_memory_mentions(session, doomed_ids)
     await session.execute(delete(MemoryConcept).where(MemoryConcept.memoryId.in_(doomed_ids)))
@@ -2800,8 +2813,12 @@ async def delete_null_project(session: AsyncSession, *, user_id: str) -> int:
     (SQLite external-content DELETE trigger / Postgres stored tsvector), mirroring
     delete_by_project.
     """
+    # Circular import: restatement imports erase_guard, which imports this module.
+    from .restatement import hand_over  # noqa: PLC0415
+
     clause = and_(SessionMemory.userId == user_id, SessionMemory.project.is_(None))
     doomed_ids = select(SessionMemory.id).where(clause)
+    await hand_over(session, user_id, doomed_ids)
     await delete_runs_of_reports(session, user_id, doomed_ids)
     touched = await delete_memory_mentions(session, doomed_ids)
     await session.execute(delete(MemoryConcept).where(MemoryConcept.memoryId.in_(doomed_ids)))

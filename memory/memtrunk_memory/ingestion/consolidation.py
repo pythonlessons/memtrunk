@@ -45,6 +45,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession, a
 from ..clients.embedder_client import current_embedder_model, embed_documents_off_loop, get_embedder
 from ..repositories.erase_guard import SourceErasedError, require_sources, shown_fact_rows
 from ..repositories.events import emit_memory_event
+from ..repositories.restatement import keep_targets
 from ..repositories.session_memory import is_statement_timeout
 from ..shared import extensions
 from ..shared.access_mode import access_grace_cutoffs
@@ -1422,6 +1423,7 @@ async def _digest_and_store(
         await require_sources(
             session, user_id, [{**r, "sessionId": session_id} for r in sources], shown=shown
         )
+        await keep_targets(session, user_id)
         # Promote the source turns even for an empty digest (nothing worth summarizing is
         # still a closed episode).
         await promote_and_stamp(
@@ -2211,60 +2213,71 @@ async def consolidate_working_to_episodic(sm: async_sessionmaker[AsyncSession]) 
     return await _execute_consolidation_batch(sm, runnable, cfg=cfg, bucket_day=bucket_day)
 
 
+def _strengthened(row: Mapping[str, Any]) -> dict[str, Any]:
+    """The confidence and the importance of *row* after one more claim states it."""
+    old_conf = row.get("confidence") or _FACT_BASE_CONFIDENCE
+    importance = (row.get("importance") or _FACT_BASE_IMPORTANCE) + _REINFORCE_IMPORTANCE_STEP
+    new_conf = min(1.0, old_conf + 0.1 * (1.0 - old_conf))
+    return {"confidence": new_conf, "importance": min(importance, 1.0)}
+
+
 async def _fold_into_match(
     sm: async_sessionmaker[AsyncSession],
     match: dict[str, Any],
+    plan: IngestPlan,
+    claim: Mapping[str, Any],
     *,
-    source_ids: list[int],
     session: AsyncSession | None = None,
 ) -> None:
-    """Fold a new claim INTO *match* instead of storing it — the verbatim restatement and
-    an adjudicated DUPLICATE alike (lesson-strengthening): asymptotic confidence,
-    importance bump, merged lineage, decay anchor advanced to wall clock.
+    """Fold a new claim INTO *match* instead of storing it as a fact of its own — the verbatim
+    restatement and an adjudicated DUPLICATE alike (lesson-strengthening): asymptotic
+    confidence, importance bump, decay anchor advanced to wall clock.
 
-    The row's ``ts`` stays put; only ``lastReinforcedAt`` moves — re-stamping ``ts`` would
-    make a merely-touched stale claim look freshly observed to recall's temporal window. A
-    match still pending in this batch has no id yet and is merged in place on its dict, with
-    no DB write of its own.
+    The match takes the sources of *claim* only when both come from one session. A claim of
+    another session is stored as a restatement of the match (repositories/restatement.py), so an
+    erase of one session keeps what the other one states. The row's ``ts`` stays put; only
+    ``lastReinforcedAt`` moves — re-stamping ``ts`` would make a merely-touched stale claim
+    look freshly observed to recall's temporal window. A match still pending in this batch has
+    no id yet and is merged in place on its dict, with no DB write of its own.
 
-    *session*: when given, the reinforcement flushes onto it and the CALLER
-    commits, joining the caller's shared transaction. When omitted (default), unchanged:
-    its own session + commit.
+    *session*: when given, the writes flush onto it and the CALLER commits, joining the caller's
+    shared transaction. When omitted (default): its own session + commit.
     """
+    from ..repositories.restatement import fold_session, place_claim  # noqa: PLC0415
     from ..repositories.session_memory import reinforce_fact  # noqa: PLC0415
 
-    old_conf = match.get("confidence") or _FACT_BASE_CONFIDENCE
-    new_conf = min(1.0, old_conf + 0.1 * (1.0 - old_conf))
-    merged_sources = sorted(set(match.get("sourceIds") or []) | set(source_ids))
-    new_importance = min(
-        (match.get("importance") or _FACT_BASE_IMPORTANCE) + _REINFORCE_IMPORTANCE_STEP,
-        1.0,
-    )
-    if match.get("id") is not None:
-        kwargs: dict[str, Any] = {
-            "fact_id": match["id"],
-            "importance": new_importance,
-            "source_ids": merged_sources,
-            "touch_iso": now_iso(),
-            "confidence": new_conf,
-        }
-        if session is not None:
-            await reinforce_fact(session, **kwargs)
-        else:
-            async with sm() as owned:
-                await reinforce_fact(owned, **kwargs)
-                await owned.commit()
-    match["confidence"] = new_conf
-    match["importance"] = new_importance
-    match["sourceIds"] = merged_sources
+    values = _strengthened(match)
+    merged: list[int] | None = sorted(set(match.get("sourceIds") or []) | set(claim["sourceIds"]))
+    if (fact_id := match.get("id")) is not None:
+        async with fold_session(sm, session, plan.user_id) as writer:
+            placement = await place_claim(
+                writer,
+                fact_id=fact_id,
+                seen=plan.targets.get(fact_id),
+                claim=claim,
+                current_model=plan.model,
+                strengthen=_strengthened,
+            )
+            if placement != "joins":
+                merged = match.get("sourceIds")
+            if placement != "gone":
+                await reinforce_fact(
+                    writer,
+                    fact_id=fact_id,
+                    source_ids=merged if placement == "joins" else None,
+                    touch_iso=now_iso(),
+                    **values,
+                )
+    match.update(values, sourceIds=merged)
 
 
 async def _fold_tracked(
     sm: async_sessionmaker[AsyncSession],
     match: dict[str, Any],
     reinforced: dict[int, dict[str, Any]],
+    plan: IngestPlan,
+    claim: Mapping[str, Any],
     *,
-    source_ids: list[int],
     session: AsyncSession | None = None,
 ) -> None:
     """`_fold_into_match`, but a committed row folded twice in one batch keeps both folds.
@@ -2276,7 +2289,7 @@ async def _fold_tracked(
     row_id = match.get("id")
     if row_id is not None:
         match.update(reinforced.get(row_id, {}))
-    await _fold_into_match(sm, match, source_ids=source_ids, session=session)
+    await _fold_into_match(sm, match, plan, claim, session=session)
     if row_id is not None:
         reinforced[row_id] = {key: match[key] for key in ("confidence", "importance", "sourceIds")}
 
@@ -2301,10 +2314,10 @@ async def _apply_ingest_plan(
         supersede_memory,
     )
 
-    user_id, event_ts, source_ids = plan.user_id, plan.event_ts, plan.source_ids
+    user_id, event_ts = plan.user_id, plan.event_ts
     reinforced: dict[int, dict[str, Any]] = {}
-    for verbatim in plan.verbatim_folds:
-        await _fold_tracked(sm, verbatim, reinforced, source_ids=source_ids, session=session)
+    for verbatim, claim in zip(plan.verbatim_folds, plan.verbatim_claims, strict=True):
+        await _fold_tracked(sm, verbatim, reinforced, plan, claim, session=session)
         metrics.record_fact_ingest_outcome("band1_reinforce")
     # (stale row, its successor's row dict) — resolved to ids and written only once the
     # successor exists, inside the same transaction (see below).
@@ -2327,7 +2340,7 @@ async def _apply_ingest_plan(
             continue
         if verdict.decision == "DUPLICATE":
             folded.add(id(new_row))
-            await _fold_tracked(sm, target, reinforced, source_ids=source_ids, session=session)
+            await _fold_tracked(sm, target, reinforced, plan, new_row, session=session)
             metrics.record_fact_ingest_outcome(verdict.outcome)
             continue
         target_id = target.get("id")
@@ -2414,7 +2427,8 @@ async def ingest_facts(
     ``ts``. *tier*/*role*/*importance* select the durable tier: the defaults are the semantic
     fact tier, and `_ingest_procedures` passes the procedural ones so both tiers share this
     one dedup path. *origin_class* marks each NEW row only. A fold reinforces its match and
-    appends *source_ids* to its ``sourceIds``. A fold keeps the origin class of the match.
+    appends *source_ids* to its ``sourceIds`` when both come from one session. A claim of another
+    session is stored as a restatement. A fold keeps the origin class of the match.
 
     Per claim, candidates are RETRIEVED (never decided) by cosine — the indexed, cross-tier
     `nearest_semantic_facts` down to ``memoryDedupCandidateFloor``, capped at
@@ -2778,6 +2792,7 @@ async def consolidate_episodic_to_semantic(
                     session=session,
                 )
                 await require_sources(session, user_id, scope_digests)
+                await keep_targets(session, user_id)
                 await session.commit()
             changed += group_changed
         except Exception as exc:  # noqa: BLE001

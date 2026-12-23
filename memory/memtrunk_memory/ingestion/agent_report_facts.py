@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from ..repositories import agent_report as report_repository
 from ..repositories.digest_spend import charging_session
 from ..repositories.erase_guard import SourceErasedError, require_sources
+from ..repositories.restatement import keep_targets
 from ..shared.models import MEMORY_NON_PROMOTABLE_ORIGIN_CLASSES
 from ..shared.platform.logs import logger
 from ..shared.runtime_config import agent_report_facts_enabled
@@ -252,4 +253,5 @@ async def _store(
             "sessionId": job.session_id,
         }
         await require_sources(session, job.user_id, [report], shown=shown)
+        await keep_targets(session, job.user_id)
         return changed

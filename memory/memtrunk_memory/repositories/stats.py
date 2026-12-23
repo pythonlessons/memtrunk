@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..shared.platform import clock
 from ..shared.models import (
+    MEMORY_RESTATED_TIER,
     MemoryCaptureTurn,
     MemoryEntity,
     MemoryEntityMention,
@@ -78,21 +79,20 @@ async def _session_or(
 async def grouped_counts_without_hidden(
     session: AsyncSession, stmt: Select[Any], user_id: str
 ) -> dict[tuple[Any, ...], int]:
-    """The groups of *stmt* (the group columns, then a count) minus the user's hidden rows.
+    """The groups of *stmt* (the group columns, then a count) minus the user's hidden rows and
+    restatements.
 
     The statement keeps its own predicate, so a covering index still serves it. The hidden rows
     come from a second statement, which the partial index of revision 0023 serves. A plain
-    ``NOT`` on the marker would force a scan of every row of the user. A group that only hidden
-    rows filled drops out of the result.
+    ``NOT`` on the marker would force a scan of every row of the user. The restatements come from
+    a third statement, which the (userId, tier) index serves. The two sets share no row. A group
+    that only these rows filled drops out of the result.
     """
     total = {tuple(row[:-1]): row[-1] for row in (await session.execute(stmt)).all()}
-    hidden_stmt = stmt.where(subagent_hidden_clause(user_id))
-    hidden = {tuple(row[:-1]): row[-1] for row in (await session.execute(hidden_stmt)).all()}
-    return {
-        key: count - hidden.get(key, 0)
-        for key, count in total.items()
-        if count > hidden.get(key, 0)
-    }
+    for left_out in (subagent_hidden_clause(user_id), SessionMemory.tier == MEMORY_RESTATED_TIER):
+        for row in (await session.execute(stmt.where(left_out))).all():
+            total[tuple(row[:-1])] -= row[-1]
+    return {key: count for key, count in total.items() if count > 0}
 
 
 async def tier_counts(
@@ -112,9 +112,10 @@ async def embedding_counts(
     sm: async_sessionmaker[AsyncSession], *, user_id: str, session: AsyncSession | None = None
 ) -> dict[str, int]:
     """How many rows of *user_id* hold a vector and how many still lack one. A row with no content
-    counts as neither, because it never gets a vector."""
+    counts as neither, because it never gets a vector. Restatements are not counted."""
     owner = _ownership_orm(user_id)
     hidden = subagent_hidden_clause(user_id)
+    restated = SessionMemory.tier == MEMORY_RESTATED_TIER
     has_vector = SessionMemory.embedding.is_not(None)
     wants_vector = and_(SessionMemory.embedding.is_(None), func.length(SessionMemory.content) > 0)
 
@@ -125,16 +126,18 @@ async def embedding_counts(
     stmt = select(
         count(has_vector),
         count(has_vector, hidden),
+        count(has_vector, restated),
         count(wants_vector),
         count(wants_vector, hidden),
+        count(wants_vector, restated),
     )
     async with _session_or(sm, session) as session:
-        embedded, hidden_embedded, unembedded, hidden_unembedded = (
-            await session.execute(stmt)
-        ).one()
+        counts = [value or 0 for value in (await session.execute(stmt)).one()]
+    embedded, hidden_embedded, restated_embedded = counts[:3]
+    unembedded, hidden_unembedded, restated_unembedded = counts[3:]
     return {
-        "embedded": (embedded or 0) - (hidden_embedded or 0),
-        "unembedded": (unembedded or 0) - (hidden_unembedded or 0),
+        "embedded": embedded - hidden_embedded - restated_embedded,
+        "unembedded": unembedded - hidden_unembedded - restated_unembedded,
     }
 
 
@@ -335,10 +338,10 @@ async def browse_memories(
     limit: int = 50,
     offset: int = 0,
 ) -> dict[str, Any]:
-    """Paged browse of the caller's own memories."""
+    """Paged browse of the caller's own memories. Restatements show only when *tier* asks for
+    them."""
     where = [_ownership_orm(user_id), not_subagent_hidden(user_id)]
-    if tier:
-        where.append(SessionMemory.tier == tier)
+    where.append(SessionMemory.tier == tier if tier else SessionMemory.tier != MEMORY_RESTATED_TIER)
     if knowledge_type:
         where.append(SessionMemory.knowledgeType == knowledge_type)
     if project:

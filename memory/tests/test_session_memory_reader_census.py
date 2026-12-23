@@ -183,6 +183,20 @@ CLASSIFIED: dict[str, dict[str, tuple[str, ...]]] = {
     f"{REPOS}label_stat.py": {
         "delete_memory_labels_for_project": _PURGE,
     },
+    f"{REPOS}restatement.py": {
+        "stored_rows": ("id-list-lookup", "explicit ids of targets and sources"),
+        "_restatement_of": (
+            "other-tier-only",
+            "reads restatements, which a hidden row never is",
+            "MEMORY_RESTATED_TIER",
+        ),
+        "_restated": (
+            "other-tier-only",
+            "reads restatements, which a hidden row never is",
+            "MEMORY_RESTATED_TIER",
+        ),
+        "_doomed_row": ("archive-or-purge", "a row that the running delete removes"),
+    },
     f"{REPOS}session_erasure.py": {
         "inventory": (
             "archive-or-purge",
