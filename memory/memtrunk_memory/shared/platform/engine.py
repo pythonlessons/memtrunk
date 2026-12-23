@@ -30,7 +30,9 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 from sqlalchemy.orm import Session
+from sqlalchemy.pool import AsyncAdaptedQueuePool, PoolProxiedConnection
 
+from .. import recall_timing
 from .. import settings as _settings
 from .logs import logger
 
@@ -66,6 +68,24 @@ def memory_pool_config() -> MemoryPoolConfig:
         pool_recycle=settings.memory_db_pool_recycle,
         statement_timeout_ms=settings.memory_db_statement_timeout_ms,
     )
+
+
+class TimedQueuePool(AsyncAdaptedQueuePool):
+    """The asyncio queue pool that records the wait for a connection in the recall timing.
+
+    The wait includes the pre-ping and, for a new connection, the connect.
+    """
+
+    # SQLAlchemy names the pool logger after the class. A name under ``memtrunk_memory`` would
+    # send the pool's messages and raw tracebacks to memory's own log handlers.
+    _sqla_logger_namespace = "sqlalchemy.pool.impl.AsyncAdaptedQueuePool"
+
+    def connect(self) -> PoolProxiedConnection:
+        with recall_timing.stage(recall_timing.POOL_WAIT):
+            connection = super().connect()
+        # Counted on return, so a write that is still waiting does not count.
+        recall_timing.count_pool_checkout()
+        return connection
 
 
 def _apply_sqlite_pragmas(dbapi_conn: Any, _connection_record: Any) -> None:
@@ -120,6 +140,7 @@ def _memory_engine_kwargs(url: str) -> dict[str, Any]:
     return {
         "echo": False,
         "hide_parameters": True,
+        "poolclass": TimedQueuePool,
         "pool_size": pool.pool_size,
         "max_overflow": pool.max_overflow,
         "pool_timeout": pool.pool_timeout,
