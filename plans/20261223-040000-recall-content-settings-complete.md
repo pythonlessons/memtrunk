@@ -54,6 +54,6 @@
 
 Limits:
 
-- The consent or the setting can go off and on again with no normal request in between. If the consent keeps its start, the block is sent again. A new recall gives the same report.
+- The consent or the setting can go off and on again with no normal request in between. If the consent keeps its start, the block is sent again. A new recall can give the same report.
 - The setting comes from a settings cache in each process. A process that gets no change notice keeps the old value until it loads its settings again.
 - A program can omit `sources` at `append_hop_entry` while the setting went off after its `run_hop` call. The ledger then saves the report without a record.

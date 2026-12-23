@@ -282,7 +282,7 @@ MCP tool `memory_recall` returns it in `formatted`.
 - A normal request that fails this check drops all saved blocks of its session, and the next prompt
   runs the recall again. A side request sends nothing from such blocks and changes nothing.
 - The consent or the setting can go off and on again with no normal request in between. If the consent
-  keeps the same start, the block is then sent again. A new recall gives the same report.
+  keeps the same start, the block is then sent again. A new recall can give the same report.
 - The consent comes from the database on each request. The setting comes from a settings cache in
   each process, and that cache has no expiry time. On PostgreSQL, a memory service reloads it on a
   notice from the process that stores the setting. A process sends that notice when it is a memory

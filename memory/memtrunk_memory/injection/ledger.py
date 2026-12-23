@@ -388,12 +388,12 @@ def append_hop_entry(
     still injects *text* into the current request's live reissue regardless — only
     whether a LATER request replays it depends on the return value.
 
-    Pass the *sources* object that ``run_hop`` filled for *text*. Without it, the save is
-    refused while recall of agent reports is on, because the ledger could not record the consent
-    of a report. With that setting off, the save is refused when any erase ran in the last 10
-    minutes, and each later erase of any user drops the ledger.
+    Pass the *sources* object that ``run_hop`` filled for *text*. Without it, or with an object
+    that no hop filled, the save is refused while recall of agent reports is on, because the
+    ledger could not record the consent of a report. With that setting off, the save is refused
+    when any erase ran in the last 10 minutes, and each later erase of any user drops the ledger.
     """
-    if sources is None and agent_reported_recall_enabled():
+    if (sources is None or sources.since is None) and agent_reported_recall_enabled():
         return False
     entry = LedgerEntry(
         turn_index=turn_index,
@@ -467,8 +467,9 @@ def seed_from_parent(
     entry's own directive segment, so it lands AFTER all the seeded memory it refers
     to and stays droppable when the child's request is unarmed.
     Returns None on any of: the parent has no ledger, an empty one, one that
-    *may_copy* refuses, or the append was refused past memoryLedgerMaxEntries — the caller then proceeds exactly as
-    it would on any other ledger miss (its own eager recall runs instead).
+    *may_copy* refuses, or the append was refused past memoryLedgerMaxEntries. The
+    caller then proceeds exactly as it would on any other ledger miss (its own eager
+    recall runs instead).
     """
     since = ledger_erase.erase_number()
     parent = get_ledger(user_id=user_id, pin_key=parent_pin_key)

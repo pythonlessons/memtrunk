@@ -471,7 +471,10 @@ async def test_a_turn_that_quotes_the_label_is_not_a_report() -> None:
 
 
 @pytest.mark.parametrize("enabled", [True, False], ids=["reports-on", "reports-off"])
-async def test_a_hop_save_without_sources_is_refused_only_while_reports_are_on(enabled) -> None:
+@pytest.mark.parametrize("sources", [None, RowSources()], ids=["none", "not-filled"])
+async def test_a_hop_save_without_filled_sources_is_refused_only_while_reports_are_on(
+    enabled, sources
+) -> None:
     await _principal()
     await _turn("turn")
     await _ask()
@@ -486,6 +489,7 @@ async def test_a_hop_save_without_sources_is_refused_only_while_reports_are_on(e
         turn_index=0,
         messages=[FIRST],
         text=loop_reading.wrap_hop_block(rendered),
+        sources=sources,
     )
 
     assert saved is not enabled

@@ -120,10 +120,10 @@ The clear works in one process only.
 An erase can also run in a process that does not serve recall, such as an admin script. In that case,
 restart each process that serves recall.
 
-If your program runs a hop itself, pass a new `RowSources` object to `run_hop` and to `append_hop_entry`.
-Without the object, a hop shows no agent report, and a save is refused while report recall is on
-or if an erase ran in the last 10 minutes. A block saved without it is cleared by each later erase.
-If you delete memory rows in another way, call `reset_owner(user_id=...)` after the commit.
+If your program runs a hop itself, pass a new `RowSources` object for each hop to `run_hop`. Give the
+same object to `append_hop_entry`. Without it, a hop shows no agent report, and a save is refused while
+report recall is on or if an erase ran in the last 10 minutes. A block saved without it is cleared by
+each later erase. For another way to delete rows, call `reset_owner(user_id=...)` after the commit.
 
 ## Lock files
 
