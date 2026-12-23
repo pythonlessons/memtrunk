@@ -41,10 +41,12 @@ Rows 1, 6, 7 and 8 come from the version that remembers wide scopes, in a quiet 
 | 10, two equal versions | 3.5, 1.8 / 6.9 s | 5.6, 1.5 / 3.1 s |
 | 1 | 3.6, 0.21 / 0.75 s | 3.3, 0.19 / 0.89 s |
 | 10 | 6.8, 1.1 / 3.8 s | 8.4, 1.0 / 2.6 s |
-| 50 | 2.7, 16.6 / 21.6 s | 2.5, 17.2 / 28.2 s |
+| 50, two equal versions | 10.6, 4.1 / 7.5 s | 11.4, 3.9 / 7.1 s |
+| 50, round 1 | 10.6, 3.7 / 9.3 s | 9.5, 4.6 / 9.3 s |
+| 50, round 2 | 8.9, 5.2 / 8.2 s | 11.3, 4.0 / 7.0 s |
 
 - Two equal versions differ more than the two versions here, so the load test shows no clear effect on whole recalls. The gain is in the search of narrow scopes, and in its results.
-- The run with 50 at once used the version before the fix of the pool wait. It logged failed counts because of a full pool. Nobody repeated this run after the fix.
+- The rows with 50 at once come from the final code, in a quieter window than the other rows. An earlier version waited twice for a full pool and had a p95 of 28.2 s, against 21.6 s before.
 
 **Index build.** The index holds 62,800 fact rows and has 70 MB. The build ran next to four search loops and one write loop.
 
@@ -58,27 +60,31 @@ The CPU values include the searches and the writes. Writes went on during the tw
 
 ## Is the choice of the index stable?
 
-One plan test failed in CI. In its table, each row was a fact, so the full index and the fact index had the same cost. The test now holds 100 facts and 300 other rows.
+One plan test failed in CI. In its table, each row was a fact, so the full index and the fact index had the same cost. The test now holds 100 facts and 300 other rows. It also rebuilds the indexes and counts the rows first, so rows that earlier tests deleted do not change the costs.
 
-The large test table shows the choice on realistic data. `EXPLAIN ANALYZE` ran the two fact searches with bound parameters, 88 statements for each state of the statistics.
+The large test table shows the choice on realistic data. `EXPLAIN ANALYZE` ran the two fact searches as the code for scopes above the cap sends them, with bound parameters. It ran 88 statements for each state of the statistics. The times are the median and the longest one in ms.
 
 | State of the statistics | Full index | Fact index | B-tree scan |
 |---|---|---|---|
-| Fresh `ANALYZE` | 0 | 42 | 46 |
-| Row counts at 10% of the truth | 0 | 4 | 84 |
-| Row counts at 1% of the truth | 0 | 0 | 88 |
-| Never counted | 0 | 42 | 46 |
-| No column statistics | 0 | 0 | 88 |
-| Coarse column statistics | 0 | 38 | 50 |
+| Fresh `ANALYZE` | 0 | 42 (4.7, 56) | 46 (2.8, 173) |
+| Row counts at 10% of the truth | 0 | 4 (3.0, 18) | 84 (8.9, 1425) |
+| Row counts at 1% of the truth | 0 | 0 | 88 (11.6, 2165) |
+| Never counted | 0 | 42 (4.0, 31) | 46 (1.8, 18) |
+| No column statistics | 0 | 0 | 88 (20.2, 349) |
+| Coarse column statistics | 0 | 38 (4.2, 51) | 50 (2.6, 57) |
+| Fresh `ANALYZE` again | 0 | 42 (5.5, 31) | 46 (1.8, 26) |
 
 - No state made the planner choose the full index.
-- With fresh statistics, the median time was 4.7 ms on the fact index and 2.8 ms on the B-tree. The longest times were 56 ms and 173 ms.
-- With row counts that are far too low, the B-tree scan is exact but slow: 9 to 12 ms at the median and up to 2.2 s. Autovacuum normally prevents that state.
+- With fresh statistics, both runs gave the same counts.
+- The 22 scopes had all sizes, from a small user to all projects of the largest user. The real code sends a scope below the cap to the exact scan, so it asks the planner less often.
+- With row counts that are far too low, the planner reads each row of a large scope through the B-tree. The median stays low, but the longest search took 2.2 s. Autovacuum normally prevents that state.
+- For comparison, a separate run forced each index for the same scope. The median on the full index and on the fact index was 7.0 and 4.7 ms for the largest project, 81.6 and 12.1 ms for a project with 3,400 facts, and 20.7 and 6.2 ms over all projects of the largest user.
 
 ## Evidence
 
 - The exact plan equals a brute-force result over nine kinds of scope on PostgreSQL. Without the filter for owner, project or hidden rows, these tests fail.
-- `test_dense_search_gucs_pg.py`: 26 passed, exit 0. `test_nearest_semantic_facts_pg.py`: 34 passed, exit 0, before the last changes of the count.
+- `test_dense_search_gucs_pg.py`: 26 passed, exit 0. `test_nearest_semantic_facts_pg.py`: 34 passed, exit 0.
+- 24 files for recall, sharing, isolation, search and migrations on the merge with the current `develop`: 3739 passed, 17 skipped, exit 0. `test_project_share_pg.py`: 3 passed, exit 0.
 - `ruff` and `mypy` pass, and Alembic has one head.
 
 ## Reviews
@@ -86,7 +92,7 @@ The large test table shows the choice on realistic data. `EXPLAIN ANALYZE` ran t
 Revision cycles: 2
 Reflection rows written: 2
 
-The first review found no defect in the isolation, the results or the migration. It found a failing docs test, one wrong changelog sentence and four small points. All are fixed. A later pass found that the search for agent reports still waited twice for a full pool, and that some sentences of this report were wrong. The CI also showed that one plan test had two indexes of equal cost. These points are fixed too.
+The first review found no defect in the isolation, the results or the migration. It found a failing docs test, one wrong changelog sentence and four small points. All are fixed. A later pass found that the search for agent reports still waited twice for a full pool, and that some sentences of this report were wrong. The CI also showed that one plan test had two indexes of equal cost. These points are fixed too. The last pass approved the merge with `develop`, which includes the organization rule for shared projects. Its two small notes are done.
 
 ## Known limits
 

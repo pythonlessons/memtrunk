@@ -403,6 +403,16 @@ async def test_nearest_semantic_facts_stops_at_limit_when_few_rows_pass_the_floo
     assert removed < len(far) // 10, f"the scan must stop at LIMIT, removed {removed} rows"
 
 
+async def _fresh_table(sm) -> None:
+    """Remove what earlier tests left in the indexes, and count the rows.
+
+    Deleted rows and old counts bring the costs of the two vector indexes close together.
+    """
+    async with sm() as session, session.begin():
+        await session.execute(text("REINDEX TABLE session_memory"))
+        await session.execute(text("ANALYZE session_memory"))
+
+
 async def _explain(sm, sql: str, params: dict[str, Any]) -> dict[str, Any]:
     """The EXPLAIN plan of *sql* with the scan GUCs set and the non-index paths priced out."""
     async with sm() as session:
@@ -430,6 +440,7 @@ async def test_each_builder_plans_on_its_half_precision_index_and_the_chunk_buil
             for _ in range(100)
         ],
     )
+    await _fresh_table(pg_sessionmaker)
     scope = {"qvec": _pgvector_literal(query), "user_id": user_id, "emb_model": _MODEL}
     project = _project_sql_params("pA")
     sql, params = {
@@ -484,6 +495,7 @@ async def test_a_fact_search_above_the_cap_plans_on_the_index_that_its_tiers_all
             for _ in range(60)
         ],
     )
+    await _fresh_table(pg_sessionmaker)
     monkeypatch.setenv("MEMORY_DENSE_EXACT_MAX_ROWS", "1")
     get_memory_settings.cache_clear()
     tier_filter = None if tiers is None else _tier_list(tiers)
