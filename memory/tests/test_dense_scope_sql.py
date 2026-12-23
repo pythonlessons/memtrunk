@@ -14,8 +14,10 @@ import re
 from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 
 from memtrunk_memory.admin import settings_view
 from memtrunk_memory.repositories import dense_scope
@@ -241,6 +243,21 @@ async def test_the_remembered_scopes_have_a_size_limit(monkeypatch) -> None:
         )
 
     assert 0 < len(dense_scope._wide_until) <= 3
+
+
+@pytest.mark.parametrize("remembered", [False, True])
+async def test_a_full_pool_ends_the_search_after_one_wait(no_gucs, remembered: bool) -> None:
+    if remembered:
+        await _dense(_ScopeSession(False))
+        no_gucs.clear()
+    session = _ScopeSession(True)
+    session.connection = AsyncMock(side_effect=PoolTimeoutError())
+
+    with pytest.raises(PoolTimeoutError):
+        await _dense(session)
+
+    assert session.connection.await_count == 1
+    assert session.sql == [] and no_gucs == []
 
 
 async def test_a_cancel_of_the_count_ends_the_search(no_gucs) -> None:

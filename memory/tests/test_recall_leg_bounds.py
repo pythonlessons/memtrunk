@@ -95,6 +95,9 @@ class _LegSession:
     def get_bind(self) -> SimpleNamespace:
         return self._dialect
 
+    async def connection(self) -> None:
+        return None
+
     def begin_nested(self):
         self.savepoints += 1
         return nullcontext()

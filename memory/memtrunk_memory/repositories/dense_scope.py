@@ -110,6 +110,9 @@ async def prefer_exact_scan(
     """
     if not (cap := dense_exact_max_rows()):
         return False
+    # Take the connection first. With a full pool, the count and the scan settings would each
+    # swallow the pool timeout and wait again. Here it ends the search after one wait.
+    await session.connection()
     key = _scope_key(cap, user_id, project, tier_filter)
     if _wide_until.get(key, 0.0) > time.monotonic():
         return False

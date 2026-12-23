@@ -22,7 +22,7 @@ This page lists the changes that need action when you upgrade.
   - `0025_facts_hnsw_index` adds a vector index for the latest semantic and procedural rows. Its
     build takes longer than a build of the other indexes. The build does not block writes. A fast
     build needs a `maintenance_work_mem` that holds the whole graph.
-  - A synthetic test database with 59,000 fact rows and 2 CPUs gives an idea of the time. The index
+  - A synthetic test database with 63,000 fact rows and 2 CPUs gives an idea of the time. The index
     had 70 MB. With searches and writes going on, the build took 13 minutes with 512 MB of
     `maintenance_work_mem`, and 30 minutes with the PostgreSQL default of 64 MB. With no other work
     it took 2 minutes with 400 MB. During the build, searches took about 1.4 to 4 times as long at
