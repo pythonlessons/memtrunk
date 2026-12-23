@@ -1,5 +1,8 @@
 """Session memory, erasure, purge and owner export.
 
+Each erase here clears the saved recall blocks of this process that hold rows of the user. An
+erase on the caller's session clears after the caller's outer commit.
+
 The project delete functions take no erase lock. A caller that builds its own project erase calls
 ``repositories.erase_guard.lock_for_erase`` as the first statement of that transaction. Else a
 worker that waits for a model call can store derived rows of the erased project.
@@ -7,9 +10,12 @@ worker that waits for a model call can store derived rows of the erased project.
 
 from __future__ import annotations
 
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from ..injection.ledger_erase import clear_on_commit, erasing
 from ..shared.platform.engine import get_memory_sessionmaker
 from ..owner_export import OwnerExportError, admit_export, build_export
-from ..repositories import purge
+from ..repositories import purge, session_erasure, session_memory
 from ..repositories.agent_report import delete_for_scope as agent_report_delete_for_scope
 from ..repositories.capture_inbox import (
     delete_by_project as capture_inbox_delete_by_project,
@@ -22,11 +28,6 @@ from ..repositories.session_erasure import (
     SessionErasureConflict,
     inventory as session_erasure_inventory,
     other_project_sessions as session_erasure_other_project_sessions,
-    remove as remove_session_memory,
-)
-from ..repositories.session_memory import (
-    delete_by_project as session_memory_delete_by_project,
-    delete_null_project as session_memory_delete_null_project,
 )
 
 
@@ -37,7 +38,32 @@ async def purge_user(user_id: str, *, dry_run: bool = False) -> PurgeReport:
     gateway table: the gateway erases its own and resyncs the mirror before calling this.
     Returns a report rather than raising so a failed table is data, not an exception.
     """
-    return await purge.purge_user(get_memory_sessionmaker(), user_id, dry_run=dry_run)
+    async with erasing(*(() if dry_run else (user_id,))):
+        return await purge.purge_user(get_memory_sessionmaker(), user_id, dry_run=dry_run)
+
+
+async def remove_session_memory(
+    session: AsyncSession, *, user_id: str, project: str | None, session_ids: list[str]
+) -> dict[str, int]:
+    """``repositories.session_erasure.remove``. The caller commits."""
+    clear_on_commit(session).add(user_id)
+    return await session_erasure.remove(
+        session, user_id=user_id, project=project, session_ids=session_ids
+    )
+
+
+async def session_memory_delete_by_project(
+    session: AsyncSession, *, user_id: str, project: str
+) -> int:
+    """``repositories.session_memory.delete_by_project``. The caller commits."""
+    clear_on_commit(session).add(user_id)
+    return await session_memory.delete_by_project(session, user_id=user_id, project=project)
+
+
+async def session_memory_delete_null_project(session: AsyncSession, *, user_id: str) -> int:
+    """``repositories.session_memory.delete_null_project``. The caller commits."""
+    clear_on_commit(session).add(user_id)
+    return await session_memory.delete_null_project(session, user_id=user_id)
 
 
 __all__: list[str] = [

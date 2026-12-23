@@ -57,6 +57,7 @@ from ..shared.render_text import rendered_row_content
 from ..shared.runtime_config import bool_setting, get_settings, int_setting, server_settings
 from .injection import label_hop_lines
 from .ledger import append_remote_hop_entry
+from .ledger_erase import RowSources, admit_hop, erase_number
 from .pack_density import render_prefix
 from .principal_gate import request_agent_policy
 from .search_tool import memory_search_tool_armed
@@ -639,6 +640,7 @@ async def run_hop(
     requester_agent_id: str | None = None,
     agent_scoped_readmit: bool = False,
     agent_reports: bool = False,
+    sources: RowSources | None = None,
 ) -> str | None:
     """One evidence-loop hop: recall *query*, keep only rows not yet in
     *seen_ids* (grown in place with the new ones), and render them as hop
@@ -675,8 +677,12 @@ async def run_hop(
     hop's *query*: the hop query is a fragment the model asked for in service of the
     original question, so typing it independently would flip the recency prior back
     on mid-answer for the very question whose prior was deliberately zeroed.
+
+    Returns None also when an erase of an owner of the rows ran during the recall. Else it
+    fills *sources*, which the caller passes to ``append_hop_entry`` with the rendered text.
     """
     try:
+        since = erase_number()
         policy = None
         if agent_reports:
             caller = user_id if isinstance(user_id, str) else user_id[0]
@@ -697,6 +703,9 @@ async def run_hop(
             agent_scoped_readmit=agent_scoped_readmit,
             agent_policy=policy,
         )
+        unseen = [row for row in rows if row["id"] not in seen_ids]
+        if not admit_hop(unseen, user_id, since=since, sources=sources):
+            return None
         new_rows = filter_new_rows(rows, seen_ids)
         if not new_rows:
             return None
@@ -716,6 +725,7 @@ async def execute_service_hop(req: HopServiceRequest) -> HopServiceResponse:
     an in-process hop would have, keeping the service's ledger replay in step with the caller.
     """
     seen = set(req.seen_ids)
+    sources = RowSources()
     rendered = await run_hop(
         get_memory_sessionmaker(),
         user_id=req.user_id,
@@ -740,6 +750,7 @@ async def execute_service_hop(req: HopServiceRequest) -> HopServiceResponse:
         requester_agent_id=req.requester_agent_id,
         agent_scoped_readmit=req.agent_scoped_readmit,
         agent_reports=req.agent_reports,
+        sources=sources,
     )
     new_ids = sorted(seen - set(req.seen_ids))
     if rendered and (ledger := req.ledger) is not None:
@@ -752,6 +763,7 @@ async def execute_service_hop(req: HopServiceRequest) -> HopServiceResponse:
             messages_len=ledger["messages_len"],
             text=wrap_hop_block(rendered),
             new_ids=new_ids,
+            sources=sources,
         )
     return HopServiceResponse(rendered=rendered, new_ids=new_ids)
 

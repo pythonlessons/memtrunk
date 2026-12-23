@@ -20,6 +20,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A subagent with its own recall now gets its own ledger key for every shared key, when the request has a session id. Before, the service replaced only a key that equals the session id. With another shared key, a subagent reset the saved blocks of its parent, and the parent lost its prompt cache.
 - In the live-sessions block, a scope that the caller sends can now only narrow the project switches that the service read. Before, an empty scope after a failed read could show a switched-off project.
 
+## [0.9.1] - 2026-12-23
+
+### Fixed
+
+- A session removal, a project delete, a user purge and a principal delete or prune now clear the saved recall blocks that hold data of the erased user.
+  - `run_hop` and `append_hop_entry` take the new optional `sources`. See [Saved recall blocks and erases](memory/README.md#saved-recall-blocks-and-erases).
+
 ## [0.9.0] - 2026-12-22
 
 ### Added
@@ -527,6 +534,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The admin overview of the memory service failed on PostgreSQL with "Object of type Decimal is not JSON serializable". The cause was `health_aggregate`, which feeds the overview key `memoryHealth`. It summed the `BigInteger` column `count` with `SUM`. PostgreSQL returns `numeric` for `SUM` of a `bigint`, and asyncpg returns `Decimal` for it. The JSON encoder of the memory service refuses `Decimal`. The query now casts the sum to `BigInteger` in SQL, so the result holds plain integers. SQLite returned integers before, so only the new PostgreSQL test `tests/test_recall_stat_health_pg.py` shows the fault. The memory package version is now 0.18.2.
 - Known limit: a `memoryRetentionDays` value shorter than `memoryCaptureRetentionDays` can loop re-enrichment. The retention sweep can delete a memory while its capture turn is still in the inbox, and the enrichment worker can then enrich that turn again. The default of `memoryRetentionDays` is 36500 days, so a default install does not meet this. Keep `memoryRetentionDays` at or above `memoryCaptureRetentionDays`.
 
-[Unreleased]: https://github.com/pythonlessons/memtrunk/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/pythonlessons/memtrunk/compare/v0.9.1...HEAD
+[0.9.1]: https://github.com/pythonlessons/memtrunk/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/pythonlessons/memtrunk/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/pythonlessons/memtrunk/releases/tag/v0.8.0

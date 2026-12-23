@@ -197,6 +197,7 @@ async def run_summary_writer(
         user_id="u1",
         top_relevance=None,
         outcome="injected",
+        refused=False,
         low_confidence_floor=0.5,
         attribution_session_id=None,
         snapshot=None,

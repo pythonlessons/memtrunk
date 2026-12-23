@@ -14,6 +14,7 @@ number lives in `pyproject.toml`.
 - [Layout](#layout)
 - [Run and test](#run-and-test)
 - [Run the service](#run-the-service)
+- [Saved recall blocks and erases](#saved-recall-blocks-and-erases)
 - [Lock files](#lock-files)
 - [Configuration](#configuration)
   - [Recall block content](#recall-block-content)
@@ -89,6 +90,41 @@ connections from other machines. The Docker image sets `HOST=0.0.0.0`.
 a singleton advisory lock on the database) or `all` (the default). `GET /healthz` is open. Every
 `/v1/*` route and `/metrics` need `Authorization: Bearer <MEMORY_SERVICE_AUTH_TOKEN or one of
 MEMORY_SERVICE_AUTH_TOKENS>`. `POST /mcp` and `POST /v1/ingest` also accept a service API key.
+
+## Saved recall blocks and erases
+
+With the setting `memoryLedgerEnabled` on, recall saves each recalled block in process memory. Later
+requests of the same session send that block again. With project sharing, one block can hold rows of
+more than one user.
+
+An erase of a user clears each saved block that holds rows of that user. Other blocks stay. The clear
+runs when the erase ends. A recall or a hop that is still running at that time sends and saves
+nothing of these rows.
+
+- Session removal, project delete, user purge, principal delete and principal prune clear. A dry run
+  of the purge clears nothing.
+- The same functions of `memtrunk_memory.api` clear too. A function that takes your database session
+  clears after your outer commit. If your session joins a transaction that you commit on the
+  connection, call `reset_owner(user_id=...)` after that commit.
+- The retention sweep, the archive sweep and the document sync do not clear saved blocks.
+
+The clear works in one process only.
+
+| How you run memtrunk | Saves blocks | What you do after an erase |
+|---|---|---|
+| One HTTP service process, `MEMORY_ROLE` `all` or `api` | Yes | Nothing, when this process runs the erase. The service refuses more than one worker |
+| Several processes that serve the API | Yes, each its own | Restart each process that did not run the erase |
+| `MEMORY_ROLE` `worker` | No | Nothing |
+| The warm local service, `memtrunk mcp` and the hook commands | No | Nothing |
+| Your own program that calls `memtrunk_memory.api` | Yes, when it calls the recall or hop functions with a pin key | Restart each process that did not run the erase |
+
+An erase can also run in a process that does not serve recall, such as an admin script. In that case,
+restart each process that serves recall.
+
+If your program runs a hop itself, pass a new `RowSources` object for each hop. Give the same object
+to `run_hop` and to `append_hop_entry`. Without it, the save is refused when any erase ran in the
+last 10 minutes. A saved block without it is cleared by each later erase of any user. If your program
+deletes memory rows in another way, call `reset_owner(user_id=...)` after the commit.
 
 ## Lock files
 

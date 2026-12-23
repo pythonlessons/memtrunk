@@ -11,6 +11,7 @@ from __future__ import annotations
 from sqlalchemy.exc import IntegrityError
 
 from ..shared.platform.engine import get_memory_sessionmaker
+from ..injection.ledger_erase import erasing
 from ..repositories.agent_report import delete_for_scope as agent_report_delete_for_scope
 from ..repositories.capture_inbox import (
     delete_by_project as capture_inbox_delete_by_project,
@@ -201,7 +202,7 @@ async def delete_project(actor: MemoryActor, call: AdminCall) -> AdminResult:
     scope = None if null_project else project
     provider = extensions.erasure_provider()
     await provider.before_erasure(actor.user_id)
-    async with get_memory_sessionmaker()() as session, session.begin():
+    async with erasing(actor.user_id), get_memory_sessionmaker()() as session, session.begin():
         await lock_for_erase(session, actor.user_id)
         deleted_labels = await delete_memory_labels_for_project(
             session, user_id=actor.user_id, project=scope
