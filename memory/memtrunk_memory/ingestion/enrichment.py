@@ -785,7 +785,8 @@ async def enrich_until_idle(
 
     The time is checked before each batch, so a batch that started always finishes. A batch that
     enriches nothing ends the loop. That is an empty inbox, a failed write, or a sibling process
-    that enriched the same turns first. The caller checks that enrichment is on."""
+    that enriched the same turns first. A batch whose turns all belong to switched-off projects also
+    ends it. The next call enriches the turns behind them. The caller checks that enrichment is on."""
     deadline = None if max_seconds is None else time.monotonic() + max_seconds
     total = 0
     for _ in itertools.count() if max_batches is None else range(max_batches):
