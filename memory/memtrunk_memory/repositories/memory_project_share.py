@@ -3,47 +3,86 @@
 A "share pool" is every user with an active row for the same project key; membership
 is symmetric (one row means both give AND receive — there are no separate
 give/receive flags).
+
+A row is a request to share and no authorization. Recall and the join check pool only people of
+one organization, so the row of a person without an organization has no effect.
+
+A leave also stores a mark, so that the automatic join does not undo it. The mark is a row of the
+same user whose project key has a reserved prefix. It is a row of its own because a version that
+does not know the mark then reads it as the pool of a project that does not exist. A flag on the
+membership row would turn a leave into a membership there.
 """
 
 from __future__ import annotations
 
 import uuid
+from collections.abc import Collection
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..shared.platform import clock
 from ..shared.models import MemoryProjectShare
+from ..shared.principal import same_organization
 from . import principals
+from .erase_guard import begin_write
+
+_LEFT_PREFIX = "\x1fleft:"
+_IS_MEMBERSHIP = ~MemoryProjectShare.project.startswith(_LEFT_PREFIX, autoescape=True)
+
+
+async def lock_membership(session: AsyncSession, user_id: str) -> None:
+    """Make the membership writes of *user_id* take turns until the transaction ends. Take it
+    before the first read, so that a leave and an automatic join each see the other's result."""
+    if session.get_bind().dialect.name != "postgresql":
+        await begin_write(session)
+        return
+    await session.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+        {"key": f"memory-project-share:{user_id}"},
+    )
 
 
 async def list_members(session: AsyncSession, project: str) -> list[str]:
     """Every userId with an active share row for *project*."""
     rows = await session.scalars(
-        select(MemoryProjectShare.userId).where(MemoryProjectShare.project == project)
+        select(MemoryProjectShare.userId).where(
+            MemoryProjectShare.project == project, _IS_MEMBERSHIP
+        )
     )
     return list(rows.all())
 
 
 async def is_member(session: AsyncSession, project: str, user_id: str) -> bool:
     """Whether *user_id* has an active share row for *project*."""
-    row = (
-        await session.scalars(
-            select(MemoryProjectShare).where(
-                MemoryProjectShare.project == project, MemoryProjectShare.userId == user_id
-            )
+    return user_id in await list_members(session, project)
+
+
+async def has_left(session: AsyncSession, project: str, user_id: str) -> bool:
+    """Whether *user_id* left *project*'s share pool by hand and did not join it again."""
+    row = await session.scalar(
+        select(MemoryProjectShare.id).where(
+            MemoryProjectShare.project == _LEFT_PREFIX + project,
+            MemoryProjectShare.userId == user_id,
         )
-    ).first()
+    )
     return row is not None
 
 
 async def join(session: AsyncSession, project: str, user_id: str) -> None:
-    """Add *user_id* to *project*'s share pool, keyed on (project, userId).
+    """Add *user_id* to *project*'s share pool, keyed on (project, userId), and remove the mark
+    of an earlier leave.
 
     Idempotent: a second join for the same pair is a no-op, not an error — route
     handlers call this on every "turn sharing on" click, and a double-click or
     retry must not fail.
     """
+    await lock_membership(session, user_id)
+    await remove(session, _LEFT_PREFIX + project, user_id)
+    await _add_row(session, project, user_id)
+
+
+async def _add_row(session: AsyncSession, project: str, user_id: str) -> None:
     row = (
         await session.scalars(
             select(MemoryProjectShare).where(
@@ -66,7 +105,15 @@ async def join(session: AsyncSession, project: str, user_id: str) -> None:
 
 
 async def leave(session: AsyncSession, project: str, user_id: str) -> None:
-    """Remove *user_id* from *project*'s share pool. Idempotent: a no-op when not a member."""
+    """Remove *user_id* from *project*'s share pool by their own choice, and store the mark that
+    keeps the automatic join from adding them again. Idempotent."""
+    await lock_membership(session, user_id)
+    await remove(session, project, user_id)
+    await _add_row(session, _LEFT_PREFIX + project, user_id)
+
+
+async def remove(session: AsyncSession, project: str, user_id: str) -> None:
+    """Remove the membership row of *user_id* for *project* and keep the mark of a leave."""
     await session.execute(
         delete(MemoryProjectShare).where(
             MemoryProjectShare.project == project, MemoryProjectShare.userId == user_id
@@ -77,30 +124,54 @@ async def leave(session: AsyncSession, project: str, user_id: str) -> None:
 async def list_shared_projects_for_user(session: AsyncSession, user_id: str) -> list[str]:
     """Every project *user_id* currently has an active share row for."""
     rows = await session.scalars(
-        select(MemoryProjectShare.project).where(MemoryProjectShare.userId == user_id)
+        select(MemoryProjectShare.project).where(
+            MemoryProjectShare.userId == user_id, _IS_MEMBERSHIP
+        )
     )
     return list(rows.all())
+
+
+async def other_members(
+    session: AsyncSession, user_id: str, projects: Collection[str], *, same_org_only: bool
+) -> dict[str, list[str]]:
+    """The pool members of each of *projects* besides *user_id*. With *same_org_only*, only those
+    in the organization of *user_id*, the people whom recall can pool."""
+    members = {
+        project: [m for m in await list_members(session, project) if m != user_id]
+        for project in sorted(projects)
+    }
+    if not same_org_only:
+        return members
+    mirrored = await principals.get_principals_by_ids(session, {user_id}.union(*members.values()))
+    orgs = {member_id: row.orgId for member_id, row in mirrored.items()}
+    return {
+        project: [m for m in ids if same_organization(orgs.get(m), orgs.get(user_id))]
+        for project, ids in members.items()
+    }
 
 
 async def is_org_compatible(
     session: AsyncSession, project: str, candidate_user_id: str, candidate_org_id: str | None
 ) -> bool:
     """Whether *candidate_user_id* may join *project*'s share pool without crossing the
-    same-org boundary: True when the pool has no existing members, the candidate
-    is already one, or every existing member's mirrored orgId strictly equals
-    *candidate_org_id* (including None, so two org-less personal users may still pool
-    together). An existing member with NO mirrored principal is unknown, and unknown denies:
+    same-org boundary. A candidate without an organization never may. Otherwise True when the
+    candidate is already a member, or every existing member who has an organization is in
+    *candidate_org_id*. A member without an organization shares with nobody, so that row does not
+    count. An existing member with NO mirrored principal is unknown, and unknown denies:
     the join is refused rather than assumed same-org.
 
     Shared by the manual join (``memory.admin.projects.share``) and the automatic
     identity-reconciliation fan-out join (``memory.admin.projects.share_fan_out``), so
     the two call sites can never diverge on this check.
     """
+    if not candidate_org_id:
+        return False
     existing_members = await list_members(session, project)
-    if not existing_members or candidate_user_id in existing_members:
+    if candidate_user_id in existing_members:
         return True
     mirrored = await principals.get_principals_by_ids(session, existing_members)
     return all(
-        (member := mirrored.get(member_id)) is not None and member.orgId == candidate_org_id
+        (member := mirrored.get(member_id)) is not None
+        and (not member.orgId or same_organization(member.orgId, candidate_org_id))
         for member_id in existing_members
     )

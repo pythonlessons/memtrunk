@@ -2,6 +2,10 @@
 
 This page lists the changes that need action when you upgrade.
 
+- **Project sharing needs an organization.** People without an organization no longer share project
+  memory with each other. The manual join answers them with status 400, so a program that shows a
+  sharing switch must show the error text or hide the switch. See
+  [Project sharing](../memory/README.md#project-sharing). No migration is necessary.
 - **The memory database has six new migrations since 0.8.0.** The new head is `0024_recall_total`.
   They add tables and indexes, drop one duplicate index and change no stored row.
   - On PostgreSQL, the memory service does not migrate when it starts. Run
