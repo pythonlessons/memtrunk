@@ -21,4 +21,13 @@ ENRICHMENT_KNOBS: tuple[Knob, ...] = (
         merge="max",
         tri_state=False,
     ),
+    # Optional: a stored 0 turns the backlog cursor off and does not mean "inherit".
+    Knob(
+        key="memoryEnrichmentRescanMinutes",
+        settings_attr="memory_enrichment_rescan_minutes",
+        kind="int",
+        lo=0,
+        hi=1_440,
+        optional=True,
+    ),
 )

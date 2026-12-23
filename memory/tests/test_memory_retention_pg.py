@@ -19,6 +19,7 @@ statements compile and run on asyncpg:
   erase_race_support.py;
 * a digest keeps the spend of its adjudicator call after a commit and after a rollback, one time.
   The scenario is in test_failed_digest_spend.py.
+* an enrichment tick with the backlog cursor reads a few rows only, also in a generic plan.
 """
 
 # ruff: noqa: F811 -- the imported fixtures are requested by name
@@ -29,11 +30,12 @@ import asyncio
 import json
 import os
 
+import asyncpg
 import pytest
 import pytest_asyncio
-from sqlalchemy import func, select, text, update
+from sqlalchemy import event, func, select, text, update
 
-from memtrunk_memory.ingestion import consolidation, enrichment
+from memtrunk_memory.ingestion import backlog_cursor, consolidation, enrichment
 from memtrunk_memory.repositories import graph, purge, session_erasure
 from memtrunk_memory.repositories.session_memory import (
     delete_by_project,
@@ -59,6 +61,7 @@ from memtrunk_memory.shared.models import (
     SessionMemory,
     SessionMemoryChunk,
 )
+from memtrunk_memory.shared.settings import get_memory_settings
 from tests import erase_race_support as race
 from tests import test_failed_digest_spend as spend
 from tests.capture_support import insert_capture_turns
@@ -70,6 +73,7 @@ from tests.test_memory_retention_batches import (
     _turn,
     after_the_id_read,
 )
+from tests.test_migration_revisions_pg import _dsn
 from tests.test_nearest_semantic_facts_pg import (  # noqa: F401 (fixtures)
     migrated_url,
     pg_sessionmaker,
@@ -574,3 +578,106 @@ async def test_a_digest_charges_its_adjudicator_call_once_on_postgresql(
     await spend.digest_transaction(erase_bed, monkeypatch, outcome)
 
     assert await spend.stored_spend(erase_bed) == (spend.DIGEST_COST + spend.ADJUDICATOR_COST, 2)
+
+
+_TURNS = 5000
+_SEED_TURNS = """
+INSERT INTO memory_capture_turn
+    (id, "captureKey", ts, "userId", project, "sessionId", role, content, "retentionExempt")
+SELECT n, 'cursor-' || n, '2026-01-01T00:00:00.000Z', 'u1', '/p', 's' || (n % 20), 'user',
+       CASE WHEN n % 5 = 0 THEN 'short' ELSE repeat('x', 200) END, false
+FROM generate_series({first}, {last}) AS n
+"""
+_SEED_MEMORIES = """
+INSERT INTO session_memory
+    ("userId", "sessionId", ts, role, content, importance, "enrichedAt", tier, "isLatest",
+     "sessionContentId")
+SELECT "userId", "sessionId", ts, role, content, 0.5, ts, 'working', true, id
+FROM memory_capture_turn WHERE length(content) >= 20 AND id > {after}
+"""
+
+
+def _rows_read(node: dict) -> int:
+    """The inbox and memory rows that the scans of a plan touched, also the filtered ones."""
+    read = 0
+    if node.get("Relation Name") in ("memory_capture_turn", "session_memory"):
+        dropped = node.get("Rows Removed by Filter", 0)
+        read = (node["Actual Rows"] + dropped) * node["Actual Loops"]
+    return read + sum(_rows_read(child) for child in node.get("Plans", []))
+
+
+async def _generic_plan_reads(url: str, statement: str, parameters: tuple) -> int:
+    """Run *statement* in a generic plan, which a pooler can reuse, and count the rows it read."""
+    connection = await asyncpg.connect(**_dsn(url))
+    try:
+        await connection.execute("SET plan_cache_mode = force_generic_plan")
+        await connection.execute(f"PREPARE tick AS {statement}")
+        values = [
+            await connection.fetchval("SELECT quote_literal($1::text)", str(value))
+            for value in parameters
+        ]
+        call = f"tick({', '.join(values)})" if values else "tick"
+        plan = await connection.fetchval(f"EXPLAIN (ANALYZE, FORMAT JSON) EXECUTE {call}")
+    finally:
+        await connection.close()
+    return round(_rows_read(json.loads(plan)[0]["Plan"]))
+
+
+async def _tick_reads(sm, url: str) -> list[tuple[str, int]]:
+    """``(statement, rows read)`` for each statement of one tick that reads the inbox."""
+    engine = sm.kw["bind"].sync_engine
+    seen: list[tuple[str, tuple]] = []
+
+    def record(_conn, _cursor, statement, parameters, _context, _many) -> None:
+        if "FROM memory_capture_turn LEFT OUTER JOIN" in statement:
+            seen.append((statement, tuple(parameters)))
+
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        assert await enrichment._select_batch_rows(sm, batch=16) == []
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+    return [(statement, await _generic_plan_reads(url, statement, p)) for statement, p in seen]
+
+
+async def test_an_idle_tick_with_the_backlog_cursor_reads_a_few_rows_on_postgresql(
+    pg_sessionmaker, migrated_url, monkeypatch
+) -> None:
+    now = [1_000.0]
+    monkeypatch.setattr(backlog_cursor, "_clock", lambda: now[0])
+    async with pg_sessionmaker() as session:
+        # The seed of a slow host can pass the statement timeout of the memory pool.
+        await session.execute(text("SET LOCAL statement_timeout = 0"))
+        await session.execute(text(_SEED_TURNS.format(first=1, last=_TURNS)))
+        await session.execute(text(_SEED_MEMORIES.format(after=0)))
+        session.add(MemoryPrincipalProject(userId="u1", project="/off", injectDisabled=True))
+        await session.commit()
+        await session.execute(text("SET LOCAL statement_timeout = 0"))
+        await session.execute(text("ANALYZE memory_capture_turn"))
+        await session.execute(text("ANALYZE session_memory"))
+        await session.commit()
+
+    # With no cursor the pair scan and the backlog leg read the inbox. This proves the measure.
+    without = await _tick_reads(pg_sessionmaker, migrated_url)
+    assert len(without) == 2
+    assert sum(read for _statement, read in without) > _TURNS
+
+    monkeypatch.setenv("MEMORY_ENRICHMENT_RESCAN_MINUTES", "1440")
+    get_memory_settings.cache_clear()
+    for _ in range(2):
+        assert await enrichment._select_batch_rows(pg_sessionmaker, batch=16) == []
+        now[0] += backlog_cursor.SETTLE_SECONDS
+    async with pg_sessionmaker() as session:
+        # Two new turns: one that has its memory row and one that is too short to get one.
+        await session.execute(text(_SEED_TURNS.format(first=_TURNS + 1, last=_TURNS + 1)))
+        await session.execute(text(_SEED_MEMORIES.format(after=_TURNS)))
+        await session.execute(text(_SEED_TURNS.format(first=_TURNS + 5, last=_TURNS + 5)))
+        await session.commit()
+    assert await enrichment._select_batch_rows(pg_sessionmaker, batch=16) == []
+    now[0] += backlog_cursor.SETTLE_SECONDS
+
+    reads = await _tick_reads(pg_sessionmaker, migrated_url)
+
+    # The pair scan, the search for the first enrichable turn and the backlog leg.
+    assert len(reads) == 3
+    assert all(read <= 4 for _statement, read in reads), reads

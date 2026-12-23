@@ -111,6 +111,7 @@ PKG = "memory/memtrunk_memory/"
 REPOS = f"{PKG}repositories/"
 SM = f"{REPOS}session_memory.py"
 BACKLOG = f"{REPOS}enrichment_backlog.py"
+_ELIGIBLE = ("other-tier-only", "turns with no memory row yet", "_unenriched_conditions")
 
 _GATED = ("isLatest-gated", "carries the isLatest predicate")
 _LEG = ("final-gate-protected", "candidate leg; fetch_memories gates it")
@@ -185,6 +186,7 @@ CLASSIFIED: dict[str, dict[str, tuple[str, ...]]] = {
         "remove": ("archive-or-purge", "erasure by lineage closure"),
     },
     BACKLOG: {
+        "first_enrichable_turn_id": _ELIGIBLE,
         "get_unenriched_project_pairs": (
             "other-tier-only",
             "capture turns that own no memory row yet",
@@ -195,16 +197,8 @@ CLASSIFIED: dict[str, dict[str, tuple[str, ...]]] = {
             "capture turns that own no memory row yet",
             "id.is_(None)",
         ),
-        "get_unenriched": (
-            "other-tier-only",
-            "capture turns that own no memory row yet",
-            "_unenriched_conditions",
-        ),
-        "get_unenriched_for_sessions": (
-            "other-tier-only",
-            "capture turns that own no memory row yet",
-            "_unenriched_conditions",
-        ),
+        "get_unenriched": _ELIGIBLE,
+        "get_unenriched_for_sessions": _ELIGIBLE,
     },
     SM: {
         "_chunk_project_orm": _LEG,

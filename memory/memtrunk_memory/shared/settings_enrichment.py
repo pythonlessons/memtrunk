@@ -5,6 +5,9 @@
 
 from __future__ import annotations
 
+from typing import Annotated
+
+from pydantic import Field
 from pydantic_settings import BaseSettings
 
 
@@ -15,3 +18,6 @@ class EnrichmentTickSettings(BaseSettings):
     # for a 1-vCPU deploy (caps enrichment at ~6-7 rows/s and leaves the proxy
     # responsive).
     memory_enrichment_throttle_ms: int = 0
+    # Minutes between full searches of the capture inbox, at most 1440. Between them the worker
+    # starts above the turn id up to which nothing is left. 0 searches the whole inbox each tick.
+    memory_enrichment_rescan_minutes: Annotated[int, Field(ge=0)] = 0

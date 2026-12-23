@@ -8,7 +8,7 @@ from __future__ import annotations
 from collections.abc import Collection, Sequence
 from typing import Any, cast
 
-from sqlalchemy import ColumnElement, and_, case, func, or_, select
+from sqlalchemy import ColumnElement, and_, case, func, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.sql.expression import FunctionElement
@@ -16,6 +16,7 @@ from sqlalchemy.types import Integer
 
 from ..shared.models import (
     MemoryCaptureTurn,
+    MemoryDataMigration,
     MemoryPrincipalProject,
     SessionMemory,
     SessionMemoryArchive,
@@ -53,11 +54,64 @@ def _content_floor(min_content_chars: int) -> ColumnElement[bool]:
     return case((long_by_bytes, min_content_chars), else_=func.length(content)) >= min_content_chars
 
 
+def _id_above(after_id: int) -> ColumnElement[bool]:
+    """``id > after_id`` with the id in the SQL text.
+
+    PostgreSQL can reuse a generic plan for a statement. That plan guesses that a third of the
+    inbox is above an unknown id, and it can then read the whole memory table for one new turn. A
+    literal stops that.
+    """
+    return MemoryCaptureTurn.id > literal(after_id, literal_execute=True)
+
+
+async def highest_turn_id(session: AsyncSession) -> int:
+    """The highest turn id that a reader can see now, or 0 for an empty inbox."""
+    return await session.scalar(select(func.max(MemoryCaptureTurn.id))) or 0
+
+
+async def data_copy_records(session: AsyncSession) -> tuple[tuple[str, str], ...]:
+    """``(source, verifiedAt)`` of each data copy into this database. A copy keeps the ids of its
+    source, so it can add turns below the highest id."""
+    stmt = select(MemoryDataMigration.sourceFingerprint, MemoryDataMigration.verifiedAt).order_by(
+        MemoryDataMigration.sourceFingerprint
+    )
+    return tuple((row[0], row[1]) for row in (await session.execute(stmt)).all())
+
+
+async def first_enrichable_turn_id(
+    sm: async_sessionmaker[AsyncSession],
+    *,
+    after_id: int,
+    upto_id: int,
+    exclude_pairs: Collection[tuple[str, str]] | None = None,
+    min_content_chars: int = 0,
+) -> int | None:
+    """The lowest id in ``(after_id, upto_id]`` that :func:`get_unenriched` can select.
+
+    The id order lets the primary key stop at the first hit.
+    """
+    stmt = (
+        select(MemoryCaptureTurn.id)
+        .outerjoin(SessionMemory, SessionMemory.sessionContentId == MemoryCaptureTurn.id)
+        .where(
+            _id_above(after_id),
+            MemoryCaptureTurn.id <= literal(upto_id, literal_execute=True),
+            *_unenriched_conditions(exclude_pairs, min_content_chars),
+        )
+        .order_by(MemoryCaptureTurn.id.asc())
+        .limit(1)
+    )
+    async with sm() as session:
+        return await session.scalar(stmt)
+
+
 async def get_unenriched_project_pairs(
     sm: async_sessionmaker[AsyncSession],
     *,
     user_ids: Collection[str] | None = None,
     min_content_chars: int = 0,
+    after_id: int = 0,
+    captured_since: str | None = None,
 ) -> list[tuple[str, str]]:
     """Distinct (userId, project) pairs present in the unenriched backlog.
 
@@ -73,9 +127,10 @@ async def get_unenriched_project_pairs(
     (0 = disabled). A turn under it can never enrich, so a pair that holds only such turns needs
     no exclusion, and reading those turns is what makes the scan slow on a session with many
     short turns. Both narrowings keep the scan complete for the pairs the selection can reach.
-    The scan has no capture-time cutoff. The priority lane reads only recent turns
-    (``captured_since``), so the scan covers a superset of the lane rows. That superset makes
-    the exclusions complete.
+    With *after_id* at 0 the scan has no capture-time cutoff. With a backlog cursor it reads the
+    turns above *after_id*, which the backlog leg selects from, and the turns from
+    *captured_since* on, which the priority lane selects from. So the scan always covers a
+    superset of the rows of both legs, and that superset makes the exclusions complete.
     """
     if user_ids is not None and not user_ids:
         return []
@@ -89,6 +144,12 @@ async def get_unenriched_project_pairs(
         stmt = stmt.where(MemoryCaptureTurn.userId.in_(user_ids))
     if min_content_chars > 0:
         stmt = stmt.where(_content_floor(min_content_chars))
+    if after_id:
+        reach = _id_above(after_id)
+        if captured_since is not None:
+            since = literal(captured_since, literal_execute=True)
+            reach = or_(reach, MemoryCaptureTurn.ts >= since)
+        stmt = stmt.where(reach)
     async with sm() as session:
         return [(row[0], cast(str, row[1])) for row in (await session.execute(stmt)).all()]
 
@@ -175,6 +236,7 @@ async def get_unenriched(
     limit: int = 100,
     exclude_pairs: Collection[tuple[str, str]] | None = None,
     min_content_chars: int = 0,
+    after_id: int = 0,
 ) -> list[dict[str, Any]]:
     """Oldest-first page of MemoryCaptureTurn rows with no matching SessionMemory yet,
     excluding rows whose (userId, project) the user has disabled memory for
@@ -192,6 +254,8 @@ async def get_unenriched(
     give the sort an unindexable leading key, materialise the whole candidate set, and run
     the memory pool's statement_timeout out on a path whose failure handler returns 0.
 
+    *after_id* above 0 is the backlog cursor. No turn up to it is enrichable.
+
     Returns id, ts, userId, sessionId, role, content, project, originClass, sessionKind, agentId —
     everything the enrichment pipeline needs to embed + concept-tag, plus the capture-time
     provenance pair and the agent id it copies onto the memory row.
@@ -203,6 +267,8 @@ async def get_unenriched(
         .order_by(MemoryCaptureTurn.ts.asc(), MemoryCaptureTurn.id.asc())
         .limit(limit)
     )
+    if after_id:
+        stmt = stmt.where(_id_above(after_id))
     async with sm() as session:
         rows = list((await session.scalars(stmt)).all())
     return [

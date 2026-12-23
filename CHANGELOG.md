@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- The setting `memoryEnrichmentRescanMinutes` (`MEMORY_ENRICHMENT_RESCAN_MINUTES`, default 0, at most 1440) makes an idle enrichment tick cheaper. With a value above 0, the worker keeps a turn id in memory and searches the backlog only above it. The default runs the same statements as before. The section [The enrichment tick](memory/README.md#the-enrichment-tick) gives the rules and the one case that waits for the next full search.
 - Each recall writes one INFO line, `[memory] recall timing <entry> name=number ...`. It holds the time of the request, of each stage, and of the waits for a database connection and for a recall thread. It holds numbers and a fixed entry label only. It also appears when a recall fails, reaches its deadline or is cancelled. A host that handles the `memtrunk_memory` logger gets one more line for each recall. The section [Recall is slow](docs/troubleshooting.md#recall-is-slow) explains the fields.
 - Nine opt-in settings change the content of the recall block and of the live-sessions block. Each one has an admin key and an environment variable, a stored value wins, and every default keeps the output as it was. The section [Optional settings for the blocks](docs/how-it-works.md#optional-settings-for-the-blocks) describes them.
 - `memoryRecallRawTurnsEnabled` keeps captured turns in the recall block for a user with a full summarizer setup.
@@ -17,6 +18,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `memoryLiveSessionsSameProject` lists only live activity in the project of the request, and `memoryLiveSessionsShortPath` shows only the last part of a workspace path.
 - The embedder `/healthz` answer has the new field `embedderState`: `loaded`, `loading`, `failed` or `disabled`. The other fields do not change. The embedder service version is 1.13.0.
 - The scale benchmark waits up to 120 seconds while the embedder service loads its model or tries a failed load again.
+
+### Changed
+
+- The chunk backfill now honors `memoryEnrichmentThrottleMs`. It waits after each memory that it splits. The admin default of this setting is 200 ms, and chunk vectors are on by default, so a default install now waits 200 ms for each of these memories. The pause is off when the admin key and `MEMORY_ENRICHMENT_THROTTLE_MS` are both 0.
 
 ### Fixed
 

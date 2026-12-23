@@ -70,6 +70,7 @@ from ..shared.runtime_config import (
     server_settings,
 )
 from ..shared.text_scrub import scrub_secrets_text
+from . import backlog_cursor
 from .backlog_cursor import _cascade_disabled_pairs
 from .concepts import extract_concepts
 
@@ -557,10 +558,19 @@ async def _select_batch_rows(
     )
 
     min_content_chars = effective_min_content_chars()
+    lane_since = _iso_seconds_ago(_LANE_ROW_LOOKBACK_SEC)
     try:
-        exclude_pairs = await _cascade_disabled_pairs(sm, min_content_chars=min_content_chars)
+        search = await backlog_cursor.begin_search(sm, min_content_chars=min_content_chars)
+        exclude_pairs = await _cascade_disabled_pairs(
+            sm,
+            min_content_chars=min_content_chars,
+            after_id=search.after_id,
+            captured_since=lane_since,
+        )
+        after_id = await backlog_cursor.advance(sm, search, exclude_pairs)
     except Exception as exc:  # noqa: BLE001 — enrichment waits a tick rather than drop an exclusion
-        logger.warn(f"[MemoryEnrichment] inject-cascade resolution failed: {_brief(exc)}")
+        backlog_cursor.clear()
+        logger.warn(f"[MemoryEnrichment] exclusion or cursor query failed: {_brief(exc)}")
         _note_enrich_selection_stall(type(exc).__name__)
         return None
     live_rows: list[dict[str, Any]] = []
@@ -573,9 +583,10 @@ async def _select_batch_rows(
                 limit=live_cap,
                 exclude_pairs=exclude_pairs,
                 min_content_chars=min_content_chars,
-                captured_since=_iso_seconds_ago(_LANE_ROW_LOOKBACK_SEC),
+                captured_since=lane_since,
             )
         except Exception as exc:  # noqa: BLE001 — the backlog leg below still drains
+            backlog_cursor.clear()
             logger.warn(f"[MemoryEnrichment] live-lane fetch failed: {_brief(exc)}")
             _note_enrich_selection_stall(type(exc).__name__)
             stalled = True
@@ -588,9 +599,14 @@ async def _select_batch_rows(
 
     try:
         backlog_rows = await get_unenriched(
-            sm, limit=batch, exclude_pairs=exclude_pairs, min_content_chars=min_content_chars
+            sm,
+            limit=batch,
+            exclude_pairs=exclude_pairs,
+            min_content_chars=min_content_chars,
+            after_id=after_id,
         )
     except Exception as exc:  # noqa: BLE001
+        backlog_cursor.clear()
         logger.warn(f"[MemoryEnrichment] fetch of unenriched rows failed: {_brief(exc)}")
         _note_enrich_selection_stall(type(exc).__name__)
         return None
@@ -1013,6 +1029,7 @@ async def _backfill_chunks(
                 f"[MemoryEnrichment] chunk embed failed for memory id={row['id']}, "
                 "retrying next tick"
             )
+            await _throttle_pause()
             continue
         try:
             async with sm() as session:
@@ -1034,6 +1051,7 @@ async def _backfill_chunks(
             logger.debug(f"[MemoryEnrichment] chunks discarded, memory id={row['id']} was erased")
         except Exception as exc:  # noqa: BLE001
             logger.warn(f"[MemoryEnrichment] chunk write failed for memory id={row['id']}: {exc}")
+        await _throttle_pause()
     return chunked
 
 

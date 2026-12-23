@@ -17,6 +17,9 @@ ENRICHMENT_KNOB_DEFAULTS: dict[str, Any] = {
     # max(this, the MEMORY_ENRICHMENT_THROTTLE_MS env default): stricter wins,
     # so a deploy-time floor can't be silently lowered from the UI.
     "memoryEnrichmentThrottleMs": 200,
+    # Minutes between full searches of the capture inbox, tri-state like every registry row
+    # (inherit MEMORY_ENRICHMENT_RESCAN_MINUTES). 0 keeps no backlog cursor.
+    "memoryEnrichmentRescanMinutes": None,
     # Ceiling for the jobs-role enrichment tick's AIMD adaptive
     # embed batch size (embed_worker_state.batchCeiling persists the live,
     # possibly-lower, adaptive value across restarts; this is the operator-set

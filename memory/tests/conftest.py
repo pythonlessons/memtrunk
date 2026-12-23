@@ -116,6 +116,7 @@ def _isolate_settings_cache() -> Iterator[None]:
     """
     from memtrunk_memory.clients.embedder_client import reset_models_for_testing
     from memtrunk_memory.ingestion import (
+        backlog_cursor,
         consolidation_throttle,
         enrichment,
         enrichment_backlog_cache,
@@ -140,6 +141,7 @@ def _isolate_settings_cache() -> Iterator[None]:
         enrichment_backlog_cache.reset_for_testing()
         consolidation_throttle.reset_for_testing()
         enrichment._reset_batch_state_for_testing()
+        backlog_cursor.reset()
         live_sessions._reset_state()
         local_selection.reset_for_testing()
         selection_health.reset_for_testing()

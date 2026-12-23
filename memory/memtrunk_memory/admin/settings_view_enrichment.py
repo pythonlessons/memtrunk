@@ -9,9 +9,11 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+from ..ingestion.backlog_cursor import effective_rescan_minutes
 from ..ingestion.enrichment import effective_live_share_pct, effective_live_window_sec
 
 _EFFECTIVE: dict[str, Callable[[], Any]] = {
+    "memoryEnrichmentRescanMinutes": effective_rescan_minutes,
     "memoryEnrichmentLiveSharePct": effective_live_share_pct,
     "memoryEnrichmentLiveWindowSec": effective_live_window_sec,
 }
