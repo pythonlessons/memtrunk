@@ -11,11 +11,11 @@ short identifier is dropped rather than rendered.
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from fnmatch import fnmatchcase
 from functools import cache
 from pathlib import PurePosixPath
-from typing import Final
+from typing import Any, Final
 
 from .runtime_config import bool_setting, get_settings
 
@@ -59,6 +59,11 @@ def sanitize_agent_type(raw: object) -> str | None:
         return None
     stripped = raw.strip()
     return stripped if _AGENT_TYPE_RE.match(stripped) else None
+
+
+def is_agent_row(row: Mapping[str, Any]) -> bool:
+    """Whether *row* is an agent report. Either field names one."""
+    return "agent_reported" in (row.get("tier"), row.get("role"))
 
 
 def server_agent_memory_values() -> tuple[bool, float, float, int]:

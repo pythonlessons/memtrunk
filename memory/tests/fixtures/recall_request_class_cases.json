@@ -1,0 +1,152 @@
+{
+ "rows": [{"ts": "2026-01-01T10:00:00.000Z", "role": "user", "content": "deploy tunnel uses port 4000"}],
+ "settings": {"memoryLoopReadingEnabled": true, "memoryMechanismNoteInSystem": false},
+ "first_message": "deploy tunnel",
+ "control": "which port does the deploy tunnel use?",
+ "with_ledger": {"side_request": "{one_row}", "harness_turn": "{one_row}{directive}"},
+ "cases": [
+  {
+   "name": "status line",
+   "class": "side_request",
+   "content": "Describe your most recent action in 3-5 words.",
+   "system": "<env>\nWorking directory: /srv/dev/alpha\n</env>"
+  },
+  {
+   "name": "compaction",
+   "class": "side_request",
+   "content": "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.",
+   "system": "<env>\nWorking directory: /srv/dev/alpha\n</env>"
+  },
+  {
+   "name": "away recap",
+   "class": "side_request",
+   "content": "The user stepped away and is coming back. Recap in one sentence.",
+   "system": "<env>\nWorking directory: /srv/dev/alpha\n</env>"
+  },
+  {
+   "name": "suggestion",
+   "class": "side_request",
+   "content": "[SUGGESTION MODE: Suggest what the user might naturally type next into Claude Code.]",
+   "system": "<env>\nWorking directory: /srv/dev/alpha\n</env>"
+  },
+  {
+   "name": "web search",
+   "class": "side_request",
+   "content": "Perform a web search for the query: deploy tunnel",
+   "system": "<env>\nWorking directory: /srv/dev/alpha\n</env>"
+  },
+  {
+   "name": "web fetch",
+   "class": "side_request",
+   "content": "Web page content:\n---\ndeploy tunnel page",
+   "system": "<env>\nWorking directory: /srv/dev/alpha\n</env>"
+  },
+  {
+   "name": "classifier, stage one",
+   "class": "side_request",
+   "content": [
+    {"type": "text", "text": "<transcript>\n"},
+    {"type": "text", "text": "User: list the files\n"},
+    {"type": "text", "text": "</transcript>\n"},
+    {"type": "text", "text": "\nStage 1 does NOT apply user intent or ALLOW exceptions. Judge the action."}
+   ],
+   "system": "<env>\nWorking directory: /srv/dev/alpha\n</env>"
+  },
+  {
+   "name": "classifier, review",
+   "class": "side_request",
+   "content": [
+    {"type": "text", "text": "<transcript>\n"},
+    {"type": "text", "text": "User: list the files\n"},
+    {"type": "text", "text": "</transcript>\n"},
+    {"type": "text", "text": "\nReview the classification process and follow it carefully. Judge the action."}
+   ],
+   "system": "<env>\nWorking directory: /srv/dev/alpha\n</env>"
+  },
+  {
+   "name": "classifier, block form",
+   "class": "side_request",
+   "content": [
+    {"type": "text", "text": "<transcript>\n"},
+    {"type": "text", "text": "User: list the files\n"},
+    {"type": "text", "text": "</transcript>\n"},
+    {"type": "text", "text": "\nErr on the side of blocking. Your ENTIRE response MUST begin with <block>"}
+   ],
+   "system": "<env>\nWorking directory: /srv/dev/alpha\n</env>"
+  },
+  {
+   "name": "classifier, block and stage form",
+   "class": "side_request",
+   "content": [
+    {"type": "text", "text": "<transcript>\n"},
+    {"type": "text", "text": "User: list the files\n"},
+    {"type": "text", "text": "</transcript>\n"},
+    {
+     "type": "text",
+     "text": "\nErr on the side of blocking. Stage 1 does NOT apply user intent or ALLOW exceptions."
+    }
+   ],
+   "system": "<env>\nWorking directory: /srv/dev/alpha\n</env>"
+  },
+  {
+   "name": "progress label, by system block",
+   "class": "side_request",
+   "content": "Read two files. Ran the deploy tunnel test.",
+   "system": [
+    {"type": "text", "text": "<env>\nWorking directory: /srv/dev/alpha\n</env>"},
+    {
+     "type": "text",
+     "text": "You write a 3-5 word progress label for a background agent, from short notes about what it is doing."
+    }
+   ]
+  },
+  {
+   "name": "invalid tool call",
+   "class": "harness_turn",
+   "content": "The previous response failed to produce a valid tool call. Try again.",
+   "system": "<env>\nWorking directory: /srv/dev/alpha\n</env>"
+  },
+  {
+   "name": "no visible output",
+   "class": "harness_turn",
+   "content": "[Your previous response had no visible output. Continue.]",
+   "system": "<env>\nWorking directory: /srv/dev/alpha\n</env>"
+  },
+  {
+   "name": "output limit",
+   "class": "harness_turn",
+   "content": "Output token limit hit. Resume directly — no apology, no recap of what you were doing.",
+   "system": "<env>\nWorking directory: /srv/dev/alpha\n</env>"
+  },
+  {
+   "name": "coordinator relay",
+   "class": "harness_turn",
+   "content": "The coordinator sent a message while you were working:\ncheck the tunnel",
+   "system": "<env>\nWorking directory: /srv/dev/alpha\n</env>"
+  },
+  {
+   "name": "cross session relay",
+   "class": "harness_turn",
+   "content": "Another Claude session sent a message while you were working:\n<agent-message from=\"worker\">done</agent-message>",
+   "system": "<env>\nWorking directory: /srv/dev/alpha\n</env>"
+  },
+  {
+   "name": "compaction resume",
+   "class": "harness_turn",
+   "content": "This session is being continued from a previous conversation that ran out of context. The summary follows.",
+   "system": "<env>\nWorking directory: /srv/dev/alpha\n</env>"
+  },
+  {
+   "name": "skill load",
+   "class": "harness_turn",
+   "content": [
+    {
+     "type": "text",
+     "text": "<command-message>notes</command-message>\n<command-name>notes</command-name>\n<skill-format>true</skill-format>"
+    },
+    {"type": "text", "text": "Base directory for this skill: /srv/dev/alpha/skills/notes\n\n# Notes"}
+   ],
+   "system": "<env>\nWorking directory: /srv/dev/alpha\n</env>"
+  }
+ ]
+}

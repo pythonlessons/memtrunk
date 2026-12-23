@@ -5,6 +5,7 @@ import pytest
 
 from memtrunk_memory.shared.settings import get_memory_settings
 from memtrunk_memory.retrieval import recall as recall_mod
+from memtrunk_memory.retrieval.agent_recall import NO_AGENT_ROWS
 from memtrunk_memory.retrieval.candidate_scorer import FakeCandidateScorer
 
 NOW = "2026-09-30T12:00:00Z"
@@ -214,6 +215,7 @@ async def run_summary_writer(
         get_memory_sessionmaker=get_memory_sessionmaker,
         server_settings=lambda: {},
         effective_recall_config_fingerprint=lambda: "default",
+        scope=SimpleNamespace(agent_policy=NO_AGENT_ROWS),
         effective_injection_max_chars=lambda: 8000,
         now_iso=lambda: NOW,
         get_request_id=lambda: None,

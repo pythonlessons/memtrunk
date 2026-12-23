@@ -33,7 +33,9 @@ from ..shared.models import (
     MemoryInjectionQuery,
     UsefulnessToolExcerpt,
 )
+from ..shared.memory_state import AgentReportWindow, agent_report_window
 from ..shared.platform.clock import now_iso
+from ..shared.platform.logs import logger
 from ..shared.principal import (
     OrgSnapshot,
     PrincipalSnapshot,
@@ -568,6 +570,23 @@ async def get_inject_scopes_for_users(
     return _fold_scopes(tuple(row) for row in rows.all())
 
 
+def _view_agent_window(principal: MemoryPrincipal, org_defaults: object) -> AgentReportWindow:
+    """The agent-report consent for a recall. An error here closes agent reports only, and the
+    rest of the user's memory stays as it is."""
+    try:
+        return agent_report_window(
+            {
+                "agentMemoryOptInAt": principal.agentMemoryOptInAt,
+                "memoryGrants": principal.memoryGrants,
+                "memorySelf": principal.memorySelf,
+            },
+            org_defaults,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warn(f"[memory] agent consent read failed: {type(exc).__name__}")
+        return AgentReportWindow(False)
+
+
 async def load_view(session: AsyncSession, user_id: str) -> PrincipalView | None:
     """The user's principal as one recall request needs it, or None when there is no mirror row.
 
@@ -578,6 +597,7 @@ async def load_view(session: AsyncSession, user_id: str) -> PrincipalView | None
         return None
     on, off = (await get_inject_scopes_for_users(session, [user_id])).get(user_id, (set(), set()))
     org_memory_enabled, org_defaults = await get_org_gate(session, principal.orgId)
+    agent = _view_agent_window(principal, org_defaults)
     return PrincipalView(
         user_id=user_id,
         org_id=principal.orgId,
@@ -592,4 +612,6 @@ async def load_view(session: AsyncSession, user_id: str) -> PrincipalView | None
         ),
         links=dict(principal.links),
         scope=ProjectInjectScope(frozenset(on), frozenset(off)),
+        agent_allowed=agent.active,
+        agent_since=agent.enabled_at,
     )

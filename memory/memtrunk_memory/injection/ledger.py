@@ -23,7 +23,7 @@ from __future__ import annotations
 import hashlib
 import json
 import time
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -31,6 +31,7 @@ from typing import Any
 # memory/ subpackage can silently resolve to a memory-local `metrics`.
 from ..shared.platform import metrics
 
+from ..shared.recall_content import agent_reported_recall_enabled
 from ..shared.runtime_config import get_settings, int_setting
 from . import ledger_erase
 from .ledger_erase import RowSources
@@ -85,6 +86,8 @@ class SessionLedger:
     # The users whose rows the entries hold, beside the user of the ledger key.
     owners: set[str] = field(default_factory=set)
     unknown_owners: bool = False
+    # The consent start of each agent report in the entries. None is the start in local mode.
+    agent_starts: set[str | None] = field(default_factory=set)
     updated_at: float = field(default_factory=time.monotonic)
 
 
@@ -327,6 +330,7 @@ def append_entry(
             ledger.unknown_owners = True
         else:
             ledger.owners.update(sources.owners)
+        ledger.agent_starts.update(sources.agent_starts)
         ledger.messages_len_at_write = messages_len
         ledger.anchor_hash = anchor_hash
         ledger.updated_at = time.monotonic()
@@ -384,10 +388,13 @@ def append_hop_entry(
     still injects *text* into the current request's live reissue regardless — only
     whether a LATER request replays it depends on the return value.
 
-    Pass the *sources* object that ``run_hop`` filled for *text*. Without it, the save is
-    refused when any erase ran in the last 10 minutes, and each later erase of any user drops
-    the ledger.
+    Pass the *sources* object that ``run_hop`` filled for *text*. Without it, or with an object
+    that no hop filled, the save is refused while recall of agent reports is on, because the
+    ledger could not record the consent of a report. With that setting off, the save is refused
+    when any erase ran in the last 10 minutes, and each later erase of any user drops the ledger.
     """
+    if (sources is None or sources.since is None) and agent_reported_recall_enabled():
+        return False
     entry = LedgerEntry(
         turn_index=turn_index,
         role="user",
@@ -440,7 +447,13 @@ def append_remote_hop_entry(
 
 
 def seed_from_parent(
-    *, user_id: str, pin_key: str, parent_pin_key: str, turn_index: int, messages: list[Any]
+    *,
+    user_id: str,
+    pin_key: str,
+    parent_pin_key: str,
+    turn_index: int,
+    messages: list[Any],
+    may_copy: Callable[[SessionLedger], bool] | None = None,
 ) -> SessionLedger | None:
     """Seed a brand-new child ledger from *parent_pin_key*'s entries, by CONTENT.
 
@@ -453,13 +466,14 @@ def seed_from_parent(
     parent's directive (at most one, on its first entry) rides along as the seeded
     entry's own directive segment, so it lands AFTER all the seeded memory it refers
     to and stays droppable when the child's request is unarmed.
-    Returns None on any of: the parent has no ledger, an empty one, or the append
-    was refused past memoryLedgerMaxEntries — the caller then proceeds exactly as
-    it would on any other ledger miss (its own eager recall runs instead).
+    Returns None on any of: the parent has no ledger, an empty one, one that
+    *may_copy* refuses, or the append was refused past memoryLedgerMaxEntries. The
+    caller then proceeds exactly as it would on any other ledger miss (its own eager
+    recall runs instead).
     """
     since = ledger_erase.erase_number()
     parent = get_ledger(user_id=user_id, pin_key=parent_pin_key)
-    if parent is None or not parent.entries:
+    if parent is None or not parent.entries or (may_copy and not may_copy(parent)):
         return None
     entry = LedgerEntry(
         turn_index=turn_index,
@@ -476,7 +490,9 @@ def seed_from_parent(
         entry=entry,
         messages_len=len(messages),
         anchor_hash=canonical_turn_hash(messages[0]),
-        sources=RowSources(None if parent.unknown_owners else parent.owners, since),
+        sources=RowSources(
+            None if parent.unknown_owners else parent.owners, since, parent.agent_starts
+        ),
     ):
         return None
     seeded = ensure_ledger(user_id=user_id, pin_key=pin_key)

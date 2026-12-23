@@ -40,6 +40,7 @@ from __future__ import annotations
 import re
 from collections.abc import Collection, Mapping
 from contextvars import ContextVar
+from types import SimpleNamespace
 from typing import Any, Literal, NamedTuple, cast
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -50,10 +51,19 @@ from ..retrieval.recall import recall
 from ..shared.memory_service_wire import NOTE_ARMS, HopServiceRequest, HopServiceResponse
 from ..shared.project_scope import ProjectInjectScope
 from ..shared.recall_suppression import RecallSuppressionScope
-from ..shared.render_text import rendered_row_content
 from ..shared.runtime_config import bool_setting, get_settings, int_setting, server_settings
+from .hop_render import (
+    HOP_CHAR_CAP,
+    MEMORY_CLOSE_TAG,
+    MEMORY_OPEN_TAG,
+    grow_block,
+    render_hop_rows,
+    wrap_hop_block,
+)
 from .ledger import append_remote_hop_entry
 from .ledger_erase import RowSources, admit_hop, erase_number
+from .principal_gate import request_agent_policy
+from .report_consent import hop_starts
 from .search_tool import memory_search_tool_armed
 
 # Both directives name their own provenance and stay PRESENCE-NEUTRAL about the block —
@@ -106,10 +116,7 @@ MEMORY_MECHANISM_NOTE = (
     "as the answer, and a stray tag inside it is removed before delivery — so the tag is "
     "absent entirely unless another lookup is genuinely needed."
 )
-HOP_CHAR_CAP = 8000
 DEFAULT_MAX_HOPS = 2
-MEMORY_OPEN_TAG = "<recalled_memory>"
-MEMORY_CLOSE_TAG = "</recalled_memory>"
 SEARCH_OPEN_TAG = "<memory_search>"
 SEARCH_CLOSE_TAG = "</memory_search>"
 MAX_SEARCH_QUERY_CHARS = 512
@@ -546,66 +553,6 @@ def strip_search_pair(text: str, *, window_chars: int) -> str:
     return text if span is None else text[: span[0]] + text[span[1] :]
 
 
-def render_hop_rows(rows: list[dict[str, Any]], cap: int = HOP_CHAR_CAP) -> str:
-    """Render best-first *rows* into hop-evidence lines.
-
-    Harness parity (an eval harness renders hop rows the same way): one line per row
-    formatted ``[ts] speaker: content`` (speaker = knowledgeType, else role, else
-    ""; content whitespace-collapsed), empty-content rows skipped. Whole rows
-    only — a row that would push the running total past *cap* is dropped (and
-    everything after it, since *rows* is best-first), never truncated mid-row.
-
-    Content goes through shared/render_text's rendered_row_content — the same callable the
-    initial block uses, so the parity above is structural for the part that matters most. A
-    hop's evidence lands INSIDE a ``<recalled_memory>`` block (spliced by grow_block, or
-    wrapped as its own by wrap_hop_block), so an unescaped hop row could close that block
-    early or forge harness scaffolding exactly as a first-pass row could — and loop
-    reading can be switched on, and injection has the same exposure.
-    """
-    lines: list[str] = []
-    used = 0
-    for row in rows:
-        if row.get("tier") == "agent_reported" or row.get("role") == "agent_reported":
-            continue
-        content = rendered_row_content(str(row.get("content") or ""))
-        if not content:
-            continue
-        speaker = row.get("knowledgeType") or row.get("role") or ""
-        line = f"[{row.get('ts') or ''}] {speaker}: {content}"
-        if used + len(line) + 1 > cap:
-            break
-        lines.append(line)
-        used += len(line) + 1
-    return "\n".join(lines)
-
-
-def grow_block(block: str, rendered: str) -> str:
-    """Splice *rendered* hop evidence into *block* immediately before its
-    closing ``</recalled_memory>`` tag.
-
-    Mirrors an eval harness's append-only hop-evidence
-    contract at the block-string level: existing bytes are never touched, only
-    grown (a prior rebuild-on-hop redesign that dropped evidence measured
-    worse). No-op — *block* returned unchanged — when *rendered* is empty or
-    the close tag is absent from *block*.
-    """
-    if not rendered or MEMORY_CLOSE_TAG not in block:
-        return block
-    return block.replace(MEMORY_CLOSE_TAG, f"\n\n{rendered}\n{MEMORY_CLOSE_TAG}", 1)
-
-
-def wrap_hop_block(rendered: str) -> str:
-    """Wrap one hop's rendered evidence as its OWN standalone recalled-memory block.
-
-    The memory-ledger path's counterpart to grow_block: there, a hop's evidence becomes
-    a NEW ledger entry pinned at the current tail turn (the host Claude pool x
-    memory/injection/ledger.py::append_hop_entry) rather than being spliced into an
-    entry already frozen, so it needs its own open/close pair instead of grow_block's
-    insert-before-the-close-tag splice.
-    """
-    return f"{MEMORY_OPEN_TAG}\n{rendered}\n{MEMORY_CLOSE_TAG}"
-
-
 def filter_new_rows(rows: list[dict[str, Any]], seen_ids: set[Any]) -> list[dict[str, Any]]:
     """Keep only *rows* whose id isn't already in *seen_ids*, growing it in place
     with the ids of the rows kept."""
@@ -630,6 +577,7 @@ async def run_hop(
     exclude_session_id: str | None = None,
     requester_agent_id: str | None = None,
     agent_scoped_readmit: bool = False,
+    agent_reports: bool = False,
     sources: RowSources | None = None,
 ) -> str | None:
     """One evidence-loop hop: recall *query*, keep only rows not yet in
@@ -659,6 +607,10 @@ async def run_hop(
     captured must not be recalled back into it mid-answer either.
     *requester_agent_id* and *agent_scoped_readmit* carry the eager recall's own-session
     fallback rule, so a hop re-admits the same rows the eager recall may and no others.
+    *agent_reports* only asks for agent reports. The hop reads the setting and the consent of the
+    requesting user again, so it can show fewer reports than the eager recall and never more
+    people. False, the default, shows none. A hop without *sources* shows none either, because the
+    save could not record the consent of a report.
 
     *question_type* is the INITIAL recall's type, not a fresh classification of this
     hop's *query*: the hop query is a fragment the model asked for in service of the
@@ -670,6 +622,10 @@ async def run_hop(
     """
     try:
         since = erase_number()
+        policy = None
+        if agent_reports and sources is not None:
+            caller = user_id if isinstance(user_id, str) else user_id[0]
+            policy = await request_agent_policy(SimpleNamespace(state=SimpleNamespace()), caller)
         rows = await recall(
             sm,
             user_id=user_id,
@@ -684,6 +640,7 @@ async def run_hop(
             exclude_session_id=exclude_session_id,
             requester_agent_id=requester_agent_id,
             agent_scoped_readmit=agent_scoped_readmit,
+            agent_policy=policy,
         )
         unseen = [row for row in rows if row["id"] not in seen_ids]
         if not admit_hop(unseen, user_id, since=since, sources=sources):
@@ -691,7 +648,10 @@ async def run_hop(
         new_rows = filter_new_rows(rows, seen_ids)
         if not new_rows:
             return None
-        return render_hop_rows(new_rows) or None
+        rendered = render_hop_rows(new_rows) or None
+        if sources is not None and policy is not None:
+            sources.agent_starts = hop_starts(policy, new_rows, rendered or "")
+        return rendered
     except Exception as exc:  # noqa: BLE001
         logger.warn(f"loop-reading hop recall failed: {exc}")
         return None
@@ -731,6 +691,7 @@ async def execute_service_hop(req: HopServiceRequest) -> HopServiceResponse:
         exclude_session_id=req.exclude_session_id,
         requester_agent_id=req.requester_agent_id,
         agent_scoped_readmit=req.agent_scoped_readmit,
+        agent_reports=req.agent_reports,
         sources=sources,
     )
     new_ids = sorted(seen - set(req.seen_ids))

@@ -94,7 +94,7 @@ MEMORY_SERVICE_AUTH_TOKENS>`. `POST /mcp` and `POST /v1/ingest` also accept a se
 
 With the setting `memoryLedgerEnabled` on, recall saves each recalled block in process memory. Later
 requests of the same session send that block again. With project sharing, one block can hold rows of
-more than one user.
+more than one user. A block with an agent report also has a [consent rule](https://github.com/pythonlessons/memtrunk/blob/main/docs/how-it-works.md#optional-settings-for-the-blocks).
 
 An erase of a user clears each saved block that holds rows of that user. Other blocks stay. The clear
 runs when the erase ends. A recall or a hop that is still running at that time sends and saves
@@ -120,10 +120,10 @@ The clear works in one process only.
 An erase can also run in a process that does not serve recall, such as an admin script. In that case,
 restart each process that serves recall.
 
-If your program runs a hop itself, pass a new `RowSources` object for each hop. Give the same object
-to `run_hop` and to `append_hop_entry`. Without it, the save is refused when any erase ran in the
-last 10 minutes. A saved block without it is cleared by each later erase of any user. If your program
-deletes memory rows in another way, call `reset_owner(user_id=...)` after the commit.
+If your program runs a hop itself, pass a new `RowSources` object for each hop to `run_hop`. Give the
+same object to `append_hop_entry`. Without it, a hop shows no agent report, and a save is refused while
+report recall is on or if an erase ran in the last 10 minutes. A block saved without it is cleared by
+each later erase. For another way to delete rows, call `reset_owner(user_id=...)` after the commit.
 
 ## Lock files
 
@@ -147,7 +147,7 @@ in the section "Run and test".
 `MemorySettings` (`memtrunk_memory/shared/settings.py`) reads every key, and `.env.example` lists
 each one. The database defaults to SQLite under `./data`. `MEMTRUNK_CONFIG_DIR` moves that
 directory. On PostgreSQL, set `MEMORY_DATABASE_URL`. Behind PgBouncer, also set
-`MEMORY_DATABASE_DIRECT_URL`.
+`MEMORY_DATABASE_DIRECT_URL`. Some [optional settings](https://github.com/pythonlessons/memtrunk/blob/main/docs/how-it-works.md#optional-settings-for-the-blocks) change the recall and live-sessions blocks.
 
 The service has no embedder until you set one, so its recall is lexical only. Dense recall needs
 a model. The setting `MEMORY_EMBEDDING_PROVIDER` takes one of four values. Any other value is a

@@ -33,6 +33,8 @@ from tests.attempt_fence_support import clock, fence_db  # noqa: F401 — fixtur
 from tests.agent_report_support import selector_db  # noqa: F401 — fixture for the agent-report selector tests
 from tests.environment_support import environment_is_restored_after_each_module  # noqa: F401 — autouse fixture: no module sees the environment changes of an earlier one
 from tests.local_service_support import _no_service_outlives_the_session, data_dir  # noqa: F401 — fixtures for the warm local service tests
+from tests.recall_block_support import recall_env  # noqa: F401 — fixture for the recall block tests
+from tests.recall_session_support import recall_session  # noqa: F401 — fixture for the session cases
 from tests.service_support import make_service  # noqa: F401 — fixture for the standalone-service tests
 from tests.settings_support import reset_settings_caches
 from tests.subagent_recall_support import subagent_recall_env  # noqa: F401 — fixture for the subagent recall tests

@@ -5,7 +5,8 @@ Same-user-scoped ONLY: every query below
 filters on the CALLING session's own ``userId``, so this can never surface another user's
 session — there is no cross-user visibility here, unlike memory project-sharing (a
 different, pre-existing feature; see ``shared.project_scope``). The resolved user/admin/org
-memory gate and caller-owned project hierarchy also apply. Scope and unattributed consent
+memory gate and caller-owned project hierarchy also apply. A scope that the request carries
+can only narrow the mirrored one. Both scopes and unattributed consent
 are part of the cache identity; failed consent lookup returns no block, never a permissive
 fallback. Disabled cached workspace paths suppress the entire sibling, not just its path.
 
@@ -13,6 +14,10 @@ Scope is applied to a bounded superset (24 sessions, 4 groups and 4 focus candid
 session), not before the caps: when every candidate in a bucket is in an excluded project, an
 in-scope one beyond the cap is not seen and the session or its focus line is omitted (see
 ``shared.live_session_facts``). That only ever narrows the block; it cannot leak.
+
+Two opt-in settings narrow what the block shows. ``memoryLiveSessionsSameProject`` lists only
+activity in the project of the request, under each key that the user's project links give it.
+``memoryLiveSessionsShortPath`` shows only the last part of a workspace path.
 
 Content is deliberately structural, never conversational: a short session id, its
 workspace path + git branch, how long ago it was last active, and a "structural focus" line
@@ -32,9 +37,9 @@ needs). ``live_sessions`` is registered in ``render_text._FORGEABLE_TAGS`` for e
 Read mechanics mirror ``recall_injection.build_recalled_memory_deadlined``: deadline-bounded
 (reusing the same ``memoryRecallDeadlineMs`` budget — this is proxy-hot-path work ahead of
 the same request, not a distinct budget worth its own knob), fails open to no block on ANY
-error (not just a timeout), and cached ``_CACHE_TTL_SECONDS`` per (userId, sessionId) — see
-``build_live_sessions_deadlined``'s docstring for why the cache key includes the session id
-rather than being purely per-user.
+error (not just a timeout), and cached ``_CACHE_TTL_SECONDS`` under a ``_CacheKey`` — see the
+comment above ``_cache`` for why the key includes the session id rather than being purely
+per-user.
 
 Dependency-graph rule (see memory/__init__.py): this module imports config, shared/runtime_config (the admin gate) and shared/render_text
 (``escape_forged_tags``) plus its ``injection``-subpackage siblings ``.placement``
@@ -47,7 +52,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -59,7 +64,13 @@ from ..shared.platform.logs import logger
 from ..shared.platform.clock import iso_after_seconds
 from ..shared.live_session_facts import SiblingFacts
 from ..shared.memory_service_wire import LiveSessionsServiceRequest, LiveSessionsServiceResponse
-from ..shared.project_scope import ProjectInjectScope
+from ..shared.project_scope import (
+    ProjectInjectScope,
+    expand_project_scope,
+    is_ancestor_or_self,
+    path_segments,
+)
+from ..shared.recall_content import live_sessions_same_project, live_sessions_short_path
 from ..shared.render_text import escape_forged_tags
 from ..shared.runtime_config import bool_setting, get_settings
 from .placement import place_block, tail_user_index
@@ -79,7 +90,7 @@ _MAX_CHARS = 600
 _RECENT_ACTIVITY_WINDOW_MINUTES = 30
 _MAX_CANDIDATE_SIBLINGS = 8
 _CACHE_TTL_SECONDS = 30.0
-# Self-bounding in practice (distinct (userId, sessionId) pairs seen in the last
+# Self-bounding in practice (distinct cache keys seen in the last
 # _CACHE_TTL_SECONDS), same reasoning as the host application's model-cooldowns dict —
 # but sessions churn far more than accounts, so a hard ceiling plus opportunistic
 # expired-entry eviction (see _cache_set) still bounds long-run growth.
@@ -108,26 +119,58 @@ FactsProvider = Callable[[str, str, str], Awaitable[Sequence[SiblingFacts]]]
 """``(user_id, session_id, since_iso)`` -> facts for that user's OTHER sessions active since then."""
 
 
+def _project_of(key: str, links: Mapping[str, str]) -> str:
+    """The git key that *links* give to *key* or to its nearest linked directory, else *key*."""
+    if key.startswith("git:"):
+        return key
+    above = [path for path in links if is_ancestor_or_self(path, key)]
+    return links[max(above, key=lambda path: len(path_segments(path)))] if above else key
+
+
+def _excluded(scopes: tuple[ProjectInjectScope, ...], project: str | None) -> bool:
+    """True when at least one of *scopes* switches *project* off."""
+    return any(scope.is_excluded(project) for scope in scopes)
+
+
 def _select_siblings(
     facts: Sequence[SiblingFacts],
     *,
-    scope: ProjectInjectScope,
+    scopes: tuple[ProjectInjectScope, ...],
     capture_unattributed_enabled: bool,
     limit: int,
+    links: Mapping[str, str],
+    only_projects: frozenset[str | None] | None = None,
 ) -> list[_SiblingSession]:
     """The siblings to list, newest first, from the gateway's superset of *facts*.
 
-    A project is usable when the caller's scope does not exclude it and it is not an
+    A project is usable when none of *scopes* excludes it and it is not an
     unattributed (NULL-project) capture the user switched off. A session's last activity is its
     newest usable group and its focus the first usable candidate (the gateway orders them
     most-frequent first). The *limit* is applied BEFORE the workspace check, as it always was: a
     sibling whose cached workspace is excluded is dropped entirely but still used up a slot.
+
+    *only_projects* narrows the usable projects to these keys. A sibling is then also dropped when
+    its workspace names a project but none of these keys, because its path and branch would show.
+    The same applies when one workspace key belongs to another project: a git key outside
+    *only_projects*, or a directory that *links* put there, itself or through its nearest linked
+    directory. The limit: a directory without a link is no evidence. So a second clone with the
+    identity of the request project stays, and its path and branch show.
     """
 
     def usable(project: str | None) -> bool:
-        return not (
-            scope.is_excluded(project) or (project is None and not capture_unattributed_enabled)
-        )
+        if _excluded(scopes, project) or (project is None and not capture_unattributed_enabled):
+            return False
+        return only_projects is None or project in only_projects
+
+    def elsewhere(keys: tuple[str | None, ...]) -> bool:
+        named = [key for key in keys if key is not None]
+        if only_projects is None or not named:
+            return False
+        if only_projects.isdisjoint(named):
+            return True
+        # A key of the request project is never evidence, also below a directory of another one.
+        others = (_project_of(key, links) for key in named if key not in only_projects)
+        return any(other.startswith("git:") and other not in only_projects for other in others)
 
     candidates = [
         (fact, last_ts)
@@ -138,15 +181,14 @@ def _select_siblings(
     candidates.sort(key=lambda pair: pair[1], reverse=True)
     siblings = []
     for fact, last_ts in candidates[:limit]:
-        if (workspace := fact.workspace) is not None and any(
-            scope.is_excluded(project)
-            for project in (
+        if (workspace := fact.workspace) is not None:
+            keys = (
                 workspace.repo_identity,
                 workspace.fallback_project,
                 workspace.workspace_path_raw,
             )
-        ):
-            continue
+            if any(_excluded(scopes, key) for key in keys) or elsewhere(keys):
+                continue
         focus = next((c for c in fact.focus if usable(c.project)), None)
         siblings.append(
             _SiblingSession(
@@ -192,12 +234,20 @@ def _describe_focus(tool: str | None, category: str | None, subagent_type: str |
     return f" — working on {label}"
 
 
-def _format_sibling_line(sibling: _SiblingSession, *, now: datetime) -> str:
+def _short_path(path: str) -> str:
+    """The last part of *path*, on one line. A root and a blank path stay as they are."""
+    line = " ".join(path.split())
+    parts = [part for piece in line.replace("\\", "/").split("/") if (part := piece.strip())]
+    return parts[-1] if parts else line
+
+
+def _format_sibling_line(sibling: _SiblingSession, *, now: datetime, short_path: bool) -> str:
     """One RAW (unescaped) description line for *sibling* — the caller escapes THIS
     assembled line, never ``sibling.git_branch``/``sibling.workspace_path_raw`` individually
     (see the module docstring's Security note).
     """
-    location = sibling.workspace_path_raw or "unknown workspace"
+    path = sibling.workspace_path_raw or ""
+    location = (_short_path(path) if short_path else path) or "unknown workspace"
     if sibling.git_branch:
         location = f"{location} @ {sibling.git_branch}"
     focus = _describe_focus(sibling.tool, sibling.category, sibling.subagent_type)
@@ -205,7 +255,9 @@ def _format_sibling_line(sibling: _SiblingSession, *, now: datetime) -> str:
     return f"- {_short_id(sibling.session_id)}: {location}, active {age}{focus}"
 
 
-def _assemble_block(siblings: Sequence[_SiblingSession], *, now: datetime) -> str | None:
+def _assemble_block(
+    siblings: Sequence[_SiblingSession], *, now: datetime, short_path: bool = False
+) -> str | None:
     """The full ``<live_sessions>`` text, hard-capped at ``_MAX_CHARS`` TOTAL, or None for
     an empty *siblings*. Best-first (siblings arrive most-recently-active first — see
     ``_sibling_session_ids``): a sibling that would push the block over budget is dropped
@@ -222,7 +274,7 @@ def _assemble_block(siblings: Sequence[_SiblingSession], *, now: datetime) -> st
         # workspace_path_raw individually) is the security-critical ordering — see the
         # module docstring. Measuring the cap AFTER escaping (not before) is what keeps
         # the 600-char hard cap true even in the adversarial case escaping grows a line.
-        line = escape_forged_tags(_format_sibling_line(sibling, now=now))
+        line = escape_forged_tags(_format_sibling_line(sibling, now=now, short_path=short_path))
         if used + len(line) + 1 > budget:
             break
         kept.append(line)
@@ -233,13 +285,24 @@ def _assemble_block(siblings: Sequence[_SiblingSession], *, now: datetime) -> st
     return f"{_LIVE_SESSIONS_OPEN}\n{_LIVE_SESSIONS_HEADER}\n{body}\n{_LIVE_SESSIONS_CLOSE}"
 
 
-# {(userId, sessionId): (monotonic_expiry, block)}. Keyed on the PAIR, not userId alone:
+# {_CacheKey: (monotonic_expiry, block)}. The key holds the session id, not the userId alone:
 # the query underneath excludes the CALLING session's own id, so a per-user-only cache
 # would hand session Y the block computed for session X's own request (which describes
 # "every OTHER session of this user", i.e. INCLUDES Y) — Y would see itself listed as a
 # sibling. A tuple key, not an f"{user_id}:{session_id}" string: either id containing a
 # literal ":" would otherwise let two genuinely different pairs collide on one cache slot.
-_CacheKey = tuple[str, str, frozenset[str], frozenset[str], bool]
+# The project, the project links and both content settings are part of the key: each one changes
+# the block.
+_CacheKey = tuple[
+    str,
+    str,
+    tuple[ProjectInjectScope, ...],
+    bool,
+    str | None,
+    frozenset[str | None] | None,
+    frozenset[tuple[str, str]],
+    bool,
+]
 _cache: dict[_CacheKey, tuple[float, str | None]] = {}
 
 
@@ -256,11 +319,11 @@ def _cache_get(cache_key: _CacheKey) -> tuple[bool, str | None]:
 
 def _cache_set(cache_key: _CacheKey, block: str | None) -> None:
     # Eviction here only removes ALREADY-expired entries, so this bound is soft, not hard:
-    # if _CACHE_MAX_ENTRIES distinct pairs are simultaneously live within one TTL window,
+    # if _CACHE_MAX_ENTRIES distinct keys are simultaneously live within one TTL window,
     # none of them has expired yet and the dict grows past the ceiling until some do. Same
     # class of soft bound as the host application's model-cooldowns dict (no hard LRU there
-    # either) — acceptable here because the key space is bounded by concurrently active
-    # (user, session) pairs, not by unbounded external input.
+    # either) — acceptable here because the key space is bounded by the concurrently active
+    # sessions, not by unbounded external input.
     if len(_cache) >= _CACHE_MAX_ENTRIES:
         now = time.monotonic()
         for key in [k for k, (expires_at, _block) in _cache.items() if now >= expires_at]:
@@ -272,9 +335,11 @@ async def _build_live_sessions_block(
     user_id: str,
     session_id: str,
     *,
-    scope: ProjectInjectScope,
+    scopes: tuple[ProjectInjectScope, ...],
     capture_unattributed_enabled: bool,
     facts_provider: FactsProvider,
+    project: str | None,
+    links: Mapping[str, str],
 ) -> str | None:
     """The live-sessions block for this request, or None. Zero hot-path work when the
     master gate is off (checked first, before the cache or the facts provider) — mirrors
@@ -282,12 +347,20 @@ async def _build_live_sessions_block(
     """
     if not memory_live_sessions_enabled():
         return None
+    only_projects: frozenset[str | None] | None = None
+    if live_sessions_same_project():
+        expanded = None if project is None else expand_project_scope(links, project)
+        only_projects = frozenset(expanded if isinstance(expanded, list) else [expanded])
+    short_path = live_sessions_short_path()
     cache_key = (
         user_id,
         session_id,
-        scope.explicit_on,
-        scope.explicit_off,
+        scopes,
         capture_unattributed_enabled,
+        project,
+        only_projects,
+        frozenset(links.items()),
+        short_path,
     )
     hit, cached = _cache_get(cache_key)
     if hit:
@@ -295,11 +368,13 @@ async def _build_live_sessions_block(
     since_iso = iso_after_seconds(-_RECENT_ACTIVITY_WINDOW_MINUTES * 60)
     siblings = _select_siblings(
         await facts_provider(user_id, session_id, since_iso),
-        scope=scope,
+        scopes=scopes,
         capture_unattributed_enabled=capture_unattributed_enabled,
         limit=_MAX_CANDIDATE_SIBLINGS,
+        links=links,
+        only_projects=only_projects,
     )
-    block = _assemble_block(siblings, now=datetime.now(UTC))
+    block = _assemble_block(siblings, now=datetime.now(UTC), short_path=short_path)
     _cache_set(cache_key, block)
     return block
 
@@ -330,21 +405,26 @@ async def build_live_sessions_deadlined(
         return None
     if project is None and not capture_unattributed_enabled:
         return None
+
     async def build() -> str | None:
         # The request-carried flag and user id above only narrow; the mirrored principal of the
         # user whose sessions are read authorises. Unknown is closed, a read error included.
         if (view := await open_principal(request, user_id)) is None:
             return None
-        if (scope := getattr(request.state, "_memory_inject_scope", None)) is None:
-            scope = request.state._memory_inject_scope = view.scope
-        if scope.is_excluded(project):
+        if (held := getattr(request.state, "_memory_inject_scope", None)) is None:
+            held = request.state._memory_inject_scope = view.scope
+        # A held scope can come from an earlier failed read, so it never replaces the mirrored one.
+        scopes = (view.scope, held)
+        if _excluded(scopes, project):
             return None
         return await _build_live_sessions_block(
             user_id,
             session_id,
-            scope=scope,
+            scopes=scopes,
             capture_unattributed_enabled=capture_unattributed_enabled,
             facts_provider=facts_provider,
+            project=project,
+            links=view.links,
         )
 
     try:
@@ -364,7 +444,8 @@ async def execute_service_live_sessions(
 ) -> LiveSessionsServiceResponse:
     """Memory Service side of the live-sessions lookup: the same deadline-wrapped build, against
     a synthetic request-state carrier. A caller-supplied *inject_scope* (the one the recall
-    reply handed back) is pre-seeded on the carrier so this call skips its own scope query."""
+    reply handed back) is pre-seeded on the carrier. It only narrows: a project is also out when
+    the mirrored scope of the user excludes it."""
     state = SimpleNamespace(
         proxy_memory_enabled=req.proxy_memory_enabled, proxy_user_id=req.proxy_user_id
     )

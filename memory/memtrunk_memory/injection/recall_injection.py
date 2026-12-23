@@ -19,7 +19,7 @@ import time
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, replace
 from types import SimpleNamespace
-from typing import AbstractSet, Any, NamedTuple
+from typing import Any, NamedTuple
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -27,7 +27,6 @@ from ..observability import low_confidence_alert, recall_metrics
 from ..repositories import (
     injection_event,
     memory_injection_query,
-    principals,
     project_memory_sources,
     recall_stat,
     summarizer_config,
@@ -38,6 +37,7 @@ from ..retrieval.query_construction import (
     effective_query_max_chars,
     is_multi_hop_shaped,
 )
+from ..retrieval.agent_recall import NO_AGENT_ROWS, AgentRecallPolicy
 from ..retrieval.recall import effective_recall_config_fingerprint, recall
 from ..retrieval.temporal import parse_time_window
 from ..shared import extensions, recall_timing
@@ -52,11 +52,10 @@ from ..shared.platform.engine import get_memory_sessionmaker
 from ..shared.platform.logs import logger, safe_exc_text
 from ..shared.platform.periodic import await_pending_tasks
 from ..shared.principal import PrincipalView
+from ..shared.recall_content import recall_raw_turns_enabled
 from ..shared.project_scope import (
     ProjectInjectScope,
     expand_project_scope,
-    inject_state_for_project,
-    is_share_eligible,
 )
 from ..shared.recall_suppression import (
     RecallSuppressionScope,
@@ -65,7 +64,6 @@ from ..shared.recall_suppression import (
 from ..shared.request_context import get_request_id, persistence_guard
 from ..shared.request_state import RequestStateCarrier
 from ..shared.runtime_config import (
-    bool_setting,
     get_settings,
     low_confidence_floor_default,
     server_settings,
@@ -105,13 +103,16 @@ from .loop_reading import (
     message_loop_directive,
 )
 from .loop_context import LedgerHopTarget, LoopReadingContext, build_loop_context
+from .loop_context import loop_to_wire as _loop_to_wire
 from .placement import tail_user_index
-from .principal_gate import open_principal
+from .principal_gate import open_principal, request_agent_policy
 from .recall_query_record import build_record, capture_requested, mirror_consents
+from .report_consent import block_starts, replayable
 from .search_tool import (
     arm_memory_search_tool,
     memory_search_tool_armed,
 )
+from .share_scope import _expand_share_scope
 from .subagent_recall import SubagentRecall, resolve_subagent_recall
 
 
@@ -180,8 +181,11 @@ async def _principal(request: RequestStateCarrier, user_id: str) -> PrincipalVie
 
 
 async def _synthesized_only_for(user_id: str) -> bool:
-    """Whether *user_id*'s model access is set up, from when raw conversation turns are never
-    injected. Fails open to today's behaviour, so a lookup error can only inject as before."""
+    """Whether *user_id*'s model access is set up, from when raw conversation turns are not
+    injected, unless ``memoryRecallRawTurnsEnabled`` keeps them. Fails open to today's behaviour,
+    so a lookup error can only inject as before."""
+    if recall_raw_turns_enabled():
+        return False
     try:
         async with get_memory_sessionmaker()() as session:
             return await summarizer_config.inject_ready(session, user_id)
@@ -339,140 +343,6 @@ async def _expand_linked_source_scope(
     return project if widened == set(keys) else sorted(widened)
 
 
-def _member_authorized_keys(
-    project: str, links: dict[str, str], enabled: AbstractSet[str], disabled: AbstractSet[str]
-) -> frozenset[str]:
-    """Only an owner's own links and inject cascade can authorize their pooled aliases."""
-    keys = expand_project_scope(links, project)
-    return frozenset(
-        key
-        for key in ([keys] if isinstance(keys, str) else keys)
-        if inject_state_for_project(key, enabled, disabled)
-    )
-
-
-async def _share_members(
-    user_id: str, project: str, authorized: dict[str, frozenset[str]]
-) -> str | list[str]:
-    """*user_id* widened to every share-pool member of *project* eligible to be pooled in,
-    caller STRICTLY at index 0 — or the bare *user_id* when nothing widens.
-
-    Called only with the master switch already on (see ``_expand_share_scope``), and
-    fail-CLOSED by that caller's single try/except: this may raise freely, and every raise
-    degrades to the caller alone.
-
-    Four narrowings, in order. Every principal is read from the memory-owned mirror, and a
-    principal that is MISSING is excluded, never assumed eligible:
-
-    * *user_id* must itself hold an active row for *project* AND have a principal — sharing is
-      symmetric, so a non-member neither gives nor receives.
-    * A candidate must be in the caller's OWN org. Defense in depth: the join already
-      checks the same org, and the row fetch that reads the eligibility flags carries
-      ``orgId`` — so this check is free and is the line that holds if the join-time
-      check has a bug. Strict equality, null included: two null-org (personal) users have
-      no org boundary between them to violate, and each still had to join the pool by hand.
-    * A candidate must be ``enabled``: a disabled account's memories are not pooled into
-      anyone's recall.
-    * A candidate must pass ``is_share_eligible`` on their OWN gates — the additive-never-
-      a-bypass rule (their per-project inject cascade, read through batched ON/OFF key sets).
-
-    Index 0 is load-bearing beyond ordering: ``retrieval/recall.py::_metrics_user_id``
-    reads it as "the requesting caller" when attributing a pooled recall's metrics.
-    """
-    from ..repositories import memory_project_share  # noqa: PLC0415
-
-    async with get_memory_sessionmaker()() as db:
-        members = await memory_project_share.list_members(db, project)
-        if user_id not in members:
-            return user_id
-        mirrored = await principals.get_principals_by_ids(db, members)
-        if (caller := mirrored.get(user_id)) is None:
-            return user_id
-        _, org_defaults = await principals.get_org_gate(db, caller.orgId)
-        candidates = [
-            member_id
-            for member_id in members
-            if member_id != user_id
-            and (member := mirrored.get(member_id)) is not None
-            and member.orgId == caller.orgId
-            and member.enabled
-        ]
-        scopes = await principals.get_inject_scopes_for_users(db, candidates)
-        eligible: dict[str, frozenset[str]] = {}
-        for member_id in candidates:
-            member = mirrored[member_id]
-            enabled, disabled = scopes.get(member_id, (set(), set()))
-            if is_share_eligible(
-                project,
-                enabled,
-                disabled,
-                memory_enabled=member.memoryEnabled,
-                memory_self_enabled=member.memorySelfEnabled,
-                memory_admin_enabled=member.memoryAdminEnabled,
-                org_defaults=org_defaults,
-            ):
-                eligible[member_id] = _member_authorized_keys(
-                    project, member.links, enabled, disabled
-                )
-    if not eligible:
-        return user_id
-    authorized.update(eligible)
-    return [user_id, *eligible]
-
-
-async def _expand_share_scope(
-    request: RequestStateCarrier,
-    user_id: str,
-    project: str | None,
-    authorized: dict[str, frozenset[str]] | None = None,
-) -> str | list[str]:
-    """Widen *user_id* to *project*'s share pool (memory project-sharing), or leave
-    it alone. Cached per request on request.state, keyed on the project it resolved for.
-
-    **Fail-CLOSED — the one resolver on this path that is.** Every sibling here
-    (``_inject_scope``, ``_expand_project_scope``, ``_recall_scope``'s cross-project read)
-    fails OPEN, because their failures narrow or restore pre-existing behavior. This one
-    WIDENS whose memories a caller sees, so a failure that resolved "wider" would be a
-    cross-user leak rather than a degraded feature: the master-switch read, the membership
-    lookup and every per-member eligibility fetch therefore sit under ONE try/except with
-    ONE degraded answer — the caller alone. Same discipline, and the same reasoning, as
-    ``auth.dependencies.org_member_sees_usage``.
-
-    The OUTER gate is unchanged: a request whose share lookup failed still proceeds with
-    its own memory, exactly as today. Only the widening is refused, never the recall.
-
-    Returns the bare *user_id* — not a singleton list — on every non-widening path, so the
-    sharing-off hot path stays byte-identical to pre-sharing behavior by construction
-    rather than by relying on ``_ownership_clause``'s scalar/one-element-IN equivalence.
-
-    A None *project* can never match a ``(project, userId)`` membership row, so it returns
-    unchanged without touching the DB. That is also what makes admin cross-project recall
-    (``memoryCrossProject``) safe: ``_recall_scope`` passes the EFFECTIVE project, which is
-    None there, and an unscoped recall has no single pool that could authorize widening it.
-    """
-    if project is None:
-        return user_id
-    cached = getattr(request.state, "_memory_share_scope", None)
-    if cached is not None and cached[0] == project:
-        if authorized is not None:
-            authorized.update(cached[2])
-        return cached[1]
-    resolved: dict[str, frozenset[str]] = {}
-    try:
-        if not bool_setting("memoryProjectSharingEnabled"):
-            return user_id  # master switch off: zero DB work, and nothing worth caching
-        scope = await _share_members(user_id, project, resolved)
-    except Exception as exc:  # noqa: BLE001 — fail-CLOSED: never widen on an unresolved lookup
-        logger.warn(
-            f"[memory] share-scope lookup failed for user_id={user_id}: {type(exc).__name__}"
-        )
-        return user_id
-    request.state._memory_share_scope = (project, scope, resolved)
-    if authorized is not None:
-        authorized.update(resolved)
-    return scope
-
-
 class _RecallScope(NamedTuple):
     """Project + ownership scoping for one request's recall, and for every evidence hop
     after it. ``scoped_user_id`` is the caller alone unless memory project-sharing widened
@@ -490,6 +360,7 @@ class _RecallScope(NamedTuple):
     cross_project: bool
     suppress_scope: RecallSuppressionScope | None
     share_authorized: dict[str, frozenset[str]]
+    agent_policy: AgentRecallPolicy = NO_AGENT_ROWS
 
 
 async def _recall_scope(
@@ -553,6 +424,7 @@ async def _recall_scope(
         cross_project,
         await _suppression_scope(request, user_id),
         share_authorized,
+        await request_agent_policy(request, user_id),
     )
 
 
@@ -575,7 +447,12 @@ class _LedgerContext:
 
 
 def _ledger_context(
-    *, user_id: str, pin_key: str | None, parent_pin_key: str | None, messages: Any
+    *,
+    user_id: str,
+    pin_key: str | None,
+    parent_pin_key: str | None,
+    messages: Any,
+    policy: AgentRecallPolicy,
 ) -> _LedgerContext | None:
     """The ledger context for this request, or None when the ledger is not armed
     (knob off, no pin key, an unusable body, or no user turn to pin an entry to).
@@ -601,6 +478,9 @@ def _ledger_context(
     ``subagentSessionSplit`` is off — both correctly skip seeding, the first because
     there is no parent to inherit from and the second because parent and child already
     share one ledger.
+
+    An own ledger whose agent reports *policy* no longer lets replay is reset too, and a parent
+    ledger of that kind is not copied, so this request runs its own recall.
     """
     if pin_key is None:
         return None
@@ -622,8 +502,12 @@ def _ledger_context(
                 parent_pin_key=parent_pin_key,
                 turn_index=turn,
                 messages=messages,
+                may_copy=lambda parent: replayable(parent, policy),
             )
             seeded = ledger is not None
+        elif ledger is not None and not replayable(ledger, policy):
+            reset_ledger(user_id=user_id, pin_key=pin_key)
+            ledger = None
         return _LedgerContext(
             user_id=user_id,
             pin_key=pin_key,
@@ -689,7 +573,12 @@ async def _persist_seeded_event(
 
 
 def _side_request_replay(
-    *, user_id: str, pin_key: str | None, parent_pin_key: str | None, messages: Any
+    *,
+    user_id: str,
+    pin_key: str | None,
+    parent_pin_key: str | None,
+    messages: Any,
+    policy: AgentRecallPolicy,
 ) -> tuple[LedgerEntry, ...]:
     """The ledger entries a side-request fork replays, with NO write of any kind.
 
@@ -709,7 +598,8 @@ def _side_request_replay(
     byte-identical.
 
     An invalid, absent or expired ledger — own or parent's — replays nothing for THIS request
-    and is left exactly as found. Never raises: any unexpected shape degrades to no replay.
+    and is left exactly as found. So is a ledger whose agent reports *policy* does not let replay.
+    Never raises: any unexpected shape degrades to no replay.
     """
     if pin_key is None:
         return ()
@@ -717,12 +607,12 @@ def _side_request_replay(
         if not memory_ledger_enabled() or not isinstance(messages, list):
             return ()
         ledger = peek_ledger(user_id=user_id, pin_key=pin_key)
-        if ledger is not None and validate_ledger(ledger, messages):
+        if ledger and validate_ledger(ledger, messages) and replayable(ledger, policy):
             return tuple(ledger.entries)
         if parent_pin_key is None or parent_pin_key == pin_key:
             return ()
         parent = peek_ledger(user_id=user_id, pin_key=parent_pin_key)
-        if parent is not None and validate_ledger(parent, messages):
+        if parent and validate_ledger(parent, messages) and replayable(parent, policy):
             return tuple(parent.entries)
         return ()
     except Exception as exc:  # noqa: BLE001 — a fork degrades to no replay, never raises
@@ -849,6 +739,10 @@ def _ledger_memory(
         ledger = latch_eager_recall(user_id=ctx.user_id, pin_key=ctx.pin_key, messages=ctx.messages)
         if not block:
             recall_metrics.record_empty_recall_latch(user_id=ctx.user_id)
+    # A request that started before the consent ended can save a report here meanwhile.
+    if ledger is not None and not replayable(ledger, scope.agent_policy):
+        reset_ledger(user_id=ctx.user_id, pin_key=ctx.pin_key)
+        ledger, ephemeral = None, block
     entries = tuple(ledger.entries) if ledger is not None else ()
     # Nothing to ship — but a note-armed request keeps going anyway, for the loop context alone:
     # it is what arms the delivery scrub over the grammar the ``system`` note already
@@ -967,10 +861,11 @@ async def _persist_recall_query(
 def _own_recall_keys(
     agent_id: str | None, session_id: str | None, pin_key: str | None
 ) -> tuple[str | None, None]:
-    """An own-recall child's ledger key and no parent key. With the split off the key equals the
-    session id, and the child leaves it for ``<session_id>:<agent_id>``. With the split on the
-    gateway already built that key."""
-    if session_id and pin_key == session_id:
+    """An own-recall child's ledger key and no parent key. With the split on the gateway already
+    built ``<session_id>:<agent_id>``. Any other key is shared, the session id included, and the
+    child leaves it for that form."""
+    own = pin_key != session_id and (pin_key or "").endswith(f":{agent_id}")
+    if session_id and pin_key and not own:
         pin_key = f"{session_id}:{agent_id}"
     return pin_key, None
 
@@ -1017,6 +912,7 @@ async def _check_recall_gates_and_fork_replay(
                 pin_key=pin_key,
                 parent_pin_key=parent_pin_key,
                 messages=messages,
+                policy=await request_agent_policy(request, user_id),
             ),
         )
     return True, None
@@ -1057,6 +953,7 @@ async def _recall_in_scope(
         exclude_scope=scope.inject_scope,
         suppress_scope=scope.suppress_scope,
         exclude_session_id=session_id,
+        agent_policy=scope.agent_policy,
         **overrides,
     )
 
@@ -1303,7 +1200,8 @@ def _record_and_schedule_recall_persistence(
         rendered_ids=selection.rendered_ids,
         scope_user_id=scope.scoped_user_id,
     )
-    sources = RowSources(owners, since)
+    starts = block_starts(scope.agent_policy, selection.delivery_rows, selection.rendered_ids)
+    sources = RowSources(owners, since, starts)
     # The one gate for the ledger path and the path without a ledger.
     if refused := ledger_erase.is_stale(user_id, sources):
         no_drops = replace(selection.inblock, drops=())
@@ -1381,7 +1279,8 @@ def _record_and_schedule_recall_persistence(
         try:
             fp_settings = server_settings()
             config_fingerprint = (
-                f"{effective_recall_config_fingerprint()};"
+                f"{effective_recall_config_fingerprint()}"
+                f"{scope.agent_policy.fingerprint_suffix()};"
                 f"maxChars={effective_injection_max_chars()};"
                 f"abstain={fp_settings.get('memoryAbstainEnabled')};"
                 f"floor={low_confidence_floor}"
@@ -1546,7 +1445,11 @@ async def _build_recalled_memory(
     if subagent_recall.own:
         pin_key, parent_pin_key = _own_recall_keys(agent_id, session_id, pin_key)
     ledger_ctx = _ledger_context(
-        user_id=user_id, pin_key=pin_key, parent_pin_key=parent_pin_key, messages=messages
+        user_id=user_id,
+        pin_key=pin_key,
+        parent_pin_key=parent_pin_key,
+        messages=messages,
+        policy=await request_agent_policy(request, user_id),
     )
     raw_query = get_query_text()
     if not raw_query and ledger_ctx is None and not mechanism_note_armed():
@@ -1731,40 +1634,6 @@ async def build_recalled_memory_deadlined(
         return None
 
 
-def _loop_to_wire(loop: LoopReadingContext) -> dict[str, Any]:
-    """Wire form of *loop*, minus ``ledger.messages``: the caller reattaches its own list."""
-    return {
-        "user_id": loop.user_id,
-        "project": loop.project,
-        "now": loop.now,
-        "seen_ids": sorted(loop.seen_ids),
-        "max_hops": loop.max_hops,
-        "question_type": loop.question_type,
-        "cross_project": loop.cross_project,
-        "exclude_session_id": loop.exclude_session_id,
-        "requester_agent_id": loop.requester_agent_id,
-        "agent_scoped_readmit": loop.agent_scoped_readmit,
-        "exclude_scope": loop.exclude_scope.to_wire(),
-        "suppress_scope": (
-            loop.suppress_scope.to_wire() if loop.suppress_scope is not None else None
-        ),
-        "share_authorized_projects": (
-            {owner: sorted(keys) for owner, keys in loop.share_authorized_projects.items()}
-            if loop.share_authorized_projects is not None
-            else None
-        ),
-        "ledger": (
-            {
-                "user_id": loop.ledger.user_id,
-                "pin_key": loop.ledger.pin_key,
-                "turn_index": loop.ledger.turn_index,
-            }
-            if loop.ledger is not None
-            else None
-        ),
-    }
-
-
 def serialize_recalled_memory_for_wire(
     recalled: RecalledMemory | None,
     *,
@@ -1871,6 +1740,7 @@ async def _persist_mcp_recall(
     rendered_chars: list[int],
     block_chars: int,
     stamp_iso: str,
+    agent_policy: AgentRecallPolicy = NO_AGENT_ROWS,
 ) -> None:
     """Best-effort recall telemetry for one MCP recall, each write in its own transaction.
 
@@ -1924,7 +1794,8 @@ async def _persist_mcp_recall(
                     rendered_ids=rendered_ids,
                     pool_ids=[],
                     config_fingerprint=(
-                        f"{effective_recall_config_fingerprint()};"
+                        f"{effective_recall_config_fingerprint()}"
+                        f"{agent_policy.fingerprint_suffix()};"
                         f"maxChars={effective_injection_max_chars()};surface=mcp"
                     ),
                     rendered_chars=(
@@ -2152,6 +2023,7 @@ async def execute_mcp_recall(
             rendered_chars=rendered.rendered_chars,
             block_chars=len(rendered.text) if rendered.text else 0,
             stamp_iso=request_now,
+            agent_policy=scope.agent_policy,
         )
     )
     result = empty | {

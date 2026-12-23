@@ -406,6 +406,16 @@ async def persist(
     return memory_id
 
 
+async def agent_types(
+    session: AsyncSession, *, user_id: str, memory_ids: Sequence[int]
+) -> dict[int, str | None]:
+    """The subagent type of each report row in *memory_ids* that *user_id* owns."""
+    statement = select(MemoryAgentReport.memoryId, MemoryAgentReport.agentType).where(
+        MemoryAgentReport.userId == user_id, MemoryAgentReport.memoryId.in_(memory_ids)
+    )
+    return dict((await session.execute(statement)).tuples().all())
+
+
 async def delete_for_scope(
     session: AsyncSession,
     *,

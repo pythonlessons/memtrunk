@@ -1,0 +1,776 @@
+{
+ "rows": [{"ts": "2026-01-01T10:00:00.000Z", "role": "user", "content": "deploy tunnel uses port 4000"}],
+ "sessions": [
+  {
+   "name": "loop on with the directive in the user turn",
+   "settings": {"memoryLedgerEnabled": true, "memoryLoopReadingEnabled": true, "memoryMechanismNoteInSystem": false},
+   "seed": true,
+   "steps": [
+    {
+     "name": "first turn places the block",
+     "messages": [{"role": "user", "content": "deploy tunnel"}],
+     "query": "deploy tunnel",
+     "pin_key": "session-new",
+     "queries": ["deploy tunnel"],
+     "expected": [
+      {
+       "role": "user",
+       "content": [{"type": "text", "text": "{one_row}{directive}"}, {"type": "text", "text": "deploy tunnel"}]
+      }
+     ]
+    },
+    {
+     "name": "tool result turn replays it",
+     "messages": [
+      {"role": "user", "content": "deploy tunnel"},
+      {
+       "role": "assistant",
+       "content": [{"type": "tool_use", "id": "toolu_1", "name": "Read", "input": {"path": "a"}}]
+      },
+      {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "done"}]}
+     ],
+     "query": "",
+     "pin_key": "session-new",
+     "queries": [],
+     "expected": [
+      {
+       "role": "user",
+       "content": [{"type": "text", "text": "{one_row}{directive}"}, {"type": "text", "text": "deploy tunnel"}]
+      },
+      {
+       "role": "assistant",
+       "content": [{"type": "tool_use", "id": "toolu_1", "name": "Read", "input": {"path": "a"}}]
+      },
+      {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "done"}]}
+     ]
+    },
+    {
+     "name": "new user turn replays it with no new recall",
+     "messages": [
+      {"role": "user", "content": "deploy tunnel"},
+      {
+       "role": "assistant",
+       "content": [{"type": "tool_use", "id": "toolu_1", "name": "Read", "input": {"path": "a"}}]
+      },
+      {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "done"}]},
+      {"role": "assistant", "content": "done"},
+      {"role": "user", "content": "and the database?"}
+     ],
+     "query": "and the database?",
+     "pin_key": "session-new",
+     "queries": [],
+     "expected": [
+      {
+       "role": "user",
+       "content": [{"type": "text", "text": "{one_row}{directive}"}, {"type": "text", "text": "deploy tunnel"}]
+      },
+      {
+       "role": "assistant",
+       "content": [{"type": "tool_use", "id": "toolu_1", "name": "Read", "input": {"path": "a"}}]
+      },
+      {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "done"}]},
+      {"role": "assistant", "content": "done"},
+      {"role": "user", "content": "and the database?"}
+     ],
+     "seed_before": [{"ts": "2026-01-02T10:00:00.000Z", "role": "user", "content": "database rotation happens every friday"}]
+    },
+    {
+     "name": "changed first message recalls again",
+     "messages": [
+      {"role": "user", "content": "deploy tunnel database"},
+      {"role": "assistant", "content": "ready"},
+      {"role": "user", "content": "deploy tunnel"}
+     ],
+     "query": "deploy tunnel",
+     "pin_key": "session-new",
+     "queries": ["deploy tunnel"],
+     "expected": [
+      {"role": "user", "content": "deploy tunnel database"},
+      {"role": "assistant", "content": "ready"},
+      {
+       "role": "user",
+       "content": [{"type": "text", "text": "{two_rows}{directive}"}, {"type": "text", "text": "deploy tunnel"}]
+      }
+     ],
+     "rewrites_history": true
+    }
+   ]
+  },
+  {
+   "name": "loop off with the note setting on",
+   "settings": {"memoryLedgerEnabled": true, "memoryLoopReadingEnabled": false, "memoryMechanismNoteInSystem": true},
+   "seed": true,
+   "steps": [
+    {
+     "name": "first turn places the block",
+     "messages": [{"role": "user", "content": "deploy tunnel"}],
+     "query": "deploy tunnel",
+     "pin_key": "session-new",
+     "queries": ["deploy tunnel"],
+     "expected": [
+      {
+       "role": "user",
+       "content": [{"type": "text", "text": "{one_row}"}, {"type": "text", "text": "deploy tunnel"}]
+      }
+     ]
+    },
+    {
+     "name": "tool result turn replays it",
+     "messages": [
+      {"role": "user", "content": "deploy tunnel"},
+      {
+       "role": "assistant",
+       "content": [{"type": "tool_use", "id": "toolu_1", "name": "Read", "input": {"path": "a"}}]
+      },
+      {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "done"}]}
+     ],
+     "query": "",
+     "pin_key": "session-new",
+     "queries": [],
+     "expected": [
+      {
+       "role": "user",
+       "content": [{"type": "text", "text": "{one_row}"}, {"type": "text", "text": "deploy tunnel"}]
+      },
+      {
+       "role": "assistant",
+       "content": [{"type": "tool_use", "id": "toolu_1", "name": "Read", "input": {"path": "a"}}]
+      },
+      {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "done"}]}
+     ]
+    },
+    {
+     "name": "new user turn replays it with no new recall",
+     "messages": [
+      {"role": "user", "content": "deploy tunnel"},
+      {
+       "role": "assistant",
+       "content": [{"type": "tool_use", "id": "toolu_1", "name": "Read", "input": {"path": "a"}}]
+      },
+      {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "done"}]},
+      {"role": "assistant", "content": "done"},
+      {"role": "user", "content": "and the database?"}
+     ],
+     "query": "and the database?",
+     "pin_key": "session-new",
+     "queries": [],
+     "expected": [
+      {
+       "role": "user",
+       "content": [{"type": "text", "text": "{one_row}"}, {"type": "text", "text": "deploy tunnel"}]
+      },
+      {
+       "role": "assistant",
+       "content": [{"type": "tool_use", "id": "toolu_1", "name": "Read", "input": {"path": "a"}}]
+      },
+      {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "done"}]},
+      {"role": "assistant", "content": "done"},
+      {"role": "user", "content": "and the database?"}
+     ],
+     "seed_before": [{"ts": "2026-01-02T10:00:00.000Z", "role": "user", "content": "database rotation happens every friday"}]
+    },
+    {
+     "name": "changed first message recalls again",
+     "messages": [
+      {"role": "user", "content": "deploy tunnel database"},
+      {"role": "assistant", "content": "ready"},
+      {"role": "user", "content": "deploy tunnel"}
+     ],
+     "query": "deploy tunnel",
+     "pin_key": "session-new",
+     "queries": ["deploy tunnel"],
+     "expected": [
+      {"role": "user", "content": "deploy tunnel database"},
+      {"role": "assistant", "content": "ready"},
+      {
+       "role": "user",
+       "content": [{"type": "text", "text": "{two_rows}"}, {"type": "text", "text": "deploy tunnel"}]
+      }
+     ],
+     "rewrites_history": true
+    }
+   ]
+  },
+  {
+   "name": "an empty first recall freezes the directive alone",
+   "settings": {"memoryLedgerEnabled": true, "memoryLoopReadingEnabled": true, "memoryMechanismNoteInSystem": false},
+   "seed": false,
+   "steps": [
+    {
+     "name": "first turn",
+     "messages": [{"role": "user", "content": "deploy tunnel"}],
+     "query": "deploy tunnel",
+     "pin_key": "session-new",
+     "queries": ["deploy tunnel"],
+     "expected": [
+      {
+       "role": "user",
+       "content": [{"type": "text", "text": "{directive}"}, {"type": "text", "text": "deploy tunnel"}]
+      }
+     ]
+    },
+    {
+     "name": "tool result turn",
+     "messages": [
+      {"role": "user", "content": "deploy tunnel"},
+      {
+       "role": "assistant",
+       "content": [{"type": "tool_use", "id": "toolu_1", "name": "Read", "input": {"path": "a"}}]
+      },
+      {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "done"}]}
+     ],
+     "query": "",
+     "pin_key": "session-new",
+     "queries": [],
+     "expected": [
+      {
+       "role": "user",
+       "content": [{"type": "text", "text": "{directive}"}, {"type": "text", "text": "deploy tunnel"}]
+      },
+      {
+       "role": "assistant",
+       "content": [{"type": "tool_use", "id": "toolu_1", "name": "Read", "input": {"path": "a"}}]
+      },
+      {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "done"}]}
+     ],
+     "seed_before": [{"ts": "2026-01-01T10:00:00.000Z", "role": "user", "content": "deploy tunnel uses port 4000"}]
+    }
+   ]
+  },
+  {
+   "name": "a subagent copies the parent block and runs no recall",
+   "settings": {
+    "memoryLedgerEnabled": true,
+    "memoryLoopReadingEnabled": true,
+    "memoryMechanismNoteInSystem": false,
+    "memorySubagentRecallMode": "seed"
+   },
+   "seed": true,
+   "steps": [
+    {
+     "name": "parent turn",
+     "messages": [{"role": "user", "content": "deploy tunnel"}],
+     "query": "deploy tunnel",
+     "pin_key": "session-new:agent-parent",
+     "agent_id": "agent-parent",
+     "queries": ["deploy tunnel"],
+     "expected": [
+      {
+       "role": "user",
+       "content": [{"type": "text", "text": "{one_row}{directive}"}, {"type": "text", "text": "deploy tunnel"}]
+      }
+     ]
+    },
+    {
+     "name": "child first turn",
+     "messages": [{"role": "user", "content": "check the deploy tunnel"}],
+     "query": "check the deploy tunnel",
+     "pin_key": "session-new:agent-child",
+     "parent_pin_key": "session-new:agent-parent",
+     "parent_agent_id": "agent-parent",
+     "agent_id": "agent-child",
+     "queries": [],
+     "expected": [
+      {
+       "role": "user",
+       "content": [{"type": "text", "text": "{one_row}{directive}"}, {"type": "text", "text": "check the deploy tunnel"}]
+      }
+     ],
+     "seed_before": [{"ts": "2026-01-02T10:00:00.000Z", "role": "user", "content": "database rotation happens every friday"}],
+     "rewrites_history": true
+    },
+    {
+     "name": "child tool turn",
+     "messages": [
+      {"role": "user", "content": "check the deploy tunnel"},
+      {
+       "role": "assistant",
+       "content": [{"type": "tool_use", "id": "toolu_1", "name": "Read", "input": {"path": "a"}}]
+      },
+      {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "done"}]}
+     ],
+     "query": "",
+     "pin_key": "session-new:agent-child",
+     "parent_pin_key": "session-new:agent-parent",
+     "parent_agent_id": "agent-parent",
+     "agent_id": "agent-child",
+     "queries": [],
+     "expected": [
+      {
+       "role": "user",
+       "content": [{"type": "text", "text": "{one_row}{directive}"}, {"type": "text", "text": "check the deploy tunnel"}]
+      },
+      {
+       "role": "assistant",
+       "content": [{"type": "tool_use", "id": "toolu_1", "name": "Read", "input": {"path": "a"}}]
+      },
+      {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "done"}]}
+     ]
+    }
+   ]
+  },
+  {
+   "name": "own recall without the session split",
+   "settings": {
+    "memoryLedgerEnabled": true,
+    "memoryLoopReadingEnabled": false,
+    "memoryMechanismNoteInSystem": true,
+    "memorySubagentRecallMode": "own"
+   },
+   "seed": true,
+   "steps": [
+    {
+     "name": "parent turn",
+     "messages": [{"role": "user", "content": "deploy tunnel"}],
+     "query": "deploy tunnel",
+     "pin_key": "session-new",
+     "queries": ["deploy tunnel"],
+     "expected": [
+      {
+       "role": "user",
+       "content": [{"type": "text", "text": "{one_row}"}, {"type": "text", "text": "deploy tunnel"}]
+      }
+     ],
+     "conversation": "parent"
+    },
+    {
+     "name": "child first turn runs its own recall",
+     "messages": [{"role": "user", "content": "check the deploy tunnel"}],
+     "query": "check the deploy tunnel",
+     "pin_key": "session-new",
+     "parent_pin_key": "session-new",
+     "parent_agent_id": "agent-main",
+     "agent_id": "agent-child",
+     "queries": ["check the deploy tunnel"],
+     "expected": [
+      {
+       "role": "user",
+       "content": [{"type": "text", "text": "{two_rows}"}, {"type": "text", "text": "check the deploy tunnel"}]
+      }
+     ],
+     "seed_before": [{"ts": "2026-01-02T10:00:00.000Z", "role": "user", "content": "database rotation happens every friday"}],
+     "conversation": "child"
+    },
+    {
+     "name": "child second turn replays its own block",
+     "messages": [
+      {"role": "user", "content": "check the deploy tunnel"},
+      {
+       "role": "assistant",
+       "content": [{"type": "tool_use", "id": "toolu_1", "name": "Read", "input": {"path": "a"}}]
+      },
+      {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "done"}]}
+     ],
+     "query": "",
+     "pin_key": "session-new",
+     "parent_pin_key": "session-new",
+     "parent_agent_id": "agent-main",
+     "agent_id": "agent-child",
+     "queries": [],
+     "expected": [
+      {
+       "role": "user",
+       "content": [{"type": "text", "text": "{two_rows}"}, {"type": "text", "text": "check the deploy tunnel"}]
+      },
+      {
+       "role": "assistant",
+       "content": [{"type": "tool_use", "id": "toolu_1", "name": "Read", "input": {"path": "a"}}]
+      },
+      {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "done"}]}
+     ],
+     "conversation": "child"
+    },
+    {
+     "name": "parent second turn replays the parent block",
+     "messages": [
+      {"role": "user", "content": "deploy tunnel"},
+      {"role": "assistant", "content": "ready"},
+      {"role": "user", "content": "more"}
+     ],
+     "query": "more",
+     "pin_key": "session-new",
+     "queries": [],
+     "expected": [
+      {
+       "role": "user",
+       "content": [{"type": "text", "text": "{one_row}"}, {"type": "text", "text": "deploy tunnel"}]
+      },
+      {"role": "assistant", "content": "ready"},
+      {"role": "user", "content": "more"}
+     ],
+     "conversation": "parent"
+    },
+    {
+     "name": "second child runs its own recall",
+     "messages": [{"role": "user", "content": "list the deploy tunnel logs"}],
+     "query": "list the deploy tunnel logs",
+     "pin_key": "session-new",
+     "parent_pin_key": "session-new",
+     "parent_agent_id": "agent-main",
+     "agent_id": "agent-sibling",
+     "queries": ["list the deploy tunnel logs"],
+     "expected": [
+      {
+       "role": "user",
+       "content": [{"type": "text", "text": "{three_rows}"}, {"type": "text", "text": "list the deploy tunnel logs"}]
+      }
+     ],
+     "seed_before": [
+      {
+       "ts": "2026-01-03T10:00:00.000Z",
+       "role": "user",
+       "content": "deploy tunnel logs go to the audit folder"
+      }
+     ],
+     "conversation": "sibling"
+    },
+    {
+     "name": "side request in the child replays the child block",
+     "messages": [
+      {"role": "user", "content": "check the deploy tunnel"},
+      {
+       "role": "assistant",
+       "content": [{"type": "tool_use", "id": "toolu_1", "name": "Read", "input": {"path": "a"}}]
+      },
+      {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "done"}]},
+      {"role": "assistant", "content": "done"},
+      {"role": "user", "content": "Describe your most recent action in 3-5 words."}
+     ],
+     "query": "Describe your most recent action in 3-5 words.",
+     "pin_key": "session-new",
+     "parent_pin_key": "session-new",
+     "parent_agent_id": "agent-main",
+     "agent_id": "agent-child",
+     "queries": [],
+     "expected": [
+      {
+       "role": "user",
+       "content": [{"type": "text", "text": "{two_rows}"}, {"type": "text", "text": "check the deploy tunnel"}]
+      },
+      {
+       "role": "assistant",
+       "content": [{"type": "tool_use", "id": "toolu_1", "name": "Read", "input": {"path": "a"}}]
+      },
+      {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "done"}]},
+      {"role": "assistant", "content": "done"},
+      {"role": "user", "content": "Describe your most recent action in 3-5 words."}
+     ],
+     "conversation": "child side"
+    },
+    {
+     "name": "first child still replays its own block",
+     "messages": [
+      {"role": "user", "content": "check the deploy tunnel"},
+      {
+       "role": "assistant",
+       "content": [{"type": "tool_use", "id": "toolu_1", "name": "Read", "input": {"path": "a"}}]
+      },
+      {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "done"}]},
+      {"role": "assistant", "content": "done"},
+      {"role": "user", "content": "next"}
+     ],
+     "query": "next",
+     "pin_key": "session-new",
+     "parent_pin_key": "session-new",
+     "parent_agent_id": "agent-main",
+     "agent_id": "agent-child",
+     "queries": [],
+     "expected": [
+      {
+       "role": "user",
+       "content": [{"type": "text", "text": "{two_rows}"}, {"type": "text", "text": "check the deploy tunnel"}]
+      },
+      {
+       "role": "assistant",
+       "content": [{"type": "tool_use", "id": "toolu_1", "name": "Read", "input": {"path": "a"}}]
+      },
+      {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "done"}]},
+      {"role": "assistant", "content": "done"},
+      {"role": "user", "content": "next"}
+     ],
+     "conversation": "child"
+    },
+    {
+     "name": "parent still replays the parent block",
+     "messages": [
+      {"role": "user", "content": "deploy tunnel"},
+      {"role": "assistant", "content": "ready"},
+      {"role": "user", "content": "more"},
+      {"role": "assistant", "content": "ok"},
+      {"role": "user", "content": "and then"}
+     ],
+     "query": "and then",
+     "pin_key": "session-new",
+     "queries": [],
+     "expected": [
+      {
+       "role": "user",
+       "content": [{"type": "text", "text": "{one_row}"}, {"type": "text", "text": "deploy tunnel"}]
+      },
+      {"role": "assistant", "content": "ready"},
+      {"role": "user", "content": "more"},
+      {"role": "assistant", "content": "ok"},
+      {"role": "user", "content": "and then"}
+     ],
+     "conversation": "parent"
+    }
+   ],
+   "system": "<env>\nWorking directory: /srv/dev/alpha\n</env>"
+  },
+  {
+   "name": "own recall with the session split, parent is an agent",
+   "settings": {
+    "memoryLedgerEnabled": true,
+    "memoryLoopReadingEnabled": false,
+    "memoryMechanismNoteInSystem": true,
+    "memorySubagentRecallMode": "own"
+   },
+   "seed": true,
+   "steps": [
+    {
+     "name": "parent turn",
+     "messages": [{"role": "user", "content": "deploy tunnel"}],
+     "query": "deploy tunnel",
+     "pin_key": "session-new:agent-parent",
+     "agent_id": "agent-parent",
+     "queries": ["deploy tunnel"],
+     "expected": [
+      {
+       "role": "user",
+       "content": [{"type": "text", "text": "{one_row}"}, {"type": "text", "text": "deploy tunnel"}]
+      }
+     ],
+     "conversation": "parent"
+    },
+    {
+     "name": "child first turn runs its own recall",
+     "messages": [{"role": "user", "content": "check the deploy tunnel"}],
+     "query": "check the deploy tunnel",
+     "pin_key": "session-new:agent-child",
+     "parent_pin_key": "session-new:agent-parent",
+     "parent_agent_id": "agent-parent",
+     "agent_id": "agent-child",
+     "queries": ["check the deploy tunnel"],
+     "expected": [
+      {
+       "role": "user",
+       "content": [{"type": "text", "text": "{two_rows}"}, {"type": "text", "text": "check the deploy tunnel"}]
+      }
+     ],
+     "seed_before": [{"ts": "2026-01-02T10:00:00.000Z", "role": "user", "content": "database rotation happens every friday"}],
+     "conversation": "child"
+    },
+    {
+     "name": "child second turn replays its own block",
+     "messages": [
+      {"role": "user", "content": "check the deploy tunnel"},
+      {
+       "role": "assistant",
+       "content": [{"type": "tool_use", "id": "toolu_1", "name": "Read", "input": {"path": "a"}}]
+      },
+      {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "done"}]}
+     ],
+     "query": "",
+     "pin_key": "session-new:agent-child",
+     "parent_pin_key": "session-new:agent-parent",
+     "parent_agent_id": "agent-parent",
+     "agent_id": "agent-child",
+     "queries": [],
+     "expected": [
+      {
+       "role": "user",
+       "content": [{"type": "text", "text": "{two_rows}"}, {"type": "text", "text": "check the deploy tunnel"}]
+      },
+      {
+       "role": "assistant",
+       "content": [{"type": "tool_use", "id": "toolu_1", "name": "Read", "input": {"path": "a"}}]
+      },
+      {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "done"}]}
+     ],
+     "conversation": "child"
+    },
+    {
+     "name": "parent second turn replays the parent block",
+     "messages": [
+      {"role": "user", "content": "deploy tunnel"},
+      {"role": "assistant", "content": "ready"},
+      {"role": "user", "content": "more"}
+     ],
+     "query": "more",
+     "pin_key": "session-new:agent-parent",
+     "agent_id": "agent-parent",
+     "queries": [],
+     "expected": [
+      {
+       "role": "user",
+       "content": [{"type": "text", "text": "{one_row}"}, {"type": "text", "text": "deploy tunnel"}]
+      },
+      {"role": "assistant", "content": "ready"},
+      {"role": "user", "content": "more"}
+     ],
+     "conversation": "parent"
+    },
+    {
+     "name": "second child runs its own recall",
+     "messages": [{"role": "user", "content": "list the deploy tunnel logs"}],
+     "query": "list the deploy tunnel logs",
+     "pin_key": "session-new:agent-sibling",
+     "parent_pin_key": "session-new:agent-parent",
+     "parent_agent_id": "agent-parent",
+     "agent_id": "agent-sibling",
+     "queries": ["list the deploy tunnel logs"],
+     "expected": [
+      {
+       "role": "user",
+       "content": [{"type": "text", "text": "{three_rows}"}, {"type": "text", "text": "list the deploy tunnel logs"}]
+      }
+     ],
+     "seed_before": [
+      {
+       "ts": "2026-01-03T10:00:00.000Z",
+       "role": "user",
+       "content": "deploy tunnel logs go to the audit folder"
+      }
+     ],
+     "conversation": "sibling"
+    },
+    {
+     "name": "side request in the child replays the child block",
+     "messages": [
+      {"role": "user", "content": "check the deploy tunnel"},
+      {
+       "role": "assistant",
+       "content": [{"type": "tool_use", "id": "toolu_1", "name": "Read", "input": {"path": "a"}}]
+      },
+      {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "done"}]},
+      {"role": "assistant", "content": "done"},
+      {"role": "user", "content": "Describe your most recent action in 3-5 words."}
+     ],
+     "query": "Describe your most recent action in 3-5 words.",
+     "pin_key": "session-new:agent-child",
+     "parent_pin_key": "session-new:agent-parent",
+     "parent_agent_id": "agent-parent",
+     "agent_id": "agent-child",
+     "queries": [],
+     "expected": [
+      {
+       "role": "user",
+       "content": [{"type": "text", "text": "{two_rows}"}, {"type": "text", "text": "check the deploy tunnel"}]
+      },
+      {
+       "role": "assistant",
+       "content": [{"type": "tool_use", "id": "toolu_1", "name": "Read", "input": {"path": "a"}}]
+      },
+      {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "done"}]},
+      {"role": "assistant", "content": "done"},
+      {"role": "user", "content": "Describe your most recent action in 3-5 words."}
+     ],
+     "conversation": "child side"
+    },
+    {
+     "name": "first child still replays its own block",
+     "messages": [
+      {"role": "user", "content": "check the deploy tunnel"},
+      {
+       "role": "assistant",
+       "content": [{"type": "tool_use", "id": "toolu_1", "name": "Read", "input": {"path": "a"}}]
+      },
+      {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "done"}]},
+      {"role": "assistant", "content": "done"},
+      {"role": "user", "content": "next"}
+     ],
+     "query": "next",
+     "pin_key": "session-new:agent-child",
+     "parent_pin_key": "session-new:agent-parent",
+     "parent_agent_id": "agent-parent",
+     "agent_id": "agent-child",
+     "queries": [],
+     "expected": [
+      {
+       "role": "user",
+       "content": [{"type": "text", "text": "{two_rows}"}, {"type": "text", "text": "check the deploy tunnel"}]
+      },
+      {
+       "role": "assistant",
+       "content": [{"type": "tool_use", "id": "toolu_1", "name": "Read", "input": {"path": "a"}}]
+      },
+      {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "done"}]},
+      {"role": "assistant", "content": "done"},
+      {"role": "user", "content": "next"}
+     ],
+     "conversation": "child"
+    },
+    {
+     "name": "parent still replays the parent block",
+     "messages": [
+      {"role": "user", "content": "deploy tunnel"},
+      {"role": "assistant", "content": "ready"},
+      {"role": "user", "content": "more"},
+      {"role": "assistant", "content": "ok"},
+      {"role": "user", "content": "and then"}
+     ],
+     "query": "and then",
+     "pin_key": "session-new:agent-parent",
+     "agent_id": "agent-parent",
+     "queries": [],
+     "expected": [
+      {
+       "role": "user",
+       "content": [{"type": "text", "text": "{one_row}"}, {"type": "text", "text": "deploy tunnel"}]
+      },
+      {"role": "assistant", "content": "ready"},
+      {"role": "user", "content": "more"},
+      {"role": "assistant", "content": "ok"},
+      {"role": "user", "content": "and then"}
+     ],
+     "conversation": "parent"
+    }
+   ],
+   "system": "<env>\nWorking directory: /srv/dev/alpha\n</env>"
+  }
+ ],
+ "hop": {
+  "settings": {
+   "memoryLedgerEnabled": true,
+   "memoryLoopReadingEnabled": true,
+   "memoryMechanismNoteInSystem": false,
+   "memoryRecallK": 1
+  },
+  "late_rows": [{"ts": "2026-01-02T10:00:00.000Z", "role": "user", "content": "database rotation happens every friday"}],
+  "search": "database rotation",
+  "first": [{"role": "user", "content": "deploy tunnel"}],
+  "second": [
+   {"role": "user", "content": "deploy tunnel"},
+   {"role": "assistant", "content": "ready"},
+   {"role": "user", "content": "more"}
+  ],
+  "third": [
+   {"role": "user", "content": "deploy tunnel"},
+   {"role": "assistant", "content": "ready"},
+   {"role": "user", "content": "more"},
+   {"role": "assistant", "content": "final answer"},
+   {"role": "user", "content": "thanks"}
+  ],
+  "expected_reissue": [
+   {
+    "role": "user",
+    "content": [{"type": "text", "text": "{one_row}{directive}"}, {"type": "text", "text": "deploy tunnel"}]
+   },
+   {"role": "assistant", "content": "ready"},
+   {
+    "role": "user",
+    "content": [{"type": "text", "text": "{hop_only}{directive}"}, {"type": "text", "text": "more"}]
+   }
+  ],
+  "expected_third": [
+   {
+    "role": "user",
+    "content": [{"type": "text", "text": "{one_row}{directive}"}, {"type": "text", "text": "deploy tunnel"}]
+   },
+   {"role": "assistant", "content": "ready"},
+   {"role": "user", "content": [{"type": "text", "text": "{hop_only}"}, {"type": "text", "text": "more"}]},
+   {"role": "assistant", "content": "final answer"},
+   {"role": "user", "content": "thanks"}
+  ]
+ }
+}
