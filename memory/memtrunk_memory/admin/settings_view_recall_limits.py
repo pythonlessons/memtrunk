@@ -12,6 +12,8 @@ _EFFECTIVE: dict[str, Callable[[], Any]] = {
     "memoryRecallDeadlineMs": effective_recall_deadline_ms,
     "memoryRecallMaxMs": recall_limits.recall_max_ms,
     "memoryRecallStopOnDisconnect": recall_limits.recall_stop_on_disconnect,
+    "memoryRecallMaxConcurrent": recall_limits.recall_max_concurrent,
+    "memoryRecallMaxWaitMs": recall_limits.recall_max_wait_ms,
     "memoryLexicalMaxTerms": recall_limits.lexical_max_terms,
     "memoryLexicalMaxRows": recall_limits.lexical_max_rows,
 }

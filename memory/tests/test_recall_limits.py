@@ -1,7 +1,8 @@
-"""The four opt-in limits of one recall: the settings, the maximum time and the lexical caps.
+"""The opt-in limits of one recall: the settings, the maximum time and the lexical caps.
 
 The time tests drive each entry point against a real SQLite store, so ``recall()`` itself runs.
-The disconnect tests are in ``test_recall_disconnect``. The PostgreSQL tests of the caps are in
+The disconnect tests are in ``test_recall_disconnect``. The tests of the places of recalls that
+run at the same time are in ``test_recall_places``. The PostgreSQL tests of the caps are in
 ``test_nearest_semantic_facts_pg``.
 """
 
@@ -93,12 +94,32 @@ CASES: tuple[tuple[str, str, Callable[[], Any], Any, str, Any, Any], ...] = (
         500,
         0,
     ),
+    (
+        "memoryRecallMaxConcurrent",
+        "MEMORY_RECALL_MAX_CONCURRENT",
+        recall_limits.recall_max_concurrent,
+        0,
+        "4",
+        4,
+        0,
+    ),
+    (
+        "memoryRecallMaxWaitMs",
+        "MEMORY_RECALL_MAX_WAIT_MS",
+        recall_limits.recall_max_wait_ms,
+        0,
+        "3000",
+        3000,
+        0,
+    ),
 )
 KEYS = tuple(case[0] for case in CASES)
 RANGES = (
     ("memoryRecallMaxMs", recall_limits.recall_max_ms, 60_000),
     ("memoryLexicalMaxTerms", recall_limits.lexical_max_terms, 200),
     ("memoryLexicalMaxRows", recall_limits.lexical_max_rows, 100_000),
+    ("memoryRecallMaxConcurrent", recall_limits.recall_max_concurrent, 1000),
+    ("memoryRecallMaxWaitMs", recall_limits.recall_max_wait_ms, 60_000),
 )
 
 

@@ -349,7 +349,7 @@ service for it. The hooks do not build it.
 
 ### Limits of the work of one recall
 
-Four opt-in settings limit what one recall can cost, for example on a small server. Each one has an
+Six opt-in settings limit what recall can cost, for example on a small server. Each one has an
 admin key and an environment variable. A value that the admin settings hold wins over the
 environment. No default sets a limit, so a recall works as before until you change one.
 
@@ -357,6 +357,8 @@ environment. No default sets a limit, so a recall works as before until you chan
 |---|---|---|---|
 | `memoryRecallMaxMs` | `MEMORY_RECALL_MAX_MS` | 0, which means no limit | Stops a recall at this time in milliseconds, at most 60000 |
 | `memoryRecallStopOnDisconnect` | `MEMORY_RECALL_STOP_ON_DISCONNECT` | `false` | Cancels a recall or a hop when the client closes the connection |
+| `memoryRecallMaxConcurrent` | `MEMORY_RECALL_MAX_CONCURRENT` | 0, which means no limit | Lets this many recalls search at the same time in one process, at most 1000 |
+| `memoryRecallMaxWaitMs` | `MEMORY_RECALL_MAX_WAIT_MS` | 0, which means no limit | Ends a recall that waited this long for a place, at most 60000 |
 | `memoryLexicalMaxTerms` | `MEMORY_LEXICAL_MAX_TERMS` | 0, which means no cap | Searches for the first words of the query only, at most 200 |
 | `memoryLexicalMaxRows` | `MEMORY_LEXICAL_MAX_ROWS` | 0, which means no cap | Ranks the newest matching rows only, at most 100000 |
 
@@ -373,7 +375,35 @@ environment. No default sets a limit, so a recall works as before until you chan
 - The limit does not end model work that already runs on a recall thread.
 - It does not limit how many recalls run at the same time. On an overloaded server, all recalls can
   reach the limit, and then none returns a result. Set it above the normal time of a recall under
-  load.
+  load, or limit the recalls that run at the same time.
+
+**Recalls at the same time.**
+
+- `memoryRecallMaxConcurrent` is the number of places. A recall holds a place only while it
+  searches. The other recalls wait for a place.
+- The number counts for one process. Two worker processes allow twice the number.
+- A saved block that is sent again needs no place.
+- A free place goes to the waiting person who has the fewest running recalls. Between equal persons,
+  the one who waited longest goes first. The wait of a person starts again when one of their recalls
+  ends. So a long queue of one person does not hold back the others. For the admin recall, the
+  person is the one who asks.
+- One person can still use all places while nobody else waits. A running recall is never stopped for
+  another person.
+- A waiting recall holds no database connection of its own. A host application that calls `recall()`
+  inside its own database session still holds that session.
+- The wait counts against `memoryRecallMaxMs` and against the deadline of the caller.
+- `memoryRecallMaxWaitMs` also bounds the wait. A recall that gets no place in that time ends like a
+  recall that reaches the maximum time. The reply of `POST /v1/recall` sets `shed`. It writes no
+  block, no injection event and no recall count. The next request searches again.
+- The log then has the warning `[memory] recall shed: got no place in`, with the time in
+  milliseconds. The timing line has `busy=1`, and `place_wait_ms` shows the wait.
+- With no wait limit, no maximum time and no deadline, a recall waits until a place is free.
+- Set both settings together. In a load test with 50 recalls at once, 2 CPUs for the database and the
+  service, and a maximum time of 6 seconds, almost no recall returned a result without a limit. Two
+  places and a wait of 2 seconds gave the most results. Six places gave none. So start with one place
+  for each CPU, and change the number with your own load.
+- A larger number of places acts at the next start or end of a recall. A smaller number stops no
+  running recall. A recall that started while the limit was 0 does not count.
 
 **Stop on disconnect.**
 
