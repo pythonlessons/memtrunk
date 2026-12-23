@@ -950,7 +950,8 @@ async def dense_search(
     column). Rows with a NULL/mismatched model are invisible to dense search until the background
     re-embed sweep restamps them; the lexical/concept streams still cover them meanwhile.
 
-    PostgreSQL: pgvector `<=>` cosine-distance operator. The ordered scan uses the
+    PostgreSQL: pgvector `<=>` cosine-distance operator. A narrow scope gets an exact scan
+    (``dense_scope``). For a wider one the ordered scan uses the
     half-precision expression HNSW index `ix_session_memory_embedding_hnsw_half`
     (migration `0011_halfvec_parent_hnsw`), and the similarity comes from the full-precision
     column — see `_build_dense_search_sql`. SQLite: exact brute-force cosine, scored in batches
@@ -962,14 +963,14 @@ async def dense_search(
         dialect = session.get_bind().dialect.name
 
         if dialect == "postgresql":
+            if tier_filter == ["agent_reported"]:  # the report search of recall is a side search
+                await _apply_side_leg_statement_timeout(session)
             if not (
                 exact := await prefer_exact_scan(
                     session, user_id=user_id, project=project, tier_filter=tier_filter
                 )
             ):
                 await _apply_hnsw_scan_gucs(session)
-            if tier_filter == ["agent_reported"]:  # the report search of recall is a side search
-                await _apply_side_leg_statement_timeout(session)
             stmt = text(
                 _build_dense_search_sql(
                     VECTOR_DIM,
@@ -2207,7 +2208,7 @@ async def nearest_semantic_facts(
     unscoped — callers band on it themselves.
 
     Mirrors `dense_search`'s dialect split and `_apply_hnsw_scan_gucs` tuning,
-    narrowed to `"isLatest" = true` so retired rows are never offered as dedup
+    narrowed to `"isLatest" IS TRUE` so retired rows are never offered as dedup
     candidates. Returns [] rather than None for "no candidate" — a list is
     exhaustible where the old Optional wasn't; callers that only want the single
     best match take `result[0]` after an `if result` guard, or pass `limit=1`.

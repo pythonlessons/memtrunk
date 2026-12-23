@@ -241,7 +241,8 @@ miss near rows. So the dense search picks one of two plans.
 The cap is the admin setting `memoryDenseExactMaxRows`, or the variable
 `MEMORY_DENSE_EXACT_MAX_ROWS`. The default is 8000 and the range is 0 to 100000. With 0, no count
 runs and each search uses the vector index. The count only picks the plan. Both plans keep every
-filter of the search.
+filter of the search. The count skips some rows with no project, so an exact scan can read more rows
+than the cap.
 
 The same choice serves the dense search of a recall, the nearest facts of the duplicate check and
 the known facts of a digest. The two fact searches read the latest semantic and procedural rows.

@@ -8,6 +8,7 @@ count statement has one capped count for each part of a scope.
 
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 import re
 from contextlib import nullcontext
@@ -62,7 +63,7 @@ def _store(values: dict[str, Any]) -> None:
 class _ScopeSession(_LegSession):
     """A session double whose count statement answers *fits*, or raises it."""
 
-    def __init__(self, fits: bool | Exception) -> None:
+    def __init__(self, fits: bool | BaseException) -> None:
         super().__init__()
         self._fits = fits
 
@@ -70,7 +71,7 @@ class _ScopeSession(_LegSession):
         result = await super().execute(stmt, params)
         if "count(*)" not in str(stmt):
             return result
-        if isinstance(self._fits, Exception):
+        if isinstance(self._fits, BaseException):
             raise self._fits
         return type("Scalar", (), {"scalar": lambda _self: self._fits})()
 
@@ -178,6 +179,15 @@ async def test_a_failed_count_uses_the_index_and_logs_no_bound_value(no_gucs, mo
     assert no_gucs == [True]
     assert len(logged) == 1 and "RuntimeError" in logged[0]
     assert "secret-project-name" not in logged[0]
+
+
+async def test_a_cancel_of_the_count_ends_the_search(no_gucs) -> None:
+    session = _ScopeSession(asyncio.CancelledError())
+
+    with pytest.raises(asyncio.CancelledError):
+        await _dense(session)
+
+    assert len(session.sql) == 1 and no_gucs == []
 
 
 _BUILDERS = {

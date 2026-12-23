@@ -12,7 +12,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
-- The setting `memoryDenseExactMaxRows` (env `MEMORY_DENSE_EXACT_MAX_ROWS`, default 8000, from 0 to 100000) is the cap of the exact scan. The value 0 restores the former search.
+- The setting `memoryDenseExactMaxRows` (env `MEMORY_DENSE_EXACT_MAX_ROWS`, default 8000, from 0 to 100000) is the cap of the exact scan. The value 0 restores the former recall search. The two fact searches can still use the new index.
 - Revision `0025_facts_hnsw_index` adds `ix_session_memory_facts_hnsw_half`, a partial vector index over the latest semantic and procedural rows. The two fact searches can use it for a scope above the cap. It builds with `CONCURRENTLY`. See the [upgrade notes](docs/upgrading.md#upgrade-notes).
 - Each recall writes one INFO line, `[memory] recall timing <entry> name=number ...`. It holds the time of the request, of each stage, and of the waits for a database connection and for a recall thread. It holds numbers and a fixed entry label only. It also appears when a recall fails, reaches its deadline or is cancelled. A host that handles the `memtrunk_memory` logger gets one more line for each recall. The section [Recall is slow](docs/troubleshooting.md#recall-is-slow) explains the fields.
 - Nine opt-in settings change the content of the recall block and of the live-sessions block. Each one has an admin key and an environment variable, a stored value wins, and every default keeps the output as it was. The section [Optional settings for the blocks](docs/how-it-works.md#optional-settings-for-the-blocks) describes them.

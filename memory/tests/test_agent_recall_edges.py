@@ -10,7 +10,6 @@ import pytest
 from sqlalchemy import update
 
 from memtrunk_memory.clients.embedder_client import get_embedder
-from memtrunk_memory.repositories import dense_scope
 from memtrunk_memory.repositories import session_memory as sm_repo
 from memtrunk_memory.repositories.session_memory import dense_search, replace_chunks
 from memtrunk_memory.retrieval.recall import recall
@@ -215,7 +214,6 @@ async def test_only_the_report_search_takes_the_side_search_time_limit(
         return None
 
     monkeypatch.setattr(sm_repo, "_apply_hnsw_scan_gucs", no_gucs)
-    monkeypatch.setattr(dense_scope, "dense_exact_max_rows", lambda: 0)
     session = _LegSession()
 
     await dense_search(
@@ -223,5 +221,7 @@ async def test_only_the_report_search_takes_the_side_search_time_limit(
     )
 
     limit = f"SET LOCAL statement_timeout = {sm_repo._RECALL_SIDE_LEG_TIMEOUT_MS}"
-    assert session.sql[:-1] == ([limit] if bounded else [])
+    # The limit comes first, so it also bounds the count that picks the plan.
+    *before, count, _search = session.sql
+    assert before == ([limit] if bounded else []) and "count(*)" in count
     assert "session_memory" in session.sql[-1]
