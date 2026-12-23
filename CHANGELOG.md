@@ -19,6 +19,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- The extension contract in `shared/extensions.py` now names the erase guard. An add-on hook that stores user text after a slow call checks its sources with it, so an erase during the call leaves no erased text behind. No runtime behavior changes.
 - A subagent with its own recall now gets its own ledger key for every shared key, when the request has a session id. Before, the service replaced only a key that equals the session id. With another shared key, a subagent reset the saved blocks of its parent, and the parent lost its prompt cache.
 - In the live-sessions block, a scope that the caller sends can now only narrow the project switches that the service read. Before, an empty scope after a failed read could show a switched-off project.
 - The embedder downloads a pinned model again when its local snapshot is partial. It loads a snapshot only when the model file and the four tokenizer files exist. If the hub is offline and a file is absent, the load fails and the log names the file.
