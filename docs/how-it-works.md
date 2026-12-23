@@ -223,6 +223,33 @@ the gate off, it gets about 150 rows within the same budget.
 The local engine is what the hooks and `memtrunk mcp` run. An explicit value of a setting wins over
 the local engine default. The HTTP service keeps the settings class defaults.
 
+### The plan of a dense search
+
+This section applies to PostgreSQL. SQLite always compares the prompt with every row of the scope.
+
+The vector index covers the rows of all users. PostgreSQL walks the index and then drops the rows of
+other users and projects. For a small user or a narrow project, this walk can take long and can
+miss near rows. So the dense search picks one of two plans.
+
+- Before the search, a capped count estimates how many rows the scope holds. The count reads btree
+  indexes and stops at the cap.
+- A scope at or below the cap gets an exact scan. PostgreSQL reads the rows of the scope and sorts
+  them by distance, so the result holds the true nearest rows.
+- A larger scope uses the vector index. The process remembers this for five minutes and does not count
+  the scope again in that time.
+- If the count fails, the search uses the vector index.
+
+The cap is the admin setting `memoryDenseExactMaxRows`, or the variable
+`MEMORY_DENSE_EXACT_MAX_ROWS`. The default is 8000 and the range is 0 to 100000. With 0, no count
+runs and each search uses the vector index. The count only picks the plan. Both plans keep every
+filter of the search. The count skips some rows with no project, so an exact scan can read more rows
+than the cap.
+
+The same choice serves the dense search of a recall, the nearest facts of the duplicate check and
+the known facts of a digest. The two fact searches read the latest semantic and procedural rows.
+Above the cap, they use the smaller index `ix_session_memory_facts_hnsw_half`, which holds only
+these rows. The chunk search does not use the cap.
+
 ### Optional settings for the blocks
 
 Nine settings change what the recall block and the live-sessions block show. Each one has an admin
@@ -319,6 +346,96 @@ service for it. The hooks do not build it.
   another project. So an unlinked second clone with the same repository identity stays in, and its
   path and branch show.
 - With the same-project setting on, a request with no project lists only activity with no project.
+
+### Limits of the work of one recall
+
+Four opt-in settings limit what one recall can cost, for example on a small server. Each one has an
+admin key and an environment variable. A value that the admin settings hold wins over the
+environment. No default sets a limit, so a recall works as before until you change one.
+
+| Admin key | Environment variable | Default | Effect of a change |
+|---|---|---|---|
+| `memoryRecallMaxMs` | `MEMORY_RECALL_MAX_MS` | 0, which means no limit | Stops a recall at this time in milliseconds, at most 60000 |
+| `memoryRecallStopOnDisconnect` | `MEMORY_RECALL_STOP_ON_DISCONNECT` | `false` | Cancels a recall or a hop when the client closes the connection |
+| `memoryLexicalMaxTerms` | `MEMORY_LEXICAL_MAX_TERMS` | 0, which means no cap | Searches for the first words of the query only, at most 200 |
+| `memoryLexicalMaxRows` | `MEMORY_LEXICAL_MAX_ROWS` | 0, which means no cap | Ranks the newest matching rows only, at most 100000 |
+
+**The maximum time.**
+
+- It bounds the recall block, a `memory_search` hop, `memory_recall`, the admin recall and a direct
+  `recall()` call of a host application.
+- A shorter deadline of the caller still wins.
+- A recall that reaches the limit returns nothing. The block and the hop are empty,
+  `memory_recall` returns no items and the admin recall returns no rows. The request goes on.
+- The reply of `POST /v1/recall` sets `shed`. The log has the warning `[memory] recall shed`, and
+  the timing line has `deadline=1`.
+- The stopped recall writes no injection event and no recall count.
+- The limit does not end model work that already runs on a recall thread.
+- It does not limit how many recalls run at the same time. On an overloaded server, all recalls can
+  reach the limit, and then none returns a result. Set it above the normal time of a recall under
+  load.
+
+**Stop on disconnect.**
+
+- It acts on `POST /v1/recall` and `POST /v1/hop` of the memory service. `POST /mcp` does not
+  change, because its tools can write.
+- A recall that the service cancels writes no new recalled block, no injection event and no recall
+  count. The request counts with status 499.
+- A subagent can copy the saved blocks of its parent before the recall runs. A cancel or the
+  maximum time keeps that copy.
+- When the recall is already done as the client closes, its writes stay.
+- With the setting off, a recall also finishes after its client left. It stays in the saved blocks,
+  and the next request of that session replays it. With the setting on, the service cancels it. So a
+  client that gives up early and then retries runs the recall again.
+
+**The lexical caps** act on PostgreSQL only.
+
+- PostgreSQL joins the plain words of a query with AND. So a long query often matches nothing, but
+  the search still reads the index entries of each word.
+- `memoryLexicalMaxTerms` keeps the first distinct words that are not English stop words. A query
+  with no such word goes through unchanged. Fewer plain words can only widen the match.
+- With the term cap on, the words are joined with AND. Quotes, `or` and a minus sign lose their
+  meaning, and the search leaves out an excluded word or phrase.
+- `memoryLexicalMaxRows` ranks the matching rows that the database stored last. The filters for
+  owner, project, tier, role, age and hidden rows run before the cap.
+- With the row cap on, an older row that ranks higher can drop out. A cap below the number of
+  results that the search asks for gives way to that number.
+
+### Writes of the access fields
+
+Each recall that shows memories records the access of each shown row. It adds 1 to `accessCount`
+and writes `lastAccessedAt`. Decay and retention read `lastAccessedAt`. A derived memory that was
+used inside `memoryDecayAccessGraceDays` (14 days by default) does not decay. The retention sweep
+keeps a turn that was used inside `memoryRetentionDays`.
+
+The setting `memoryAccessWriteDaily` (env `MEMORY_ACCESS_WRITE_DAILY`) is `false` by default. With
+`true`, a row is written at most once for each UTC day. The gain is fewer writes. The table has many
+indexes, and one update of a row can write to all of them.
+
+With the setting on:
+
+- `accessCount` counts the days with an access, not the recalls. The archive, the export and the
+  candidate features of an injection event show this number.
+- `lastAccessedAt` holds the time of the write, which is the first one of the day.
+- The grace cutoffs of decay and retention move back to the start of their UTC day. Each row that
+  exact stamps keep also stays. A row can stay up to one day longer.
+- Each process remembers the rows that have the stamp of the day. A recall that shows only such
+  rows opens no database connection for the write.
+- A row that another transaction holds is not waited for. The next recall that shows the row tries
+  again.
+
+The setting has no effect while `memoryAccessWeight` is above 0 or a candidate scorer is active. The
+ranking then needs the exact values, so each recall writes. The `settingStatus` field of
+`GET /v1/admin/settings` shows the reason.
+
+Use the same value in each process that shares the database. A process with the setting off compares
+daily stamps with the exact cutoff. A daily stamp can lag the last access by less than one day. So
+decay or the sweep can treat such a row as unused up to one day too early.
+
+The same applies after you turn the setting off, raise the access weight or start to use a candidate
+scorer. The rows keep their daily stamps until a later recall shows them. The effect can last for one
+grace window: `memoryRetentionDays` for the sweep, and `memoryDecayAccessGraceDays` for decay.
+`accessCount` keeps the lower counts of the daily mode.
 
 ## Where the data lives
 

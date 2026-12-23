@@ -53,8 +53,9 @@ from ..clients.embedder_client import (
 # `metrics` above is the Prometheus module; this is the tenant-keyed in-process
 # ring buffer — distinct bound names so neither shadows the other.
 from ..observability import recall_metrics as memory_metrics
-from ..shared import recall_timing
+from ..shared import recall_limits, recall_timing
 from ..shared._recall_executor import run_on_recall_executor
+from ..shared.access_mode import effective_access_weight
 from ..shared.agent_memory import is_agent_row
 from ..shared.chunking import chunking_enabled
 from ..shared.project_scope import ProjectInjectScope
@@ -291,20 +292,6 @@ def effective_row_class_doc_weight() -> float:
         env_default=get_settings().memory_row_class_doc_weight,
         lo=1.0,
         hi=3.0,
-    )
-
-
-def effective_access_weight() -> float:
-    """Effective access-reinforcement weight blended into the final score; 0.0 = off.
-
-    ``optional_float_setting``: 0.0 turns the whole term off (the ``if access_weight > 0.0``
-    guard at its call site below never adds anything), and ``float_setting``'s
-    ``admin or env_default`` would read a stored 0.0 back as "unset". ``lo=0.0`` for the
-    same reason; ``hi=1.0`` because ``_access_strength()`` (time_aware.py) is itself
-    bounded [0, 1], so this weight can never usefully exceed 1.0.
-    """
-    return optional_float_setting(
-        "memoryAccessWeight", env_default=get_settings().memory_access_weight, lo=0.0, hi=1.0
     )
 
 
@@ -1223,7 +1210,7 @@ def _share_authorized_rows(
     ]
 
 
-@recall_timing.lined("recall")
+@recall_limits.limited("recall", lambda **_: [])
 async def recall(
     sm: async_sessionmaker[AsyncSession],
     *,

@@ -9,8 +9,8 @@ import httpx
 import pytest
 from sqlalchemy import select
 
-from memtrunk_memory import app as service_app
 from memtrunk_memory import __main__ as cli
+from memtrunk_memory import routes_recall
 from memtrunk_memory.admin import embedder as embedder_admin
 from memtrunk_memory.admin.envelope import MemoryActor
 from memtrunk_memory.injection import recall_injection
@@ -130,10 +130,10 @@ async def test_hop_and_live_sessions_receive_bound_x_request_id_and_record_http_
         seen["live"] = get_request_id()
         return await original_live(_req)  # type: ignore[arg-type]
 
-    original_hop = service_app.execute_service_hop
-    original_live = service_app.execute_service_live_sessions
-    monkeypatch.setattr(service_app, "execute_service_hop", spy_hop)
-    monkeypatch.setattr(service_app, "execute_service_live_sessions", spy_live)
+    original_hop = routes_recall.execute_service_hop
+    original_live = routes_recall.execute_service_live_sessions
+    monkeypatch.setattr(routes_recall, "execute_service_hop", spy_hop)
+    monkeypatch.setattr(routes_recall, "execute_service_live_sessions", spy_live)
 
     client = await make_service()
     hop_res = await client.post(
@@ -173,7 +173,7 @@ async def test_unhandled_500_logs_request_id_and_records_500_metric(
 ) -> None:
     memory_metrics._reset_registry()
     monkeypatch.setattr(
-        service_app,
+        routes_recall,
         "execute_service_live_sessions",
         AsyncMock(side_effect=RuntimeError("boom-secret-trace")),
     )

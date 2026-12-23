@@ -28,6 +28,7 @@ from ..shared.runtime_config import (
     SUBAGENT_TURN_FACTS_USER_IDS_MAX,
     is_valid_turn_facts_user_id,
 )
+from ..shared.settings_recall_limits import MAX_LEXICAL_ROWS, MAX_LEXICAL_TERMS, MAX_RECALL_MS
 from ..shared.text_scrub import REDACTED
 from .envelope import AdminCall, AdminResult, AuditEvent, MemoryActor, MemoryAdminError
 from .settings_view import (
@@ -91,6 +92,20 @@ def _validate_subagent_turn_facts(updates: dict[str, Any]) -> None:
     ):
         if key in updates and not (type(value := updates[key]) is int and 0 <= value <= hi):
             raise MemoryAdminError(422, f"{key} must be an integer from 0 to {hi}")
+
+
+def _validate_recall_limits(updates: dict[str, Any]) -> None:
+    """Refuse a bad value of a recall limit before it is stored. Null follows the env value."""
+    for key, hi in (
+        ("memoryRecallMaxMs", MAX_RECALL_MS),
+        ("memoryLexicalMaxTerms", MAX_LEXICAL_TERMS),
+        ("memoryLexicalMaxRows", MAX_LEXICAL_ROWS),
+    ):
+        value = updates.get(key)
+        if value is not None and not (type(value) is int and 0 <= value <= hi):
+            raise MemoryAdminError(422, f"{key} must be an integer from 0 to {hi}")
+    if not isinstance(updates.get("memoryRecallStopOnDisconnect"), bool | None):
+        raise MemoryAdminError(422, "memoryRecallStopOnDisconnect must be true or false")
 
 
 async def get_settings(actor: MemoryActor, call: AdminCall) -> AdminResult:
@@ -236,6 +251,7 @@ async def put_settings(actor: MemoryActor, call: AdminCall) -> AdminResult:
         if key in updates and not (type(value := updates[key]) is int and value >= 1):
             raise MemoryAdminError(422, f"{key} must be an integer of at least 1")
     _validate_subagent_turn_facts(updates)
+    _validate_recall_limits(updates)
     # before/after are built from MEMORY_SETTING_KEYS (construct-safe) plus the secret-bearing
     # keys, recorded as a redacted sentinel / the masked endpoint projection / a count of the
     # turn-facts user list and never the raw value: redact_secrets only recurses into nested DICTS, never lists, so a raw endpoint list

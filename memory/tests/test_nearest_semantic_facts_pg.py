@@ -9,12 +9,17 @@ test_dense_search_sql.py cannot show these facts:
   a brute-force cosine reference, with the full-precision similarity;
 * the index scan stops at LIMIT instead of running to ``hnsw.max_scan_tuples`` when few rows
   clear the floor, because the floor does not sit in the scan;
-* the three parent builders plan on ``ix_session_memory_embedding_hnsw_half`` and the chunk
-  builder does not;
+* above the cap of the exact scan, the dense builder plans on
+  ``ix_session_memory_embedding_hnsw_half``, the fact searches plan on the partial index
+  ``ix_session_memory_facts_hnsw_half``, and the chunk builder uses neither;
+* revision 0025_facts_hnsw_index goes up and down, replaces an invalid leftover and lets writes
+  go on while it builds;
 * a real cancelled statement reaches ``is_statement_timeout`` through asyncpg and SQLAlchemy, so
   the lexical and the concept leg return empty and never raise;
 * the capped postings statement of the concept leg (UNION ALL of limited counts) runs on
-  PostgreSQL and marks the same hubs as on SQLite.
+  PostgreSQL and marks the same hubs as on SQLite;
+* ``memoryLexicalMaxRows`` ranks the newest matching rows, after each row filter;
+* a cancel and ``memoryRecallMaxMs`` end the statement of the lexical leg on the server too.
 
 Every test seeds its own rows under a fresh random ``userId`` and deletes them afterwards.
 """
@@ -36,6 +41,8 @@ import pytest_asyncio
 from sqlalchemy import delete, text
 
 from memtrunk_memory.repositories import session_memory as sm_repo
+from memtrunk_memory.repositories.dense_scope import prefer_exact_scan
+from memtrunk_memory.repositories.lexical_query import lexical_statement
 from memtrunk_memory.repositories.session_memory import (
     _apply_hnsw_scan_gucs,
     _build_dense_search_chunks_sql,
@@ -54,11 +61,20 @@ from memtrunk_memory.repositories.session_memory import (
     reset_hnsw_capability_for_testing,
     top_known_facts,
 )
+from memtrunk_memory.retrieval import recall as recall_mod
 from memtrunk_memory.shared.models import SessionMemory
 from memtrunk_memory.shared.platform import engine as db_engine
 from memtrunk_memory.shared.platform.vector_type import VECTOR_DIM
 from memtrunk_memory.shared.settings import get_memory_settings
-from tests.test_migration_revisions_pg import _dsn, _execute, _migrate, _url
+from tests.test_migration_revisions_pg import (
+    _dsn,
+    _execute,
+    _fetch,
+    _migrate,
+    _url,
+    _version,
+    _wait_until,
+)
 
 _DIRECT_URL = os.environ.get("MEMTRUNK_TEST_PG_DIRECT_URL")
 
@@ -69,6 +85,7 @@ pytestmark = pytest.mark.skipif(
 _MODEL = "test-nearest-semantic-facts-model"
 _FLOOR = 0.78
 _HNSW_INDEX = "ix_session_memory_embedding_hnsw_half"
+_FACT_INDEX = "ix_session_memory_facts_hnsw_half"
 _DEFAULT_TIERS = ("semantic", "procedural")
 # Each batch is one transaction, so HNSW inserts stay under the memory pool's statement timeout.
 _SEED_BATCH = 100
@@ -253,9 +270,12 @@ def _pool(rng: random.Random, query: list[float], query_few: list[float]) -> lis
         "project-filter",
     ],
 )
+@pytest.mark.parametrize("cap", ["0", "8000"], ids=["index", "exact"])
 async def test_nearest_semantic_facts_returns_the_exact_reference_rows(
-    pg_sessionmaker, user_id, which, project, tiers, limit
+    pg_sessionmaker, user_id, monkeypatch, cap, which, project, tiers, limit
 ) -> None:
+    monkeypatch.setenv("MEMORY_DENSE_EXACT_MAX_ROWS", cap)
+    get_memory_settings.cache_clear()
     rng = random.Random(20261119)
     query, query_few = _unit(rng), _unit(rng)
     rows = await _seed(pg_sessionmaker, user_id, _pool(rng, query, query_few))
@@ -380,11 +400,21 @@ async def test_nearest_semantic_facts_stops_at_limit_when_few_rows_pass_the_floo
         ).scalar_one()
     plan = json.loads(doc) if isinstance(doc, str) else doc
 
-    scan = _find_node(plan[0]["Plan"], _HNSW_INDEX)
+    scan = _find_node(plan[0]["Plan"], _FACT_INDEX)
     assert scan is not None, "the plan must use the HNSW index"
     assert "<=>" not in scan.get("Filter", "")
     removed = scan.get("Rows Removed by Filter", 0)
     assert removed < len(far) // 10, f"the scan must stop at LIMIT, removed {removed} rows"
+
+
+async def _fresh_table(sm) -> None:
+    """Remove what earlier tests left in the indexes, and count the rows.
+
+    Deleted rows and old counts bring the costs of the two vector indexes close together.
+    """
+    async with sm() as session, session.begin():
+        await session.execute(text("REINDEX TABLE session_memory"))
+        await session.execute(text("ANALYZE session_memory"))
 
 
 async def _explain(sm, sql: str, params: dict[str, Any]) -> dict[str, Any]:
@@ -399,7 +429,7 @@ async def _explain(sm, sql: str, params: dict[str, Any]) -> dict[str, Any]:
 
 
 @pytest.mark.parametrize("builder", ["dense", "nearest", "top_known", "chunks"])
-async def test_the_builders_plan_on_the_half_precision_index_and_the_chunk_builder_does_not(
+async def test_each_builder_plans_on_its_half_precision_index_and_the_chunk_builder_does_not(
     pg_sessionmaker, user_id, builder
 ) -> None:
     rng = random.Random(20261119)
@@ -407,8 +437,14 @@ async def test_the_builders_plan_on_the_half_precision_index_and_the_chunk_build
     await _seed(
         pg_sessionmaker,
         user_id,
-        [{"vec": _unit(rng), "tier": "semantic", "project": "pA"} for _ in range(300)],
+        # Most rows are not facts, so the fact index is clearly the cheaper one for the known facts.
+        [
+            {"vec": _unit(rng), "tier": tier, "project": "pA"}
+            for tier in ("semantic", "working", "working", "working")
+            for _ in range(100)
+        ],
     )
+    await _fresh_table(pg_sessionmaker)
     scope = {"qvec": _pgvector_literal(query), "user_id": user_id, "emb_model": _MODEL}
     project = _project_sql_params("pA")
     sql, params = {
@@ -432,7 +468,175 @@ async def test_the_builders_plan_on_the_half_precision_index_and_the_chunk_build
 
     plan = await _explain(pg_sessionmaker, sql, params)
 
-    assert (_find_node(plan, _HNSW_INDEX) is not None) is (builder != "chunks")
+    used = [name for name in (_HNSW_INDEX, _FACT_INDEX) if _find_node(plan, name) is not None]
+    expected = {"dense": [_HNSW_INDEX], "nearest": [_HNSW_INDEX], "top_known": [_FACT_INDEX]}
+    assert used == expected.get(builder, [])
+
+
+@pytest.mark.parametrize(
+    ("builder", "tiers", "index"),
+    [
+        ("nearest", _DEFAULT_TIERS, _FACT_INDEX),
+        ("nearest", ("semantic",), _FACT_INDEX),
+        ("nearest", ("procedural",), _FACT_INDEX),
+        ("nearest", ("semantic", "episodic"), _HNSW_INDEX),
+        ("nearest", None, _HNSW_INDEX),
+        ("top_known", _DEFAULT_TIERS, _FACT_INDEX),
+    ],
+    ids=["default", "semantic", "procedural", "with-episodic", "no-tier", "known-facts"],
+)
+async def test_a_fact_search_above_the_cap_plans_on_the_index_that_its_tiers_allow(
+    pg_sessionmaker, user_id, monkeypatch, builder, tiers, index
+) -> None:
+    rng = random.Random(20261223)
+    query = _unit(rng)
+    await _seed(
+        pg_sessionmaker,
+        user_id,
+        [
+            {"vec": _unit(rng), "tier": tier, "project": "pA"}
+            for tier in ("semantic", "procedural", "episodic", "working", "working", "working")
+            for _ in range(60)
+        ],
+    )
+    await _fresh_table(pg_sessionmaker)
+    monkeypatch.setenv("MEMORY_DENSE_EXACT_MAX_ROWS", "1")
+    get_memory_settings.cache_clear()
+    tier_filter = None if tiers is None else _tier_list(tiers)
+    params = {
+        "qvec": _pgvector_literal(query),
+        "user_id": user_id,
+        "emb_model": _MODEL,
+        "limit": 5,
+        **_project_sql_params("pA"),
+    }
+
+    async with pg_sessionmaker() as session:
+        exact = await prefer_exact_scan(
+            session, user_id=user_id, project="pA", tier_filter=tier_filter
+        )
+    if builder == "nearest":
+        sql = _build_nearest_semantic_facts_sql(
+            VECTOR_DIM, tier_filter, "pA", user_id=user_id, exact=exact
+        )
+        params["min_similarity"] = _FLOOR
+    else:
+        sql = _build_top_known_facts_sql(VECTOR_DIM, "pA", user_id=user_id, exact=exact)
+    plan = await _explain(pg_sessionmaker, sql, params)
+
+    assert exact is False
+    assert [name for name in (_HNSW_INDEX, _FACT_INDEX) if _find_node(plan, name)] == [index]
+
+
+# --- revision 0025_facts_hnsw_index ------------------------------------------------------------
+
+_PARENT = "0024_recall_total"
+_REVISION = "0025_facts_hnsw_index"
+_INDEX_STATE = (
+    "SELECT i.indisvalid, i.indisready, c.oid::int, pg_get_indexdef(i.indexrelid) FROM pg_index i "
+    "JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname = 'ix_session_memory_facts_hnsw_half'"
+)
+_CREATE_BY_HAND = (
+    "CREATE INDEX CONCURRENTLY ix_session_memory_facts_hnsw_half ON session_memory USING hnsw "
+    "((embedding::halfvec(384)) halfvec_cosine_ops) "
+    "WHERE \"isLatest\" IS TRUE AND tier IN ('semantic', 'procedural')"
+)
+_SEED_FACTS = (
+    'INSERT INTO session_memory ("userId", ts, role, content, "enrichedAt", tier, embedding) '
+    "SELECT 'u1', '2026-01-01T00:00:00Z', 'fact', 'row ' || g, '2026-01-01T00:00:00Z', 'semantic', "
+    "('[' || array_to_string(ARRAY(SELECT random() FROM generate_series(1, 384)), ',') || "
+    "']')::vector FROM generate_series(1, {rows}) g"
+)
+
+
+@pytest.fixture
+def fact_bed() -> Iterator[str]:
+    """A scratch database at the parent revision, with 200 fact rows."""
+    name = f"mtfact_{uuid.uuid4().hex[:10]}"
+    _execute(_url("postgres"), f'CREATE DATABASE "{name}"')
+    try:
+        _migrate(_url(name), "upgrade", _PARENT)
+        _execute(_url(name), _SEED_FACTS.format(rows=200))
+        yield _url(name)
+    finally:
+        _execute(_url("postgres"), f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+
+
+def test_the_fact_index_revision_goes_up_down_and_up_again(fact_bed) -> None:
+    assert _fetch(fact_bed, _INDEX_STATE) == []
+
+    _migrate(fact_bed, "upgrade", _REVISION)
+
+    assert _version(fact_bed) == _REVISION
+    ((valid, ready, oid, definition),) = _fetch(fact_bed, _INDEX_STATE)
+    assert valid and ready
+    assert "((embedding)::halfvec(384)) halfvec_cosine_ops" in definition
+    assert '"isLatest" IS TRUE' in definition and "semantic" in definition
+
+    _migrate(fact_bed, "stamp", _PARENT)
+    _migrate(fact_bed, "upgrade", _REVISION)
+    assert _fetch(fact_bed, _INDEX_STATE)[0][2] == oid, "a second run keeps the valid index"
+
+    _migrate(fact_bed, "downgrade", _PARENT)
+    assert _version(fact_bed) == _PARENT
+    assert _fetch(fact_bed, _INDEX_STATE) == []
+    assert _fetch(fact_bed, "SELECT count(*) FROM session_memory") == [(200,)]
+
+    _migrate(fact_bed, "upgrade", _REVISION)
+    assert [row[:2] for row in _fetch(fact_bed, _INDEX_STATE)] == [(True, True)]
+
+
+async def test_the_fact_index_revision_replaces_an_invalid_leftover(fact_bed) -> None:
+    writer, builder = await asyncio.gather(*(asyncpg.connect(**_dsn(fact_bed)) for _ in range(2)))
+    try:
+        transaction = writer.transaction()
+        await transaction.start()
+        await writer.execute(_SEED_FACTS.format(rows=1))
+        await builder.execute("SET lock_timeout = '300ms'")
+        with pytest.raises(asyncpg.LockNotAvailableError):
+            await builder.execute(_CREATE_BY_HAND)
+        await transaction.rollback()
+    finally:
+        await asyncio.gather(writer.close(), builder.close())
+    assert [row[0] for row in _fetch(fact_bed, _INDEX_STATE)] == [False]
+
+    await asyncio.to_thread(_migrate, fact_bed, "upgrade", _REVISION)
+
+    assert [row[:2] for row in _fetch(fact_bed, _INDEX_STATE)] == [(True, True)]
+
+
+async def test_a_write_goes_on_while_the_fact_index_builds(fact_bed) -> None:
+    """An open write holds the build back. A blocking build would then queue each later write."""
+    older, writer, watcher = await asyncio.gather(
+        *(asyncpg.connect(**_dsn(fact_bed)) for _ in range(3))
+    )
+    build: asyncio.Task[None] | None = None
+    try:
+        transaction = older.transaction()
+        await transaction.start()
+        await older.execute(_SEED_FACTS.format(rows=1))
+        build = asyncio.create_task(asyncio.to_thread(_migrate, fact_bed, "upgrade", _REVISION))
+
+        async def build_waits() -> bool:
+            return bool(
+                await watcher.fetchval(
+                    "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+                    "AND query LIKE 'CREATE INDEX%' AND wait_event_type = 'Lock'"
+                )
+            )
+
+        await _wait_until(build_waits, "the index build to wait for the open write")
+        await writer.execute("SET lock_timeout = '2s'")
+        await writer.execute(_SEED_FACTS.format(rows=1))
+        await transaction.commit()
+        await build
+    finally:
+        await asyncio.gather(older.close(), writer.close(), watcher.close())
+        if build is not None:
+            await asyncio.gather(build, return_exceptions=True)
+
+    assert [row[:2] for row in _fetch(fact_bed, _INDEX_STATE)] == [(True, True)]
+    assert _fetch(fact_bed, "SELECT count(*) FROM session_memory") == [(202,)]
 
 
 _TS = "2026-07-11T00:00:00.000Z"
@@ -535,3 +739,171 @@ async def test_a_real_statement_timeout_empties_the_lexical_and_the_concept_leg(
 
     assert await lexical_search(pg_sessionmaker, user_id=user_id, query="storage engine")
     assert await concept_search(pg_sessionmaker, user_id=user_id, seed_memory_ids=[seed_id])
+
+
+# --- the recall limits -----------------------------------------------------------------------------
+
+_LIMIT_ROWS = """
+INSERT INTO session_memory ("userId", ts, role, content, "enrichedAt", tier, project,
+                            "isLatest", "originClass", "sessionKind")
+SELECT :user_id, '2026-01-01T00:00:00Z', 'fact', :content, '2026-01-01T00:00:00Z', :tier,
+       :project, :latest, :origin, :kind
+FROM generate_series(1, :count)
+RETURNING id
+"""
+_FREQUENT = "quibblex quibblex quibblex quibblex"
+_ONCE = "one quibblex among several other plain words of a longer note"
+
+
+def _setting(monkeypatch, name: str, value: str) -> None:
+    monkeypatch.setenv(name, value)
+    get_memory_settings.cache_clear()
+
+
+async def _add(
+    sm,
+    owner: str,
+    content: str = _ONCE,
+    *,
+    tier: str = "semantic",
+    project: str = "/p",
+    hidden: bool = False,
+    count: int = 5,
+) -> set[int]:
+    params = {"user_id": owner, "content": content, "tier": tier, "project": project}
+    marker = {"latest": not hidden, "origin": None, "kind": None, "count": count}
+    if hidden:
+        marker |= {"origin": "agent", "kind": "subagent"}
+    async with sm() as session, session.begin():
+        rows = await session.execute(text(_LIMIT_ROWS), params | marker)
+        return {row[0] for row in rows}
+
+
+@pytest_asyncio.fixture
+async def cap_rows(pg_sessionmaker, user_id):
+    """Five old rows that rank high, five newer rows that rank low, then newer rows that each
+    miss one filter."""
+    other = f"{user_id}-other"
+    old = await _add(pg_sessionmaker, user_id, _FREQUENT)
+    new = await _add(pg_sessionmaker, user_id)
+    await _add(pg_sessionmaker, other, count=10)
+    await _add(pg_sessionmaker, user_id, project="/q", count=10)
+    await _add(pg_sessionmaker, user_id, tier="episodic", count=10)
+    await _add(pg_sessionmaker, user_id, hidden=True, count=10)
+    yield old, new
+    async with pg_sessionmaker() as session, session.begin():
+        await session.execute(delete(SessionMemory).where(SessionMemory.userId == other))
+
+
+@pytest.mark.parametrize(
+    ("cap", "newest"), [("0", False), ("5", True), ("10", False)], ids=["off", "five", "ten"]
+)
+async def test_the_row_cap_ranks_the_newest_matching_rows(
+    pg_sessionmaker, user_id, cap_rows, cap, newest, monkeypatch
+) -> None:
+    old, new = cap_rows
+    _setting(monkeypatch, "MEMORY_LEXICAL_MAX_ROWS", cap)
+
+    hits = await lexical_search(
+        pg_sessionmaker,
+        user_id=user_id,
+        query="quibblex",
+        limit=5,
+        tiers=["semantic"],
+        project="/p",
+    )
+
+    # A cap that lost a filter would fill its places with the newer rows that miss that filter.
+    assert {memory_id for memory_id, _score in hits} == (new if newest else old)
+
+
+async def test_the_row_cap_keeps_to_the_owners_of_the_recall(
+    pg_sessionmaker, user_id, monkeypatch
+) -> None:
+    partner, stranger = f"{user_id}-partner", f"{user_id}-stranger"
+    own = await _add(pg_sessionmaker, user_id)
+    shared = await _add(pg_sessionmaker, partner)
+    await _add(pg_sessionmaker, stranger, _FREQUENT, count=20)
+    _setting(monkeypatch, "MEMORY_LEXICAL_MAX_ROWS", "10")
+
+    async def found(owners: str | list[str]) -> set[int]:
+        hits = await lexical_search(
+            pg_sessionmaker, user_id=owners, query="quibblex", limit=50, project="/p"
+        )
+        return {memory_id for memory_id, _score in hits}
+
+    try:
+        assert await found(user_id) == own
+        assert await found([user_id, partner]) == own | shared
+    finally:
+        async with pg_sessionmaker() as session, session.begin():
+            owners = SessionMemory.userId.in_([partner, stranger])
+            await session.execute(delete(SessionMemory).where(owners))
+
+
+async def test_the_row_cap_sits_below_the_ranking(pg_sessionmaker, user_id, monkeypatch) -> None:
+    await _add(pg_sessionmaker, user_id, count=60)
+    _setting(monkeypatch, "MEMORY_LEXICAL_MAX_ROWS", "20")
+    stmt, params = lexical_statement(
+        "quibblex",
+        limit=5,
+        ownership=sm_repo._ownership_clause(user_id),
+        filters=sm_repo._and_not_hidden_sql(),
+    )
+    params |= sm_repo._ownership_clause_params(user_id)
+
+    async with pg_sessionmaker() as session:
+        explain = text(f"EXPLAIN (ANALYZE, VERBOSE, FORMAT JSON) {stmt.text}")
+        value = (await session.execute(explain, params)).scalar()
+    root = (json.loads(value) if isinstance(value, str) else value)[0]["Plan"]
+
+    nodes, inner = [root], []
+    while nodes:
+        node = nodes.pop()
+        nodes.extend(node.get("Plans", []))
+        if node is not root and node["Node Type"] == "Limit":
+            inner.append(node)
+    (capped,) = inner
+    assert (root["Node Type"], capped["Actual Rows"]) == ("Limit", 20)
+    assert "ts_rank_cd" in json.dumps(root) and "ts_rank_cd" not in json.dumps(capped)
+
+
+_SLEEPING = text(
+    "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+    "AND state = 'active' AND pid <> pg_backend_pid() AND query LIKE '%pg_sleep(30)%'"
+)
+
+
+async def _until_sleeping(sm, expected: int) -> None:
+    async with asyncio.timeout(15):
+        while True:
+            async with sm() as session:
+                if (await session.execute(_SLEEPING)).scalar() == expected:
+                    return
+            await asyncio.sleep(0.05)
+
+
+@pytest.mark.parametrize("stop", ["cancel", "maximum"])
+async def test_a_stopped_recall_ends_its_statement_on_the_server(
+    pg_sessionmaker, user_id, stop, monkeypatch
+) -> None:
+    def sleeps(*_args: Any, **_kwargs: Any) -> tuple[Any, dict[str, Any]]:
+        return text("SELECT 1 AS id, 1.0 AS rank FROM pg_sleep(30)"), {}
+
+    monkeypatch.setattr(sm_repo, "lexical_statement", sleeps)
+    monkeypatch.setattr(sm_repo, "_RECALL_SIDE_LEG_TIMEOUT_MS", 60_000)
+    monkeypatch.setenv("MEMORY_EMBEDDING_PROVIDER", "none")
+    _setting(monkeypatch, "MEMORY_RECALL_MAX_MS", "5000" if stop == "maximum" else "0")
+
+    task = asyncio.create_task(
+        recall_mod.recall(pg_sessionmaker, user_id=user_id, query="quibblex")
+    )
+    await _until_sleeping(pg_sessionmaker, 1)
+    if stop == "cancel":
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    else:
+        assert await asyncio.wait_for(task, 20) == []
+
+    await _until_sleeping(pg_sessionmaker, 0)

@@ -12,6 +12,8 @@ statements compile and run on asyncpg:
 * the session erase succeeds after retention, with a source list over 8192 characters, and
   refuses a relation that names a deleted turn;
 * the pair scan floor counts characters, not bytes, at the multibyte boundaries;
+* the daily access write does not wait for a held row, keeps its day guard in the locked
+  subselect, and counts a row once when two calls run at the same time;
 * the entity cleanup removes unused entities, and the advisory lock of the graph orders it
   against writers and other cleanups without a deadlock;
 * an erase that commits while a worker waits for a model call leaves no erased text, and the
@@ -37,6 +39,7 @@ from sqlalchemy import event, func, select, text, update
 
 from memtrunk_memory.ingestion import backlog_cursor, consolidation, enrichment
 from memtrunk_memory.repositories import graph, purge, session_erasure
+from memtrunk_memory.retrieval import access_write
 from memtrunk_memory.repositories.session_memory import (
     delete_by_project,
     delete_old,
@@ -569,6 +572,78 @@ async def test_a_writer_that_another_erase_turned_away_stores_on_its_next_run_on
     assert (await writer, waited) == (0, [False])
     assert await enrichment.enrich_batch(erase_bed) == 2
     assert await race.leaks(erase_bed) == []
+
+
+_STAMP = "2026-03-10T08:00:00.000Z"
+_LATER = "2026-03-10T09:00:00.000Z"
+_DAY_BEFORE = "2026-03-09T23:59:59.999Z"
+
+
+@pytest.fixture
+def daily_access_write(monkeypatch) -> None:
+    monkeypatch.setenv("MEMORY_ACCESS_WRITE_DAILY", "true")
+    get_memory_settings.cache_clear()
+
+
+async def _access(sm, ids) -> list[tuple[int, str | None]]:
+    async with sm() as session:
+        rows = await session.scalars(
+            select(SessionMemory).where(SessionMemory.id.in_(ids)).order_by(SessionMemory.id)
+        )
+        return [(row.accessCount, row.lastAccessedAt) for row in rows]
+
+
+async def test_a_held_row_gets_its_daily_stamp_from_the_next_call_on_postgresql(
+    pg_sessionmaker, daily_access_write
+) -> None:
+    ids = await _seed(
+        *(_turn(name, days_ago=1, lastAccessedAt=_DAY_BEFORE) for name in ("held", "free"))
+    )
+    async with pg_sessionmaker() as holder:
+        await holder.execute(
+            select(SessionMemory.id).where(SessionMemory.id == ids[0]).with_for_update()
+        )
+        await asyncio.wait_for(
+            access_write.write_access(pg_sessionmaker, memory_ids=ids, stamp_iso=_STAMP),
+            timeout=30,
+        )
+        assert await _access(pg_sessionmaker, ids) == [(0, _DAY_BEFORE), (1, _STAMP)]
+        await holder.rollback()
+
+    await access_write.write_access(pg_sessionmaker, memory_ids=ids, stamp_iso=_LATER)
+
+    assert await _access(pg_sessionmaker, ids) == [(1, _LATER), (1, _STAMP)]
+
+
+async def test_the_locked_subselect_keeps_the_day_guard_on_postgresql(
+    pg_sessionmaker, daily_access_write, monkeypatch
+) -> None:
+    async def out_of_date(*_args, **_kwargs) -> set[int]:
+        return set()
+
+    monkeypatch.setattr(access_write, "ids_stamped_since", out_of_date)
+    ids = await _seed(
+        _turn("stamped", days_ago=1, lastAccessedAt=_STAMP), _turn("never", days_ago=1)
+    )
+
+    await access_write.write_access(pg_sessionmaker, memory_ids=ids, stamp_iso=_LATER)
+
+    assert await _access(pg_sessionmaker, ids) == [(0, _STAMP), (1, _LATER)]
+
+
+async def test_two_concurrent_daily_writes_count_a_row_once_on_postgresql(
+    pg_sessionmaker, daily_access_write
+) -> None:
+    ids = await _seed(*(_turn(f"row-{n}", days_ago=1) for n in range(60)))
+
+    await asyncio.gather(
+        *(
+            access_write.write_access(pg_sessionmaker, memory_ids=ids, stamp_iso=_STAMP)
+            for _ in range(2)
+        )
+    )
+
+    assert await _access(pg_sessionmaker, ids) == [(1, _STAMP)] * 60
 
 
 @pytest.mark.parametrize("outcome", ["commit", "rollback"])

@@ -221,5 +221,7 @@ async def test_only_the_report_search_takes_the_side_search_time_limit(
     )
 
     limit = f"SET LOCAL statement_timeout = {sm_repo._RECALL_SIDE_LEG_TIMEOUT_MS}"
-    assert session.sql[:-1] == ([limit] if bounded else [])
+    # The limit comes first, so it also bounds the count that picks the plan.
+    *before, count, _search = session.sql
+    assert before == ([limit] if bounded else []) and "count(*)" in count
     assert "session_memory" in session.sql[-1]

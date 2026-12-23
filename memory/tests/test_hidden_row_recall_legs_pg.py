@@ -66,6 +66,8 @@ def seeded_url() -> Iterator[str]:
     _execute(_url("postgres"), f'CREATE DATABASE "{name}"')
     try:
         _migrate(_url(name), "upgrade", "head")
+        # No leg here can use the fact index, and its upkeep would slow the large seed.
+        _execute(_url(name), "DROP INDEX ix_session_memory_facts_hnsw_half")
         _execute(_url(name), _SEED)
         _execute(_url(name), "VACUUM ANALYZE session_memory")
         yield _url(name)

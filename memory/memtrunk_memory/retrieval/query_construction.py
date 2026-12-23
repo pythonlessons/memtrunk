@@ -37,7 +37,7 @@ from .temporal import has_relative_offset
 # CLOSING tag being present, because the plain `<tag>.*?</tag>` form is quadratic: with
 # DOTALL the engine rescans to end-of-string from every UNMATCHED opening tag, so a
 # pasted transcript full of orphan tags costs seconds. This strip runs synchronously
-# inside the recall coroutine, where memoryRecallDeadlineMs — a wait_for
+# inside the recall coroutine, where the recall time limit — a timer
 # around an await — cannot preempt it, so the stall is the whole event loop's, not
 # one request's. 2000 chars is several times the largest <env> block observed and far
 # past any command marker; a span longer than that is simply left in place, the same

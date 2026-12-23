@@ -199,7 +199,7 @@ def test_nearest_semantic_facts_tier_filter_is_parameterized_not_hardcoded():
     sql = _build_nearest_semantic_facts_sql(_DIM, ["semantic", "procedural"], None, user_id="u1")
     assert "tier = 'semantic'" not in sql  # the old single-tier hardcode is gone
     assert " AND tier IN ('semantic','procedural')" in sql
-    assert '"isLatest" = true' in sql  # still hardcoded -- retired rows are never candidates
+    assert '"isLatest" IS TRUE' in sql  # still hardcoded -- retired rows are never candidates
 
 
 def test_nearest_semantic_facts_with_no_tier_filter_omits_the_tier_predicate():
