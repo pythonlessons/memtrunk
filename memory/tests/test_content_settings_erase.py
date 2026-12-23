@@ -330,3 +330,56 @@ async def test_a_hop_in_the_process_saves_the_owners_of_its_rows(db_session):
     await ERASES["delete_project"]()
 
     assert _held() == set()
+
+
+async def _replace_rows_of_erased(db: Any, *rows: dict[str, Any]) -> None:
+    await db.execute(delete(SessionMemory).where(SessionMemory.userId == ERASED))
+    await db.commit()
+    if rows:
+        await _seed(db, *rows)
+
+
+_LONE_ROWS = {
+    "typed-rule": lambda: _rule("alone"),
+    "raw-turn": lambda: _row("alone", user_id=ERASED, session_id="s-b"),
+}
+
+
+@pytest.mark.parametrize("kind", _LONE_ROWS)
+async def test_the_only_row_of_a_teammate_names_its_owner(db_session, kind):
+    await _prepare(db_session)
+    await _replace_rows_of_erased(db_session, _LONE_ROWS[kind]())
+    await _ask(READER, "p")
+    assert _found(_saved_text(READER, "p"), ALL_ERASED | {"alone", "aye"}) == {"alone"}
+
+    await ERASES["delete_project"]()
+
+    assert _held() == set()
+
+
+async def test_the_only_hop_row_of_a_teammate_names_its_owner(db_session):
+    await _prepare(db_session)
+    await _replace_rows_of_erased(db_session)
+    await _seed(db_session, _row("mine", user_id=READER, session_id="s-a"))
+    reply = await _ask(READER, "p")
+    assert _found(_saved_text(READER, "p"), ALL_ERASED | {"mine"}) == {"mine"}
+    await _seed(db_session, _row("alone", user_id=ERASED, session_id="s-b"))
+    assert _found(await _service_hop(reply), {"alone", "mine"}) == {"alone"}
+
+    await ERASES["delete_project"]()
+
+    assert _held() == set()
+
+
+async def test_the_only_report_of_a_user_names_its_owner(db_session):
+    """The ledger key names this user too, so the owner list is checked here directly."""
+    await _prepare(db_session)
+    await _replace_rows_of_erased(db_session)
+    await _report("alone", ERASED, "s-b")
+    await _ask(ERASED, "p")
+    assert _found(_saved_text(ERASED, "p"), ALL_ERASED | {"alone"}) == {"alone"}
+    assert ledger_module.peek_ledger(user_id=ERASED, pin_key="p").owners == {ERASED}
+
+    await ERASES["delete_project"]()
+
+    assert _held() == set()
