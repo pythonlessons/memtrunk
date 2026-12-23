@@ -446,7 +446,7 @@ async def adjudicate(
     charged after the attempt whether or not the reply was usable — a prompt that reliably
     fails still spent tokens, and charging only successes would leave that unbounded.
 
-    *session*: when given, every DB touch here (the spend-cap read/charge, the
+    *session*: when given, every DB touch here (the spend-cap read, the charge, the
     adjudicator summarizer-chain resolve) runs on it instead of opening a separate one —
     required whenever `ingest_facts` invokes this while mid-transaction on a shared
     session: a cross-tier candidate hit (a procedure staged against an already-flushed
@@ -454,6 +454,10 @@ async def adjudicate(
     a session's very first batch, so this is not a rare path. See
     `session_memory.get_semantic_facts`' docstring for why an independently-closed nested
     session is a correctness hazard, not just an optimization, under the SQLite test engine.
+
+    The charge is the one exception. With a session from `digest_spend.charging_session` it is
+    written after that session closes, so a rollback of the caller keeps it. With a plain
+    session it joins the transaction of the caller.
     """
     if not pairs:
         return []
@@ -490,8 +494,10 @@ async def adjudicate(
     reply: str | None = None
     judge_model: str | None = None
     served_llm = False
-    try:
-        with spend_meter_scope() as meter:
+    # The try is inside the scope, so only a cancel leaves the scope by an exception. A failed
+    # call is charged here, and the enclosing meter must not count it too.
+    with spend_meter_scope() as meter:
+        try:
             reply, served = await _run_with_failover_served(
                 candidates,
                 "adjudicator",
@@ -501,8 +507,8 @@ async def adjudicate(
             )
             served_llm = _is_llm_summarizer(served)
             judge_model = _served_model(served)
-    except Exception as exc:  # noqa: BLE001 — every LLM failure mode fails open
-        logger.warn(f"[MemoryAdjudicator] adjudication call failed: {type(exc).__name__}")
+        except Exception as exc:  # noqa: BLE001 — every LLM failure mode fails open
+            logger.warn(f"[MemoryAdjudicator] adjudication call failed: {type(exc).__name__}")
     try:
         await digest_spend.add_daily_cost(
             sm,
