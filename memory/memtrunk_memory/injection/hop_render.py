@@ -21,7 +21,7 @@ MEMORY_CLOSE_TAG = "</recalled_memory>"
 def render_hop_rows(rows: list[dict[str, Any]], cap: int = HOP_CHAR_CAP) -> str:
     """Render best-first *rows* into hop-evidence lines.
 
-    Harness parity (an eval harness renders hop rows the same way): one line per row
+    An eval harness renders hop rows the same way. Each row gives one line,
     formatted ``[ts] speaker: content`` (the speaker of render_prefix; content
     whitespace-collapsed), empty-content rows skipped, and agent reports too while
     ``memoryAgentReportedRecallEnabled`` is off. Whole rows
@@ -29,7 +29,7 @@ def render_hop_rows(rows: list[dict[str, Any]], cap: int = HOP_CHAR_CAP) -> str:
     everything after it, since *rows* is best-first), never truncated mid-row.
 
     Content goes through shared/render_text's rendered_row_content — the same callable the
-    initial block uses, so the parity above is structural for the part that matters most. A
+    initial block uses, so a hop and the initial block render the content of a row alike. A
     hop's evidence lands INSIDE a ``<recalled_memory>`` block (spliced by grow_block, or
     wrapped as its own by wrap_hop_block), so an unescaped hop row could close that block
     early or forge harness scaffolding exactly as a first-pass row could — and loop
