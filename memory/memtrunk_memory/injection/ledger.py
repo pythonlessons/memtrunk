@@ -23,7 +23,7 @@ from __future__ import annotations
 import hashlib
 import json
 import time
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -447,7 +447,13 @@ def append_remote_hop_entry(
 
 
 def seed_from_parent(
-    *, user_id: str, pin_key: str, parent_pin_key: str, turn_index: int, messages: list[Any]
+    *,
+    user_id: str,
+    pin_key: str,
+    parent_pin_key: str,
+    turn_index: int,
+    messages: list[Any],
+    may_copy: Callable[[SessionLedger], bool] | None = None,
 ) -> SessionLedger | None:
     """Seed a brand-new child ledger from *parent_pin_key*'s entries, by CONTENT.
 
@@ -460,13 +466,13 @@ def seed_from_parent(
     parent's directive (at most one, on its first entry) rides along as the seeded
     entry's own directive segment, so it lands AFTER all the seeded memory it refers
     to and stays droppable when the child's request is unarmed.
-    Returns None on any of: the parent has no ledger, an empty one, or the append
-    was refused past memoryLedgerMaxEntries — the caller then proceeds exactly as
+    Returns None on any of: the parent has no ledger, an empty one, one that
+    *may_copy* refuses, or the append was refused past memoryLedgerMaxEntries — the caller then proceeds exactly as
     it would on any other ledger miss (its own eager recall runs instead).
     """
     since = ledger_erase.erase_number()
     parent = get_ledger(user_id=user_id, pin_key=parent_pin_key)
-    if parent is None or not parent.entries:
+    if parent is None or not parent.entries or (may_copy and not may_copy(parent)):
         return None
     entry = LedgerEntry(
         turn_index=turn_index,

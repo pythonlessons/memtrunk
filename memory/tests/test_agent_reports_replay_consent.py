@@ -199,6 +199,18 @@ async def test_a_child_does_not_seed_from_such_a_parent(close, query) -> None:
 
 
 @pytest.mark.parametrize("side", [False, True], ids=["normal", "side"])
+async def test_a_child_that_copied_a_report_does_not_replay_it(close, side) -> None:
+    await _start()
+    assert _found(_sent(await _seeded_child(query_text=""))) == ["report", "turn"]
+    await close()
+
+    later = [CHILD_FIRST, *LATER[1:]]
+    reply = await _seeded_child(messages=later, query_text="", is_side_request=side)
+
+    assert _sent(reply) == ""
+
+
+@pytest.mark.parametrize("side", [False, True], ids=["normal", "side"])
 async def test_the_own_block_of_a_child_follows_the_same_rule(close, side) -> None:
     await _principal()
     await _report("report")
@@ -478,3 +490,15 @@ async def test_a_hop_save_without_sources_is_refused_only_while_reports_are_on(e
 
     assert saved is not enabled
     assert ("report" in _saved()) is not enabled
+
+
+async def test_a_child_that_does_not_seed_evicts_no_other_session(monkeypatch) -> None:
+    await _start()
+    monkeypatch.setattr(ledger_module, "_MAX_LEDGERS", 2)
+    other = ledger_module.ensure_ledger(user_id="other", pin_key="o")
+    await _no_consent()
+
+    await _seeded_child(query_text="")
+
+    assert ledger_module.peek_ledger(user_id="other", pin_key="o") is other
+    assert _ledger() is not None and _ledger("s:kid") is None

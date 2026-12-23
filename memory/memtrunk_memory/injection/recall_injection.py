@@ -479,8 +479,8 @@ def _ledger_context(
     there is no parent to inherit from and the second because parent and child already
     share one ledger.
 
-    A ledger whose agent reports *policy* no longer lets replay is reset too, also a ledger that
-    was just seeded, so this request runs its own recall.
+    An own ledger whose agent reports *policy* no longer lets replay is reset too, and a parent
+    ledger of that kind is not copied, so this request runs its own recall.
     """
     if pin_key is None:
         return None
@@ -502,11 +502,12 @@ def _ledger_context(
                 parent_pin_key=parent_pin_key,
                 turn_index=turn,
                 messages=messages,
+                may_copy=lambda parent: replayable(parent, policy),
             )
             seeded = ledger is not None
-        if ledger is not None and not replayable(ledger, policy):
+        elif ledger is not None and not replayable(ledger, policy):
             reset_ledger(user_id=user_id, pin_key=pin_key)
-            ledger, seeded = None, False
+            ledger = None
         return _LedgerContext(
             user_id=user_id,
             pin_key=pin_key,
