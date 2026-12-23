@@ -4,7 +4,7 @@
 **Refs:** #93
 **Branch:** fix/same-session-known-facts
 **Worktree:** a task worktree
-**Autonomy:** L3. The owner sees the rule for shared facts before the first change of product code.
+**Autonomy:** L3. The owner approved the plan with the sweep change and with the conditions below.
 **Risk:** HIGH, because the change writes to the erase path.
 **Test gate:** targeted. CI runs the full suite and the PostgreSQL tests.
 
@@ -56,6 +56,21 @@ The searches of a recall read rows before they drop the closed ones. A closed ne
 - The confidence and the importance that a restatement added stay after an erase of its session. They are numbers and hold no text.
 - An erase does not undo a correction. This is the behavior of today.
 
+## Conditions of the owner
+
+1. **Other delete paths.** Each path that removes or hides a fact is checked: project delete, null-project delete, `delete_expired_in_scope`, `delete_subagent_hidden_rows`, the user purge and the principal delete. No path leaves a restatement that nobody can reach or erase. Each changed path has a test, and the report says why the others are safe.
+2. **The handover respects a correction.** Session 2 restates a fact, session 3 corrects it, then session 1 is erased. The restatement stays closed. SQLite and PostgreSQL each have a test. This also holds when the erase removes the correction in the same call, because an erase does not undo a correction.
+3. **The handover respects the scope.** A restatement keeps its own user and project. A fact can have restatements in other projects, because the duplicate check also reads rows with no project. So the oldest restatement of each project takes over in its own project only.
+4. **Search data of the promoted row.** The report names the source of the vector, the chunk, concept, entity and lexical data. A test finds the promoted row through each search.
+5. **Growth.** A synthetic set with 200 sessions measures the extra rows. Lists and counts hide the tier `restated`, unless the caller asks for that tier. An export keeps the rows.
+6. **Shared graph relations.** A separate issue covers them.
+
+### Details that follow from the conditions
+
+- The unit of a session is the user, the project and the session id, because an erase is exact to the project. The same session id in another project counts as another session, also for the known facts of a prompt.
+- When a removed row is itself a restatement, its restatements take over its target and stay restatements. A fold and a sweep that overlap can create such a chain.
+- The term statistics of the SQLite full-text search leave out restatements. Many copies of one fact would otherwise make its words look common.
+
 ## Settings
 
 `memoryKnownFactsEnabled`, `memoryKnownFactsK` and `memoryKnownFactsMaxChars` stay, with the same defaults and bounds. They now control the facts of the same session. The first digest of a session has no such facts, so it has no block and needs no embedding for the lookup.
@@ -77,7 +92,7 @@ The loss: the model no longer sees the old claim of the other session, so it can
 ### Phase 1: restatements and the erase
 
 - **Risk:** HIGH
-- **Files-touched:** `memory/memtrunk_memory/repositories/restatement.py` (new), `ingestion/consolidation.py` (3075 lines, the fold only), `repositories/session_erasure.py` (489), `repositories/session_memory.py` (3295, the two project deletes and the chunk backfill filter only), `ingestion/agent_report_facts.py`, `ingestion/subagent_turn_facts.py`, `shared/models.py` (one constant), `memory/tests/test_restated_facts.py` (new), `memory/tests/test_restated_facts_pg.py` (new), `memory/tests/test_memory_dedup_adjudicator.py`
+- **Files-touched:** `memory/memtrunk_memory/repositories/restatement.py` (new), `ingestion/consolidation.py` (3075 lines, the fold only), `repositories/session_erasure.py` (489), `repositories/session_memory.py` (3295, the two project deletes and the chunk backfill filter only), `ingestion/agent_report_facts.py`, `ingestion/subagent_turn_facts.py`, `shared/models.py` (one constant), `repositories/stats.py`, `hooks_cli.py` (one count), `memory/tests/test_restated_facts.py` (new), `memory/tests/test_restated_facts_pg.py` (new), `memory/tests/test_memory_dedup_adjudicator.py`
 - **Parallel-safe:** no
 - **Leaves system working:** YES
 - **Acceptance criteria:**
@@ -124,7 +139,7 @@ An independent reviewer then reads the whole diff. The offline smoke runs of bot
 ## What a host program notices
 
 - `sourceIds` of a fact no longer lists sources of other sessions for new folds and new sweeps.
-- A memory list, an export and the tier counts can show closed rows with the tier `restated`.
+- An export can hold closed rows with the tier `restated`. A memory list shows them only on request, and no count includes them.
 - An erase of a session can make a closed row of another session the latest fact.
 - Fewer erases refuse.
 
