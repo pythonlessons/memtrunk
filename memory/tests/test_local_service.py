@@ -980,9 +980,13 @@ def test_info_lines_leave_half_of_the_service_log_to_warnings() -> None:
     logger.setLevel(logging.INFO)
     logger.handlers = [handler]
     for number in range(100):
-        logger.info("line %d %s", number, "x" * 20)
+        logger.info("line %02d %s", number, "x" * 22)
+    logger.info("short")
+    logger.warning("w" * 700)
     logger.warning("a late warning")
     lines = stream.getvalue().splitlines()
     assert lines[-1] == "a late warning"
     assert lines.count("log limit for info lines reached, later info lines are dropped") == 1
-    assert sum(line.startswith("line ") for line in lines) >= 5
+    assert "short" not in lines
+    # 31 bytes for each line, and exactly half of the cap for all of them.
+    assert sum(len(line) + 1 for line in lines if line.startswith("line ")) == 300 // 31 * 31

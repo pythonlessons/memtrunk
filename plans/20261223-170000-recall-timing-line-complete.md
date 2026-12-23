@@ -10,7 +10,7 @@ Test gate: targeted, full suite left to the CI of the pull request
 - Each recall writes one INFO line with numbers and a fixed entry label. It covers the recall block, a hop, `memory_recall`, the admin recall and a direct call of `recall()`.
 - The line also appears when a recall fails, reaches its deadline or is cancelled.
 - The line holds the wait for a pooled connection and the wait for a recall thread. No number for these waits existed before.
-- A request that replays a saved block, or that a gate closes, writes no line.
+- A request that replays a saved block, or that a setting or a consent stops, writes no line.
 - `recall.py` keeps its size, and `recall_injection.py` has 82 fewer lines.
 
 ## Decisions
@@ -23,18 +23,19 @@ Test gate: targeted, full suite left to the CI of the pull request
 ## Evidence
 
 - Each entry point has a test for one line on success, on failure and on a cancel. A privacy test puts marker text into every input and finds none of it in the line.
-- 29 mutants of the implementation and 19 mutants of the independent review ran. Each guard of the line has a failing test when it is removed.
+- 29 mutants of the implementation and 19 mutants of the independent review ran. The rules for one line, for its flags and for its content each have a test that fails without the rule. The guards that keep an error of the timing code out of a recall have a test for the stage timer and for the log call only.
 - On PostgreSQL 16 with 320,000 synthetic rows, the time of a recall with and without the change shows no difference above the noise of the host. The line showed a pool wait of 1.5 s for each recall at 10 concurrent recalls with the default pool.
 - `ruff` and `mypy` pass.
 
 ## Reviews
 
-Revision cycles: 1
-Reflection rows written: 1
+Revision cycles: 2
+Reflection rows written: 2
 
-The review found two problems. The line could fill the size limit of the warm service log, and one test depended on the speed of the host. Both are fixed.
+The first review found that the line could fill the size limit of the warm service log, that one test depended on the speed of the host, and that the docs left out the check of a connection. The second review found edge cases of the log limit and wrong sentences in this report. All are fixed.
 
 ## Known limits
 
 - The scope time and the selection time are set for the recall block only.
 - SQLite reports 0 for both pool fields.
+- The warm service stops writing the line when its info lines have used half of the log limit, which is a few hundred recalls.

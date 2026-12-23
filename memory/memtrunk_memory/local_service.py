@@ -432,16 +432,15 @@ class _CappedHandler(logging.StreamHandler):  # type: ignore[type-arg]
 
     def emit(self, record: logging.LogRecord) -> None:
         size = len(self.format(record)) + 1
-        if self._capped:
-            return
-        if record.levelno < logging.WARNING and self._remaining - self._warning_reserve < size:
+        info = record.levelno < logging.WARNING
+        if info and (self._info_capped or self._remaining - self._warning_reserve < size):
             if not self._info_capped:
                 self._info_capped = True
                 self._note("log limit for info lines reached, later info lines are dropped")
         elif self._remaining >= size:
             self._remaining -= size
             super().emit(record)
-        else:
+        elif not self._capped:
             self._capped = True
             self._note("log limit reached, later lines are dropped")
 

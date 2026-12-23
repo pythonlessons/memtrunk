@@ -156,8 +156,9 @@ stops writes no line either.
 
 The service writes the line to stderr, also when `memtrunk mcp --http` starts it. The warm service
 writes it to `service.log`. That log has a size limit for each process. Info lines use at most half
-of it, so a long run can stop to write timing lines. A hook and `memtrunk mcp` over stdio print no
-such line. A host application gets it on the `memtrunk_memory` logger.
+of it. After a few hundred recalls, the warm service writes no more timing lines until it starts
+again. A hook and `memtrunk mcp` over stdio print no such line. A host application gets it on the
+`memtrunk_memory` logger.
 
 ## Claude Code does not show the MCP server
 
