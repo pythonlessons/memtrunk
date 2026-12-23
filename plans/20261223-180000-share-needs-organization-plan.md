@@ -19,9 +19,10 @@ Two people share project memory only when both belong to the same organization. 
 
 - **One comparison.** `shared/principal.py` gets `same_organization`. It is true only for two equal organization ids that are set. The join check, the recall scope and the overview use it.
 - **Stored rows of people without an organization.** The join check ignores them, so such a row does not keep an organization out of the pool. A member with no mirrored principal still refuses the join.
-- **The leave mark.** A leave stores a row in `memory_project_share` for the same user. Its project key has a reserved prefix. The table, its unique index and the user purge stay as they are, and no migration is necessary.
+- **The leave mark.** A leave stores a row in `memory_project_share` for the same user. Its project key has a reserved prefix and the user id. The table, its unique index and the user purge stay as they are, and no migration is necessary.
   - An older version reads the mark as a pool of a project that does not exist. So a downgrade does not turn a leave into a membership. A flag in the `extra` column of a normal row would do that, so this plan does not use one.
   - Each membership read skips the marks.
+  - A project delete keeps the mark and stores none.
 - **Order of writes.** Join, leave and the automatic join of one user take a lock for that user. So an automatic join that runs at the same time as a leave cannot win against it.
 - **Saved recall blocks.** When the organization of a person changes, the saved blocks that hold rows of that person clear, as they do after an erase.
 - **Overview.** `projectShareMemberIds` names only members of the same organization. A caller with `can_read_all` still gets every stored member. `sharedProjects` still lists each stored row, so a person can leave.
@@ -40,6 +41,7 @@ Two people share project memory only when both belong to the same organization. 
   - `memory/tests/test_share_needs_organization.py` (new)
   - `memory/tests/test_project_share_pg.py` (new)
   - `memory/tests/test_ledger_erase_forms.py`
+  - `memory/tests/test_memory_project_share_repo.py`
   - `.github/workflows/ci.yml` (one test file in the PostgreSQL job)
 - **Parallel-safe:** no
 - **Leaves system working:** YES
@@ -48,7 +50,7 @@ Two people share project memory only when both belong to the same organization. 
 ## Phase 2: documentation
 
 - **Risk:** LOW
-- **Files-touched:** `CHANGELOG.md`, `memory/README.md`, `docs/how-it-works.md`, `docs/upgrading.md`
+- **Files-touched:** `CHANGELOG.md`, `memory/README.md`, `docs/how-it-works.md`, `docs/upgrading.md` (with a contents list, because the page passed the length limit)
 - **Parallel-safe:** no, it describes phase 1
 - **Leaves system working:** YES
 - **Acceptance criteria:** the text names the rule, the error text, the leave mark and the clear of saved blocks.

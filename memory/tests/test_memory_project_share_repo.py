@@ -7,7 +7,40 @@ routes or recall-side scope widening.
 
 from __future__ import annotations
 
+import asyncio
+
+from memtrunk_memory import api
+from memtrunk_memory.admin import projects
 from memtrunk_memory.repositories import memory_project_share
+from memtrunk_memory.shared.platform.engine import get_memory_sessionmaker
+
+
+async def test_an_automatic_join_waits_for_an_open_leave_in_a_sqlite_file(db_file, monkeypatch):
+    monkeypatch.setattr(projects, "bool_setting", lambda _key: True)
+    actor = api.MemoryActor(
+        user_id="u1",
+        role="member",
+        org_id="org-1",
+        auth_enabled=True,
+        can_read_all=False,
+        is_master_admin=False,
+        read_only=False,
+        impersonating=False,
+    )
+    async with get_memory_sessionmaker()() as session, session.begin():
+        await memory_project_share.join(session, "old", "u1")
+
+    async with get_memory_sessionmaker()() as holder:
+        await memory_project_share.leave(holder, "new", "u1")
+        joining = asyncio.create_task(
+            api.memory_admin_call(
+                "projects.share_fan_out", actor, body={"oldProject": "old", "newProject": "new"}
+            )
+        )
+        await asyncio.sleep(0.3)
+        await holder.commit()
+
+    assert (await asyncio.wait_for(joining, 30)).body == {"joined": False}
 
 
 class TestMemoryProjectShareRepository:

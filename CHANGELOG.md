@@ -28,7 +28,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
-- A manual leave of a project pool lasts. The automatic join no longer adds the person to that pool again. A new manual join does.
+- A manual leave of a project pool lasts. The automatic join no longer adds the person to that pool again. A new manual join does. `project_share_leave` of `memtrunk_memory.api` stores this mark too.
 - Info lines use at most half of the size limit of the warm service log. Before, many info lines could push out a later warning.
 - Each `recall()` now records its own stage times in the recall metrics. Before, two calls inside one `collect_stages()` block recorded the sum in the second split.
 - The extension contract in `shared/extensions.py` now names the erase guard. An add-on hook that stores user text after a slow call checks its sources with it, so an erase during the call leaves no erased text behind. No runtime behavior changes.

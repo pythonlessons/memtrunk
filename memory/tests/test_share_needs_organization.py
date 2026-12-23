@@ -10,6 +10,7 @@ from dataclasses import replace
 from typing import Any
 
 import pytest
+from sqlalchemy import select
 
 from memtrunk_memory import api
 from memtrunk_memory.admin.projects import SHARE_NEEDS_ORGANIZATION
@@ -17,6 +18,7 @@ from memtrunk_memory.injection import recall_injection
 from memtrunk_memory.repositories import memory_project_share, principals
 from memtrunk_memory.repositories import purge as purge_repo
 from memtrunk_memory.shared import knob_store
+from memtrunk_memory.shared.models import MemoryProjectShare
 from memtrunk_memory.shared.platform.engine import get_memory_sessionmaker
 from memtrunk_memory.shared.principal import OrgSnapshot, PrincipalSnapshot, same_organization
 from memtrunk_memory.shared.settings import get_memory_settings
@@ -238,12 +240,33 @@ async def test_a_project_delete_keeps_a_manual_leave():
     assert await _fan_out(ann) is False
 
 
+async def test_a_project_delete_is_no_manual_leave():
+    ann = _actor(ANN, "org-1")
+    await _people(ann="org-1")
+    for project in (ALIAS, PROJECT):
+        await _switch(ann, "on", project)
+
+    await api.memory_admin_call("projects.delete", ann, body={"project": PROJECT})
+
+    assert await _members() == set()
+    assert await _fan_out(ann) is True
+
+
+async def test_each_leave_mark_has_a_key_of_its_own():
+    for user_id in (ANN, BOB):
+        await _switch(_actor(user_id, None), "off")
+    async with get_memory_sessionmaker()() as session:
+        rows = (await session.scalars(select(MemoryProjectShare))).all()
+    assert {row.userId for row in rows} == {ANN, BOB}
+    assert len({row.project for row in rows}) == 2
+
+
 async def test_a_leave_shows_up_nowhere_as_a_membership():
     ann = _actor(ANN, "org-1")
     await _people(ann="org-1")
     await _switch(ann, "off")
     async with get_memory_sessionmaker()() as session:
-        mark = memory_project_share._LEFT_PREFIX + PROJECT
+        mark = memory_project_share._left_key(PROJECT, ANN)
         assert await memory_project_share.has_left(session, PROJECT, ANN) is True
         assert await memory_project_share.list_shared_projects_for_user(session, ANN) == []
         assert await memory_project_share.list_members(session, mark) == []

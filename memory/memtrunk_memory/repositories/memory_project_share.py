@@ -8,9 +8,9 @@ A row is a request to share and no authorization. Recall and the join check pool
 one organization, so the row of a person without an organization has no effect.
 
 A leave also stores a mark, so that the automatic join does not undo it. The mark is a row of the
-same user whose project key has a reserved prefix. It is a row of its own because a version that
-does not know the mark then reads it as the pool of a project that does not exist. A flag on the
-membership row would turn a leave into a membership there.
+same user whose project key has a reserved prefix and the user id. It is a row of its own because a
+version that does not know the mark then reads it as the pool of a project that does not exist, with
+one member. A flag on the membership row would turn a leave into a membership there.
 """
 
 from __future__ import annotations
@@ -29,6 +29,10 @@ from .erase_guard import begin_write
 
 _LEFT_PREFIX = "\x1fleft:"
 _IS_MEMBERSHIP = ~MemoryProjectShare.project.startswith(_LEFT_PREFIX, autoescape=True)
+
+
+def _left_key(project: str, user_id: str) -> str:
+    return f"{_LEFT_PREFIX}{user_id}:{project}"
 
 
 async def lock_membership(session: AsyncSession, user_id: str) -> None:
@@ -62,7 +66,7 @@ async def has_left(session: AsyncSession, project: str, user_id: str) -> bool:
     """Whether *user_id* left *project*'s share pool by hand and did not join it again."""
     row = await session.scalar(
         select(MemoryProjectShare.id).where(
-            MemoryProjectShare.project == _LEFT_PREFIX + project,
+            MemoryProjectShare.project == _left_key(project, user_id),
             MemoryProjectShare.userId == user_id,
         )
     )
@@ -78,7 +82,7 @@ async def join(session: AsyncSession, project: str, user_id: str) -> None:
     retry must not fail.
     """
     await lock_membership(session, user_id)
-    await remove(session, _LEFT_PREFIX + project, user_id)
+    await remove(session, _left_key(project, user_id), user_id)
     await _add_row(session, project, user_id)
 
 
@@ -109,7 +113,7 @@ async def leave(session: AsyncSession, project: str, user_id: str) -> None:
     keeps the automatic join from adding them again. Idempotent."""
     await lock_membership(session, user_id)
     await remove(session, project, user_id)
-    await _add_row(session, _LEFT_PREFIX + project, user_id)
+    await _add_row(session, _left_key(project, user_id), user_id)
 
 
 async def remove(session: AsyncSession, project: str, user_id: str) -> None:
