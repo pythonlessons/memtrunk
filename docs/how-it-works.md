@@ -384,7 +384,9 @@ environment. No default sets a limit, so a recall works as before until you chan
 - The number counts for one process. Two worker processes allow twice the number.
 - A saved block that is sent again needs no place.
 - A free place goes to the waiting person who has the fewest running recalls. Between equal persons,
-  the recall that waited longest goes first. For the admin recall, the person is the one who asks.
+  the one who waited longest goes first. The wait of a person starts again when one of their recalls
+  ends. So a long queue of one person does not hold back the others. For the admin recall, the
+  person is the one who asks.
 - One person can still use all places while nobody else waits. A running recall is never stopped for
   another person.
 - A waiting recall holds no database connection of its own. A host application that calls `recall()`

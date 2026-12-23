@@ -101,7 +101,7 @@ async def _all_places_taken(monkeypatch: pytest.MonkeyPatch, **limits: int) -> A
 
 
 def _waiting() -> list[str]:
-    return [owner for owner, _ in recall_places._waiting]
+    return [entry.owner for entry in recall_places._waiting]
 
 
 def _all_free() -> bool:
@@ -197,43 +197,46 @@ async def test_a_person_with_fewer_running_recalls_goes_first(
 ) -> None:
     _limits(monkeypatch, 2)
     search = _Search(monkeypatch)
-    tasks = [_start("a", "a1"), _start("a", "a2"), _start("a", "a3"), _start("a", "a4")]
-    await _until(lambda: _waiting() == ["a", "a"])
+    tasks = [_start("a", "a1"), _start("c", "c1"), _start("a", "a2")]
+    await _until(lambda: _waiting() == ["a"])
     # The first element of a pooled scope is the asking person.
     tasks.append(_start(["b", "a"], "b1"))
-    await _until(lambda: _waiting() == ["a", "a", "b"])
+    await _until(lambda: _waiting() == ["a", "b"])
 
-    search.finish("a1")
+    search.finish("c1")
     await _until(lambda: len(search.started) == 3)
-    assert search.started == ["a1", "a2", "b1"]
+    assert search.started == ["a1", "c1", "b1"]
     assert dict(recall_places._running) == {"a": 1, "b": 1}
 
-    search.finish("a2")
-    await _until(lambda: len(search.started) == 4)
-    assert search.started[-1] == "a3"
-
-    search.finish("a3", "a4", "b1")
+    search.finish("a1", "a2", "b1")
     await asyncio.wait_for(asyncio.gather(*tasks), 20)
     assert _all_free()
 
 
-async def test_between_equal_persons_the_oldest_recall_goes_first(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    ("queries", "order"),
+    [
+        (["c1", "a1", "a2", "b1"], ["c1", "a1", "b1", "a2"]),
+        (["a1", "a2", "a3", "a4", "b1", "b2", "c1"], ["a1", "b1", "c1", "a2", "b2", "a3", "a4"]),
+    ],
+)
+async def test_with_one_place_the_waiting_persons_take_turns(
+    monkeypatch: pytest.MonkeyPatch, queries: list[str], order: list[str]
 ) -> None:
     search = _Search(monkeypatch)
-    queries = ["c1", "a1", "a2", "b1"]
     async with _all_places_taken(monkeypatch):
         tasks = []
         for number, query in enumerate(queries, start=1):
             tasks.append(_start(query[0], query))
             await _until(lambda: len(_waiting()) == number)
 
-    for number, query in enumerate(queries, start=1):
+    for number, query in enumerate(order, start=1):
         await _until(lambda: len(search.started) == number)
+        assert search.started == order[:number]
         search.finish(query)
 
     await asyncio.wait_for(asyncio.gather(*tasks), 20)
-    assert search.started == queries
+    assert _all_free() and recall_places._last_end == {}
 
 
 # --- a cancel or an error gives the place back ----------------------------------------------------
@@ -480,7 +483,7 @@ async def test_a_new_limit_acts_at_the_next_start_or_end(monkeypatch: pytest.Mon
     assert search.started == ["a", "b", "c", "d"] and _all_free()
 
 
-async def test_a_limit_of_zero_frees_the_waiting_recalls_at_the_next_end(
+async def test_a_limit_of_zero_frees_the_waiting_recalls_at_the_next_start(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _limits(monkeypatch, 1)
@@ -490,11 +493,9 @@ async def test_a_limit_of_zero_frees_the_waiting_recalls_at_the_next_end(
 
     _limits(monkeypatch, 0)
     tasks.append(_start("d", "d"))
-    await _until(lambda: search.started == ["a", "d"])
-    assert _waiting() == ["b", "c"]
-    search.finish("a")
-    await _until(lambda: search.started == ["a", "d", "b", "c"])
-    search.finish("b", "c", "d")
+    await _until(lambda: sorted(search.started) == ["a", "b", "c", "d"])
+    assert _waiting() == []
+    search.finish("a", "b", "c", "d")
 
     await asyncio.wait_for(asyncio.gather(*tasks), 20)
     assert _all_free()

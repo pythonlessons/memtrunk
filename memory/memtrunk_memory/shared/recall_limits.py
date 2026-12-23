@@ -42,7 +42,9 @@ _timed_task: ContextVar[asyncio.Task[Any] | None] = ContextVar("recall_timed_tas
 class NoRecallPlace(BaseException):
     """A recall got no place in time.
 
-    It is no ``Exception``, so no fail-open handler reads it as a search that found nothing.
+    It is no ``Exception``, so no fail-open handler reads it as a search that found nothing. A
+    ``recall()`` inside an entry point must not run in an ``asyncio.TaskGroup`` or in a ``gather``
+    with ``return_exceptions=True``. The outermost call does not look into their results.
     """
 
     def __init__(self, wait_ms: int) -> None:

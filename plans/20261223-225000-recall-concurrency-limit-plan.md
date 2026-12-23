@@ -24,7 +24,7 @@ The limit counts the recalls of one process. Two worker processes allow twice th
 - A recall holds a place only while it searches. A saved block that is sent again needs no place.
 - The wait counts against the maximum time of the recall and against the deadline of the caller.
 - A recall that gets no place in time ends like a recall that reaches the maximum time. It returns no memories. It writes no block, no injection event and no recall count. The log names the reason.
-- A free place goes to the waiting person with the fewest running recalls. Between equal persons, the recall that waited longest goes first.
+- A free place goes to the waiting person with the fewest running recalls. Between equal persons, the one who waited longest goes first. The wait of a person starts again when one of their recalls ends.
 - A recall gives its place back when it ends, fails or is cancelled. A cancel during the wait leaves no place taken.
 - A recall holds no database connection while it waits.
 - A smaller limit stops no running recall. A larger limit acts at the next start or end of a recall.
