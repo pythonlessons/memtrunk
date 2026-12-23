@@ -47,6 +47,9 @@ def test_the_checker_refuses_an_isLatest_mention_outside_a_predicate() -> None:
     assert not gates_is_latest(_LATEST_IN_SELECT_LIST)
     assert not gates_is_latest(_LATEST_ONLY_IN_DOCSTRING)
     assert gates_is_latest(_LATEST_IN_WHERE)
+    raw = 'def f():\n    return text(\'SELECT id FROM session_memory WHERE a AND "isLatest" IS {}\')\n'
+    assert gates_is_latest(raw.format("TRUE"))
+    assert not gates_is_latest(raw.format("FALSE"))
 
 
 def test_the_checker_counts_a_whole_entity_and_a_raw_select_of_content_as_text() -> None:

@@ -123,6 +123,7 @@ def _isolate_settings_cache() -> Iterator[None]:
     )
     from memtrunk_memory.injection import live_sessions, local_selection
     from memtrunk_memory.observability import injection_signal_worker, recall_totals
+    from memtrunk_memory.repositories import dense_scope
     from memtrunk_memory.repositories.session_memory import reset_hnsw_capability_for_testing
     from memtrunk_memory.retrieval import access_write
     from memtrunk_memory import service_workers
@@ -139,6 +140,7 @@ def _isolate_settings_cache() -> Iterator[None]:
         reset_models_for_testing()
         reset_memory_engine_for_testing()
         reset_hnsw_capability_for_testing()
+        dense_scope.reset_for_testing()
         enrichment_backlog_cache.reset_for_testing()
         consolidation_throttle.reset_for_testing()
         enrichment._reset_batch_state_for_testing()

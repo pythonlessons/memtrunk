@@ -60,7 +60,6 @@ from ..observability.injection_signal_worker import (
     effective_injection_signal_scan_interval_sec,
 )
 from ..repositories.embedder_health import list_all as embedder_health_list_all
-from ..repositories.session_memory import effective_hnsw_ef_search, effective_hnsw_iterative_scan
 from ..retrieval.query_construction import effective_query_max_chars
 from ..retrieval.recall import (
     effective_chunk_recall_discount,
@@ -111,7 +110,6 @@ from ..shared.runtime_config import (
     agent_report_facts_enabled,
     archive_export_enabled,
     effective_injection_event_sweep_interval_sec,
-    effective_recall_deadline_ms,
     get_settings,
     inactive_retention_days,
     inblock_dedup_threshold,
@@ -122,7 +120,9 @@ from ..shared.runtime_config import (
     subagent_turn_facts_user_ids,
 )
 from .settings_view_access import access_status, access_values
+from .settings_view_dense_scan import dense_scan_status, dense_scan_values
 from .settings_view_recall_content import recall_content_status, recall_content_values
+from .settings_view_recall_limits import recall_limit_status, recall_limit_values
 
 
 def masked_embedder_endpoints(raw: list[Any] | None) -> list[dict[str, Any]]:
@@ -443,6 +443,7 @@ def setting_status(server: dict[str, Any]) -> dict[str, dict[str, Any]]:
             "effective": agent_report_enabled(),
             "inherited": server.get("memoryAgentReportedEnabled") is None,
         },
+        **dense_scan_status(server),
         **recall_content_status(server),
         "memoryInjectionSignalBatchSize": {
             "effective": effective_injection_signal_batch_size(),
@@ -480,10 +481,7 @@ def setting_status(server: dict[str, Any]) -> dict[str, dict[str, Any]]:
             "effective": effective_query_max_chars(),
             "inherited": server.get("memoryQueryMaxChars") is None,
         },
-        "memoryRecallDeadlineMs": {
-            "effective": effective_recall_deadline_ms(),
-            "inherited": server.get("memoryRecallDeadlineMs") is None,
-        },
+        **recall_limit_status(server),
         "memorySessionVote": {
             "effective": effective_session_vote(),
             "inherited": server.get("memorySessionVote") is None,
@@ -657,14 +655,6 @@ def setting_status(server: dict[str, Any]) -> dict[str, dict[str, Any]]:
             "effective": effective_mmr_lambda(),
             "inherited": server.get("memoryMmrLambda") is None,
         },
-        "memoryHnswEfSearch": {
-            "effective": effective_hnsw_ef_search(),
-            "inherited": server.get("memoryHnswEfSearch") is None,
-        },
-        "memoryHnswIterativeScan": {
-            "effective": effective_hnsw_iterative_scan(),
-            "inherited": server.get("memoryHnswIterativeScan") is None,
-        },
         "memoryPackerMode": {
             "effective": effective_packer_mode(),
             "inherited": server.get("memoryPackerMode") is None,
@@ -806,7 +796,7 @@ def memory_settings_view(server: dict[str, Any]) -> dict[str, Any]:
     view["memoryComplementarityBeta"] = effective_complementarity_beta()
     view["memoryMultihopMaxPerSession"] = effective_multihop_max_per_session()
     view["memoryQueryMaxChars"] = effective_query_max_chars()
-    view["memoryRecallDeadlineMs"] = effective_recall_deadline_ms()
+    view.update(recall_limit_values())
     # The session-vote block + temporal k-boost, same overwrite for the same reason.
     # memoryTemporalKBoost can legitimately hold a stored 0 and the overwrite stays safe
     # because optional_int_setting returns that 0 verbatim; memorySessionVote's stored
@@ -896,8 +886,7 @@ def memory_settings_view(server: dict[str, Any]) -> dict[str, Any]:
     # MMR lambda survives verbatim (optional_float_setting); the two cadences report 0 while
     # the env switch holds the worker off.
     view["memoryMmrLambda"] = effective_mmr_lambda()
-    view["memoryHnswEfSearch"] = effective_hnsw_ef_search()
-    view["memoryHnswIterativeScan"] = effective_hnsw_iterative_scan()
+    view.update(dense_scan_values())
     view["memorySummaryMaxChars"] = effective_summary_max_chars()
     view["memoryContaminationShadowEnabled"] = contamination_shadow_enabled()
     view["memoryInjectionSignalScanIntervalSec"] = effective_injection_signal_scan_interval_sec()

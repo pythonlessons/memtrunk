@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import time
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, replace
@@ -40,7 +41,7 @@ from ..retrieval.access_write import write_access
 from ..retrieval.agent_recall import NO_AGENT_ROWS, AgentRecallPolicy
 from ..retrieval.recall import effective_recall_config_fingerprint, recall
 from ..retrieval.temporal import parse_time_window
-from ..shared import extensions, recall_timing
+from ..shared import extensions, recall_limits, recall_timing
 from ..shared.ledger_gate import memory_ledger_enabled
 from ..shared.memory_service_wire import RecallServiceRequest, RecallServiceResponse
 
@@ -1573,67 +1574,47 @@ async def build_recalled_memory_deadlined(
 ) -> RecalledMemory | None:
     """Deadline-wrapped ``_build_recalled_memory`` (fail-open recall deadline).
 
-    ``deadline_ms <= 0`` (the default) is byte-identical to calling
-    ``_build_recalled_memory`` directly — no ``asyncio.wait_for``, zero added hot-path
-    cost. When positive, a recall that outruns the deadline is cancelled and treated
-    like any other fail-open path: no exception escapes, the request proceeds with no
-    ``<recalled_memory>`` block. Cancellation lands inside ``_build_recalled_memory``'s
-    own awaits (recall / DB gates), before its fire-and-forget summary/access-bump tasks
-    are scheduled — a shed never leaves a dangling task behind. ``on_shed`` is an
-    optional zero-arg visibility callback fired only on an actual shed — a metrics hook
-    fired at the route/deadline seam by the caller, distinct from the internal
+    The limit is the smaller positive value of ``deadline_ms`` and ``memoryRecallMaxMs``. With
+    no limit, the call goes straight to ``_build_recalled_memory`` and starts no timer. A recall
+    that reaches the limit is cancelled and treated like any other fail-open path: no exception
+    escapes, the request proceeds with no ``<recalled_memory>`` block. Cancellation lands inside
+    ``_build_recalled_memory``'s own awaits (recall / DB gates), before its fire-and-forget
+    summary/access-bump tasks are scheduled — a shed never leaves a dangling task behind.
+    ``on_shed`` is an optional zero-arg visibility callback fired only on an actual shed — a
+    metrics hook fired at the route/deadline seam by the caller, distinct from the internal
     recall-stage skip/latency counters this module records directly via ``metrics``.
 
     ``attribution_session_id``/``agent_id``/``parent_agent_id``/
     ``capture_unattributed_enabled``/``is_side_request`` pass straight through to
     ``_build_recalled_memory`` — see that function's docstring.
     """
-    if deadline_ms <= 0:
-        return await _build_recalled_memory(
-            request,
-            get_query_text,
-            user_id,
-            project,
-            pin_key=pin_key,
-            parent_pin_key=parent_pin_key,
-            session_id=session_id,
-            messages=messages,
-            attribution_session_id=attribution_session_id,
-            agent_id=agent_id,
-            parent_agent_id=parent_agent_id,
-            capture_unattributed_enabled=capture_unattributed_enabled,
-            is_side_request=is_side_request,
-        )
-    try:
-        return await asyncio.wait_for(
-            _build_recalled_memory(
-                request,
-                get_query_text,
-                user_id,
-                project,
-                pin_key=pin_key,
-                parent_pin_key=parent_pin_key,
-                session_id=session_id,
-                messages=messages,
-                attribution_session_id=attribution_session_id,
-                agent_id=agent_id,
-                parent_agent_id=parent_agent_id,
-                capture_unattributed_enabled=capture_unattributed_enabled,
-                is_side_request=is_side_request,
-            ),
-            timeout=deadline_ms / 1000,
-        )
-    except TimeoutError:
+    build = functools.partial(
+        _build_recalled_memory,
+        request,
+        get_query_text,
+        user_id,
+        project,
+        pin_key=pin_key,
+        parent_pin_key=parent_pin_key,
+        session_id=session_id,
+        messages=messages,
+        attribution_session_id=attribution_session_id,
+        agent_id=agent_id,
+        parent_agent_id=parent_agent_id,
+        capture_unattributed_enabled=capture_unattributed_enabled,
+        is_side_request=is_side_request,
+    )
+
+    def shed() -> None:
         # Same reason as the fail-open except inside _build_recalled_memory: a shed request ships
         # no block and no loop context, so the note would teach a grammar with no scrub
         # behind it. Re-resolving a scope here to keep the note would spend exactly the latency
         # the shed exists to bound.
         arm_mechanism_note(eligible=False)
-        recall_timing.mark_outcome(deadline=True)
-        logger.warn(f"[memory] recall shed: exceeded {deadline_ms}ms deadline")
         if on_shed is not None:
             on_shed()
-        return None
+
+    return await recall_limits.within_recall_time(build, shed, caller_ms=deadline_ms)
 
 
 def serialize_recalled_memory_for_wire(
@@ -1830,12 +1811,16 @@ async def _mcp_gate(
     )
 
 
+def _mcp_empty(*, project: str | None = None, **_: Any) -> dict[str, Any]:
+    return {"items": [], "formatted": "", "project": project, "scopeBlocked": False}
+
+
 def _mcp_k(k: int) -> int:
     """Limit *k* to the range from 1 to ``memory_mcp_max_k``."""
     return max(1, min(k, get_settings().memory_mcp_max_k))
 
 
-@recall_timing.lined("mcp")
+@recall_limits.limited("mcp", _mcp_empty)
 async def execute_mcp_recall(
     *,
     user_id: str,
@@ -1874,12 +1859,7 @@ async def execute_mcp_recall(
     """
     since = ledger_erase.erase_number()
     carrier = SimpleNamespace(state=SimpleNamespace(proxy_user_id=user_id))
-    empty: dict[str, Any] = {
-        "items": [],
-        "formatted": "",
-        "project": project,
-        "scopeBlocked": False,
-    }
+    empty = _mcp_empty(project=project)
     if await open_principal(carrier, user_id, local_fail_open=True) is None:
         return empty
     if not await _project_memory_enabled(carrier, user_id, project):

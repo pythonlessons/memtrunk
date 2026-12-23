@@ -110,6 +110,9 @@ CANDIDATE_LEGS = ("lexical_search", "dense_search", "dense_search_chunks", "conc
 PKG = "memory/memtrunk_memory/"
 REPOS = f"{PKG}repositories/"
 SM = f"{REPOS}session_memory.py"
+DENSE = f"{REPOS}dense_query.py"
+FILTERS = f"{REPOS}sql_filters.py"
+SCOPE = f"{REPOS}dense_scope.py"
 
 _GATED = ("isLatest-gated", "carries the isLatest predicate")
 _LEG = ("final-gate-protected", "candidate leg; fetch_memories gates it")
@@ -172,6 +175,9 @@ CLASSIFIED: dict[str, dict[str, tuple[str, ...]]] = {
         "owned_extent": _HIDDEN,
         "owned_page": _HIDDEN,
     },
+    f"{REPOS}lexical_query.py": {
+        "lexical_statement": _LEG,
+    },
     f"{REPOS}label_stat.py": {
         "delete_memory_labels_for_project": _PURGE,
     },
@@ -187,10 +193,16 @@ CLASSIFIED: dict[str, dict[str, tuple[str, ...]]] = {
         "_other_project_sessions": ("archive-or-purge", "erasure scope check"),
         "remove": ("archive-or-purge", "erasure by lineage closure"),
     },
+    SCOPE: {
+        "_capped_count_sql": ("counter-or-admin", "a row count that picks a scan plan"),
+    },
+    DENSE: {
+        "_build_dense_search_sql": _LEG,
+        "_build_top_known_facts_sql": _GATED,
+    },
     SM: {
         "_chunk_project_orm": _LEG,
         "_chunk_project_sql": _LEG,
-        "_build_dense_search_sql": _LEG,
         "lexical_search": _LEG,
         "dense_search": _LEG,
         "dense_search_chunks": _LEG,
@@ -234,7 +246,6 @@ CLASSIFIED: dict[str, dict[str, tuple[str, ...]]] = {
         ),
         "record_access": ("writer-only", "bumps the access counters of rows that were rendered"),
         "nearest_semantic_facts._query": _GATED,
-        "_build_top_known_facts_sql": _GATED,
         "top_known_facts": _GATED,
         "_dedup_seed_clauses": _GATED,
         "unswept_derived_rows": _HELPER,
@@ -477,7 +488,7 @@ def gates_is_latest(source: str) -> bool:
     A predicate position is an argument of ``where``, ``filter``, ``and_``, ``or_``, ``not_``,
     ``having`` or ``join``. A predicate helper, a function whose name ends in ``clauses``,
     ``conditions``, ``predicate``, ``filter`` or ``clause``, may return the predicate in a list. A
-    raw SQL string needs ``isLatest = true`` after a ``WHERE`` or ``AND``.
+    raw SQL string needs ``isLatest = true`` or ``isLatest IS TRUE`` after a ``WHERE`` or ``AND``.
     """
     function = _function_of(source)
     parents = _parents(function)
@@ -500,7 +511,7 @@ def gates_is_latest(source: str) -> bool:
         if (
             isinstance(node, ast.Constant)
             and isinstance(node.value, str)
-            and re.search(r"\b(where|and)\s+\"?isLatest\"?\s*=\s*(true|1)\b", node.value, re.I)
+            and re.search(r"\b(where|and)\s+\"?isLatest\"?(\s*=\s*(true|1)|\s+is\s+true)\b", node.value, re.I)
         ):
             return True
     return False
@@ -772,7 +783,7 @@ def test_recall_fetches_every_fused_candidate_through_the_gated_read() -> None:
 def test_the_private_candidate_helpers_have_no_caller_outside_the_repository_module() -> None:
     helpers = ("_chunk_project_orm", "_chunk_project_sql", "_build_dense_search_sql")
     for path in (REPO / "memory/memtrunk_memory").rglob("*.py"):
-        if path.relative_to(REPO).as_posix() == SM or "migrations" in path.parts:
+        if path.relative_to(REPO).as_posix() in (SM, DENSE, FILTERS) or "migrations" in path.parts:
             continue
         assert not any(helper in path.read_text() for helper in helpers), path
 

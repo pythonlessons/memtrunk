@@ -8,6 +8,7 @@ RANKING_KNOB_DEFAULTS: dict[str, Any] = {
     # Promoted from env-only, same tri-state None (inherit MEMORY_MMR_LAMBDA /
     # MEMORY_HNSW_EF_SEARCH / MEMORY_HNSW_ITERATIVE_SCAN / MEMORY_SUMMARY_MAX_CHARS /
     # MEMORY_CONTAMINATION_SHADOW_ENABLED / MEMORY_INJECTION_SIGNAL_SCAN_INTERVAL_SEC /
+    # MEMORY_DENSE_EXACT_MAX_ROWS /
     # MEMORY_INJECTION_EVENT_SWEEP_INTERVAL_SEC; none is in MEMORY_ENV_SEEDED). Resolved at the
     # read sites (memory/retrieval/recall.py, memory/repositories/session_memory.py,
     # memory/ingestion/summarizer.py, consolidation.py, memory/observability/
@@ -15,6 +16,7 @@ RANKING_KNOB_DEFAULTS: dict[str, Any] = {
     "memoryMmrLambda": None,
     "memoryHnswEfSearch": None,
     "memoryHnswIterativeScan": None,
+    "memoryDenseExactMaxRows": None,
     "memoryPackerMode": None,
     "memorySummaryMaxChars": None,
     "memoryContaminationShadowEnabled": None,

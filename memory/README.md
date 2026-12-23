@@ -38,7 +38,7 @@ number lives in `pyproject.toml`.
 | `memtrunk_memory/` | The package. `api.py` is its single public surface. `_facade/` holds the per-domain exports |
 | `memtrunk_memory/app.py`, `auth.py`, `roles.py`, `__main__.py` | The standalone service: FastAPI app, credentials, `MEMORY_ROLE`, the `memtrunk-memory` command |
 | `memtrunk_memory/shared/models.py` | `MemoryBase` and every ORM model |
-| `memtrunk_memory/migrations/` | Memory's own Alembic history. The head is `0024_recall_total` |
+| `memtrunk_memory/migrations/` | Memory's own Alembic history. The head is `0025_facts_hnsw_index` |
 | `Dockerfile` | The service image (hash-locked install, uid 10001, `/healthz` probe) |
 | `alembic.ini` | Alembic config. Run it from this directory |
 | `tests/` | The package's own suite and its `conftest.py` |
@@ -53,7 +53,7 @@ uv pip install -c requirements-dev.lock -e ".[dev]"
 uv pip install -e "$(git rev-parse --show-toplevel)/embedder" --no-deps
 uv pip install -e "$(git rev-parse --show-toplevel)" --no-deps
 python -m pytest -n auto --dist=worksteal -q
-python -m alembic heads        # exactly one head: 0024_recall_total
+python -m alembic heads        # exactly one head: 0025_facts_hnsw_index
 ```
 
 The two extra install lines add the sibling packages `embedder_service` and `memtrunk_benchmarks`
