@@ -41,6 +41,8 @@ requests. A failed load can be tried again after a cooldown of 5 seconds. The ne
   A later probe reports the loaded model.
 - `/embed` waits for the shared load. It answers `503` if the model is still unavailable. A client
   that disconnects does not stop the load.
+- `/rerank` requests that find no loaded reranker share one load in the same way.
+- Each shared load runs on a thread of its own, so a full thread pool cannot delay it.
 
 ## Run & test
 
