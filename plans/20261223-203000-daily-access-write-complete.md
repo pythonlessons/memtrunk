@@ -16,7 +16,7 @@ Test gate: targeted, full suite left to the CI of the pull request
 
 - The grace cutoffs of decay and retention move back to the start of their UTC day while the setting is on. A row can stay up to one day longer. It never goes earlier.
 - The process remembers up to 50,000 rows that have the stamp of the day. A recall that shows only such rows opens no database connection for the write.
-- A row that another transaction holds does not count as written. The next recall tries again.
+- A row that another transaction holds does not count as written. The next recall that shows the row tries again.
 
 ## Readers of the two fields
 
@@ -34,33 +34,38 @@ PostgreSQL 16 with 320,000 synthetic rows, 2 CPUs, one busy host. Both modes ran
 | Write-ahead log | 118 and 48 MB | 24 and 15 MB |
 | Database CPU for each call | 34 and 35 ms | 18 and 16 ms |
 
-These rounds include the first write of the day for each row. Later on a day, most calls write nothing.
+The rows come from a pool of 1,500. Some rows already had a stamp of the day from an earlier run.
 
-**Whole recalls with the write:** the rates and times of `develop` and of this branch with the setting on.
+**Whole recalls with the write:** `develop` against this branch with the setting on. Rate per second and p95, both sides of each run in turns:
 
-| Recalls at once | Rate, each recall / s | Rate, daily / s | p95, each recall | p95, daily | Database CPU for each recall |
-|---|---|---|---|---|---|
-| 1 | 1.78 | 1.70 | 1.33 s | 1.15 s | not compared |
-| 10 | 1.35 | 1.89 | 10.9 s | 9.8 s | 733 and 470 ms |
-| 50 | 4.94 | 6.24 | 13.7 s | 14.7 s | 225 and 152 ms |
+| Run | 10 at once | 50 at once |
+|---|---|---|
+| New day, two equal versions | 9.7 (1.9 s) and 9.9 (1.7 s) | 7.1 (12.3 s) and 8.4 (13.4 s) |
+| New day, each recall writes / daily | 7.3 (3.4 s) / 11.0 (1.8 s) | 12.8 (5.8 s) / 13.9 (5.3 s) |
+| Same day, two equal versions | 13.2 (1.6 s) and 12.9 (1.5 s) | 13.2 (5.6 s) and 12.8 (5.7 s) |
+| Same day, each recall writes / daily | 5.7 (5.1 s) / 9.3 (2.1 s) | 13.5 (7.0 s) / 18.8 (4.6 s) |
 
-Two equal versions reached 1.85 and 2.01 recalls per second at 10 at once. The gain at 10 and 50 is above that noise for the rate. The p95 shows no clear gain.
+- "New day" gives each load of 15 s a day of its own, so the daily mode must write each shown row once. This is the worst case.
+- "Same day" starts with rows that already have a stamp of the day, so the daily mode writes almost nothing. This is the best case.
+- The daily mode was faster in all four pairs, by 9% to 64%. Two equal versions differed by 2% to 17%. The host was busy at times, so the exact gain is not certain. The gain of 9% (new day, 50 at once) is inside the noise.
+- Database CPU for each recall fell from 158 to 102 ms and from 84 to 75 ms on a new day, and from 169 to 114 ms and from 79 to 60 ms on the same day (10 and 50 at once).
 
 ## Evidence
 
 - Targeted files at `c71b5d3`: 3671 passed, 17 skipped, exit 0. After the review fix, the changed files: 50 passed, exit 0.
-- On PostgreSQL, the tests of the daily write in `test_memory_retention_pg.py` passed.
+- 22 files for access, retention, sharing, isolation and recall on the merge with the current `develop`: 3637 passed, 17 skipped, exit 0.
+- On PostgreSQL: `test_memory_retention_pg.py` 56 passed and `test_project_share_pg.py` 3 passed, both exit 0.
 - `ruff` and `mypy` pass, and Alembic has one head.
 
 ## Reviews
 
-Revision cycles: 1
-Reflection rows written: 1
+Revision cycles: 2
+Reflection rows written: 2
 
-The review found a wrong sentence in the docs about the time after the setting goes off, and no test with more rows than one slice. Both are fixed, and the second pass approved the code.
+The review found a wrong sentence in the docs about the time after the setting goes off, and no test with more rows than one slice. Both are fixed, and the second pass approved the code. The last pass approved the merge with `develop`, which includes the organization rule for shared projects. It found that this report drew too much from the first load test, so that test ran again.
 
 ## Known limits
 
 - Each process that shares the database needs the same value. The docs explain why.
-- After the setting goes off, daily stamps stay until the next recall of the row.
+- After the setting goes off, daily stamps stay until the next recall of the row. For one grace window, a row can then expire or decay up to one day early. A new access weight or a candidate scorer has the same effect.
 - On SQLite, a new row can get the id of a deleted row and then miss its stamp for one day.
