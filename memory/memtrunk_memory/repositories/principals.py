@@ -205,12 +205,17 @@ async def delete_org(session: AsyncSession, org_id: str) -> None:
 
 
 async def prune_orphans(
-    session: AsyncSession, *, user_ids: Collection[str], org_ids: Collection[str]
+    session: AsyncSession,
+    *,
+    user_ids: Collection[str],
+    org_ids: Collection[str],
+    removed_users: set[str] | None = None,
 ) -> int:
     """Delete every mirror row whose gateway entity is not in *user_ids* / *org_ids*; returns
     how many principals and orgs were removed. A resync's sweep: a mirror row has no live
     gateway row to be re-derived from, so only a full inventory can say it is orphaned. Also
-    erases the recall-query text and the provider-owned rows of every such user, mirrored or not."""
+    erases the recall-query text and the provider-owned rows of every such user, mirrored or not.
+    Adds each such user to *removed_users*."""
     live_users, live_orgs = set(user_ids), set(org_ids)
     stored_users = set(await session.scalars(select(MemoryPrincipal.userId)))
     stale_projects = set(await session.scalars(select(MemoryPrincipalProject.userId).distinct()))
@@ -222,6 +227,8 @@ async def prune_orphans(
     }
     stale_users = (stored_users | stale_projects | content_owners) - live_users
     stale_orgs = set(await session.scalars(select(MemoryPrincipalOrg.orgId))) - live_orgs
+    if removed_users is not None:
+        removed_users.update(stale_users)
     doomed_users, doomed_orgs = sorted(stale_users), sorted(stale_orgs)
     for start in range(0, len(doomed_users), _CHUNK):
         chunk = doomed_users[start : start + _CHUNK]
