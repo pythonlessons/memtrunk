@@ -30,7 +30,7 @@ import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import asdict
-from typing import Annotated, Any, Final, TypeVar
+from typing import Annotated, Any, Final
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
@@ -51,10 +51,7 @@ from .api import (
     SUPPORTED_SUMMARIZER_PROVIDERS,
     DirectIngestConsentError,
     DirectIngestValidationError,
-    HopServiceRequest,
     IngestServiceRequest,
-    LiveSessionsServiceRequest,
-    RecallServiceRequest,
     ack_memory_events,
     aclose_memory_http_clients,
     acquire_memory_worker_lock,
@@ -69,10 +66,7 @@ from .api import (
     endpoint_key_storage_configured,
     ensure_gateway_policy_loaded,
     ensure_knobs_loaded,
-    execute_service_hop,
     execute_service_ingest,
-    execute_service_live_sessions,
-    execute_service_recall,
     get_memory_sessionmaker,
     init_memory_engine,
     known_source_keys_by_project,
@@ -111,7 +105,9 @@ from .api import (
 )
 from .auth import USER_HEADER, Caller, ingest_caller, mcp_caller, require_service_token
 from .observability import recall_totals
+from .request_body import decode, json_body, parse_wire
 from .roles import runs_workers, serves_api
+from .routes_recall import add_recall_routes
 from .service_wire import (
     AckBody,
     CaptureBody,
@@ -137,8 +133,6 @@ ACTOR_HEADER: Final = "X-Memory-Actor"
 AUDIT_HEADER: Final = "X-Memory-Audit"
 AUDIT_HEADER_MAX_BYTES: Final = 4096
 _MAX_REQUEST_ID_LEN: Final = 128
-
-_T = TypeVar("_T")
 
 _WORKERS: Final[tuple[tuple[Callable[[], Any], Callable[[], Any]], ...]] = (
     (start_agent_report, stop_agent_report),
@@ -196,25 +190,6 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
         yield
 
 
-async def _json_body(request: Request) -> Any:
-    try:
-        return await request.json()
-    except ValueError as exc:  # JSONDecodeError and UnicodeDecodeError are both ValueErrors
-        raise HTTPException(status_code=422, detail="request body must be valid JSON") from exc
-
-
-def _decode(from_wire: Callable[[Any], _T], payload: Any) -> _T:
-    """Decode *payload* through *from_wire*; a malformed or incomplete one is a 422."""
-    try:
-        return from_wire(payload)
-    except ValueError as exc:  # WireFormatError is a ValueError
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-async def _parse_wire(request: Request, from_wire: Callable[[Any], _T]) -> _T:
-    return _decode(from_wire, await _json_body(request))
-
-
 def _validation_detail(exc: ValidationError) -> list[Any]:
     return list(exc.errors(include_url=False, include_context=False, include_input=False))
 
@@ -238,9 +213,9 @@ async def _admin_inputs(request: Request, op: AdminOp) -> tuple[MemoryActor, Any
             actor_data = json.loads(header)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=f"{ACTOR_HEADER} must be JSON") from exc
-        body = await _json_body(request) if op.request_model is not None else None
+        body = await json_body(request) if op.request_model is not None else None
     else:
-        envelope = await _json_body(request)
+        envelope = await json_body(request)
         if not isinstance(envelope, dict) or "actor" not in envelope:
             raise HTTPException(
                 status_code=422, detail=f"send the actor in {ACTOR_HEADER} or an envelope"
@@ -355,21 +330,7 @@ def _admin_router() -> APIRouter:
 
 def _v1_router() -> APIRouter:
     router = APIRouter(prefix="/v1", dependencies=[Depends(require_service_token)])
-
-    @router.post("/recall")
-    async def recall(request: Request) -> dict[str, Any]:
-        req = await _parse_wire(request, RecallServiceRequest.from_wire_dict)
-        return (await execute_service_recall(req)).to_wire_dict()
-
-    @router.post("/live-sessions")
-    async def live_sessions(request: Request) -> dict[str, Any]:
-        req = await _parse_wire(request, LiveSessionsServiceRequest.from_wire_dict)
-        return (await execute_service_live_sessions(req)).to_wire_dict()
-
-    @router.post("/hop")
-    async def hop(request: Request) -> dict[str, Any]:
-        req = await _parse_wire(request, HopServiceRequest.from_wire_dict)
-        return (await execute_service_hop(req)).to_wire_dict()
+    add_recall_routes(router)
 
     @router.post("/capture")
     async def capture(body: CaptureBody) -> dict[str, int]:
@@ -472,16 +433,16 @@ def _v1_router() -> APIRouter:
 
 async def _ingest(request: Request, caller: Caller) -> dict[str, Any]:
     if caller.api_key_id is None:
-        req = await _parse_wire(request, IngestServiceRequest.from_wire_dict)
+        req = await parse_wire(request, IngestServiceRequest.from_wire_dict)
     else:
-        payload = await _json_body(request)
+        payload = await json_body(request)
         if not isinstance(payload, dict):
             raise HTTPException(status_code=422, detail="request body must be a JSON object")
         if payload.get("user_id", caller.user_id) != caller.user_id:
             raise HTTPException(
                 status_code=403, detail="the service API key belongs to another user"
             )
-        req = _decode(
+        req = decode(
             IngestServiceRequest.from_wire_dict,
             {**payload, "user_id": caller.user_id, "session_content_opt_in": True},
         )
