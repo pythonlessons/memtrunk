@@ -72,6 +72,12 @@ from ..shared.zstd_codec import compress_text
 from ..shared.platform.logs import logger
 from ..shared.runtime_config import get_settings, int_setting, str_setting
 from ..shared.vector_scan import scan_top_k
+from .dense_query import (
+    _build_dense_search_sql,
+    _build_nearest_semantic_facts_sql,
+    _build_top_known_facts_sql,
+)
+from .dense_query import _half_precision_scan_exprs as _half_precision_scan_exprs
 from .graph import delete_memory_mentions, reconcile_entities
 from .session_scan import (
     get_idle_working_sessions as get_idle_working_sessions,
@@ -79,6 +85,26 @@ from .session_scan import (
 )
 from .principals import hard_off_exists
 from .session_memory_archive import consenting_owners
+from .sql_filters import (
+    _EPISODIC_TIER,
+    _SEMANTIC_PROCEDURAL_TIERS,
+    _SUBAGENT_SESSION_KIND,
+    _VERBATIM_ROLES,
+    _WORKING_TIER,
+    _age_exclusion_sql_params,
+    _and_not_hidden_sql,
+    _durable_knowledge_sql,
+    _not_hidden_sql,
+    _ownership_clause,
+    _ownership_clause_params,
+    _project_sql,
+    _project_sql_params,
+    _role_sql,
+    _role_sql_params,
+    _tier_sql,
+)
+from .sql_filters import _HIDDEN_MARKER_SQL as _HIDDEN_MARKER_SQL
+from .sql_filters import _age_exclusion_sql as _age_exclusion_sql
 from .subagent_turn_fact_run import delete_runs_of_reports
 
 
@@ -94,19 +120,6 @@ def _tier_list(tiers: Sequence[str] | None) -> list[str] | None:
     return [t for t in tiers if t in MEMORY_TIERS]
 
 
-def _tier_sql(tiers: list[str] | None, *, column: str = "tier") -> str:
-    """`` AND <column> IN ('a','b')`` fragment for the raw-SQL query paths.
-
-    Values are interpolated literally BUT only ever from the MEMORY_TIERS
-    whitelist (enforced by _tier_list) — never from user input.
-    """
-    if tiers is None:
-        return ""
-    if not tiers:
-        return f" AND {column} IN ('')"  # valid SQL, matches nothing
-    return f" AND {column} IN (" + ",".join(f"'{t}'" for t in tiers) + ")"
-
-
 def _role_list(roles: Sequence[str] | None) -> list[str] | None:
     """Validated role filter: None (= every row class) or the known-role subset of
     *roles* — the row-class narrowing, the sibling of ``_tier_list``.
@@ -120,36 +133,6 @@ def _role_list(roles: Sequence[str] | None) -> list[str] | None:
     if roles is None:
         return None
     return [r for r in roles if r in MEMORY_ROLES]
-
-
-def _role_sql(roles: list[str] | None, *, alias: str = "") -> str:
-    """`` AND <alias>role IN (:role_0, ...)`` fragment for the raw-SQL query paths
-    (bound params from ``_role_sql_params``).
-
-    Bound, not interpolated like ``_tier_sql``: nothing about the planner needs a
-    literal here, so the filter carries no interpolation site at all — the whitelist
-    in ``_role_list`` is then a vocabulary gate rather than the injection gate.
-    """
-    if roles is None:
-        return ""
-    if not roles:
-        return f" AND {alias}role IN ('')"  # valid SQL, matches nothing
-    return f" AND {alias}role IN (" + ", ".join(f":role_{i}" for i in range(len(roles))) + ")"
-
-
-def _role_sql_params(roles: list[str] | None) -> dict[str, str]:
-    """Bound-param dict matching _role_sql's placeholders."""
-    if not roles:
-        return {}
-    return {f"role_{i}": value for i, value in enumerate(roles)}
-
-
-_WORKING_TIER: Final = "working"
-_EPISODIC_TIER: Final = "episodic"
-_SUBAGENT_SESSION_KIND: Final = "subagent"
-_VERBATIM_ROLES: Final = ("user", "assistant")
-_SUBAGENT_CUTOFF_PARAM: Final = "age_sw_cutoff"
-_DIGESTED_RAW_CUTOFF_PARAM: Final = "age_dr_cutoff"
 
 
 def _age_exclusion_orm(
@@ -185,78 +168,6 @@ def _age_exclusion_orm(
     return and_(*conjuncts) if conjuncts else None
 
 
-def _age_exclusion_conjuncts(
-    subagent_working_before: str | None, digested_raw_before: str | None, *, alias: str = ""
-) -> list[str]:
-    """Raw-SQL twin of ``_age_exclusion_orm``: one parenthesised conjunct per set
-    cutoff (cutoff values come from ``_age_exclusion_sql_params`` as bound params)."""
-    verbatim = ", ".join(f"'{r}'" for r in _VERBATIM_ROLES)
-    conjuncts = []
-    if subagent_working_before is not None:
-        conjuncts.append(
-            f"({alias}tier <> '{_WORKING_TIER}' "
-            f"OR {alias}\"sessionKind\" IS DISTINCT FROM '{_SUBAGENT_SESSION_KIND}' "
-            f"OR {alias}ts > :{_SUBAGENT_CUTOFF_PARAM})"
-        )
-    if digested_raw_before is not None:
-        conjuncts.append(
-            f"({alias}tier <> '{_EPISODIC_TIER}' OR {alias}role NOT IN ({verbatim}) "
-            f"OR {alias}ts > :{_DIGESTED_RAW_CUTOFF_PARAM})"
-        )
-    return conjuncts
-
-
-def _age_exclusion_sql(
-    subagent_working_before: str | None, digested_raw_before: str | None, *, alias: str = ""
-) -> str:
-    """`` AND (...) AND (...)`` fragment for the session_memory raw-SQL scans; the empty
-    string when both cutoffs are unset, so the emitted text is then unchanged."""
-    conjuncts = _age_exclusion_conjuncts(subagent_working_before, digested_raw_before, alias=alias)
-    return "".join(f" AND {c}" for c in conjuncts)
-
-
-def _age_exclusion_sql_params(
-    subagent_working_before: str | None, digested_raw_before: str | None
-) -> dict[str, str]:
-    """Bound-param dict matching the placeholders of ``_age_exclusion_sql``."""
-    params = {}
-    if subagent_working_before is not None:
-        params[_SUBAGENT_CUTOFF_PARAM] = subagent_working_before
-    if digested_raw_before is not None:
-        params[_DIGESTED_RAW_CUTOFF_PARAM] = digested_raw_before
-    return params
-
-
-def _ownership_clause(user_id: str | list[str], *, alias: str = "") -> str:
-    """Raw-SQL ownership predicate: the user's own rows only (no
-    cross-user oracle, no shared rows). *alias* prefixes the column reference
-    ("sm." for the FTS join). A list scopes to any of several owners (the
-    project-sharing widened pool scope; bound params come from
-    _ownership_clause_params). Unlike _project_orm there is no None case —
-    ownership scoping is never optional.
-
-    An empty list renders the guaranteed-false ``1 = 0`` rather than the
-    syntactically invalid ``IN ()`` — matching _ownership_orm's SQLAlchemy
-    ``in_([])`` degenerate-false behavior on the ORM side. A share-scope
-    resolver bug that produces ``[]`` must fail CLOSED (zero rows) on both
-    dialects, never a SQL error and never an accidental full-table match.
-    """
-    uid = f'{alias}"userId"'
-    if isinstance(user_id, str):
-        return f"{uid} = :user_id"
-    if not user_id:
-        return "1 = 0"
-    placeholders = ", ".join(f":user_id_{i}" for i in range(len(user_id)))
-    return f"{uid} IN ({placeholders})"
-
-
-def _ownership_clause_params(user_id: str | list[str]) -> dict[str, str]:
-    """Bound-param dict matching _ownership_clause's placeholders."""
-    if isinstance(user_id, str):
-        return {"user_id": user_id}
-    return {f"user_id_{i}": value for i, value in enumerate(user_id)}
-
-
 def _ownership_orm(user_id: str | list[str]):  # noqa: ANN202 — SQLAlchemy expression type
     """ORM twin of _ownership_clause."""
     if isinstance(user_id, str):
@@ -264,7 +175,6 @@ def _ownership_orm(user_id: str | list[str]):  # noqa: ANN202 — SQLAlchemy exp
     return SessionMemory.userId.in_(user_id)
 
 
-_SEMANTIC_PROCEDURAL_TIERS: Final = ("semantic", "procedural")
 _TEXT_PREFILTER_MAX_KEYS: Final = 500
 
 
@@ -279,14 +189,6 @@ def _durable_knowledge_orm():  # noqa: ANN202 — SQLAlchemy expression type
         SessionMemory.tier.in_(list(_SEMANTIC_PROCEDURAL_TIERS)),
         and_(SessionMemory.knowledgeType.is_not(None), SessionMemory.tier != "agent_reported"),
     )
-
-
-def _durable_knowledge_sql(alias: str = "") -> str:
-    """Raw-SQL twin of _durable_knowledge_orm. Tier values are interpolated literally
-    but only ever from constants of this module, never from user input (as in _tier_sql)."""
-    tiers = ",".join(f"'{tier}'" for tier in _SEMANTIC_PROCEDURAL_TIERS)
-    typed = f"{alias}\"knowledgeType\" IS NOT NULL AND {alias}tier != 'agent_reported'"
-    return f"{alias}tier IN ({tiers}) OR ({typed})"
 
 
 def _project_equals(project: str | None):  # noqa: ANN202 — SQLAlchemy expression type
@@ -332,20 +234,6 @@ def _project_orm(project: str | list[str] | None):  # noqa: ANN202 — SQLAlchem
     return or_(own, and_(SessionMemory.project.is_(None), _durable_knowledge_orm()))
 
 
-def _project_sql(project: str | list[str] | None, *, alias: str = "") -> str:
-    """Raw-SQL twin of _project_orm (bound params from _project_sql_params)."""
-    if project is None:
-        return ""
-    col = f"{alias}project"
-    if isinstance(project, str):
-        own = f"{col} = :project"
-    elif project:
-        own = f"{col} IN (" + ", ".join(f":project_{i}" for i in range(len(project))) + ")"
-    else:
-        return f" AND {col} IS NULL"
-    return f" AND ({own} OR ({col} IS NULL AND ({_durable_knowledge_sql(alias)})))"
-
-
 def _chunk_project_orm(project: str | list[str]):  # noqa: ANN202 — SQLAlchemy expression type
     """_project_orm for the session_memory_chunk scan. The chunk table carries neither
     `tier` nor `knowledgeType` (see the model), so the durability test that admits a
@@ -381,15 +269,6 @@ def _chunk_project_sql(project: str | list[str] | None) -> str:
         f"AND ({_durable_knowledge_sql('parent.')}))"
     )
     return f" AND ({own} OR (project IS NULL AND {durable_parent}))"
-
-
-def _project_sql_params(project: str | list[str] | None) -> dict[str, str]:
-    """Bound-param dict matching _project_sql's (and _chunk_project_sql's) placeholders."""
-    if project is None:
-        return {}
-    if isinstance(project, str):
-        return {"project": project}
-    return {f"project_{i}": value for i, value in enumerate(project)}
 
 
 def _stored_vector(column: Any) -> Any:
@@ -504,71 +383,6 @@ async def _apply_hnsw_scan_gucs(session: AsyncSession) -> None:
                 await session.execute(text(f"SET LOCAL hnsw.iterative_scan = {mode}"))
     except Exception as exc:  # noqa: BLE001 — a GUC failure must never fail the query
         logger.warn(f"[memory] HNSW scan GUCs not applied, dense query runs untuned: {exc}")
-
-
-def _half_precision_scan_exprs(dim: int) -> tuple[str, str, str]:
-    """(full-precision query vector, half-precision column, half-precision query vector).
-
-    The index ``ix_session_memory_embedding_hnsw_half`` holds ``embedding::halfvec(dim)``.
-    """
-    # PostgreSQL types a shared bound parameter from its first use. The cast through text
-    # gives each use its own type, so the full-precision re-rank does not get a half-rounded vector.
-    return (
-        f"CAST(CAST(:qvec AS text) AS vector({dim}))",
-        f"(embedding::halfvec({dim}))",
-        f"CAST(CAST(:qvec AS text) AS halfvec({dim}))",
-    )
-
-
-def _build_dense_search_sql(
-    dim: int,
-    tier_filter: list[str] | None,
-    project: str | list[str] | None,
-    *,
-    user_id: str | list[str],
-    role_filter: list[str] | None = None,
-    subagent_working_before: str | None = None,
-    digested_raw_before: str | None = None,
-) -> str:
-    """Build the PostgreSQL dense_search SELECT text.
-
-    *user_id* threads straight into _ownership_clause/_ownership_clause_params
-    and may be a list (the project-sharing widened pool scope).
-
-    ``embedding`` is a native fixed-width ``vector(dim)`` column (replacing an earlier
-    dimension-less column). The ordered scan runs in a MATERIALIZED ``ann`` CTE over the
-    half-precision expression ``embedding::halfvec(dim)``, which the expression HNSW index
-    ``ix_session_memory_embedding_hnsw_half`` (migration ``0011_halfvec_parent_hnsw``)
-    accelerates. It orders by the RAW ``<=>`` distance ascending rather than the derived
-    ``1 - distance`` similarity descending: pgvector's ORDER BY ... LIMIT index
-    acceleration only recognizes the raw-operator form. The outer query computes the
-    similarity from the full-precision column and orders by it, so a returned row keeps
-    its full-precision similarity.
-
-    The ``embeddingModel`` predicate is a plain bound param (``:emb_model``) —
-    it filters recall to vectors produced by the currently-reported embedder. The
-    expression index is not partial, so the planner picks it regardless of
-    literal-vs-bind, and there is no reason to inline the model and no
-    SQL-injection surface from doing so.
-
-    *role_filter* chains one more bound-param ``AND`` onto the same WHERE —
-    a pure narrowing, appended AFTER the ``<=>``-ordered clause set so it cannot
-    disturb the operator form the HNSW index acceleration recognizes. The recall age/class
-    exclusion (``_age_exclusion_sql``) chains on the same way and is empty when both
-    cutoffs are None.
-    """
-    qvec_cast, half_col, half_qvec = _half_precision_scan_exprs(dim)
-    return (
-        f"WITH ann AS MATERIALIZED (SELECT id, embedding "
-        f"FROM session_memory WHERE {_ownership_clause(user_id)} AND embedding IS NOT NULL "
-        f'AND "embeddingModel" = :emb_model'
-        f"{_tier_sql(tier_filter)}{_project_sql(project)}{_role_sql(role_filter)}"
-        f"{_age_exclusion_sql(subagent_working_before, digested_raw_before)}"
-        f"{_and_not_hidden_sql()} "
-        f"ORDER BY {half_col} <=> {half_qvec} ASC LIMIT :limit) "
-        f"SELECT id, 1 - (embedding <=> {qvec_cast}) AS similarity FROM ann "
-        f"ORDER BY embedding <=> {qvec_cast} ASC"
-    )
 
 
 async def insert_memories(
@@ -885,27 +699,6 @@ async def get_unenriched_for_sessions(
 
 
 _TERM_COUNTS_PER_STATEMENT: Final = 500
-
-
-_HIDDEN_MARKER_SQL: Final = (
-    "{a}\"isLatest\" IS FALSE AND {a}\"originClass\" = 'agent' AND {a}\"sessionKind\" = 'subagent' "
-    "AND {a}\"supersededBy\" IS NULL AND {a}tier IN ('semantic', 'procedural')"
-)
-
-
-def _not_hidden_sql(alias: str = "") -> str:
-    """Raw-SQL twin of `not_subagent_hidden`, for any owner list and for both dialects.
-
-    It repeats the terms of `subagent_hidden_clause` and a test pins the two together. The
-    ``coalesce`` keeps a closed row whose marker columns are NULL, as `not_subagent_hidden` does.
-    ``IS FALSE`` and ``FALSE`` are valid in PostgreSQL and in the SQLite of the test engine.
-    """
-    return f"NOT coalesce({_HIDDEN_MARKER_SQL.format(a=alias)}, FALSE)"
-
-
-def _and_not_hidden_sql(alias: str = "") -> str:
-    """`` AND NOT (...)`` fragment of the recall legs, which scan rows before the isLatest gate."""
-    return f" AND {_not_hidden_sql(alias)}"
 
 
 async def _term_stats(
@@ -2383,50 +2176,6 @@ async def _latest_semantic_rows(
     return [row for row in rows if _text_key(row.content) in keys]
 
 
-def _build_nearest_semantic_facts_sql(
-    dim: int, tier_filter: list[str] | None, project: str | list[str] | None, *, user_id: str
-) -> str:
-    """`_build_dense_search_sql` narrowed to LATEST candidate facts (cross-tier
-    candidate generation), with the row's dedup/reinforce/typed-
-    knowledge columns instead of just (id, similarity).
-
-    *tier_filter* replaces the old hardcoded ``tier = 'semantic'``: a `decision`
-    row and a `workflow` row stating the same knowledge were invisible to each
-    other under that hardcode (such pairs have high cosine similarity, and many candidate
-    pairs are cross-tier). ``None`` means no tier
-    restriction at all; a list narrows via the same whitelist as `_tier_sql`.
-    The ordered scan runs in the MATERIALIZED ``ann`` CTE over the half-precision
-    expression ``embedding::halfvec(dim)``, served by the expression HNSW index
-    ``ix_session_memory_embedding_hnsw_half`` (migration ``0011_halfvec_parent_hnsw``). The
-    ``nearest`` CTE computes the distance from the full-precision column.
-    ``min_similarity`` is a bound param applied server-side, in the outer query over the
-    materialized ``nearest`` CTE. A distance filter inside the ordered HNSW scan makes
-    iterative scan run to ``hnsw.max_scan_tuples`` whenever fewer than ``limit`` rows clear it.
-
-    ``project`` is SELECTed as well as filtered on: the `_project_sql` predicate is
-    the inclusive recall scope (own project OR global durable knowledge), so a caller
-    that needs
-    EXACT per-project partitioning — the retro dedup sweep, whose clusters must
-    never span two projects — cannot get it from the predicate alone and narrows
-    on the returned value.
-    """
-    qvec_cast, half_col, half_qvec = _half_precision_scan_exprs(dim)
-    cols = (
-        'id, content, tier, "knowledgeType", confidence, reinforcements, '
-        '"sourceIds", importance, ts, project'
-    )
-    return (
-        f"WITH ann AS MATERIALIZED (SELECT {cols}, embedding "
-        f"FROM session_memory WHERE {_ownership_clause(user_id)} AND embedding IS NOT NULL "
-        f'AND "embeddingModel" = :emb_model AND "isLatest" = true'
-        f"{_tier_sql(tier_filter)}{_project_sql(project)} "
-        f"ORDER BY {half_col} <=> {half_qvec} ASC LIMIT :limit), "
-        f"nearest AS MATERIALIZED (SELECT {cols}, embedding <=> {qvec_cast} AS distance FROM ann) "
-        f"SELECT {cols}, 1 - distance AS similarity FROM nearest "
-        f"WHERE 1 - distance >= :min_similarity ORDER BY distance ASC"
-    )
-
-
 async def nearest_semantic_facts(
     sm: async_sessionmaker[AsyncSession],
     *,
@@ -2545,28 +2294,6 @@ async def nearest_semantic_facts(
         return await _query(session)
     async with sm() as owned:
         return await _query(owned)
-
-
-def _build_top_known_facts_sql(dim: int, project: str | list[str] | None, *, user_id: str) -> str:
-    """`_build_nearest_semantic_facts_sql` narrowed to the exact 3 columns the
-    digest prompt's `<known_facts>` block needs — no id, no similarity, no embedding:
-    nothing beyond what the adjudicator is meant to see leaves this query.
-
-    The ordered scan runs in a MATERIALIZED ``ann`` CTE over the half-precision
-    expression ``embedding::halfvec(dim)``, served by the expression HNSW index
-    ``ix_session_memory_embedding_hnsw_half`` (migration ``0011_halfvec_parent_hnsw``). The
-    outer query orders the candidates by the full-precision distance.
-    """
-    qvec_cast, half_col, half_qvec = _half_precision_scan_exprs(dim)
-    return (
-        f'WITH ann AS MATERIALIZED (SELECT content, tier, "knowledgeType", embedding '
-        f"FROM session_memory WHERE {_ownership_clause(user_id)} AND embedding IS NOT NULL "
-        f'AND "embeddingModel" = :emb_model AND "isLatest" = true'
-        f"{_tier_sql(list(_SEMANTIC_PROCEDURAL_TIERS))}{_project_sql(project)} "
-        f"ORDER BY {half_col} <=> {half_qvec} ASC LIMIT :limit) "
-        f'SELECT content, tier, "knowledgeType" FROM ann '
-        f"ORDER BY embedding <=> {qvec_cast} ASC"
-    )
 
 
 async def top_known_facts(
