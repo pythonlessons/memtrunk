@@ -6,6 +6,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- Project sharing needs an organization. Two people share project memory only when both belong to the same organization, and a person without one shares with nobody. See [Project sharing](memory/README.md#project-sharing).
+  - The manual join answers a person without an organization with status 400 and the text `Project memory sharing needs an organization. You do not belong to one.` The automatic join does not add that person. A leave always works.
+  - Recall ignores a stored pool row of a person without an organization. Such a row no longer refuses the join of other people.
+  - The member list of the overview follows the sharing rule. `projectShareMemberIds` names only members of the same organization, and a caller with `can_read_all` still gets every stored member.
+  - A principal push that takes a user out of their organization clears the saved recall blocks that hold rows of that user.
+
 ### Added
 
 - `memoryAccessWriteDaily` (env `MEMORY_ACCESS_WRITE_DAILY`, default `false`) writes `accessCount` and `lastAccessedAt` of a memory at most once for each UTC day. A recall then writes less, which matters on a table with many indexes. `accessCount` then counts the days with an access, also in the archive, the export and the candidate features of an injection event. While the setting is on, the grace cutoffs of decay and retention move back to the start of their UTC day, so a row can stay up to one day longer. The setting has no effect while `memoryAccessWeight` is above 0 or a candidate scorer is active. [Writes of the access fields](docs/how-it-works.md#writes-of-the-access-fields) describes it.
@@ -21,6 +29,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- A manual leave of a project pool lasts. The automatic join no longer adds the person to that pool again. A new manual join does. `project_share_leave` of `memtrunk_memory.api` stores this mark too.
 - Info lines use at most half of the size limit of the warm service log. Before, many info lines could push out a later warning.
 - Each `recall()` now records its own stage times in the recall metrics. Before, two calls inside one `collect_stages()` block recorded the sum in the second split.
 - The extension contract in `shared/extensions.py` now names the erase guard. An add-on hook that stores user text after a slow call checks its sources with it, so an erase during the call leaves no erased text behind. No runtime behavior changes.

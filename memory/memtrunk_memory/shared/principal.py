@@ -84,6 +84,12 @@ class PrincipalView:
     agent_since: str | None = None
 
 
+def same_organization(org_id: str | None, other_org_id: str | None) -> bool:
+    """Whether two people belong to one organization, the condition for every pooled read. Two
+    people without an organization have nothing in common, so None never equals None here."""
+    return bool(org_id) and org_id == other_org_id
+
+
 def memory_open(
     *,
     enabled: bool,
