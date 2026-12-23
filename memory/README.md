@@ -124,7 +124,14 @@ restart each process that serves recall.
 If your program runs a hop itself, pass a new `RowSources` object for each hop. Give the same object
 to `run_hop` and to `append_hop_entry`. Without it, the save is refused when any erase ran in the
 last 10 minutes. A saved block without it is cleared by each later erase of any user. If your program
-deletes memory rows in another way, call `reset_owner(user_id=...)` after the commit.
+deletes memory rows in another way, call `reset_owner(user_id=...)` after the commit. A hop with
+`agent_reports=True` and no `sources` object shows no agent report.
+
+A saved block with an agent report is sent again only while the consent for that report lasts. Before
+each replay, recall reads the setting and the consent of the user. The saved blocks of the session are
+dropped when the consent or the setting ended, or when the consent started again. The next request
+with a prompt then runs the recall again. A side request sends nothing from such blocks and changes
+nothing. The check reads the database, so it also sees a change that another process stored.
 
 ## Lock files
 

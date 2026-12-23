@@ -276,10 +276,12 @@ MCP tool `memory_recall` returns it in `formatted`.
   not offer that tier. A client that sends it anyway can get reports, under the same rules.
 - A report needs the agent-memory consent of the user, and reports from before the consent start
   stay out. In local mode, with authentication off, the setting alone decides.
+- A saved block that holds a report is not sent again after the consent or the setting ends, or after
+  the consent starts again. See [Saved recall blocks and erases](../memory/README.md#saved-recall-blocks-and-erases).
 - A teammate's report never shows. The admin recall route `GET /v1/admin/recall` never returns
   reports.
 - Each hop reads the setting and the consent again. A host that calls `run_hop` itself must pass
-  `agent_reports` from the loop context, or the hop shows no report.
+  `agent_reports` from the loop context and a `sources` object, or the hop shows no report.
 - The relevance of a report is the sigmoid of its rerank score, else its dense score. A report with
   neither stays out, also at a minimum of 0. With the reranker off, this is true for a report that
   only the lexical or the concept search found. With no embedding model too, no report passes.

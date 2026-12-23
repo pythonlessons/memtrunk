@@ -37,3 +37,20 @@
 - Chunk rows of long reports take places in the dense search, as before.
 - The label of the first section, the header sentence and the marker are outside the character budget.
 - An unlinked second clone with the same repository identity stays in the same-project list.
+
+## Update after the sync with develop
+
+- The branch holds `origin/develop` at `bb7af7a`, with a merge commit. `run_hop` takes both `agent_reports` and `sources`.
+- The hop rows and block helpers are in `injection/hop_render.py`. `loop_reading` keeps each public name.
+- Each row that the settings add to a saved block names its owner. Tests run each erase form against these rows.
+- A saved block with an agent report now replays only while the consent for that report lasts. The ledger records the consent start of each report.
+- A hop with `agent_reports=True` and no `sources` object returns no agent report.
+- With default settings, a probe gave the same text and the same number of SQL statements as `bb7af7a`. It ran a first turn, three later turns, a seeded subagent and a hop, with authentication on.
+- The targeted runs gave 754 passed, then 3613 passed and 17 skipped, then 44 passed, and 21 passed in `embedder/`. All ended with exit 0.
+- `ruff` and `mypy` pass. Each new guard has a mutant that makes a test fail.
+- The full suite and the PostgreSQL tests are left to the CI of the pull request.
+
+Limits:
+
+- If the consent goes off and on again and its start stays the same, the block replays. A new recall gives the same report in that case.
+- A program that saves a hop itself must give `append_hop_entry` the `sources` object of that hop. Without it, the ledger does not record the report.
