@@ -442,7 +442,7 @@ class _CappedHandler(logging.StreamHandler):  # type: ignore[type-arg]
             super().emit(record)
         elif not self._capped:
             self._capped = True
-            self._note("log limit reached, later lines are dropped")
+            self._note("log limit reached, later lines that do not fit are dropped")
 
     def _note(self, text: str) -> None:
         self.stream.write(f"{text}\n")

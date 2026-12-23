@@ -16,7 +16,7 @@ Test gate: targeted, full suite left to the CI of the pull request
 ## Decisions
 
 - The change has no setting. It adds a log line and changes no reply, stored row or metric name.
-- The flag fields are named `fail`, `cancel`, `dense_skip` and `rerank_fail`. A log search for "failed" or "skipped" does not find a healthy recall.
+- The flag fields are named `fail`, `deadline`, `cancel`, `dense_skip` and `rerank_fail`. A log search for "failed" or "skipped" does not find a healthy recall.
 - Each `recall()` has its own collector. Two calls in one request record two splits in the metrics, and the line shows their sum.
 - Info lines use at most half of the size limit of the warm service log, so warnings keep their room.
 
@@ -24,7 +24,7 @@ Test gate: targeted, full suite left to the CI of the pull request
 
 - Each entry point has a test for one line on success, on failure and on a cancel. A privacy test puts marker text into every input and finds none of it in the line.
 - 29 mutants of the implementation and 19 mutants of the independent review ran. The rules for one line, for its flags and for its content each have a test that fails without the rule. The guards that keep an error of the timing code out of a recall have a test for the stage timer and for the log call only.
-- On PostgreSQL 16 with 320,000 synthetic rows, the time of a recall with and without the change shows no difference above the noise of the host. The line showed a pool wait of 1.5 s for each recall at 10 concurrent recalls with the default pool.
+- On PostgreSQL 16 with 320,000 synthetic rows, one load test compared both versions on a busy host. At 1 concurrent recall the median was 235 ms without the change and 230 ms with it. At 10 concurrent recalls it was 3,400 ms and 4,383 ms, and p95 was 8,386 ms and 7,913 ms. Nobody measured the noise of the host with two equal versions, so the test shows no clear effect and cannot exclude a small one. The line showed a pool wait of 1.5 s for each recall at 10 concurrent recalls with the default pool. That is a sum over the parallel parts of a recall.
 - `ruff` and `mypy` pass.
 
 ## Reviews
@@ -38,4 +38,4 @@ The first review found that the line could fill the size limit of the warm servi
 
 - The scope time and the selection time are set for the recall block only.
 - SQLite reports 0 for both pool fields.
-- The warm service stops writing the line when its info lines have used half of the log limit, which is a few hundred recalls.
+- The warm service writes no more timing lines when all its log lines together reach half of the log limit. Without other lines, that is a few hundred recalls.

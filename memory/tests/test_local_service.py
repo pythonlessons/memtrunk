@@ -964,8 +964,8 @@ def test_the_service_log_stops_at_its_cap_and_says_so_once() -> None:
         logger.warning("line %d %s", number, "x" * 20)
     lines = stream.getvalue().splitlines()
     assert len(stream.getvalue()) < 600
-    assert lines[-1] == "log limit reached, later lines are dropped"
-    assert lines.count("log limit reached, later lines are dropped") == 1
+    assert lines[-1] == "log limit reached, later lines that do not fit are dropped"
+    assert lines.count("log limit reached, later lines that do not fit are dropped") == 1
 
 
 def test_info_lines_leave_half_of_the_service_log_to_warnings() -> None:
@@ -988,5 +988,5 @@ def test_info_lines_leave_half_of_the_service_log_to_warnings() -> None:
     assert lines[-1] == "a late warning"
     assert lines.count("log limit for info lines reached, later info lines are dropped") == 1
     assert "short" not in lines
-    # 31 bytes for each line, and exactly half of the cap for all of them.
+    # 31 bytes for each line. The lines that fit into half of the cap are there, and no more.
     assert sum(len(line) + 1 for line in lines if line.startswith("line ")) == 300 // 31 * 31
