@@ -966,3 +966,23 @@ def test_the_service_log_stops_at_its_cap_and_says_so_once() -> None:
     assert len(stream.getvalue()) < 600
     assert lines[-1] == "log limit reached, later lines are dropped"
     assert lines.count("log limit reached, later lines are dropped") == 1
+
+
+def test_info_lines_leave_half_of_the_service_log_to_warnings() -> None:
+    import io
+    import logging
+
+    stream = io.StringIO()
+    handler = service_module._CappedHandler(stream, cap_bytes=600)
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    logger = logging.getLogger("capped-info-log-test")
+    logger.propagate = False
+    logger.setLevel(logging.INFO)
+    logger.handlers = [handler]
+    for number in range(100):
+        logger.info("line %d %s", number, "x" * 20)
+    logger.warning("a late warning")
+    lines = stream.getvalue().splitlines()
+    assert lines[-1] == "a late warning"
+    assert lines.count("log limit for info lines reached, later info lines are dropped") == 1
+    assert sum(line.startswith("line ") for line in lines) >= 5

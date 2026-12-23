@@ -20,6 +20,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Info lines use at most half of the size limit of the warm service log. Before, many info lines could push out a later warning.
 - Each `recall()` now records its own stage times in the recall metrics. Before, two calls inside one `collect_stages()` block recorded the sum in the second split.
 - A subagent with its own recall now gets its own ledger key for every shared key, when the request has a session id. Before, the service replaced only a key that equals the session id. With another shared key, a subagent reset the saved blocks of its parent, and the parent lost its prompt cache.
 - In the live-sessions block, a scope that the caller sends can now only narrow the project switches that the service read. Before, an empty scope after a failed read could show a switched-off project.

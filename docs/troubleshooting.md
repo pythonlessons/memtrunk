@@ -147,15 +147,17 @@ The two waits happen inside other stages, so do not add them to a sum. Parts tha
 time each count their own wait, so a wait can be longer than `request_ms`.
 
 - If `pool_wait_ms` is high, raise `MEMORY_DB_POOL_SIZE` or `MEMORY_DB_MAX_OVERFLOW`. The wait
-  for a new connection also holds the time to connect. SQLite reports 0 for both pool fields.
+  also holds the time to connect and the check of each connection before use. A slow network can
+  raise it while connections are free. SQLite reports 0 for both pool fields.
 - If `executor_wait_ms` is high, raise `MEMORY_RECALL_EXECUTOR_WORKERS`.
 
 A request that only repeats a saved block writes no line. A request that a setting or a consent
 stops writes no line either.
 
 The service writes the line to stderr, also when `memtrunk mcp --http` starts it. The warm service
-writes it to `service.log`. A hook and `memtrunk mcp` over stdio print no such line. A host
-application gets it on the `memtrunk_memory` logger.
+writes it to `service.log`. That log has a size limit for each process. Info lines use at most half
+of it, so a long run can stop to write timing lines. A hook and `memtrunk mcp` over stdio print no
+such line. A host application gets it on the `memtrunk_memory` logger.
 
 ## Claude Code does not show the MCP server
 

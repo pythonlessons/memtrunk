@@ -23,6 +23,7 @@ import pytest
 import pytest_asyncio
 from sqlalchemy import exc, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.pool import Pool
 
 from memtrunk_memory.admin import reads
 from memtrunk_memory.admin.envelope import AdminCall, MemoryActor, MemoryAdminError
@@ -486,19 +487,28 @@ async def one_connection_pool(tmp_path: Any, open_gates: None) -> AsyncIterator[
 
 
 async def test_a_full_pool_shows_as_pool_wait(
-    one_connection_pool: Any, caplog: pytest.LogCaptureFixture
+    one_connection_pool: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     await _seed()
     held = await one_connection_pool.connect()
+    clock = 0.0
+    waiting = asyncio.Event()
+
+    def connect(pool: Any) -> Any:
+        waiting.set()
+        return Pool.connect(pool)
+
+    monkeypatch.setattr(engine_module.AsyncAdaptedQueuePool, "connect", connect, raising=False)
+    monkeypatch.setattr(recall_timing, "time", SimpleNamespace(perf_counter=lambda: clock))
     task = asyncio.create_task(_direct())
-    await asyncio.sleep(0.1)
-    assert not task.done()
+    await asyncio.wait_for(waiting.wait(), 10)
+    clock = 7.0
     await held.close()
 
     assert await task
 
     _, fields = _only_line(caplog)
-    assert fields["pool_wait_ms"] >= 50 and fields["pool_checkouts"] >= 1
+    assert fields["pool_wait_ms"] >= 7000 and fields["pool_checkouts"] >= 1
 
 
 async def test_a_checkout_that_gets_no_connection_is_timed_and_not_counted(tmp_path: Any) -> None:
