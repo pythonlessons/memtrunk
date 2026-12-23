@@ -60,6 +60,19 @@ REPLY = (
     f"<procedure>{PROCEDURE}</procedure></digest>"
 )
 
+# A model that repeats a shown fact word for word is refused by the reply parser, so it rewords.
+REPEATED_FACT = f"Confirmed again: {FACT}"
+REPEATED_SUMMARY = f"The user confirmed again: {FACT}"
+REPEATING_REPLY = (
+    f"<digest><title>Staging</title><summary>{REPEATED_SUMMARY}</summary>"
+    f'<fact type="architecture" confidence="0.8">{REPEATED_FACT}</fact></digest>'
+)
+NEUTRAL_FACT = "The billing service sends its invoices from the Frankfurt staging cluster."
+NEUTRAL_REPLY = (
+    f"<digest><title>Billing</title><summary>{NEUTRAL_FACT}</summary>"
+    f'<fact type="architecture" confidence="0.8">{NEUTRAL_FACT}</fact></digest>'
+)
+
 # A project delete keeps the relations and the entities that they name, also with no race.
 KEPT_BY_A_PROJECT_DELETE = ["memory_entity.name", "memory_entity.normalizedName"]
 
@@ -155,7 +168,32 @@ class Model(summarizer.ApiSummarizer):
         return REPLY
 
 
-def install(monkeypatch: pytest.MonkeyPatch, model: Model, *tasks: str) -> None:
+class PromptModel(summarizer.ApiSummarizer):
+    """The real prompt builder and reply parser over a fake transport. It repeats the fact of
+    the erased session only when its prompt holds it. *hook* runs inside the first call."""
+
+    def __init__(self, hook: Hook | None = None) -> None:
+        super().__init__()
+        self.hook = hook
+        self.prompts: list[str] = []
+
+    async def _reply(self, prompt: str) -> str:
+        self.prompts.append(prompt)
+        hook, self.hook = self.hook, None
+        if hook is not None:
+            await hook()
+        return REPEATING_REPLY if MARKER in prompt.lower() else NEUTRAL_REPLY
+
+    async def _complete(self, system: str, prompt: str, **_: Any) -> str:
+        return await self._reply(prompt)
+
+    async def complete_single_attempt(
+        self, system: str, prompt: str, *, max_tokens: int, no_persist: bool = False
+    ) -> str:
+        return await self._reply(prompt)
+
+
+def install(monkeypatch: pytest.MonkeyPatch, model: summarizer.ApiSummarizer, *tasks: str) -> None:
     """Resolve *model* for *tasks* in the consolidation module."""
     real = consolidation.resolve_summarizer_for_user
 
@@ -233,6 +271,34 @@ async def add_row(sm: Sessionmaker, **fields: Any) -> int:
         session.add(row)
         await session.flush()
         return row.id
+
+
+async def seed_fact(
+    sm: Sessionmaker,
+    content: str = FACT,
+    *,
+    session_id: str = ERASED,
+    project: str | None = PROJECT,
+) -> int:
+    """A stored fact that a digest of *session_id* gave, as the ingest pipeline writes it."""
+    digest_id = await add_row(
+        sm,
+        sessionId=session_id,
+        project=project,
+        content="A digest of one session.",
+        consolidatedAt=TS,
+    )
+    await consolidation.ingest_facts(
+        sm,
+        user_id=USER,
+        facts=[{"text": content, "type": "fact"}],
+        source_ids=[digest_id],
+        event_ts=TS,
+        project=project,
+    )
+    async with sm() as session:
+        statement = select(SessionMemory.id).where(SessionMemory.content == content)
+        return (await session.scalars(statement)).one()
 
 
 async def allow_deep(sm: Sessionmaker, user: str = USER, project: str = PROJECT) -> None:
