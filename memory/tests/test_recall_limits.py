@@ -2,7 +2,7 @@
 
 The time tests drive each entry point against a real SQLite store, so ``recall()`` itself runs.
 The disconnect tests are in ``test_recall_disconnect``. The PostgreSQL tests of the caps are in
-``test_hidden_row_recall_legs_pg``.
+``test_nearest_semantic_facts_pg``.
 """
 
 from __future__ import annotations
@@ -236,7 +236,8 @@ def _count_timers(monkeypatch: pytest.MonkeyPatch) -> list[float]:
         started.append(seconds)
         return asyncio.timeout(seconds)
 
-    monkeypatch.setattr(recall_limits, "asyncio", SimpleNamespace(timeout=timeout))
+    fake = SimpleNamespace(timeout=timeout, current_task=asyncio.current_task)
+    monkeypatch.setattr(recall_limits, "asyncio", fake)
     return started
 
 
@@ -395,6 +396,26 @@ async def test_a_timeout_error_under_a_caller_deadline_sheds_as_before(
     assert _flags(_only_line(caplog)[1]) == (0, 1, 0)
 
 
+async def test_a_task_that_starts_inside_a_limited_call_has_its_own_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _limit(monkeypatch, 30_000)
+    started = _count_timers(monkeypatch)
+    later: list[asyncio.Task[int]] = []
+
+    async def inner() -> int:
+        return 1
+
+    async def outer() -> int:
+        later.append(asyncio.create_task(recall_limits.within_recall_time(inner, int)))
+        return await recall_limits.within_recall_time(inner, int)
+
+    await recall_limits.within_recall_time(outer, int)
+    assert await later[0] == 1
+
+    assert started == [30.0, 30.0]
+
+
 async def test_the_next_call_of_the_same_task_starts_its_own_timer(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -519,8 +540,13 @@ def test_the_term_cap_changes_the_query_text_only() -> None:
         ("deploy Deploy, deploy. gateway", 2, "deploy gateway"),
         ("deploy gateway", 200, "deploy gateway"),
         ("to be or not to be", 3, "to be or"),
-        ('say "hello world" now', 5, "say hello world now"),
+        ('say "hello world" now', 5, "say hello world"),
         ("list -la --all files", 5, "list files"),
+        ("what does `-rf` do in rm", 5, "rm"),
+        ("run grep with '-v' pattern", 5, "run grep pattern"),
+        ("why does [-Werror] break the build", 5, "break build"),
+        ("now just deploy the gateway", 1, "deploy"),
+        ('deploy -("on friday") today', 5, "deploy today"),
         ('deploy -"on friday" today', 5, "deploy today"),
         ('deploy -"an open phrase', 5, "deploy"),
         ("well-known session_memory.py /usr/bin", 5, "well-known session_memory.py /usr/bin"),

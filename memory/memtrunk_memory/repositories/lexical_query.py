@@ -26,8 +26,10 @@ from ..shared.fts_terms import STOP_WORDS, tokenize
 from ..shared.recall_limits import lexical_max_rows, lexical_max_terms
 
 # A phrase that the query excludes. Its words must not become words that the query asks for.
-_EXCLUDED_PHRASE: Final = re.compile(r'(?<!\S)-"[^"]*"?')
+_EXCLUDED_PHRASE: Final = re.compile(r"""(?<!\S)[('`\[{]*-[('`\[{]*"[^"]*"?""")
 _EDGE_PUNCTUATION: Final = ".,;:!?()[]{}'`"
+# PostgreSQL drops these two as well. A query cut down to them would match nothing.
+_STOP_WORDS: Final = STOP_WORDS | {"just", "now"}
 
 
 def _first_words(query: str, max_terms: int) -> str:
@@ -38,12 +40,12 @@ def _first_words(query: str, max_terms: int) -> str:
     is left out. A query with no other word comes back unchanged.
     """
     spaced = _EXCLUDED_PHRASE.sub(" ", query.lower()).replace('"', " ")
-    words = dict.fromkeys(
-        word.strip(_EDGE_PUNCTUATION) for word in spaced.split() if not word.startswith("-")
-    )
+    # Strip first. A minus sign that a quote or a bracket hides would else exclude the word.
+    stripped = (word.strip(_EDGE_PUNCTUATION) for word in spaced.split())
+    words = dict.fromkeys(word for word in stripped if not word.startswith("-"))
     tokens = {word: tokenize(word) for word in words}
     searchable = [word for word, parts in tokens.items() if parts]
-    content = [word for word in searchable if not STOP_WORDS.issuperset(tokens[word])]
+    content = [word for word in searchable if not _STOP_WORDS.issuperset(tokens[word])]
     return " ".join((content or searchable)[:max_terms]) or query
 
 

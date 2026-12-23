@@ -256,7 +256,7 @@ class MemorySettings(RecallContentSettings, RecallLimitSettings):
     periodic_prune_max_batches_per_tick: Annotated[int, Field(gt=0)] = 20
 
     # Fail-open per-request recall deadline (ms); 0 = off. The default is 6000. When > 0 the
-    # inline recall/injection await is bounded by asyncio.wait_for — past the
+    # inline recall/injection await is bounded by asyncio.timeout — past the
     # deadline recall is abandoned and the request proceeds with NO injection
     # (byte-identical to memory-off), incrementing the leak-free shed counter.
     memory_recall_deadline_ms: int = 6000

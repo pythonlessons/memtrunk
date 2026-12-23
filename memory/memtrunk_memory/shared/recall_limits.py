@@ -25,7 +25,9 @@ from .settings_recall_limits import MAX_LEXICAL_ROWS, MAX_LEXICAL_TERMS, MAX_REC
 _T = TypeVar("_T")
 _AsyncFunc = TypeVar("_AsyncFunc", bound=Callable[..., Coroutine[Any, Any, Any]])
 
-_timed: ContextVar[bool] = ContextVar("recall_time_limit_active", default=False)
+# The task that already runs under a limit. A task that starts inside it copies the context, but it
+# is not under that timer, so a recall of its own gets its own limit.
+_timed_task: ContextVar[asyncio.Task[Any] | None] = ContextVar("recall_timed_task", default=None)
 
 
 def recall_max_ms() -> int:
@@ -74,11 +76,12 @@ async def within_recall_time(
     return ``on_limit()``. A ``TimeoutError`` that the work raises itself is not a limit and goes
     to the caller. With a positive *caller_ms*, each ``TimeoutError`` counts as that deadline.
     """
-    max_ms = 0 if _timed.get() else recall_max_ms()
+    task = asyncio.current_task()
+    max_ms = 0 if _timed_task.get() is task else recall_max_ms()
     if not (limits := [ms for ms in (caller_ms, max_ms) if ms > 0]):
         return await work()
     limit_ms = min(limits)
-    token = _timed.set(True)
+    token = _timed_task.set(task)
     try:
         async with asyncio.timeout(limit_ms / 1000) as timer:
             return await work()
@@ -86,7 +89,7 @@ async def within_recall_time(
         if not (timer.expired() or caller_ms > 0):
             raise
     finally:
-        _timed.reset(token)
+        _timed_task.reset(token)
     recall_timing.mark_outcome(deadline=True)
     logger.warn(f"[memory] recall shed: exceeded {limit_ms}ms deadline")
     return on_limit()

@@ -48,6 +48,7 @@ class _Call:
         self.gone = asyncio.Event()
         self.receives = 0
         self.fail_receive = False
+        self.extra_message = False
         self.sent: list[dict[str, Any]] = []
         self._app = app
         self._body = json.dumps(body).encode()
@@ -70,6 +71,8 @@ class _Call:
         self.receives += 1
         if self.receives == 1:
             return {"type": "http.request", "body": self._body, "more_body": False}
+        if self.receives == 2 and self.extra_message:
+            return {"type": "http.request", "body": b"", "more_body": False}
         await self.gone.wait()
         if self.fail_receive:
             raise RuntimeError("receive broke")
@@ -261,6 +264,25 @@ async def test_an_error_during_the_cancel_is_read(
 
     assert call.status == 499
     assert "never retrieved" not in caplog.text and "SECRET" not in caplog.text
+
+
+async def test_only_a_disconnect_message_stops_the_work(
+    service: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    call = _Call(service, "/v1/recall", RECALL)
+    call.extra_message = True
+    recall = routes_recall.execute_service_recall
+
+    async def slow(req: Any) -> Any:
+        while call.receives < 3:  # the watcher has read the extra message and waits again
+            await asyncio.sleep(0)
+        return await recall(req)
+
+    monkeypatch.setattr(routes_recall, "execute_service_recall", slow)
+
+    await call.finish()
+
+    assert call.status == 200 and b"postgres storage note" in call.body
 
 
 async def test_a_failed_watcher_is_not_a_disconnect(
