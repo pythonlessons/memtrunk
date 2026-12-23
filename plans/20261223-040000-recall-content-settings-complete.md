@@ -24,7 +24,7 @@
 
 ## Evidence
 
-- A comparison over 300 random stores with default settings found no difference from `6b4a00f`. It covered the recall reply, the ledger replay, hops, `memory_recall`, live sessions and the count of SELECT statements.
+- A comparison with `6b4a00f` over 300 random stores with default settings found no difference before the review fixes. A repeat over 120 stores on the reviewed code found no difference. Both covered the recall reply, hops, `memory_recall` and live sessions.
 - The last targeted runs gave 3581 passed and 17 skipped in 25 files, and 209 passed in 7 files. Both ended with exit 0.
 - `ruff` and `mypy` pass.
 - Each guard has a mutant that makes a test fail.

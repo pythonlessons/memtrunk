@@ -272,9 +272,8 @@ MCP tool `memory_recall` returns it in `formatted`.
 
 - With the first setting on, reports take part in the recall block, in `memory_search` hops and in
   `memory_recall`. The block shows them in their own last section.
-- A `memory_recall` call with `tiers` returns no report. The tool does not offer the tier
-  `agent_reported` in that list. A client that sends this tier anyway can get reports, under the
-  same rules.
+- A `memory_recall` call whose `tiers` do not name `agent_reported` returns no report. The tool does
+  not offer that tier. A client that sends it anyway can get reports, under the same rules.
 - A report needs the agent-memory consent of the user, and reports from before the consent start
   stay out. In local mode, with authentication off, the setting alone decides.
 - A teammate's report never shows. The admin recall route `GET /v1/admin/recall` never returns
@@ -296,9 +295,9 @@ service for it. The hooks do not build it.
 | `memoryLiveSessionsSameProject` | `MEMORY_LIVE_SESSIONS_SAME_PROJECT` | `false` | Lists only activity in the project of the request |
 | `memoryLiveSessionsShortPath` | `MEMORY_LIVE_SESSIONS_SHORT_PATH` | `false` | Shows only the last part of the workspace path |
 
-- With the same-project setting on, linked path and git keys count as one project. A session stays
-  out when no key of its workspace belongs to the request project. This is true also for a
-  directory without a link.
+- With the same-project setting on, linked path and git keys count as one project. A session
+  whose workspace names a project stays out when none of those keys belongs to the request project.
+  This is true also for a directory without a link.
 - A session also stays out when one key of its workspace is a git key or a linked directory of
   another project.
 - When another key belongs to the request project, a directory without a link is no evidence of
