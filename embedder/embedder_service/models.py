@@ -668,10 +668,9 @@ def is_embedder_loaded() -> bool:
 
 def embedder_load_state() -> EmbedderState:
     """Where the embedder load stands. Reads state only and never loads a model."""
-    if is_embedder_loaded():
-        return "loaded"
+    # One read of the flag: a load on another thread can end between two reads.
     if _embedder_loaded:
-        return "disabled"
+        return "disabled" if _embedder is None else "loaded"
     if _embedder_building or _embedder_last_error is None:
         return "loading"
     return "failed"
