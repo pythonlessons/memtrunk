@@ -21,8 +21,8 @@ from memtrunk_memory.shared.platform.engine import get_memory_sessionmaker
 
 OWNER = "owner"
 MATE = "mate"
-PROJECT = "/home/dev/alpha"
-OTHER = "/home/dev/beta"
+PROJECT = "/srv/dev/alpha"
+OTHER = "/srv/dev/beta"
 QUERY = "deploy tunnel"
 DAY = "2026-01-{:02d}T10:00:00.000Z"
 

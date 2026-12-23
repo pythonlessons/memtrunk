@@ -21,7 +21,7 @@ from memtrunk_memory.shared.platform.engine import get_memory_sessionmaker
 from tests.agent_recall_support import report_row
 from tests.settings_support import reset_settings_caches
 
-PROJECT = "/home/dev/alpha"
+PROJECT = "/srv/dev/alpha"
 USER = "owner"
 QUERY = "deploy tunnel"
 NOW = "2026-02-01T00:00:00.000Z"

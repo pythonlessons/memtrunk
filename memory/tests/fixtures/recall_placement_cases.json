@@ -145,9 +145,9 @@
   {
    "name": "loop on: the directive follows the block in the user turn",
    "settings": {"memoryLoopReadingEnabled": true, "memoryMechanismNoteInSystem": false},
-   "system": "<env>\nWorking directory: /home/dev/alpha\n</env>",
+   "system": "<env>\nWorking directory: /srv/dev/alpha\n</env>",
    "seed": true,
-   "expected_system": [{"type": "text", "text": "<env>\nWorking directory: /home/dev/alpha\n</env>"}],
+   "expected_system": [{"type": "text", "text": "<env>\nWorking directory: /srv/dev/alpha\n</env>"}],
    "expected_messages": [
     {
      "role": "user",
@@ -158,18 +158,18 @@
   {
    "name": "loop on and no memory: no directive and no note",
    "settings": {"memoryLoopReadingEnabled": true, "memoryMechanismNoteInSystem": false},
-   "system": "<env>\nWorking directory: /home/dev/alpha\n</env>",
+   "system": "<env>\nWorking directory: /srv/dev/alpha\n</env>",
    "seed": false,
-   "expected_system": [{"type": "text", "text": "<env>\nWorking directory: /home/dev/alpha\n</env>"}],
+   "expected_system": [{"type": "text", "text": "<env>\nWorking directory: /srv/dev/alpha\n</env>"}],
    "expected_messages": [{"role": "user", "content": "deploy tunnel"}]
   },
   {
    "name": "note in system with a string system",
    "settings": {"memoryLoopReadingEnabled": true, "memoryMechanismNoteInSystem": true},
-   "system": "<env>\nWorking directory: /home/dev/alpha\n</env>",
+   "system": "<env>\nWorking directory: /srv/dev/alpha\n</env>",
    "seed": true,
    "expected_system": [
-    {"type": "text", "text": "<env>\nWorking directory: /home/dev/alpha\n</env>"},
+    {"type": "text", "text": "<env>\nWorking directory: /srv/dev/alpha\n</env>"},
     {"type": "text", "text": "{note}"}
    ],
    "expected_messages": [
@@ -183,12 +183,12 @@
    "name": "note in system with a list system",
    "settings": {"memoryLoopReadingEnabled": true, "memoryMechanismNoteInSystem": true},
    "system": [
-    {"type": "text", "text": "<env>\nWorking directory: /home/dev/alpha\n</env>"},
+    {"type": "text", "text": "<env>\nWorking directory: /srv/dev/alpha\n</env>"},
     {"type": "text", "text": "second"}
    ],
    "seed": true,
    "expected_system": [
-    {"type": "text", "text": "<env>\nWorking directory: /home/dev/alpha\n</env>"},
+    {"type": "text", "text": "<env>\nWorking directory: /srv/dev/alpha\n</env>"},
     {"type": "text", "text": "second"},
     {"type": "text", "text": "{note}"}
    ],
@@ -203,12 +203,12 @@
    "name": "note goes after a client cache breakpoint",
    "settings": {"memoryLoopReadingEnabled": true, "memoryMechanismNoteInSystem": true},
    "system": [
-    {"type": "text", "text": "<env>\nWorking directory: /home/dev/alpha\n</env>"},
+    {"type": "text", "text": "<env>\nWorking directory: /srv/dev/alpha\n</env>"},
     {"type": "text", "text": "second", "cache_control": {"type": "ephemeral"}}
    ],
    "seed": true,
    "expected_system": [
-    {"type": "text", "text": "<env>\nWorking directory: /home/dev/alpha\n</env>"},
+    {"type": "text", "text": "<env>\nWorking directory: /srv/dev/alpha\n</env>"},
     {"type": "text", "text": "second", "cache_control": {"type": "ephemeral"}},
     {"type": "text", "text": "{note}"}
    ],
@@ -222,10 +222,10 @@
   {
    "name": "note in system is there with no memory",
    "settings": {"memoryLoopReadingEnabled": true, "memoryMechanismNoteInSystem": true},
-   "system": "<env>\nWorking directory: /home/dev/alpha\n</env>",
+   "system": "<env>\nWorking directory: /srv/dev/alpha\n</env>",
    "seed": false,
    "expected_system": [
-    {"type": "text", "text": "<env>\nWorking directory: /home/dev/alpha\n</env>"},
+    {"type": "text", "text": "<env>\nWorking directory: /srv/dev/alpha\n</env>"},
     {"type": "text", "text": "{note}"}
    ],
    "expected_messages": [{"role": "user", "content": "deploy tunnel"}]
@@ -233,9 +233,9 @@
   {
    "name": "loop off with the note setting on: neither",
    "settings": {"memoryLoopReadingEnabled": false, "memoryMechanismNoteInSystem": true},
-   "system": "<env>\nWorking directory: /home/dev/alpha\n</env>",
+   "system": "<env>\nWorking directory: /srv/dev/alpha\n</env>",
    "seed": true,
-   "expected_system": [{"type": "text", "text": "<env>\nWorking directory: /home/dev/alpha\n</env>"}],
+   "expected_system": [{"type": "text", "text": "<env>\nWorking directory: /srv/dev/alpha\n</env>"}],
    "expected_messages": [
     {
      "role": "user",
@@ -246,9 +246,9 @@
   {
    "name": "loop off with the note setting off: neither",
    "settings": {"memoryLoopReadingEnabled": false, "memoryMechanismNoteInSystem": false},
-   "system": "<env>\nWorking directory: /home/dev/alpha\n</env>",
+   "system": "<env>\nWorking directory: /srv/dev/alpha\n</env>",
    "seed": true,
-   "expected_system": [{"type": "text", "text": "<env>\nWorking directory: /home/dev/alpha\n</env>"}],
+   "expected_system": [{"type": "text", "text": "<env>\nWorking directory: /srv/dev/alpha\n</env>"}],
    "expected_messages": [
     {
      "role": "user",

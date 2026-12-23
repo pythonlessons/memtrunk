@@ -30,8 +30,8 @@ from memtrunk_memory.shared.principal import PrincipalSnapshot, ProjectStateSnap
 from tests.settings_support import enable_auth
 
 USER = "owner"
-ALPHA = "/home/dev/alpha"
-BETA = "/home/dev/beta"
+ALPHA = "/srv/dev/alpha"
+BETA = "/srv/dev/beta"
 ALPHA_GIT = "git:example.com/team/alpha"
 BETA_GIT = "git:example.com/team/beta"
 DEV_GIT = "git:example.com/team/dev"
@@ -244,7 +244,7 @@ async def test_same_project_keeps_a_workspace_that_names_the_project_or_names_no
         (LINKS, ALPHA, BETA_GIT, ALPHA),
         ({}, ALPHA, BETA_GIT, ALPHA),
         (LINKS, ALPHA, ALPHA_GIT, BETA + "/pkg"),
-        ({"/home/dev": ALPHA_GIT, BETA: BETA_GIT}, ALPHA_GIT, ALPHA_GIT, BETA + "/pkg"),
+        ({"/srv/dev": ALPHA_GIT, BETA: BETA_GIT}, ALPHA_GIT, ALPHA_GIT, BETA + "/pkg"),
         ({"/": ALPHA_GIT}, ALPHA_GIT, BETA_GIT, "/tmp/clone"),
     ],
     ids=[
@@ -272,8 +272,8 @@ async def test_same_project_drops_a_session_with_one_key_of_another_project(
         (LINKS, ALPHA, ALPHA_GIT, "/tmp/clone"),
         ({}, ALPHA_GIT, ALPHA_GIT, "/tmp/clone"),
         (LINKS, ALPHA_GIT, ALPHA_GIT, ALPHA + "/pkg"),
-        ({"/home/dev": DEV_GIT}, ALPHA, None, ALPHA),
-        ({"/home/dev": DEV_GIT, BETA: ALPHA_GIT}, ALPHA_GIT, ALPHA_GIT, BETA + "/pkg"),
+        ({"/srv/dev": DEV_GIT}, ALPHA, None, ALPHA),
+        ({"/srv/dev": DEV_GIT, BETA: ALPHA_GIT}, ALPHA_GIT, ALPHA_GIT, BETA + "/pkg"),
     ],
     ids=[
         "second-clone-of-a-linked-project",
@@ -336,16 +336,16 @@ async def test_the_unattributed_choice_still_applies(same_project: bool) -> None
 @pytest.mark.parametrize(
     ("raw", "short"),
     [
-        ("/home/dev/alpha", "alpha"),
-        ("/home/dev/alpha//", "alpha"),
+        ("/srv/dev/alpha", "alpha"),
+        ("/srv/dev/alpha//", "alpha"),
         ("C:\\Users\\dev\\alpha\\", "alpha"),
         ("~/work/alpha", "alpha"),
         ("alpha", "alpha"),
         ("/", "/"),
         ("", "unknown workspace"),
         ("  \n ", "unknown workspace"),
-        ("/home/dev/my\n  project/", "my project"),
-        ("/home/dev/alpha/ \n", "alpha"),
+        ("/srv/dev/my\n  project/", "my project"),
+        ("/srv/dev/alpha/ \n", "alpha"),
     ],
 )
 async def test_short_path_shows_the_last_part(raw: str, short: str) -> None:
@@ -360,8 +360,8 @@ async def test_short_path_shows_the_last_part(raw: str, short: str) -> None:
 @pytest.mark.parametrize("path", PATHS)
 async def test_short_path_checks_the_switch_with_the_raw_path(path: str) -> None:
     await _settings(**ON)
-    await _principal(off=("/home/dev/private",))
-    hidden = _sibling("hidden", ALPHA, path="/home/dev/private", fallback=ALPHA)
+    await _principal(off=("/srv/dev/private",))
+    hidden = _sibling("hidden", ALPHA, path="/srv/dev/private", fallback=ALPHA)
 
     assert await _block(ALPHA, hidden, path=path) is None
 

@@ -515,7 +515,7 @@
      "conversation": "parent"
     }
    ],
-   "system": "<env>\nWorking directory: /home/dev/alpha\n</env>"
+   "system": "<env>\nWorking directory: /srv/dev/alpha\n</env>"
   },
   {
    "name": "own recall with the session split, parent is an agent",
@@ -726,7 +726,7 @@
      "conversation": "parent"
     }
    ],
-   "system": "<env>\nWorking directory: /home/dev/alpha\n</env>"
+   "system": "<env>\nWorking directory: /srv/dev/alpha\n</env>"
   }
  ],
  "hop": {
