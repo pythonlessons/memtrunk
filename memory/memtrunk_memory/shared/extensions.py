@@ -11,6 +11,60 @@ Discovery runs once, when ``memtrunk_memory`` is first imported (``install_overl
 ``memtrunk_memory.extensions`` entry-point group lists installed ones, and an importable
 add-on package with a known name is picked up by name. ``MEMTRUNK_MEMORY_EXTENSIONS=off``
 (or ``0``, ``false``, ``none``) turns the whole mechanism off, discovery and overlay alike.
+
+Erase safety for hooks
+----------------------
+
+An erase can commit while a hook waits for a model call. Core cannot check a write that a hook
+makes in its own transaction. A hook that stores user text there does these steps:
+
+1. Read the source rows with ``id`` and the identity columns. Close that transaction.
+2. Make the slow call with no open transaction.
+3. Open the write transaction after the last slow call. Before any other statement in it, call
+   ``repositories.erase_guard.require_sources(session, user_id, rows)``.
+4. If it raises ``repositories.erase_guard.SourceErasedError``, roll back and store nothing.
+
+A hook that can store a part calls ``repositories.erase_guard.surviving`` instead. It returns the
+ids of the rows that remain. For captured turns (``memory_capture_turn``), call
+``repositories.erase_guard.surviving_turns`` with ``(userId, id)`` pairs.
+
+The identity columns are ``ts``, ``role``, ``content``, ``project``, ``sessionId``,
+``sessionContentId`` and ``enrichedAt``. The check compares each one that a row carries. The
+``id`` alone is not enough, because SQLite can give a deleted id to a new row.
+
+On PostgreSQL the guard takes a shared lock of the user and never waits. On SQLite it takes the
+write lock. Call it before any ``repositories.graph.upsert_entities``. Commit soon after the call,
+because an erase waits for the transaction.
+
+The hooks:
+
+* ``after_digest``: core calls ``hook(sm, user_id=..., session_id=..., digest_id=...,
+  cutoff_iso=..., limiter=...)`` after it commits the digest. The sources are the
+  ``session_memory`` row ``digest_id`` and the turns that the hook reads. Set
+  ``after_digest_timeout_s``, because without it the timeout is zero.
+* ``inblock_dropped``: each row in ``drops`` carries ``id`` and every identity column except
+  ``sessionContentId`` and ``enrichedAt``. Pass the rows as they are. A shared recall can hold
+  the row of another user, so call the guard for each owner with ``row["userId"]``. Core copies
+  the stored ``content`` into the row. If a selection provider changed a compared value, the
+  check fails.
+* ``inblock_dropped`` also has an owner of the event, the ``user_id`` of the evidence. A hook can
+  store the row of another owner under this user, and the check of that owner does not see an
+  erase of this user. Such a hook reads ``userId`` and ``ts`` of the ``memory_injection_event``
+  row ``event_id`` before its slow call. In the write transaction it calls
+  ``repositories.erase_guard.require_no_erase(session, evidence.user_id)``. Then it stores
+  nothing unless that row still has both values. A session erase of its session and a project
+  delete of its project remove the row in their own transaction. A user purge removes it late,
+  after it drains ``session_memory``. So this check does not stop a write while a purge of this
+  user runs.
+* ``dedup_labels``: no own check is necessary. Core checks the sources in the transaction that
+  calls the hook. A write whose source is gone rolls that transaction back. A dry-run sweep does
+  not roll back. It drops the claims of the erased seeds before it calls the hook. This holds
+  only for writes through the session that the hook receives.
+
+The guard covers only the race with an erase. The registered ``ErasureProvider`` still erases the
+rows that exist when an erase runs. A user purge drains only the tables in
+``repositories.purge.PURGE_TABLES``. For other tables it calls only ``before_erasure``, so it does
+not remove a row that a hook stores after that call.
 """
 
 from __future__ import annotations
@@ -65,6 +119,9 @@ class ErasureProvider(Protocol):
     the add-on rows that name the erased memories and events itself. When a project is deleted,
     core deletes the injection events of that project, their signals and its consolidation jobs
     after ``erase_project`` returns.
+
+    A hook that writes after a slow call also needs the erase guard. See "Erase safety for hooks"
+    in the module docstring.
     """
 
     async def before_erasure(self, owner_id: str) -> None: ...
@@ -110,7 +167,8 @@ class InblockDropEvidence:
 
     ``event_id`` is the ``memory_injection_event`` row that holds the content-free record in its
     ``inblockDedup`` column. ``drops`` is never empty and follows drop order. The rows hold user
-    content: a hook that stores any of it applies its own consent gate."""
+    content: a hook that stores any of it applies its own consent gate. It also follows "Erase
+    safety for hooks" in the module docstring."""
 
     event_id: int
     user_id: str
@@ -166,6 +224,8 @@ class KnobRegistration:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class MemoryExtension:
     overlay_root: Path | None = None
+    # Runs after a digest commits. A hook that stores user text follows "Erase safety for hooks"
+    # in the module docstring.
     after_digest: Callable[..., Awaitable[Any]] | None = None
     after_digest_timeout_s: Callable[[], float] | None = None
     workers: tuple[Worker, ...] = ()
@@ -181,7 +241,8 @@ class MemoryExtension:
     # event commits. It runs off the request path and best-effort: core logs an exception from it
     # and goes on. Core calls it only when at least one row was dropped. Core sets no timeout, so
     # a slow hook holds only its own background task. Each ``InblockDrop.row`` is the live recall
-    # row dict, so the hook must not change it.
+    # row dict, so the hook must not change it. A hook that stores user text follows "Erase safety
+    # for hooks" in the module docstring.
     inblock_dropped: Callable[[InblockDropEvidence], Awaitable[None]] | None = None
     # Receives the claims of one dedup adjudication run with their verdicts. Core calls it inside
     # the transaction of the write that the verdicts decided, in a savepoint of that session, and

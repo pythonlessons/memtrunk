@@ -20,7 +20,7 @@ repositories/graph.py.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from itertools import batched
 from typing import Any, Final
 
@@ -31,7 +31,16 @@ from ..shared.models import MemoryCaptureTurn, SessionMemory
 from .session_memory import not_subagent_hidden
 
 _ID_CHUNK: Final = 500  # asyncpg limits the bind parameters of one statement
-_IDENTITY: Final = ("ts", "role", "content", "project", "sessionId", "sessionContentId")
+# ``enrichedAt`` separates a new fact from an erased one that had its id, text and event time.
+_IDENTITY: Final = (
+    "ts",
+    "role",
+    "content",
+    "project",
+    "sessionId",
+    "sessionContentId",
+    "enrichedAt",
+)
 
 
 class SourceErasedError(Exception):
@@ -83,13 +92,18 @@ async def require_no_erase(session: AsyncSession, user_id: str) -> None:
 
 
 async def surviving(
-    session: AsyncSession, user_id: str, rows: Sequence[Mapping[str, Any]]
+    session: AsyncSession,
+    user_id: str,
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    with_hidden: bool = False,
 ) -> set[int]:
     """The ids of the ``session_memory`` *rows* that still name the row that the worker read.
 
     A row survives when its id exists for the user and each identity column that it carries has
-    the same value. SQLite gives a deleted id to a new row, so the id alone proves nothing. No
-    row survives while an erase of the user runs.
+    the same value. SQLite gives a deleted id to a new row, so the id alone proves nothing. An
+    id that two rows name survives only when both rows do. No row survives while an erase of the
+    user runs. A row with the hidden subagent marker survives only with *with_hidden*.
     """
     if not rows or not await try_writer_lock(session, user_id):
         return set()
@@ -98,25 +112,54 @@ async def surviving(
     found: dict[int, Mapping[Any, Any]] = {}
     for chunk in batched([row["id"] for row in rows], _ID_CHUNK):
         statement = select(SessionMemory.id, *columns).where(
-            SessionMemory.userId == user_id,
-            SessionMemory.id.in_(chunk),
-            not_subagent_hidden(user_id),
+            SessionMemory.userId == user_id, SessionMemory.id.in_(chunk)
         )
+        if not with_hidden:
+            statement = statement.where(not_subagent_hidden(user_id))
         found.update({row.id: row._mapping for row in await session.execute(statement)})
-    return {
+    gone = {
         row["id"]
         for row in rows
-        if (stored := found.get(row["id"])) is not None
-        and all(stored[name] == row[name] for name in compared if name in row)
+        if (stored := found.get(row["id"])) is None
+        or any(stored[name] != row[name] for name in compared if name in row)
     }
+    return {row["id"] for row in rows} - gone
+
+
+async def shown_fact_rows(
+    session: AsyncSession, user_id: str, contents: Collection[str]
+) -> list[Mapping[Any, Any]]:
+    """The latest facts and procedures of *user_id* with one of *contents*, as the *shown* rows
+    of ``require_sources``. A prompt that shows these texts passes them, so an erase of one
+    discards the result."""
+    columns = [getattr(SessionMemory, name) for name in _IDENTITY]
+    statement = select(SessionMemory.id, *columns).where(
+        SessionMemory.userId == user_id,
+        SessionMemory.tier.in_(("semantic", "procedural")),
+        SessionMemory.isLatest.is_(True),
+        SessionMemory.content.in_(contents),
+        not_subagent_hidden(user_id),
+    )
+    return list((await session.execute(statement)).mappings())
 
 
 async def require_sources(
-    session: AsyncSession, user_id: str, rows: Sequence[Mapping[str, Any]]
+    session: AsyncSession,
+    user_id: str,
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    shown: Sequence[Mapping[str, Any]] = (),
 ) -> None:
-    """Raise ``SourceErasedError`` unless every one of *rows* survives (see ``surviving``)."""
-    if {row["id"] for row in rows} - await surviving(session, user_id, rows):
-        raise SourceErasedError
+    """Raise ``SourceErasedError`` unless every one of *rows* and *shown* survives (see
+    ``surviving``).
+
+    *shown* holds the facts of a prompt. A retirement can give such a fact the hidden subagent
+    marker, and that is no erase. So their check reads hidden rows too.
+    """
+    for group, with_hidden in ((rows, False), (shown, True)):
+        alive = await surviving(session, user_id, group, with_hidden=with_hidden)
+        if {row["id"] for row in group} - alive:
+            raise SourceErasedError
 
 
 async def surviving_turns(session: AsyncSession, turns: Iterable[tuple[str, int]]) -> set[int]:
