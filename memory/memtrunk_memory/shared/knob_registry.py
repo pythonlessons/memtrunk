@@ -383,8 +383,8 @@ KNOBS: tuple[Knob, ...] = (
     Knob(key="memoryKnownFactsEnabled", settings_attr="memory_known_facts_enabled", kind="bool"),
     # Both shape a block that does not exist while the gate is off, but by different routes,
     # so their reasons say different things. The width is never read at all —
-    # _known_facts_for_digest returns [] on the line above it. The budget IS read on every
-    # digest, because _known_facts_block is called unconditionally; it just has nothing to
+    # _known_facts_for_digest returns two empty lists on the line above it. The budget IS read on
+    # every digest, because _known_facts_block is called unconditionally; it just has nothing to
     # measure, so every value renders the same empty string (executed at 0 and 40000).
     Knob(
         key="memoryKnownFactsK",

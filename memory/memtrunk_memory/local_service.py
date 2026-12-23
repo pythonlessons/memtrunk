@@ -418,22 +418,35 @@ async def _serve(
 
 class _CappedHandler(logging.StreamHandler):  # type: ignore[type-arg]
     """A log handler that stops after *cap_bytes* of output and says so once. The spawner also
-    truncates a log file that is over 1 MiB, so the file stays small in the long run."""
+    truncates a log file that is over 1 MiB, so the file stays small in the long run.
+
+    Records below WARNING use at most half of the cap. A line for each recall can then never push
+    out a later warning."""
 
     def __init__(self, stream: Any, cap_bytes: int = _LOG_CAP_BYTES) -> None:
         super().__init__(stream)
         self._remaining = cap_bytes
+        self._warning_reserve = cap_bytes // 2
+        self._info_capped = False
         self._capped = False
 
     def emit(self, record: logging.LogRecord) -> None:
         size = len(self.format(record)) + 1
-        if self._remaining >= size:
+        info = record.levelno < logging.WARNING
+        if info and (self._info_capped or self._remaining - self._warning_reserve < size):
+            if not self._info_capped:
+                self._info_capped = True
+                self._note("log limit for info lines reached, later info lines are dropped")
+        elif self._remaining >= size:
             self._remaining -= size
             super().emit(record)
         elif not self._capped:
             self._capped = True
-            self.stream.write("log limit reached, later lines are dropped\n")
-            self.flush()
+            self._note("log limit reached, later lines that do not fit are dropped")
+
+    def _note(self, text: str) -> None:
+        self.stream.write(f"{text}\n")
+        self.flush()
 
 
 def _configure_logging() -> None:

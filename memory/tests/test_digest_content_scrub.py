@@ -64,7 +64,7 @@ def harness(monkeypatch, db_engine) -> _Harness:
     async def _noop(sm, **_kw):
         return 0
 
-    async def _sources_hold(*_args):
+    async def _sources_hold(*_args, **_kwargs):
         return None
 
     async def _synthesize(sm, candidates, summaries, **_kw):

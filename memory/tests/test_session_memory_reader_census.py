@@ -162,6 +162,7 @@ CLASSIFIED: dict[str, dict[str, tuple[str, ...]]] = {
     },
     f"{REPOS}erase_guard.py": {
         "surviving": ("id-list-lookup", "the source ids of a derived write"),
+        "shown_fact_rows": _GATED,
     },
     f"{REPOS}export.py": {
         "owned_extent": _HIDDEN,
