@@ -370,9 +370,11 @@ def create_app() -> FastAPI:
     async def rerank(body: RerankRequest, request: Request) -> dict[str, Any]:
         # A load or a retry takes the model lock. Run it off the event loop unless the
         # model is already loaded, so a slow load never stalls the other routes.
-        reranker = (
-            get_reranker() if is_reranker_loaded() else await reranker_load.wait(get_reranker)
-        )
+        reranker = None
+        if is_reranker_loaded():
+            reranker = get_reranker()
+        elif reranker_enabled():
+            reranker = await reranker_load.wait(get_reranker)
         if reranker is None:
             raise HTTPException(status_code=503, detail="reranker unavailable")
         try:

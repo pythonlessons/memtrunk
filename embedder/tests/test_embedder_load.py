@@ -18,7 +18,7 @@ import httpx
 import pytest
 
 from embedder_service import app as app_module
-from embedder_service import models
+from embedder_service import models, runtime_overrides
 from embedder_service.config import get_settings
 from embedder_service.logging_ import logger
 
@@ -39,8 +39,8 @@ _HEALTH_KEYS = {
 
 
 class _Build:
-    """Stands in for a model class, `FastEmbedEmbedder` by default. The first `failures` builds raise. A later build off
-    the event loop waits for `release`."""
+    """Stands in for a model class, `FastEmbedEmbedder` by default. The first `failures` builds
+    raise. A later build off the event loop waits for `release`."""
 
     def __init__(self, *, failures: int = 1, model: Callable[[], Any] | None = None) -> None:
         self.failures = failures
@@ -402,6 +402,27 @@ async def test_waiting_reranks_share_one_load_and_hold_no_default_thread(
 
         assert [response.status_code for response in await asyncio.gather(*reranks)] == [200] * 5
         assert (len(loads), len(build.threads)) == (1, 2)
+
+
+async def test_a_disabled_reranker_answers_at_once_while_its_load_runs(
+    monkeypatch: pytest.MonkeyPatch, clock: list[float]
+) -> None:
+    build = _reranker_build(monkeypatch)
+    async with _service(monkeypatch, _loaded_embedder_build()) as client:
+        clock[0] += 10
+        first = _rerank(client)
+        try:
+            await _until(lambda: len(build.threads) == 2)
+            runtime_overrides.set_reranker_override(False)
+            loads = _spy(monkeypatch, "get_reranker")
+            async with asyncio.timeout(_GIVE_UP_SEC / 2):
+                refused = await _rerank(client)
+        finally:
+            build.release.set()
+        await first
+
+        assert (refused.status_code, loads) == (503, [])
+        assert refused.json() == {"detail": "reranker unavailable"}
 
 
 async def test_a_cancelled_rerank_waiter_leaves_the_load_running(
