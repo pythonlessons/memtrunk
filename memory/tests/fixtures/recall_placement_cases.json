@@ -1,0 +1,260 @@
+{
+ "rows": [{"ts": "2026-01-01T10:00:00.000Z", "role": "user", "content": "deploy tunnel uses port 4000"}],
+ "placement": [
+  {
+   "name": "string content becomes a list with the block first",
+   "messages": [{"role": "user", "content": "deploy tunnel"}],
+   "query": "deploy tunnel",
+   "queries": ["deploy tunnel"],
+   "expected": [
+    {
+     "role": "user",
+     "content": [{"type": "text", "text": "{one_row}"}, {"type": "text", "text": "deploy tunnel"}]
+    }
+   ]
+  },
+  {
+   "name": "list content gets the block last",
+   "messages": [
+    {
+     "role": "user",
+     "content": [{"type": "text", "text": "deploy tunnel"}, {"type": "text", "text": "second part"}]
+    }
+   ],
+   "query": "deploy tunnel\nsecond part",
+   "queries": ["deploy tunnel\nsecond part"],
+   "expected": [
+    {
+     "role": "user",
+     "content": [
+      {"type": "text", "text": "deploy tunnel"},
+      {"type": "text", "text": "second part"},
+      {"type": "text", "text": "{one_row}"}
+     ]
+    }
+   ]
+  },
+  {
+   "name": "tool result turn keeps the tool result first",
+   "messages": [
+    {"role": "user", "content": "start"},
+    {
+     "role": "assistant",
+     "content": [{"type": "tool_use", "id": "toolu_1", "name": "Read", "input": {"path": "a"}}]
+    },
+    {
+     "role": "user",
+     "content": [
+      {"type": "tool_result", "tool_use_id": "toolu_1", "content": "done"},
+      {"type": "text", "text": "deploy tunnel"}
+     ]
+    }
+   ],
+   "query": "deploy tunnel",
+   "queries": ["deploy tunnel"],
+   "expected": [
+    {"role": "user", "content": "start"},
+    {
+     "role": "assistant",
+     "content": [{"type": "tool_use", "id": "toolu_1", "name": "Read", "input": {"path": "a"}}]
+    },
+    {
+     "role": "user",
+     "content": [
+      {"type": "tool_result", "tool_use_id": "toolu_1", "content": "done"},
+      {"type": "text", "text": "deploy tunnel"},
+      {"type": "text", "text": "{one_row}"}
+     ]
+    }
+   ]
+  },
+  {
+   "name": "cache control stays on the client block and the block has none",
+   "messages": [
+    {
+     "role": "user",
+     "content": [{"type": "text", "text": "deploy tunnel", "cache_control": {"type": "ephemeral"}}]
+    }
+   ],
+   "query": "deploy tunnel",
+   "queries": ["deploy tunnel"],
+   "expected": [
+    {
+     "role": "user",
+     "content": [
+      {"type": "text", "text": "deploy tunnel", "cache_control": {"type": "ephemeral"}},
+      {"type": "text", "text": "{one_row}"}
+     ]
+    }
+   ]
+  },
+  {
+   "name": "only the last user turn gets the block",
+   "messages": [
+    {"role": "user", "content": "start"},
+    {"role": "assistant", "content": "ready"},
+    {"role": "user", "content": "deploy tunnel"}
+   ],
+   "query": "deploy tunnel",
+   "queries": ["deploy tunnel"],
+   "expected": [
+    {"role": "user", "content": "start"},
+    {"role": "assistant", "content": "ready"},
+    {
+     "role": "user",
+     "content": [{"type": "text", "text": "{one_row}"}, {"type": "text", "text": "deploy tunnel"}]
+    }
+   ]
+  },
+  {
+   "name": "a trailing assistant message leaves the block on the user turn",
+   "messages": [{"role": "user", "content": "deploy tunnel"}, {"role": "assistant", "content": "Sure"}],
+   "query": "deploy tunnel",
+   "queries": ["deploy tunnel"],
+   "expected": [
+    {
+     "role": "user",
+     "content": [{"type": "text", "text": "{one_row}"}, {"type": "text", "text": "deploy tunnel"}]
+    },
+    {"role": "assistant", "content": "Sure"}
+   ]
+  },
+  {
+   "name": "a turn with tool results only runs no recall",
+   "messages": [
+    {"role": "user", "content": "deploy tunnel"},
+    {
+     "role": "assistant",
+     "content": [{"type": "tool_use", "id": "toolu_1", "name": "Read", "input": {"path": "a"}}]
+    },
+    {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "done"}]}
+   ],
+   "query": "",
+   "queries": [],
+   "expected": [
+    {"role": "user", "content": "deploy tunnel"},
+    {
+     "role": "assistant",
+     "content": [{"type": "tool_use", "id": "toolu_1", "name": "Read", "input": {"path": "a"}}]
+    },
+    {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "done"}]}
+   ]
+  }
+ ],
+ "mechanism_note": [
+  {
+   "name": "loop on: the directive follows the block in the user turn",
+   "settings": {"memoryLoopReadingEnabled": true, "memoryMechanismNoteInSystem": false},
+   "system": "<env>\nWorking directory: /home/dev/alpha\n</env>",
+   "seed": true,
+   "expected_system": [{"type": "text", "text": "<env>\nWorking directory: /home/dev/alpha\n</env>"}],
+   "expected_messages": [
+    {
+     "role": "user",
+     "content": [{"type": "text", "text": "{one_row}{directive}"}, {"type": "text", "text": "deploy tunnel"}]
+    }
+   ]
+  },
+  {
+   "name": "loop on and no memory: no directive and no note",
+   "settings": {"memoryLoopReadingEnabled": true, "memoryMechanismNoteInSystem": false},
+   "system": "<env>\nWorking directory: /home/dev/alpha\n</env>",
+   "seed": false,
+   "expected_system": [{"type": "text", "text": "<env>\nWorking directory: /home/dev/alpha\n</env>"}],
+   "expected_messages": [{"role": "user", "content": "deploy tunnel"}]
+  },
+  {
+   "name": "note in system with a string system",
+   "settings": {"memoryLoopReadingEnabled": true, "memoryMechanismNoteInSystem": true},
+   "system": "<env>\nWorking directory: /home/dev/alpha\n</env>",
+   "seed": true,
+   "expected_system": [
+    {"type": "text", "text": "<env>\nWorking directory: /home/dev/alpha\n</env>"},
+    {"type": "text", "text": "{note}"}
+   ],
+   "expected_messages": [
+    {
+     "role": "user",
+     "content": [{"type": "text", "text": "{one_row}"}, {"type": "text", "text": "deploy tunnel"}]
+    }
+   ]
+  },
+  {
+   "name": "note in system with a list system",
+   "settings": {"memoryLoopReadingEnabled": true, "memoryMechanismNoteInSystem": true},
+   "system": [
+    {"type": "text", "text": "<env>\nWorking directory: /home/dev/alpha\n</env>"},
+    {"type": "text", "text": "second"}
+   ],
+   "seed": true,
+   "expected_system": [
+    {"type": "text", "text": "<env>\nWorking directory: /home/dev/alpha\n</env>"},
+    {"type": "text", "text": "second"},
+    {"type": "text", "text": "{note}"}
+   ],
+   "expected_messages": [
+    {
+     "role": "user",
+     "content": [{"type": "text", "text": "{one_row}"}, {"type": "text", "text": "deploy tunnel"}]
+    }
+   ]
+  },
+  {
+   "name": "note goes after a client cache breakpoint",
+   "settings": {"memoryLoopReadingEnabled": true, "memoryMechanismNoteInSystem": true},
+   "system": [
+    {"type": "text", "text": "<env>\nWorking directory: /home/dev/alpha\n</env>"},
+    {"type": "text", "text": "second", "cache_control": {"type": "ephemeral"}}
+   ],
+   "seed": true,
+   "expected_system": [
+    {"type": "text", "text": "<env>\nWorking directory: /home/dev/alpha\n</env>"},
+    {"type": "text", "text": "second", "cache_control": {"type": "ephemeral"}},
+    {"type": "text", "text": "{note}"}
+   ],
+   "expected_messages": [
+    {
+     "role": "user",
+     "content": [{"type": "text", "text": "{one_row}"}, {"type": "text", "text": "deploy tunnel"}]
+    }
+   ]
+  },
+  {
+   "name": "note in system is there with no memory",
+   "settings": {"memoryLoopReadingEnabled": true, "memoryMechanismNoteInSystem": true},
+   "system": "<env>\nWorking directory: /home/dev/alpha\n</env>",
+   "seed": false,
+   "expected_system": [
+    {"type": "text", "text": "<env>\nWorking directory: /home/dev/alpha\n</env>"},
+    {"type": "text", "text": "{note}"}
+   ],
+   "expected_messages": [{"role": "user", "content": "deploy tunnel"}]
+  },
+  {
+   "name": "loop off with the note setting on: neither",
+   "settings": {"memoryLoopReadingEnabled": false, "memoryMechanismNoteInSystem": true},
+   "system": "<env>\nWorking directory: /home/dev/alpha\n</env>",
+   "seed": true,
+   "expected_system": [{"type": "text", "text": "<env>\nWorking directory: /home/dev/alpha\n</env>"}],
+   "expected_messages": [
+    {
+     "role": "user",
+     "content": [{"type": "text", "text": "{one_row}"}, {"type": "text", "text": "deploy tunnel"}]
+    }
+   ]
+  },
+  {
+   "name": "loop off with the note setting off: neither",
+   "settings": {"memoryLoopReadingEnabled": false, "memoryMechanismNoteInSystem": false},
+   "system": "<env>\nWorking directory: /home/dev/alpha\n</env>",
+   "seed": true,
+   "expected_system": [{"type": "text", "text": "<env>\nWorking directory: /home/dev/alpha\n</env>"}],
+   "expected_messages": [
+    {
+     "role": "user",
+     "content": [{"type": "text", "text": "{one_row}"}, {"type": "text", "text": "deploy tunnel"}]
+    }
+   ]
+  }
+ ]
+}
