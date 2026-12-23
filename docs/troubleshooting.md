@@ -13,6 +13,7 @@ recall is live and why. It loads no model, downloads nothing and sends no reques
 - [Memory has no digests](#memory-has-no-digests)
 - [Consolidation stops for the day](#consolidation-stops-for-the-day)
 - [Recall adds nothing to the prompt](#recall-adds-nothing-to-the-prompt)
+- [Recall is slow](#recall-is-slow)
 - [Claude Code does not show the MCP server](#claude-code-does-not-show-the-mcp-server)
 - [A hook prints one line on stderr](#a-hook-prints-one-line-on-stderr)
 - [A hook prints "skipped" and recall adds nothing](#a-hook-prints-skipped-and-recall-adds-nothing)
@@ -99,6 +100,62 @@ can be zero.
 
 **Fix.** Read the gate line of `memtrunk status`. To run recall without the gate, set
 `MEMORY_LOCAL_SELECTION=off`. See [Turn the gate on or off](relevance-gate.md#turn-the-gate-on-or-off).
+
+## Recall is slow
+
+**Symptom.** A recall takes long, or a prompt gets no memory because its recall reached the deadline.
+
+**Cause.** The time can go to the search, the reranker, a database connection or a busy recall thread.
+
+**Fix.** Find the timing line of the recall in the service log. It starts with
+`[memory] recall timing`. This example has invented numbers:
+
+```text
+[memory] recall timing block request_ms=184.20 scope_ms=3.10 total_ms=171.40 gather_wall_ms=96.30 lexical_ms=21.50 query_embed_ms=38.00 dense_parent_ms=44.10 dense_chunk_ms=12.70 concept_ms=8.20 fusion_ms=0.30 fetch_memories_ms=6.90 rerank_ms=52.60 reselect_embeddings_ms=0.00 finalize_ms=0.80 session_vote_ms=4.10 temporal_boost_ms=0.00 gate_score_ms=0.00 render_ms=0.00 select_ms=5.20 pool_wait_ms=2.40 executor_wait_ms=1.10 recalls=1 pool_checkouts=11 rows=8 dense_skip=0 rerank_fail=0 fail=0 deadline=0 cancel=0
+```
+
+The word after `timing` names the entry point:
+
+| Label | Entry point |
+| --- | --- |
+| `block` | The recall block of a prompt |
+| `hop` | A `memory_search` hop |
+| `mcp` | The tool `memory_recall` |
+| `admin` | The recall of the admin API |
+| `recall` | A direct call of `recall()` by a host application |
+
+Every line has every field. A field that does not apply is 0. Times are in milliseconds.
+
+| Fields | Meaning |
+| --- | --- |
+| `request_ms` | The whole request at the entry point |
+| `scope_ms`, `select_ms` | Scope resolution, then selection and rendering of the block. Only `block` sets them |
+| `total_ms` | The time in `recall()` |
+| `gather_wall_ms` | The search, which runs its parts at the same time |
+| `lexical_ms`, `query_embed_ms`, `dense_parent_ms`, `dense_chunk_ms` | The parts inside the search |
+| `concept_ms` to `temporal_boost_ms` | The steps after the search |
+| `gate_score_ms`, `render_ms` | The relevance gate and the rendering. Only `mcp` sets them |
+| `pool_wait_ms`, `pool_checkouts` | The time to get database connections from the pool, and their number |
+| `executor_wait_ms` | The time that embedding and rerank calls waited for a recall thread |
+| `recalls`, `rows` | The number of `recall()` runs and of the rows that they returned |
+| `dense_skip`, `rerank_fail` | 1 when recall ran without dense search, or without the reranker |
+| `fail`, `deadline`, `cancel` | 1 when the request failed, reached its deadline or was cancelled |
+
+With two or more `recall()` runs, each stage holds their sum.
+
+The two waits happen inside other stages, so do not add them to a sum. Parts that run at the same
+time each count their own wait, so a wait can be longer than `request_ms`.
+
+- If `pool_wait_ms` is high, raise `MEMORY_DB_POOL_SIZE` or `MEMORY_DB_MAX_OVERFLOW`. The wait
+  for a new connection also holds the time to connect. SQLite reports 0 for both pool fields.
+- If `executor_wait_ms` is high, raise `MEMORY_RECALL_EXECUTOR_WORKERS`.
+
+A request that only repeats a saved block writes no line. A request that a setting or a consent
+stops writes no line either.
+
+The service writes the line to stderr, also when `memtrunk mcp --http` starts it. The warm service
+writes it to `service.log`. A hook and `memtrunk mcp` over stdio print no such line. A host
+application gets it on the `memtrunk_memory` logger.
 
 ## Claude Code does not show the MCP server
 

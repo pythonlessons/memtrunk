@@ -25,6 +25,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, TypeVar
 
+from . import recall_timing
 from .platform.logs import logger
 from .runtime_config import effective_embedder_timeout_sec, get_settings
 
@@ -53,7 +54,8 @@ async def run_on_recall_executor(func: Callable[..., _T], /, *args: Any, **kwarg
     loop = asyncio.get_running_loop()
     ctx = contextvars.copy_context()
     func_call = functools.partial(ctx.run, func, *args, **kwargs)
-    return await loop.run_in_executor(get_recall_executor(), func_call)
+    with recall_timing.queue_wait(func_call) as timed_call:
+        return await loop.run_in_executor(get_recall_executor(), timed_call)
 
 
 def shutdown_recall_executor() -> None:

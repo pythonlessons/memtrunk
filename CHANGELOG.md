@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Each recall writes one INFO line, `[memory] recall timing <entry> name=number ...`. It holds the time of the request, of each stage, and of the waits for a database connection and for a recall thread. It holds numbers and a fixed entry label only. It also appears when a recall fails, reaches its deadline or is cancelled. A host that handles the `memtrunk_memory` logger gets one more line for each recall. The section [Recall is slow](docs/troubleshooting.md#recall-is-slow) explains the fields.
 - Nine opt-in settings change the content of the recall block and of the live-sessions block. Each one has an admin key and an environment variable, a stored value wins, and every default keeps the output as it was. The section [Optional settings for the blocks](docs/how-it-works.md#optional-settings-for-the-blocks) describes them.
 - `memoryRecallRawTurnsEnabled` keeps captured turns in the recall block for a user with a full summarizer setup.
 - `memoryRenderDirectiveRulesEnabled` moves rows of the types `constraint`, `convention`, `security` and `workflow` to a first section, and the header gets one sentence that says recalled facts win over assumptions. `memoryRenderCurrencyEnabled` marks the newest line of each section that has two or more rows with `(most recent)`.
@@ -19,6 +20,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Each `recall()` now records its own stage times in the recall metrics. Before, two calls inside one `collect_stages()` block recorded the sum in the second split.
 - A subagent with its own recall now gets its own ledger key for every shared key, when the request has a session id. Before, the service replaced only a key that equals the session id. With another shared key, a subagent reset the saved blocks of its parent, and the parent lost its prompt cache.
 - In the live-sessions block, a scope that the caller sends can now only narrow the project switches that the service read. Before, an empty scope after a failed read could show a switched-off project.
 - The embedder downloads a pinned model again when its local snapshot is partial. It loads a snapshot only when the model file and the four tokenizer files exist. If the hub is offline and a file is absent, the load fails and the log names the file.

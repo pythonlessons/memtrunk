@@ -1504,7 +1504,8 @@ async def _build_recalled_memory(
                 agent_scoped_readmit=_agent_scoped_readmit(requester_agent_id, subagent_recall),
                 recall_completed=False,
             )
-        scope = await _recall_scope(request, user_id, project)
+        with recall_timing.stage(recall_timing.SCOPE):
+            scope = await _recall_scope(request, user_id, project)
         start = time.perf_counter()
         request_now = now_iso()
         outcome = await _execute_scoped_recall(
@@ -1517,16 +1518,17 @@ async def _build_recalled_memory(
             requester_agent_id=requester_agent_id,
             agent_scoped_readmit=_agent_scoped_readmit(requester_agent_id, subagent_recall),
         )
-        selection = await _select_and_render_block(
-            outcome=outcome,
-            scope=scope,
-            user_id=user_id,
-            attribution_session_id=attribution_session_id,
-            query_text=query_text,
-            raw_query=raw_query,
-            question_type=question_type,
-            request_now=request_now,
-        )
+        with recall_timing.stage(recall_timing.SELECT):
+            selection = await _select_and_render_block(
+                outcome=outcome,
+                scope=scope,
+                user_id=user_id,
+                attribution_session_id=attribution_session_id,
+                query_text=query_text,
+                raw_query=raw_query,
+                question_type=question_type,
+                request_now=request_now,
+            )
         return _record_and_schedule_recall_persistence(
             request=request,
             scope=scope,
@@ -1548,10 +1550,12 @@ async def _build_recalled_memory(
         )
     except Exception as exc:  # noqa: BLE001 — memory injection must never break the proxy
         arm_mechanism_note(eligible=False)
+        recall_timing.mark_outcome(failed=True)
         logger.warn(f"[memory] injection recall failed for user_id={user_id}: {type(exc).__name__}")
         return None
 
 
+@recall_timing.lined("block")
 async def build_recalled_memory_deadlined(
     request: RequestStateCarrier,
     get_query_text: Callable[[], str],
@@ -1628,6 +1632,7 @@ async def build_recalled_memory_deadlined(
         # behind it. Re-resolving a scope here to keep the note would spend exactly the latency
         # the shed exists to bound.
         arm_mechanism_note(eligible=False)
+        recall_timing.mark_outcome(deadline=True)
         logger.warn(f"[memory] recall shed: exceeded {deadline_ms}ms deadline")
         if on_shed is not None:
             on_shed()
@@ -1833,6 +1838,7 @@ def _mcp_k(k: int) -> int:
     return max(1, min(k, get_settings().memory_mcp_max_k))
 
 
+@recall_timing.lined("mcp")
 async def execute_mcp_recall(
     *,
     user_id: str,
