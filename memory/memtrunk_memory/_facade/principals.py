@@ -5,7 +5,8 @@ Every writer takes the CALLER's session, so a push commits or rolls back with th
 write it mirrors. Memory reads the mirror itself and exports no read here.
 
 A principal delete or prune also clears the saved recall blocks of this process that hold rows
-of a removed user, after the caller's outer commit.
+of a removed user, after the caller's outer commit. So does a push that takes a user out of their
+organization, because such a block can hold rows that the two sides no longer share.
 """
 
 from __future__ import annotations
@@ -19,9 +20,16 @@ from ..repositories import principals
 from ..repositories.principals import (
     delete_org as delete_principal_org,
     upsert_org as upsert_principal_org,
-    upsert_principal,
 )
 from ..shared.principal import OrgSnapshot, PrincipalSnapshot, ProjectStateSnapshot
+
+
+async def upsert_principal(session: AsyncSession, snapshot: PrincipalSnapshot) -> bool:
+    """``repositories.principals.upsert_principal``. The caller commits."""
+    held = await principals.get_principal(session, snapshot.userId)
+    if held is not None and held.orgId and held.orgId != snapshot.orgId:
+        clear_on_commit(session).add(snapshot.userId)
+    return await principals.upsert_principal(session, snapshot)
 
 
 async def delete_principal(session: AsyncSession, user_id: str) -> None:

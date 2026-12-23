@@ -4,10 +4,16 @@ This page lists the changes that need action when you upgrade.
 
 ## Contents
 
-- [Changes since 0.8.0](#changes-since-080)
+- [Memory service and database](#memory-service-and-database)
+- [Local engine and hooks](#local-engine-and-hooks)
+- [Benchmarks](#benchmarks)
 
-## Changes since 0.8.0
+## Memory service and database
 
+- **Project sharing needs an organization.** People without an organization no longer share project
+  memory with each other. The manual join answers them with status 400, so a program that shows a
+  sharing switch must show the error text or hide the switch. See
+  [Project sharing](../memory/README.md#project-sharing). No migration is necessary.
 - **The memory database has seven new migrations since 0.8.0.** The new head is `0025_facts_hnsw_index`.
   They add tables and indexes, drop one duplicate index and change no stored row.
   - On PostgreSQL, the memory service does not migrate when it starts. Run
@@ -60,6 +66,9 @@ This page lists the changes that need action when you upgrade.
   you capture with. A request with no `session_id` no longer gets its own turns back. If all matches
   are its own, it gets only those older than 30 minutes. A `<memory_search>` hop keeps the same scope.
 - **The secret scrub covers more text.** New facts, procedures and roll-ups can show `***redacted***`.
+
+## Local engine and hooks
+
 - **The data directory changed.** Hooks now write to `~/.memtrunk`. Memory that older hooks wrote
   to `./data` is not read after a new install. The install prints one line about it with two
   remedies.
@@ -71,11 +80,6 @@ This page lists the changes that need action when you upgrade.
   wins. Else a set `MEMORY_EMBEDDER_URL` means `remote`. Else the engine uses `local` when
   `fastembed` is installed, and `none` when it is not. The settings class still defaults to
   `remote`, and the HTTP service never applies this rule.
-- **The QA benchmark reads with reader prompt v3 by default.** This changes the benchmark only. The
-  product header and every product setting stay as they were. A new `qa_bench` run reads with v3,
-  so its score for the same corpus differs from an older run. Pass `--reader-prompt v2` to repeat a
-  run that read with v2. A resume of an old run directory with no option stops with the option to
-  pass.
 - **The hooks start a warm service.** After the first `recall` or `capture-turn` hook call, a
   background process keeps the model in memory (about 550 to 590 MB) and exits after 30 minutes
   without a hook call. Set `MEMORY_LOCAL_SERVICE_IDLE_MINUTES=0` to restore the behaviour of the
@@ -84,6 +88,14 @@ This page lists the changes that need action when you upgrade.
 - **Local consolidation is new.** With `MEMORY_SUMMARIZER_API_KEY`, the local engine writes LLM
   digests only, and only for a project directory. Without it, memory keeps raw turns and writes no digest. The full rule is in
   [memory/README.md](../memory/README.md).
+
+## Benchmarks
+
+- **The QA benchmark reads with reader prompt v3 by default.** This changes the benchmark only. The
+  product header and every product setting stay as they were. A new `qa_bench` run reads with v3,
+  so its score for the same corpus differs from an older run. Pass `--reader-prompt v2` to repeat a
+  run that read with v2. A resume of an old run directory with no option stops with the option to
+  pass.
 - **The LoCoMo preset `d2v3` is now `d2v3-llm`.** The old name has no alias. A run with
   `--preset d2v3` fails.
   - Pass `--preset d2v3-llm` instead.

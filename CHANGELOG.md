@@ -9,6 +9,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 
 - On PostgreSQL, the dense search now uses an exact scan for a narrow scope. This is on by default, and the results of narrow scopes get better. A capped count of the rows picks the plan, and a scope above the cap uses the vector index as before. The same choice serves recall, the nearest facts of the duplicate check and the known facts of a digest. See [The plan of a dense search](docs/how-it-works.md#the-plan-of-a-dense-search).
+- Project sharing needs an organization. Two people share project memory only when both belong to the same organization, and a person without one shares with nobody. See [Project sharing](memory/README.md#project-sharing).
+  - The manual join answers a person without an organization with status 400 and the text `Project memory sharing needs an organization. You do not belong to one.` The automatic join does not add that person. A leave always works.
+  - Recall ignores a stored pool row of a person without an organization. Such a row no longer refuses the join of other people.
+  - The member list of the overview follows the sharing rule. `projectShareMemberIds` names only members of the same organization, and a caller with `can_read_all` still gets every stored member.
+  - A principal push that takes a user out of their organization clears the saved recall blocks that hold rows of that user.
 
 ### Added
 
@@ -26,6 +31,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- A manual leave of a project pool lasts. The automatic join no longer adds the person to that pool again. A new manual join does. `project_share_leave` of `memtrunk_memory.api` stores this mark too.
 - Info lines use at most half of the size limit of the warm service log. Before, many info lines could push out a later warning.
 - Each `recall()` now records its own stage times in the recall metrics. Before, two calls inside one `collect_stages()` block recorded the sum in the second split.
 - The extension contract in `shared/extensions.py` now names the erase guard. An add-on hook that stores user text after a slow call checks its sources with it, so an erase during the call leaves no erased text behind. No runtime behavior changes.

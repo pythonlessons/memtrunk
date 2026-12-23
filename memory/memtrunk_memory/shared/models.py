@@ -1426,6 +1426,9 @@ class MemoryProjectShare(MemoryBase):
     from UserProjectMemory (a user's own per-project inject/capture/Deep-memory
     toggles) and Team (budget/governance only, no memory wiring); this table
     carries no other state. The recall-side scope-widening resolver reads this table.
+    A row alone grants nothing: recall pools only members of one organization.
+    A row whose project key has the reserved prefix of
+    ``repositories.memory_project_share`` is a leave mark and no membership.
     No FKs (schema-wide convention).
     """
 

@@ -119,7 +119,7 @@ jobs:
       - name: PostgreSQL tests
         run: |
           source .venv/bin/activate
-          python -m pytest tests/test_consolidation_statement_timeout_pg.py tests/test_dense_search_gucs_pg.py tests/test_migration_revisions_pg.py tests/test_recall_stat_health_pg.py tests/test_memory_custom_plan_pg.py tests/test_migration_c9e4a7b2d158_latest_semantic_text_md5_index_pg.py tests/test_subagent_hidden_rows_pg.py tests/test_hidden_row_counts_pg.py tests/test_hidden_row_recall_legs_pg.py tests/test_subagent_turn_facts_pg.py tests/test_subagent_turn_facts_purge_pg.py tests/test_subagent_turn_facts_backfill_pg.py tests/test_data_migration_pg.py tests/test_dedup_sweep_reads_pg.py tests/test_memory_archive_pg.py tests/test_memory_retention_pg.py tests/test_nearest_semantic_facts_pg.py -q -p no:cacheprovider --junitxml=pg-junit.xml
+          python -m pytest tests/test_consolidation_statement_timeout_pg.py tests/test_dense_search_gucs_pg.py tests/test_migration_revisions_pg.py tests/test_recall_stat_health_pg.py tests/test_memory_custom_plan_pg.py tests/test_migration_c9e4a7b2d158_latest_semantic_text_md5_index_pg.py tests/test_subagent_hidden_rows_pg.py tests/test_hidden_row_counts_pg.py tests/test_hidden_row_recall_legs_pg.py tests/test_subagent_turn_facts_pg.py tests/test_subagent_turn_facts_purge_pg.py tests/test_subagent_turn_facts_backfill_pg.py tests/test_data_migration_pg.py tests/test_dedup_sweep_reads_pg.py tests/test_memory_archive_pg.py tests/test_memory_retention_pg.py tests/test_nearest_semantic_facts_pg.py tests/test_project_share_pg.py -q -p no:cacheprovider --junitxml=pg-junit.xml
       - name: No PostgreSQL test was skipped
         run: |
           source .venv/bin/activate

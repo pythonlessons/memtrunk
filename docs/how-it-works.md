@@ -276,7 +276,8 @@ MCP tool `memory_recall` returns it in `formatted`.
   it even when no row moves.
 - **The first section.** Its label tells the model to follow its rows. An agent report never moves
   there. With project sharing on, a typed row of a teammate can move there. It then has the weight
-  of a rule. Turn this setting on only when you trust each member of the pool.
+  of a rule. Turn this setting on only when you trust each member of the pool. Recall pools
+  only people of one organization.
 - **The marker.** The recall sets it before the typed rules move. With both settings on, a marked
   rule keeps its marker in the first section, so that section can hold more than one.
 - **The row cap.** A row that a time window or a session vote added passes and does not count. The
