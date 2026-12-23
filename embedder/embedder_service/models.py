@@ -163,6 +163,16 @@ _CUSTOM_EMBEDDING_MODELS: dict[str, dict[str, Any]] = {
 }
 
 
+# fastembed reads an absent config.json or special_tokens_map.json as empty. A partial snapshot
+# would then load with other token settings and no error.
+_TOKENIZER_FILES = (
+    "config.json",
+    "tokenizer.json",
+    "tokenizer_config.json",
+    "special_tokens_map.json",
+)
+
+
 def _resolve_pinned_hf_snapshot(spec: Mapping[str, Any], cache_dir: str) -> str:
     """Resolve an immutable commit-SHA snapshot directory for a custom HF model."""
     revision = spec.get("revision")
@@ -171,7 +181,7 @@ def _resolve_pinned_hf_snapshot(spec: Mapping[str, Any], cache_dir: str) -> str:
     hf_repo = str(spec["hf"])
     model_file = str(spec["model_file"])
     local_snapshot = Path(cache_dir) / f"models--{hf_repo.replace('/', '--')}" / "snapshots" / revision
-    if (local_snapshot / model_file).is_file():
+    if all((local_snapshot / name).is_file() for name in (model_file, *_TOKENIZER_FILES)):
         return str(local_snapshot)
 
     # Lazy import keeps huggingface_hub off module-import path and respects offline tests.
