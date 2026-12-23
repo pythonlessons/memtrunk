@@ -63,6 +63,7 @@ FIELDS = [
     "select_ms",
     "pool_wait_ms",
     "executor_wait_ms",
+    "place_wait_ms",
     "recalls",
     "pool_checkouts",
     "rows",
@@ -71,6 +72,7 @@ FIELDS = [
     "fail",
     "deadline",
     "cancel",
+    "busy",
 ]
 STRICT = re.compile(
     r"\[memory\] recall timing (?:block|hop|mcp|admin|recall)(?: [a-z_]+=\d+(?:\.\d{1,2})?)+"

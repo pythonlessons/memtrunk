@@ -128,7 +128,7 @@ def _isolate_settings_cache() -> Iterator[None]:
     from memtrunk_memory.repositories.session_memory import reset_hnsw_capability_for_testing
     from memtrunk_memory.retrieval import access_write
     from memtrunk_memory import service_workers
-    from memtrunk_memory.shared import gateway_policy, knob_store, selection_health
+    from memtrunk_memory.shared import gateway_policy, knob_store, recall_places, selection_health
     from memtrunk_memory.shared._recall_executor import reset_recall_executor_for_testing
     from memtrunk_memory.shared.process import mark_standalone_service
 
@@ -149,6 +149,7 @@ def _isolate_settings_cache() -> Iterator[None]:
         live_sessions._reset_state()
         local_selection.reset_for_testing()
         selection_health.reset_for_testing()
+        recall_places.reset_for_testing()
         injection_signal_worker._reset_state()
         recall_totals.reset_for_testing()
         access_write.reset_for_testing()

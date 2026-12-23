@@ -26,8 +26,8 @@ way out, so a caller of ``collect_stages()`` reads the sum of all calls inside i
 
 THE LINE is ``[memory] recall timing <entry> name=number ...``. It holds numbers and a
 fixed label only: no query, memory text, user, session, project or error text. It is
-written when a ``recall()`` ran, or when the request failed, hit its deadline or was
-cancelled.
+written when a ``recall()`` ran, or when the request failed, hit its deadline, got no place in
+time or was cancelled.
 
 CONCURRENCY SEMANTICS — read this before summing anything. recall() runs its
 lexical leg and its dense leg inside ONE ``asyncio.gather``, so each leg's
@@ -47,6 +47,9 @@ roughly the dense leg's own in-flight time.
 
 ``pool_wait`` and ``executor_wait`` happen INSIDE other stages. Never add them to a
 sum. Concurrent calls each add their own wait, so a wait can exceed ``request``.
+
+``place_wait`` is the wait of a ``recall()`` for its place (``recall_places``). It passes before the
+search starts, so ``total`` does not hold it.
 """
 
 from __future__ import annotations
@@ -93,8 +96,18 @@ SCOPE = "scope"
 SELECT = "select"
 POOL_WAIT = "pool_wait"
 EXECUTOR_WAIT = "executor_wait"
+PLACE_WAIT = "place_wait"
 # The fields of the log line, in their fixed order.
-LINE_STAGES = (REQUEST, SCOPE, *STAGES, *MCP_STAGES, SELECT, POOL_WAIT, EXECUTOR_WAIT)
+LINE_STAGES = (
+    REQUEST,
+    SCOPE,
+    *STAGES,
+    *MCP_STAGES,
+    SELECT,
+    POOL_WAIT,
+    EXECUTOR_WAIT,
+    PLACE_WAIT,
+)
 # Line name to collector attribute. No line name holds "failed" or "skipped", so a log search for
 # either word does not find a healthy recall.
 LINE_NUMBERS = {
@@ -106,6 +119,7 @@ LINE_NUMBERS = {
     "fail": "failed",
     "deadline": "deadline",
     "cancel": "cancelled",
+    "busy": "busy",
 }
 
 Entry = Literal["block", "hop", "mcp", "admin", "recall"]
@@ -133,6 +147,7 @@ class RecallStageTimings:
         self.failed = False
         self.deadline = False
         self.cancelled = False
+        self.busy = False
 
     def add(self, stage_name: str, duration_ms: float) -> None:
         self.durations[stage_name] = self.durations.get(stage_name, 0.0) + duration_ms
@@ -149,6 +164,7 @@ class RecallStageTimings:
         self.failed |= inner.failed
         self.deadline |= inner.deadline
         self.cancelled |= inner.cancelled
+        self.busy |= inner.busy
 
     def as_row(self) -> dict[str, Any]:
         """snake_case shape for the eval harness's JSONL rows — every stage in
@@ -246,7 +262,8 @@ def recall_line(entry: Entry) -> Iterator[None]:
         try:
             timings.add(REQUEST, (time.perf_counter() - started) * 1000)
             _absorb(outer, timings)
-            if timings.recalls or timings.failed or timings.deadline or timings.cancelled:
+            stopped = timings.deadline or timings.cancelled or timings.busy
+            if timings.recalls or timings.failed or stopped:
                 logger.info(_render_line(entry, timings))
         except Exception:  # noqa: BLE001 — instrumentation must never break recall
             pass
@@ -329,13 +346,15 @@ def count_pool_checkout() -> None:
         pass
 
 
-def mark_outcome(*, failed: bool = False, deadline: bool = False) -> None:
-    """Flag on the active collector that a recall failed or hit its deadline. Sticky."""
+def mark_outcome(*, failed: bool = False, deadline: bool = False, busy: bool = False) -> None:
+    """Flag on the active collector that a recall failed, hit its deadline or got no place in
+    time. Sticky."""
     try:
         if (timings := _current.get()) is None:
             return
         timings.failed = timings.failed or failed
         timings.deadline = timings.deadline or deadline
+        timings.busy = timings.busy or busy
     except Exception:  # noqa: BLE001 — instrumentation must never break recall
         pass
 
@@ -373,6 +392,7 @@ __all__ = [
     "SELECT",
     "POOL_WAIT",
     "EXECUTOR_WAIT",
+    "PLACE_WAIT",
     "LINE_STAGES",
     "LINE_NUMBERS",
     "Entry",
