@@ -25,20 +25,46 @@ async def try_advisory_lock(key: int) -> AsyncIterator[bool]:
     only; the periodic sweepers that use it are duplicate-tolerant.
 
     Runs on the DIRECT engine: a session-level advisory lock held across statements needs a
-    stable backend that PgBouncer transaction pooling does not give.
+    stable backend that PgBouncer transaction pooling does not give. Behind such a pooler, set
+    ``MEMORY_DATABASE_DIRECT_URL``, because the lock is lost when its transaction ends.
     """
     engine = get_direct_engine()
     if engine.dialect.name != "postgresql":
         yield True
         return
     async with engine.connect() as conn:
-        result = await conn.execute(text("SELECT pg_try_advisory_lock(:k)"), {"k": key})
-        acquired = bool(result.scalar())
+        acquired = False
         try:
+            result = await conn.execute(text("SELECT pg_try_advisory_lock(:k)"), {"k": key})
+            acquired = bool(result.scalar())
+            # The lock belongs to the session, so it survives the commit. An open transaction can
+            # keep PostgreSQL from removing dead rows for as long as the caller works.
+            await conn.commit()
             yield acquired
         finally:
             if acquired:
-                await conn.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": key})
+                await _unlock(conn, key)
+
+
+async def _unlock(conn: AsyncConnection, key: int) -> None:
+    """Release the lock. When that fails, close the connection, which releases it too.
+
+    A connection that goes back to the pool with the lock would keep it for its whole life.
+    """
+    try:
+        result = await conn.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": key})
+        released = bool(result.scalar())
+    except BaseException as exc:
+        await conn.invalidate()
+        if not isinstance(exc, Exception):
+            raise
+        logger.warn(f"Advisory unlock failed, its connection is closed: {type(exc).__name__}")
+        return
+    if not released:
+        logger.warn(
+            "An advisory lock was lost before its release. Behind a transaction pooler, set "
+            "MEMORY_DATABASE_DIRECT_URL to a direct connection."
+        )
 
 
 # Frozen: blake2b-hashed into the advisory key, so renaming the label makes a process on the old

@@ -39,6 +39,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- On PostgreSQL, the lock of the re-embed pass and of the injection signal scan no longer keeps a transaction open. Before, PostgreSQL could not remove dead rows anywhere in the database while such a pass ran. A failed release now closes the connection, so the lock does not stay on a pooled connection. Behind a transaction pooler, `MEMORY_DATABASE_DIRECT_URL` must name a direct connection. The service logs a warning when it lost such a lock.
 - The enrichment worker checks the recall switches of the selected turns again before it enriches them. A turn of a switched-off project that arrives during the selection is left out. This adds one small query to a tick that selects turns.
 - A manual leave of a project pool lasts. The automatic join no longer adds the person to that pool again. A new manual join does. `project_share_leave` of `memtrunk_memory.api` stores this mark too.
 - Info lines use at most half of the size limit of the warm service log. Before, many info lines could push out a later warning.
