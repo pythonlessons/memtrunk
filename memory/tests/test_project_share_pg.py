@@ -1,0 +1,125 @@
+"""Live PostgreSQL proof that a manual leave wins against an automatic join.
+
+Runs only when MEMTRUNK_TEST_PG_DIRECT_URL is set. The module creates its own scratch database
+with the pool and principal tables only. SQLite cannot show these facts, because it has one writer:
+
+* an automatic join and a leave of one user take turns, whichever starts first;
+* the reserved prefix of a leave mark filters in SQL the way it does on SQLite.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import uuid
+from collections.abc import Iterator
+
+import pytest
+import pytest_asyncio
+from sqlalchemy.dialects import postgresql
+from sqlalchemy.schema import CreateIndex, CreateTable
+
+from memtrunk_memory import api
+from memtrunk_memory.admin import projects
+from memtrunk_memory.repositories import memory_project_share as pool
+from memtrunk_memory.shared.models import (
+    MemoryPrincipal,
+    MemoryPrincipalProject,
+    MemoryProjectShare,
+)
+from memtrunk_memory.shared.platform import engine as db_engine
+from memtrunk_memory.shared.settings import get_memory_settings
+from tests.test_migration_revisions_pg import _execute, _url
+
+pytestmark = pytest.mark.skipif(
+    not os.environ.get("MEMTRUNK_TEST_PG_DIRECT_URL"),
+    reason="requires MEMTRUNK_TEST_PG_DIRECT_URL (live PG bed)",
+)
+
+OLD, NEW = "/work/old", "/work/new"
+
+
+@pytest.fixture(scope="module")
+def pool_url() -> Iterator[str]:
+    name = f"mtshare_{uuid.uuid4().hex[:10]}"
+    _execute(_url("postgres"), f'CREATE DATABASE "{name}"')
+    try:
+        dialect = postgresql.dialect()
+        for model in (MemoryProjectShare, MemoryPrincipal, MemoryPrincipalProject):
+            table = model.__table__
+            _execute(_url(name), str(CreateTable(table).compile(dialect=dialect)))
+            for index in table.indexes:
+                _execute(_url(name), str(CreateIndex(index).compile(dialect=dialect)))
+        yield _url(name)
+    finally:
+        _execute(_url("postgres"), f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+
+
+@pytest_asyncio.fixture
+async def sessions(monkeypatch: pytest.MonkeyPatch, pool_url: str):
+    monkeypatch.setenv("MEMORY_DATABASE_URL", pool_url)
+    monkeypatch.setenv("MEMORY_DATABASE_DIRECT_URL", pool_url)
+    monkeypatch.setattr(projects, "bool_setting", lambda _key: True)
+    get_memory_settings.cache_clear()
+    db_engine.reset_memory_engine_for_testing()
+    yield db_engine.get_memory_sessionmaker()
+    await db_engine.dispose_memory_engine()
+    db_engine.reset_memory_engine_for_testing()
+    get_memory_settings.cache_clear()
+
+
+@pytest_asyncio.fixture
+async def person(sessions) -> api.MemoryActor:
+    actor = api.MemoryActor(
+        user_id=f"u-{uuid.uuid4().hex}",
+        role="member",
+        org_id="org-1",
+        auth_enabled=True,
+        can_read_all=False,
+        is_master_admin=False,
+        read_only=False,
+        impersonating=False,
+    )
+    async with sessions() as session, session.begin():
+        await pool.join(session, OLD, actor.user_id)
+    return actor
+
+
+async def _fan_out(actor: api.MemoryActor) -> bool:
+    body = {"oldProject": OLD, "newProject": NEW}
+    return (await api.memory_admin_call("projects.share_fan_out", actor, body=body)).body["joined"]
+
+
+async def _leave(actor: api.MemoryActor) -> None:
+    await api.memory_admin_call("projects.share", actor, body={"project": NEW, "state": "off"})
+
+
+async def test_an_automatic_join_waits_for_an_open_leave(sessions, person) -> None:
+    async with sessions() as holder, holder.begin():
+        await pool.leave(holder, NEW, person.user_id)
+        joining = asyncio.create_task(_fan_out(person))
+        await asyncio.sleep(0.5)
+        assert not joining.done()
+    assert await asyncio.wait_for(joining, 30) is False
+
+
+async def test_a_leave_waits_for_an_open_automatic_join_and_removes_its_row(
+    sessions, person
+) -> None:
+    async with sessions() as holder, holder.begin():
+        await pool.lock_membership(holder, person.user_id)
+        await pool.join(holder, NEW, person.user_id)
+        leaving = asyncio.create_task(_leave(person))
+        await asyncio.sleep(0.5)
+        assert not leaving.done()
+    await asyncio.wait_for(leaving, 30)
+    async with sessions() as session:
+        assert person.user_id not in await pool.list_members(session, NEW)
+    assert await _fan_out(person) is False
+
+
+async def test_two_leaves_at_the_same_time_store_one_mark(sessions, person) -> None:
+    await asyncio.gather(*(_leave(person) for _ in range(6)))
+    async with sessions() as session:
+        assert await pool.has_left(session, NEW, person.user_id) is True
+        assert await pool.list_shared_projects_for_user(session, person.user_id) == [OLD]

@@ -22,6 +22,9 @@ from ..repositories.capture_inbox import (
 from ..repositories.erase_guard import lock_for_erase
 from ..repositories.label_stat import delete_memory_labels_for_project
 from ..repositories.memory_project_share import (
+    has_left as project_share_has_left,
+)
+from ..repositories.memory_project_share import (
     is_member as project_share_is_member,
 )
 from ..repositories.memory_project_share import (
@@ -34,7 +37,10 @@ from ..repositories.memory_project_share import (
     leave as project_share_leave,
 )
 from ..repositories.memory_project_share import (
-    list_members as project_share_list_members,
+    lock_membership as project_share_lock_membership,
+)
+from ..repositories.memory_project_share import (
+    remove as project_share_remove,
 )
 from ..repositories.memory_injection_query import (
     delete_by_project as recall_query_delete_by_project,
@@ -66,22 +72,27 @@ from ..shared.runtime_config import bool_setting
 from .envelope import AdminCall, AdminResult, AuditEvent, MemoryActor, MemoryAdminError
 
 NO_PROJECT = "(none)"
+SHARE_NEEDS_ORGANIZATION = "Project memory sharing needs an organization. You do not belong to one."
 
 
 async def share(actor: MemoryActor, call: AdminCall) -> AdminResult:
     """Join or leave the caller's own cross-user share pool for one project.
 
     Membership in the pool is the entire authorization recall trusts to widen a pooled read to another
-    member's rows, so this is the one write onto it and it never accepts a subject. Joining re-checks
-    the same-org boundary against every existing member and is refused while the admin switch
-    ``memoryProjectSharingEnabled`` is off; leaving is never gated. A concurrent double join that hits
+    member's rows, so this is the one write onto it and it never accepts a subject. Joining is
+    refused while the admin switch ``memoryProjectSharingEnabled`` is off and for a caller without an
+    organization, and it re-checks the same-org boundary against every existing member. Leaving is
+    never gated, and it lasts: only another manual join undoes it. A concurrent double join that hits
     the unique index is the caller's intent satisfied, not an error.
     """
     project, state = call.body["project"], call.body["state"]
     if state == "on" and not bool_setting("memoryProjectSharingEnabled"):
         raise MemoryAdminError(400, "Project memory sharing is disabled by your administrator.")
+    if state == "on" and not actor.org_id:
+        raise MemoryAdminError(400, SHARE_NEEDS_ORGANIZATION)
     async with get_memory_sessionmaker()() as session:
-        was_member = actor.user_id in await project_share_list_members(session, project)
+        await project_share_lock_membership(session, actor.user_id)
+        was_member = await project_share_is_member(session, project, actor.user_id)
         if state == "on":
             if not was_member:
                 if not await project_share_is_org_compatible(
@@ -113,14 +124,16 @@ async def share(actor: MemoryActor, call: AdminCall) -> AdminResult:
 async def share_fan_out(actor: MemoryActor, call: AdminCall) -> AdminResult:
     """Carry the caller's own pool membership from *oldProject* onto *newProject*, never moving or
     deleting the old row. Gated on the admin switch and the same org-safety check the manual join
-    applies."""
+    applies. A pool that the caller left by hand stays left."""
     old_project, new_project = call.body["oldProject"], call.body["newProject"]
     if not bool_setting("memoryProjectSharingEnabled"):
         return AdminResult({"joined": False})
     async with get_memory_sessionmaker()() as session:
+        await project_share_lock_membership(session, actor.user_id)
         joined = (
             await project_share_is_member(session, old_project, actor.user_id)
             and not await project_share_is_member(session, new_project, actor.user_id)
+            and not await project_share_has_left(session, new_project, actor.user_id)
             and await project_share_is_org_compatible(
                 session, new_project, actor.user_id, actor.org_id
             )
@@ -227,7 +240,7 @@ async def delete_project(actor: MemoryActor, call: AdminCall) -> AdminResult:
             deleted_queries = await recall_query_delete_by_project(
                 session, user_id=actor.user_id, project=project
             )
-            await project_share_leave(session, project=project, user_id=actor.user_id)
+            await project_share_remove(session, project=project, user_id=actor.user_id)
     return AdminResult(
         {
             "deletedMemories": deleted_memories,

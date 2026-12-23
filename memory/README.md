@@ -14,6 +14,7 @@ number lives in `pyproject.toml`.
 - [Layout](#layout)
 - [Run and test](#run-and-test)
 - [Run the service](#run-the-service)
+- [Project sharing](#project-sharing)
 - [Saved recall blocks and erases](#saved-recall-blocks-and-erases)
 - [Lock files](#lock-files)
 - [Configuration](#configuration)
@@ -90,6 +91,27 @@ a singleton advisory lock on the database) or `all` (the default). `GET /healthz
 `/v1/*` route and `/metrics` need `Authorization: Bearer <MEMORY_SERVICE_AUTH_TOKEN or one of
 MEMORY_SERVICE_AUTH_TOKENS>`. `POST /mcp` and `POST /v1/ingest` also accept a service API key.
 
+## Project sharing
+
+With the setting `memoryProjectSharingEnabled` on, the members of a project pool recall each other's
+memory for that project. Two members share only when both belong to the same organization.
+
+- **A person without an organization shares with nobody.** The manual join (`projects.share`)
+  answers with status 400 and the text `Project memory sharing needs an organization. You do not
+  belong to one.` The automatic join (`projects.share_fan_out`) answers `joined: false`. A leave
+  always works.
+- **Recall decides for each request.** It compares the organizations in the mirrored principals. A
+  pool row that an older version stored for a person without an organization stays in the table and
+  has no effect. It works again when that person joins an organization, so the person shares with
+  the pool members of that organization.
+- **A manual leave lasts.** The automatic join does not add the person to that pool again. A manual
+  join does. A project delete keeps the leave, and a user purge removes it. A leave that an older
+  version ran left no record, so the automatic join can still undo that one.
+- **The member list follows the same rule.** `projectShareMemberIds` in the overview names only
+  members of the same organization. A caller with `can_read_all` gets every stored member.
+  `sharedProjects` lists each stored membership, also one without an effect, so that the person can
+  leave.
+
 ## Saved recall blocks and erases
 
 With the setting `memoryLedgerEnabled` on, recall saves each recalled block in process memory. Later
@@ -102,6 +124,8 @@ nothing of these rows.
 
 - Session removal, project delete, user purge, principal delete and principal prune clear. A dry run
   of the purge clears nothing.
+- A principal push that takes a user out of their organization clears too, because the user no
+  longer shares with the old pool members.
 - The same functions of `memtrunk_memory.api` clear too. A function that takes your database session
   clears after your outer commit. If your session joins a transaction that you commit on the
   connection, call `reset_owner(user_id=...)` after that commit.
