@@ -149,6 +149,10 @@ def _cosine(a: list[float], b: list[float]) -> float:
     return sum(x * y for x, y in zip(a, b, strict=True))
 
 
+# For the setup of a test only. A slow host can need more than the limit of the memory pool.
+_NO_TIME_LIMIT = text("SET LOCAL statement_timeout = 0")
+
+
 async def _seed(sm, owner: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Insert *rows* (keys: vec, tier, project, latest, model) and return them with ids."""
     orm_rows = [
@@ -170,6 +174,7 @@ async def _seed(sm, owner: str, rows: list[dict[str, Any]]) -> list[dict[str, An
     for start in range(0, len(orm_rows), _SEED_BATCH):
         batch = orm_rows[start : start + _SEED_BATCH]
         async with sm() as session:
+            await session.execute(_NO_TIME_LIMIT)
             session.add_all(batch)
             await session.flush()
             ids += [orm.id for orm in batch]
@@ -413,6 +418,7 @@ async def _fresh_table(sm) -> None:
     Deleted rows and old counts bring the costs of the two vector indexes close together.
     """
     async with sm() as session, session.begin():
+        await session.execute(_NO_TIME_LIMIT)
         await session.execute(text("REINDEX TABLE session_memory"))
         await session.execute(text("ANALYZE session_memory"))
 

@@ -15,6 +15,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - The member list of the overview follows the sharing rule. `projectShareMemberIds` names only members of the same organization, and a caller with `can_read_all` still gets every stored member.
   - A principal push that takes a user out of their organization clears the saved recall blocks that hold rows of that user.
 - The chunk backfill now honors `memoryEnrichmentThrottleMs`. It waits after each memory that it splits. The admin default of this setting is 200 ms, and chunk vectors are on by default, so a default install now waits 200 ms for each of these memories. The pause is off when the admin key and `MEMORY_ENRICHMENT_THROTTLE_MS` are both 0.
+- On PostgreSQL, a dense search with a full connection pool now fails after one wait. Before, it could wait a second time and then answer. That recall then returns no memories.
 
 ### Added
 
