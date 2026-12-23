@@ -354,8 +354,12 @@ async def fail(
     read snapshot held across the write) so the write is a fresh single UPDATE — robust
     under SQLite single-writer contention as well as Postgres.
 
+    Only a ``claimed`` job changes. A job that its digest transaction already marked ``done``
+    stays done, also when a deadline or a cancel ends the item after that commit.
+
     Returns True iff THIS call transitioned the job to ``dead`` (False otherwise, including
-    the missing-job no-op) — the caller's signal to best-effort dead-letter notify.
+    the no-op for a job that is missing or not claimed) — the caller's signal to best-effort
+    dead-letter notify.
     """
     async with sm() as read_session:
         current = await read_session.scalar(
@@ -389,11 +393,13 @@ async def fail(
     if project is not None:
         values["project"] = project
     async with sm() as session:
-        await session.execute(
-            update(ConsolidationJob).where(ConsolidationJob.id == job_id).values(**values)
+        result = await session.execute(
+            update(ConsolidationJob)
+            .where(ConsolidationJob.id == job_id, ConsolidationJob.status == "claimed")
+            .values(**values)
         )
         await session.commit()
-    return dead
+    return dead and (cast(CursorResult[Any], result).rowcount or 0) > 0
 
 
 async def release(
@@ -405,6 +411,8 @@ async def release(
     error_type: str | None = None,
 ) -> None:
     """Return a claimed job to the pending pool WITHOUT counting an attempt.
+
+    A job in any other status does not change, so a job that is ``done`` stays done.
 
     Used for a non-failure skip (Deep-memory gate off, over daily budget, a
     transient gate/budget/turn-load lookup error, no summarizer available, a
@@ -465,7 +473,9 @@ async def release(
         )
     async with sm() as session:
         await session.execute(
-            update(ConsolidationJob).where(ConsolidationJob.id == job_id).values(**values)
+            update(ConsolidationJob)
+            .where(ConsolidationJob.id == job_id, ConsolidationJob.status == "claimed")
+            .values(**values)
         )
         await session.commit()
 
