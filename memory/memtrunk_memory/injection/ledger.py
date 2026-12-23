@@ -31,6 +31,7 @@ from typing import Any
 # memory/ subpackage can silently resolve to a memory-local `metrics`.
 from ..shared.platform import metrics
 
+from ..shared.recall_content import agent_reported_recall_enabled
 from ..shared.runtime_config import get_settings, int_setting
 from . import ledger_erase
 from .ledger_erase import RowSources
@@ -388,9 +389,12 @@ def append_hop_entry(
     whether a LATER request replays it depends on the return value.
 
     Pass the *sources* object that ``run_hop`` filled for *text*. Without it, the save is
-    refused when any erase ran in the last 10 minutes, and each later erase of any user drops
-    the ledger.
+    refused while recall of agent reports is on, because the ledger could not record the consent
+    of a report. With that setting off, the save is refused when any erase ran in the last 10
+    minutes, and each later erase of any user drops the ledger.
     """
+    if sources is None and agent_reported_recall_enabled():
+        return False
     entry = LedgerEntry(
         turn_index=turn_index,
         role="user",
