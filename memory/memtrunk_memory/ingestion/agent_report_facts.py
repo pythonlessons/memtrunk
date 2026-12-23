@@ -250,5 +250,5 @@ async def _store(
             "project": job.project,
             "sessionId": job.session_id,
         }
-        await require_sources(session, job.user_id, [report, *shown])
+        await require_sources(session, job.user_id, [report], shown=shown)
         return changed

@@ -791,8 +791,9 @@ async def _known_facts_for_digest(
     """This user's stored durable claims closest to *turns*, for the digest prompt's
     ``<known_facts>`` block: the texts and the rows behind them.
 
-    A fact can come from another session, so the writer passes the rows to ``require_sources``
-    in its write transaction. A fact whose row is gone at this read is not shown.
+    A fact can come from another session, so the writer passes the rows as ``shown`` to
+    ``require_sources`` in its write transaction. A fact that the character budget cuts, or whose
+    row is gone at this read, is not returned.
 
     Cross-CALL restatement is structurally invisible to any prompt rule: a chunked session
     is digested in several independent calls, so neither sees the other's output. Showing
@@ -831,8 +832,10 @@ async def _known_facts_for_digest(
             for row in rows
             if (text := scrub_secrets_text(content := str(row.get("content") or "")).strip())
         ]
-        # An empty block shows no fact, so no erase of a fact may discard the result.
-        if not _known_facts_block([text for _, text in facts]):
+        # The character budget can cut the list, and an erase of a cut fact must not discard.
+        # The neutralizer escapes a closing tag inside a fact, so each tag ends one rendered fact.
+        rendered = _known_facts_block([text for _, text in facts]).count("</known_fact>")
+        if not (facts := facts[:rendered]):
             return [], []
         async with sm() as session:
             shown = await shown_fact_rows(session, user_id, [content for content, _ in facts])
@@ -1365,9 +1368,9 @@ async def _digest_and_store(
         # An erase can commit during the calls above. No slow call follows this check, and an
         # erase then waits for the commit.
         sources = [*turns, *(prior if rollup_text else ())]
-        # A shown fact keeps its own sessionId, so it takes no part in that override.
-        checked = [{**r, "sessionId": session_id} for r in sources]
-        await require_sources(session, user_id, checked + shown)
+        await require_sources(
+            session, user_id, [{**r, "sessionId": session_id} for r in sources], shown=shown
+        )
         # Promote the source turns even for an empty digest (nothing worth summarizing is
         # still a closed episode).
         await promote_and_stamp(

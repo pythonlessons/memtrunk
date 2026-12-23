@@ -211,7 +211,7 @@ async def _no_known_facts(sm, **kw):
     return [], []
 
 
-async def _sources_hold(*_args):
+async def _sources_hold(*_args, **_kwargs):
     return None
 
 

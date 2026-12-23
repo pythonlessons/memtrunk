@@ -22,12 +22,13 @@ from memtrunk_memory.ingestion import agent_report_facts as facts_stage
 from memtrunk_memory.ingestion import consolidation
 from memtrunk_memory.ingestion import subagent_turn_facts as turns_stage
 from memtrunk_memory.ingestion.consolidation_throttle import RateLimiter
-from memtrunk_memory.repositories import session_memory
+from memtrunk_memory.repositories import erase_guard, session_memory
 from memtrunk_memory.shared.models import ConsolidationJob, DigestSpendDaily, SessionMemory
 from tests.erase_race_support import (
     AGENT,
     CONSENT,
     ERASED,
+    ERASED_TEXT,
     FACT,
     KEPT,
     KEPT_TEXT,
@@ -49,6 +50,7 @@ from tests.erase_race_support import (
     leaks,
     seed_fact,
     seed_turns,
+    stored,
 )
 from tests.test_erase_during_model_call import db_path, sm  # noqa: F401 (fixtures)
 
@@ -346,6 +348,148 @@ async def test_an_erase_of_a_shown_fact_discards_a_shadow_run(sm, monkeypatch) -
 
     assert await leaks(sm) == []
     assert await _derived(sm) == []
+
+
+async def _seed_subagent_fact(sm: Sessionmaker) -> int:
+    fact_id = await seed_fact(sm)
+    async with sm() as session, session.begin():
+        statement = update(SessionMemory).where(SessionMemory.id == fact_id)
+        await session.execute(statement.values(originClass="agent", sessionKind="subagent"))
+    return fact_id
+
+
+async def _retire(sm: Sessionmaker, fact_id: int) -> None:
+    """Retire the fact as the decay does. A subagent fact then has the hidden marker."""
+    async with sm() as session, session.begin():
+        await _decay(session, fact_id)
+    shown = erase_guard.not_subagent_hidden(USER)
+    assert await count(sm, SessionMemory, SessionMemory.id == fact_id, shown) == 0
+
+
+@pytest.mark.parametrize("name", WRITERS)
+async def test_a_decayed_subagent_fact_does_not_discard(sm, monkeypatch, name: str) -> None:
+    writer = await Writer(sm, monkeypatch, name).seed()
+    fact_id = await _seed_subagent_fact(sm)
+    model = PromptModel(lambda: _retire(sm, fact_id))
+
+    assert await writer.run(model)
+
+    assert FACT in model.prompts[0]
+    assert await _derived(sm) == _stored_from_the_repeating_reply(name)
+
+
+@pytest.mark.parametrize("name", WRITERS)
+async def test_an_erase_of_a_decayed_subagent_fact_still_discards(
+    sm, monkeypatch, name: str
+) -> None:
+    writer = await Writer(sm, monkeypatch, name).seed()
+    fact_id = await _seed_subagent_fact(sm)
+
+    async def retire_and_erase() -> None:
+        await _retire(sm, fact_id)
+        await erase(sm, "session")
+
+    assert not await writer.run(PromptModel(retire_and_erase))
+
+    assert await leaks(sm) == []
+    assert await _derived(sm) == []
+
+
+SHORT_FACT = "The ferry terminal of the harbour office closes at nine."
+LONG_FACT = "The night bus of the central station departs from the second platform at eleven."
+
+
+async def _seed_two_facts_and_room_for_one(sm: Sessionmaker) -> dict[str, str]:
+    """Two facts of two sessions and a budget that renders one of them, whichever is first."""
+    sessions = {SHORT_FACT: "s-first", LONG_FACT: "s-second"}
+    for content, session_id in sessions.items():
+        await seed_fact(sm, content, session_id=session_id)
+    room = len(f"<known_fact>{LONG_FACT}</known_fact>")
+    await api.set_memory_settings({"memoryKnownFactsMaxChars": room})
+    return sessions
+
+
+@pytest.mark.parametrize("name", WRITERS)
+async def test_an_erase_of_a_fact_that_the_budget_cut_keeps_the_rows(
+    sm, monkeypatch, name: str
+) -> None:
+    writer = await Writer(sm, monkeypatch, name).seed()
+    sessions = await _seed_two_facts_and_room_for_one(sm)
+    model = PromptModel()
+
+    async def erase_the_cut_fact() -> None:
+        (cut,) = [content for content in sessions if content not in model.prompts[0]]
+        await erase(sm, "session", session_id=sessions[cut])
+
+    model.hook = erase_the_cut_fact
+
+    assert await writer.run(model)
+
+    assert await count(sm, SessionMemory, SessionMemory.content.in_(sessions)) == 1
+
+
+@pytest.mark.parametrize("name", WRITERS)
+async def test_a_cut_fact_does_not_take_the_place_of_an_erased_one(
+    sm, monkeypatch, name: str
+) -> None:
+    writer = await Writer(sm, monkeypatch, name).seed()
+    sessions = await _seed_two_facts_and_room_for_one(sm)
+    real = session_memory.top_known_facts
+
+    async def top(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        rows = await real(*args, **kwargs)
+        assert len(rows) == 2
+        await erase(sm, "session", session_id=sessions[rows[0]["content"]])
+        return rows
+
+    monkeypatch.setattr(session_memory, "top_known_facts", top)
+    model = PromptModel()
+
+    assert await writer.run(model)
+
+    assert "known_fact" not in model.prompts[0]
+
+
+async def test_a_hidden_row_counts_as_a_shown_fact_and_not_as_a_source(sm) -> None:
+    row_id = await add_row(
+        sm,
+        role="fact",
+        tier="semantic",
+        originClass="agent",
+        sessionKind="subagent",
+        isLatest=False,
+    )
+    row = await stored(sm, row_id)
+    checked = {name: row[name] for name in ("id", "ts", "role", "content", "project")}
+
+    async with sm() as session, session.begin():
+        await erase_guard.require_sources(session, USER, [], shown=[checked])
+
+    async with sm() as session, session.begin():
+        with pytest.raises(erase_guard.SourceErasedError):
+            await erase_guard.require_sources(session, USER, [checked])
+
+
+GOOD_AND_STALE = {
+    "two-sources": (("good", "stale"), ()),
+    "two-shown": ((), ("good", "stale")),
+    "stale-source": (("stale",), ("good",)),
+    "stale-shown": (("good",), ("stale",)),
+}
+
+
+@pytest.mark.parametrize("case", GOOD_AND_STALE)
+async def test_an_id_that_two_rows_name_needs_both_rows(sm, case: str) -> None:
+    row_id = await add_row(sm)
+    rows = {
+        "good": {"id": row_id, "content": ERASED_TEXT},
+        "stale": {"id": row_id, "content": "An earlier text of this id."},
+    }
+    sources, shown = ([rows[name] for name in names] for names in GOOD_AND_STALE[case])
+
+    async with sm() as session, session.begin():
+        with pytest.raises(erase_guard.SourceErasedError):
+            await erase_guard.require_sources(session, USER, sources, shown=shown)
 
 
 async def _job(sm: Sessionmaker) -> ConsolidationJob:

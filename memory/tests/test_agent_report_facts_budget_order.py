@@ -61,7 +61,7 @@ def store_events(monkeypatch):
     monkeypatch.setattr(facts_stage, "_ingest_procedures", read_procedures)
     monkeypatch.setattr(facts_stage.report_repository, "enrollment", enrollment)
 
-    async def sources_hold(*_):
+    async def sources_hold(*_, **_kwargs):
         return None
 
     # The recording session holds no row. The source check runs after the consent lock.

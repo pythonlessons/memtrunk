@@ -56,8 +56,10 @@ The hooks:
   delete of its project remove the row in their own transaction. A user purge removes it late,
   after it drains ``session_memory``. So this check does not stop a write while a purge of this
   user runs.
-* ``dedup_labels``: no own check is necessary. Core checks the sources in the same transaction
-  and rolls it back. This holds only for writes through the session that the hook receives.
+* ``dedup_labels``: no own check is necessary. Core checks the sources in the transaction that
+  calls the hook. A write whose source is gone rolls that transaction back. A dry-run sweep does
+  not roll back. It drops the claims of the erased seeds before it calls the hook. This holds
+  only for writes through the session that the hook receives.
 
 The guard covers only the race with an erase. The registered ``ErasureProvider`` still erases the
 rows that exist when an erase runs. A user purge drains only the tables in
