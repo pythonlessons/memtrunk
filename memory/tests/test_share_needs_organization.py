@@ -36,6 +36,11 @@ from tests.test_recall_loop_scope import (  # noqa: F401
 
 ANN, BOB = "ann", "bob"
 ALIAS = "/work/alias"
+_LIMITS = {
+    "MEMORY_RECALL_MAX_MS": "60000",
+    "MEMORY_LEXICAL_MAX_TERMS": "8",
+    "MEMORY_LEXICAL_MAX_ROWS": "50",
+}
 OVERVIEW = {"deepEnabledProjects": [], "deepDisabledProjects": []}
 
 
@@ -136,7 +141,13 @@ def test_only_two_equal_organizations_match(left, right, same):
         ("org-1", "org-1", True),
     ],
 )
-async def test_recall_pools_only_members_of_one_organization(db_session, ann_org, bob_org, pooled):
+@pytest.mark.parametrize("limits", [{}, _LIMITS], ids=["no limits", "limits"])
+async def test_recall_pools_only_members_of_one_organization(
+    db_session, monkeypatch, ann_org, bob_org, pooled, limits
+):
+    for name, value in limits.items():
+        monkeypatch.setenv(name, value)
+    get_memory_settings.cache_clear()
     await _people(ann=ann_org, bob=bob_org)
     await _stored_rows(ANN, BOB)
     await _seed_one_row_each(db_session)
