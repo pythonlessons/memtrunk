@@ -423,7 +423,12 @@ async def test_each_builder_plans_on_its_half_precision_index_and_the_chunk_buil
     await _seed(
         pg_sessionmaker,
         user_id,
-        [{"vec": _unit(rng), "tier": "semantic", "project": "pA"} for _ in range(300)],
+        # Most rows are not facts, so the fact index is clearly the cheaper one for the known facts.
+        [
+            {"vec": _unit(rng), "tier": tier, "project": "pA"}
+            for tier in ("semantic", "working", "working", "working")
+            for _ in range(100)
+        ],
     )
     scope = {"qvec": _pgvector_literal(query), "user_id": user_id, "emb_model": _MODEL}
     project = _project_sql_params("pA")

@@ -94,13 +94,14 @@ def no_gucs(monkeypatch) -> list[bool]:
     return calls
 
 
-async def _dense(session: _LegSession) -> None:
+async def _dense(session: _LegSession, tiers: list[str] | None = None) -> None:
     await sm_repo.dense_search(
         _fake_sm(session),
         user_id="u1",
         query_vector=[0.0] * 384,
         embedding_model="m",
         project="proj-a",
+        tiers=tiers,
     )
 
 
@@ -227,6 +228,13 @@ async def test_a_remembered_scope_says_nothing_about_another_one(other: dict[str
     assert await prefer_exact_scan(_ScopeSession(True), **scope | other)
 
 
+async def test_no_project_filter_and_the_scope_of_rows_with_no_project_differ() -> None:
+    scope: dict[str, Any] = {"user_id": "u1", "tier_filter": None}
+    assert not await prefer_exact_scan(_ScopeSession(False), project=None, **scope)
+
+    assert await prefer_exact_scan(_ScopeSession(True), project=[], **scope)
+
+
 async def test_a_new_cap_counts_a_remembered_scope_again() -> None:
     scope: dict[str, Any] = {"user_id": "u1", "project": "/p", "tier_filter": None}
     assert not await prefer_exact_scan(_ScopeSession(False), **scope)
@@ -246,15 +254,18 @@ async def test_the_remembered_scopes_have_a_size_limit(monkeypatch) -> None:
 
 
 @pytest.mark.parametrize("remembered", [False, True])
-async def test_a_full_pool_ends_the_search_after_one_wait(no_gucs, remembered: bool) -> None:
+@pytest.mark.parametrize("tiers", [None, ["agent_reported"]], ids=["recall", "reports"])
+async def test_a_full_pool_ends_the_search_after_one_wait(
+    no_gucs, tiers: list[str] | None, remembered: bool
+) -> None:
     if remembered:
-        await _dense(_ScopeSession(False))
+        await _dense(_ScopeSession(False), tiers)
         no_gucs.clear()
     session = _ScopeSession(True)
     session.connection = AsyncMock(side_effect=PoolTimeoutError())
 
     with pytest.raises(PoolTimeoutError):
-        await _dense(session)
+        await _dense(session, tiers)
 
     assert session.connection.await_count == 1
     assert session.sql == [] and no_gucs == []

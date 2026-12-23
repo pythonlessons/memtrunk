@@ -16,7 +16,7 @@ Test gate: targeted, full suite left to the CI of the pull request
 
 - The exact scan is on by default. It is not a limit, and it changes results only toward the exact result.
 - The count only picks the plan. Each statement keeps every filter.
-- The count costs three round trips, which showed as 25 to 40 ms at the median for large scopes on the test host. So the process remembers a scope above the cap for five minutes. It never remembers a narrow scope, because an import can make it large at once.
+- The count costs three round trips, which added up to about 70 ms at the median for large scopes on the busy test host. So the process remembers a scope above the cap for five minutes. It never remembers a narrow scope, because an import can make it large at once.
 - A search takes its connection before the count. With a full pool, the count would else wait once more for a connection.
 
 ## Numbers
@@ -54,23 +54,42 @@ Rows 1, 6, 7 and 8 come from the version that remembers wide scopes, in a quiet 
 | 512 MB | 753 s | 1.2 cores | 105 / 424 ms | 15 / 124 ms |
 | 400 MB, no other work | 125 s | not measured | | |
 
-The CPU values include the searches and the writes. Writes went on during each build.
+The CPU values include the searches and the writes. Writes went on during the two loaded builds.
+
+## Is the choice of the index stable?
+
+One plan test failed in CI. In its table, each row was a fact, so the full index and the fact index had the same cost. The test now holds 100 facts and 300 other rows.
+
+The large test table shows the choice on realistic data. `EXPLAIN ANALYZE` ran the two fact searches with bound parameters, 88 statements for each state of the statistics.
+
+| State of the statistics | Full index | Fact index | B-tree scan |
+|---|---|---|---|
+| Fresh `ANALYZE` | 0 | 42 | 46 |
+| Row counts at 10% of the truth | 0 | 4 | 84 |
+| Row counts at 1% of the truth | 0 | 0 | 88 |
+| Never counted | 0 | 42 | 46 |
+| No column statistics | 0 | 0 | 88 |
+| Coarse column statistics | 0 | 38 | 50 |
+
+- No state made the planner choose the full index.
+- With fresh statistics, the median time was 4.7 ms on the fact index and 2.8 ms on the B-tree. The longest times were 56 ms and 173 ms.
+- With row counts that are far too low, the B-tree scan is exact but slow: 9 to 12 ms at the median and up to 2.2 s. Autovacuum normally prevents that state.
 
 ## Evidence
 
-- The exact plan equals a brute-force result over eight kinds of scope on PostgreSQL. Without the filter for owner, project or hidden rows, these tests fail.
+- The exact plan equals a brute-force result over nine kinds of scope on PostgreSQL. Without the filter for owner, project or hidden rows, these tests fail.
 - `test_dense_search_gucs_pg.py`: 26 passed, exit 0. `test_nearest_semantic_facts_pg.py`: 34 passed, exit 0, before the last changes of the count.
 - `ruff` and `mypy` pass, and Alembic has one head.
 
 ## Reviews
 
-Revision cycles: 1
-Reflection rows written: 1
+Revision cycles: 2
+Reflection rows written: 2
 
-The first review found no defect in the isolation, the results or the migration. It found a failing docs test, one wrong changelog sentence and four small points. All are fixed.
+The first review found no defect in the isolation, the results or the migration. It found a failing docs test, one wrong changelog sentence and four small points. All are fixed. A later pass found that the search for agent reports still waited twice for a full pool, and that some sentences of this report were wrong. The CI also showed that one plan test had two indexes of equal cost. These points are fixed too.
 
 ## Known limits
 
 - The count skips some rows with no project, so an exact scan can read more rows than the cap. In a stress case with 40,000 such rows, a scan took 473 ms.
 - Each new or changed fact row is written to two vector indexes.
-- The two versions of the fact search differ from before in the literal `IS TRUE`, which the new index needs.
+- The two fact searches differ from before in the literal `IS TRUE`, which the new index needs.

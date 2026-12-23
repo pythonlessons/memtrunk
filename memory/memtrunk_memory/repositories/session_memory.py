@@ -963,6 +963,7 @@ async def dense_search(
         dialect = session.get_bind().dialect.name
 
         if dialect == "postgresql":
+            await session.connection()  # a full pool ends the search here, after one wait
             if tier_filter == ["agent_reported"]:  # the report search of recall is a side search
                 await _apply_side_leg_statement_timeout(session)
             if not (
