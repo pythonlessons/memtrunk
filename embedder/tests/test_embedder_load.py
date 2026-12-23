@@ -205,6 +205,42 @@ async def test_embed_recovers_a_failed_load(
         assert build.off_loop()
 
 
+async def test_a_refused_request_starts_no_load(
+    monkeypatch: pytest.MonkeyPatch, clock: list[float]
+) -> None:
+    monkeypatch.setenv("MEMORY_EMBEDDER_AUTH_TOKEN", "s3cret")
+    build = _Build()
+    async with _service(monkeypatch, build) as client:
+        clock[0] += 10
+        loads = _spy(monkeypatch, "get_embedder")
+        reranks = _spy(monkeypatch, "get_reranker")
+        requests = [
+            ("POST", "/embed", {"texts": ["hello"]}),
+            ("GET", "/metrics", None),
+            ("POST", "/rerank", {"query": "q", "documents": ["d"]}),
+        ]
+        statuses = [
+            (await client.request(method, path, json=body, headers=headers)).status_code
+            for method, path, body in requests
+            for headers in ({}, {"Authorization": "Bearer wrong"})
+        ]
+
+        # A load that started is still a task here, because no test code released its build.
+        assert asyncio.all_tasks() == {asyncio.current_task()}
+        assert (loads, reranks, len(build.threads)) == ([], [], 1)
+        assert statuses == [401] * 6
+
+        accepted = asyncio.create_task(
+            client.post(
+                "/embed", json={"texts": ["hello"]}, headers={"Authorization": "Bearer s3cret"}
+            )
+        )
+        await _until(lambda: len(build.threads) == 2)
+        build.release.set()
+        assert (await accepted).status_code == 200
+        assert len(loads) == 1
+
+
 async def test_a_cancelled_waiter_leaves_the_load_running(
     monkeypatch: pytest.MonkeyPatch, clock: list[float]
 ) -> None:
