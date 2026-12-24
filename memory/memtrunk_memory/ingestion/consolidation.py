@@ -31,14 +31,11 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import math
-import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, NamedTuple
 
-import asyncpg.exceptions
-import sqlalchemy.exc
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..clients.embedder_client import current_embedder_model, embed_documents_off_loop, get_embedder
@@ -48,10 +45,6 @@ from ..repositories.restatement import facts_of_session, require_targets
 from ..repositories.session_memory import is_statement_timeout
 from ..shared import extensions
 from ..shared.access_mode import access_grace_cutoffs
-from ..shared.models import (
-    MEMORY_NON_PROMOTABLE_ORIGIN_CLASSES,
-    MEMORY_NON_PROMOTABLE_SESSION_KINDS,
-)
 
 # Absolute on purpose: relatively importing the top-level metrics module from inside a
 # memory/ subpackage can silently resolve to a memory-local `metrics`.
@@ -78,6 +71,13 @@ from .adjudicator import (
     adjudicate,
 )
 from .concepts import extract_concepts
+from .consolidation_backoff import (
+    _defer_streak,
+    _fault_defer_sec,
+    _is_connection_lost,
+    _seconds_until_next_utc_day,
+    _unavailable_defer_sec,
+)
 from .consolidation_memory_gate import (
     DeepGateCache,
     DeepScope,
@@ -88,8 +88,14 @@ from .consolidation_memory_gate import (
     require_memory_on,
 )
 from .consolidation_throttle import RateLimiter, limiter_for
-from .contamination import ALGORITHM_VERSION, score_contamination
+from .digest_batch import max_chunks_per_run, plan_run, run_row_limit
 from .digest_coverage import covered_turns
+from .digest_input import (
+    _digestible,
+    _observe_contamination,
+    _record_contamination_error,
+    _split_promotable,
+)
 from .fact_quality import claim_reject_reason
 from .ingest_apply import apply_ingest_plan
 from .ingest_plan import (
@@ -221,6 +227,8 @@ _MAX_LOOKAHEAD = 8
 # unit), so the item deadline no longer bears on this bound at all.
 _QUEUE_DEFAULTS: dict[str, Any] = {
     "consolidationBatchSize": 64,
+    # Model calls of one digest run (one call for each chunk). 0 = no limit. See digest_batch.py.
+    "consolidationMaxChunksPerRun": 12,
     "consolidationPromoteChunkSize": 500,
     # <= 0 or None = UNLIMITED — the OPPOSITE polarity from dailyDigestSpendCapUsd below,
     # whose stored 0 means "unset, inherit the default". See consolidation_throttle.py.
@@ -593,67 +601,6 @@ async def _paused_at_fallback_cap(sm: async_sessionmaker[AsyncSession], user_id:
         return False
 
 
-def _seconds_until_next_utc_day(now: datetime | None = None) -> float:
-    """Seconds from *now* (default: the real current UTC time) until the next UTC midnight —
-    the ``release()`` defer for a budget-cap-hit skip: the daily spend bucket
-    (``digest_spend``, keyed by UTC calendar date) can't free up before its day rolls, so any
-    shorter defer would just re-hit the same cap on the next tick. Accepts an explicit *now*
-    so the boundary math is unit-testable without freezing the wall clock."""
-    now = now or datetime.now(UTC)
-    tomorrow = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
-    return (tomorrow - now).total_seconds()
-
-
-def _fault_defer_sec(deferrals: int, gate_defer_sec: float, max_defer_sec: float) -> float:
-    """Exponential backoff for a fault-kind ``release()``: ``min(gate_defer_sec
-    * 2**deferrals, max_defer_sec)``, the same shape as ``fail()``'s own attempt backoff. *deferrals*
-    is the job's CURRENT (pre-release) count, so a persisting infra fault backs off across ticks
-    instead of hammering the same short cadence forever; a deliberate release (gate_off/budget_cap)
-    does not call this and keeps today's fixed cadence unchanged."""
-    return min(gate_defer_sec * (2**deferrals), max_defer_sec)
-
-
-def _unavailable_defer_sec(
-    exc: SummarizerUnavailableError, deferrals: int, gate_defer_sec: float, max_defer_sec: float
-) -> float:
-    """Backoff for a ``summarizer_unavailable`` release: the server's own retry hint when it gave
-    one (the gateway's daily spend cap names its reset), clamped to the same
-    [``gate_defer_sec``, ``max_defer_sec``] window as every fault release so a hint can neither
-    hammer the tick nor park the item past its bound. Monthly and token caps name no reset, so
-    they take the ordinary exponential backoff."""
-    if (hint := exc.retry_after_s) is None:
-        return _fault_defer_sec(deferrals, gate_defer_sec, max_defer_sec)
-    return min(max(hint, gate_defer_sec), max_defer_sec)
-
-
-def _defer_streak(job: dict[str, Any], reason: str) -> int:
-    """The job's pre-release consecutive-deferral count FOR *reason*.
-
-    ``deferrals`` is a per-reason streak that ``release()`` resets to 1 whenever the
-    reason changes, so it is only meaningful paired with the ``lastDeferReason`` it was
-    counted for: a job parked on 9 ``gate_off`` deferrals is at streak 0 for its first
-    fault, not 9 — otherwise that first fault would jump straight to the backoff clamp
-    and trip the recurring-fault alert on a single occurrence."""
-    return job["deferrals"] if job["lastDeferReason"] == reason else 0
-
-
-def _is_connection_lost(exc: Exception) -> bool:
-    """The asyncpg#1299 shape: a mid-operation connection loss surfaces as a bare
-    ``sqlalchemy.exc.DBAPIError`` (asyncpg's ``_asyncpg_error_translate`` table has no
-    mapping for ``ConnectionDoesNotExistError`` or its ``PostgresConnectionError``
-    parent, so no more specific ``sqlalchemy.exc`` subclass ever applies) wrapping an
-    ``asyncpg.exceptions.ConnectionDoesNotExistError`` as its ``.orig.__cause__``.
-    Mirrors the host's request-path classification verbatim — kept
-    local rather than shared, since this package may not import the host's utilities and
-    a new cross-package leaf wasn't judged worth it for a two-call-site check.
-    Deliberately narrow: a broad ``isinstance(exc, DBAPIError)`` would hide a genuine
-    data-integrity bug behind indefinite fault-kind deferral instead of fixing this one."""
-    return isinstance(exc, sqlalchemy.exc.DBAPIError) and isinstance(
-        getattr(getattr(exc, "orig", None), "__cause__", None),
-        asyncpg.exceptions.ConnectionDoesNotExistError,
-    )
-
-
 def fact_quality_gate_enabled() -> bool:
     """Live admin gate for the structural fact-quality gate (default ON)."""
     return bool_setting(
@@ -673,86 +620,6 @@ def _keep_claim(text: str, *, gate_on: bool) -> bool:
     metrics.record_fact_ingest_outcome("rejected_low_quality")
     logger.debug(f"[MemoryConsolidation] quality gate rejected a claim: {reason}")
     return False
-
-
-def _origin_promotable(turn: dict[str, Any]) -> bool:
-    """Whether *turn*'s capture-time provenance permits promoting it into a durable tier.
-
-    A PRECONDITION, not a weight. A turn that fails here is withheld from the digest input
-    entirely, so it contributes nothing to the episodic summary and can produce neither a
-    semantic fact nor a procedural row — it is not promoted at all, rather than promoted
-    with a lower score. That makes the class behind much of the
-    semantic-tier debris (subagent self-narration) unreachable regardless of extractor
-    or prompt, which is what deleting a first-person heuristic could not achieve. Mirrors
-    the shape of openclaw's `trustedOrigin && sessionKind === "interactive"` gate.
-
-    NULL PASSES. Both columns are NULL on every turn captured before they existed, and NULL
-    means "provenance was not recorded", not "provenance is hostile" — failing it would
-    silently stop consolidating the entire pre-migration corpus. Only a POSITIVELY
-    disqualifying value withholds a turn. The conservative-default rule this pairs with
-    binds the WRITER (classify_origin never infers 'owner' without positive evidence), not
-    the reader.
-
-    The disqualifying values live in shared/models.py because retention reads the same fact:
-    memory/repositories/session_memory._expiry_clause must exempt a turn withheld here from
-    digest-gated expiry, since withholding guarantees it never gets a digest.
-    """
-    return (
-        turn.get("tier") != "agent_reported"
-        and turn.get("role") != "agent_reported"
-        and turn.get("originClass") not in MEMORY_NON_PROMOTABLE_ORIGIN_CLASSES
-        and turn.get("sessionKind") not in MEMORY_NON_PROMOTABLE_SESSION_KINDS
-    )
-
-
-def _split_promotable(
-    turns: list[dict[str, Any]],
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """*turns* split into the ones the digest may read and the ones withheld from it."""
-    promotable: list[dict[str, Any]] = []
-    withheld: list[dict[str, Any]] = []
-    for turn in turns:
-        (promotable if _origin_promotable(turn) else withheld).append(turn)
-    return promotable, withheld
-
-
-_contamination_log_times: dict[str, float] = {}
-
-
-def _contamination_log_due(kind: str) -> bool:
-    now = time.monotonic()
-    if (previous := _contamination_log_times.get(kind)) is not None and now - previous < 60:
-        return False
-    _contamination_log_times[kind] = now
-    return True
-
-
-def _observe_contamination(turn: dict[str, Any]) -> None:
-    result = score_contamination(str(turn.get("content") or ""))
-    metrics.record_contamination_score(result.score, result.reasons)
-    if result.flagged and _contamination_log_due("flagged"):
-        logger.warn(
-            "[MemoryConsolidation] contamination shadow flagged",
-            meta={
-                "version": ALGORITHM_VERSION,
-                "turn_id": turn["id"],
-                "score": result.score,
-                "reasons": list(result.reasons),
-                "discussion_discount": "discussionContext" in result.reasons,
-            },
-        )
-
-
-def _record_contamination_error() -> None:
-    try:
-        metrics.record_contamination_error()
-        if _contamination_log_due("error"):
-            logger.warn(
-                "[MemoryConsolidation] contamination shadow error",
-                meta={"version": ALGORITHM_VERSION},
-            )
-    except Exception:  # noqa: BLE001 — even error reporting must not change the digest
-        return
 
 
 def known_facts_enabled() -> bool:
@@ -876,6 +743,8 @@ class _Runnable(NamedTuple):
     # None means "no reduce pass for this item" — synthesis off, the session is still live,
     # or the user resolved no candidate chain at all.
     synthesis_candidates: list[Summarizer] | None
+    # True when turns of the session stay for a later run, so the job goes back to the queue.
+    remainder: bool = False
 
 
 class _ProgressRelay:
@@ -1156,6 +1025,7 @@ async def _digest_and_store(
     bucket_day: str = "",
     limiter: RateLimiter | None = None,
     prefetched: _DigestPrefetch | None = None,
+    remainder: bool = False,
 ) -> tuple[int, str] | None:
     """Digest one claimed session and store the results, then mark the job done.
 
@@ -1224,6 +1094,8 @@ async def _digest_and_store(
     ``_synthesize_and_supersede``. It is best-effort in the strict sense: it runs after the
     digest call and before the transaction opens, and any failure leaves the windows
     standing, which is exactly the result without synthesis rather than a lost digest.
+
+    With *remainder* the job goes back to the queue in the same transaction, for the later turns.
 
     *prefetched* (the ordered lookahead of ``_process_user_group``) is a digest call that
     already started for this job. The function awaits it in place of the known-facts read and the
@@ -1440,7 +1312,9 @@ async def _digest_and_store(
             chunk_size=promote_chunk_size,
         )
         await _step("stamp")
-        await consolidation_jobs.complete(sm, job_id, project=project, session=session)
+        await consolidation_jobs.complete(
+            sm, job_id, project=project, session=session, remainder=remainder
+        )
         if digest_id is not None:
             # The graph writes stay last (lock order: repositories/graph.py). The heartbeat
             # goes first, because it writes on another connection.
@@ -1584,6 +1458,7 @@ async def _admit_claimed_jobs(
     gate_defer_sec = float(cfg["consolidationGateDeferSec"])
     gate_defer_max_sec = float(cfg["consolidationGateDeferMaxSec"])
     fault_alert_threshold = int(cfg["consolidationFaultDeferAlertThreshold"])
+    max_chunks = max_chunks_per_run(cfg)
     gate_cache: DeepGateCache = {}
     daily_cost: dict[str, float] = {}
     budget_error_type: dict[str, str] = {}
@@ -1614,7 +1489,12 @@ async def _admit_claimed_jobs(
             )
             continue
         try:
-            turns = await get_working_turns(sm, user_id=user_id, session_id=session_id)
+            turns = await get_working_turns(
+                sm,
+                user_id=user_id,
+                session_id=session_id,
+                limit=run_row_limit(max_chunks, job["attempts"]),
+            )
         except Exception as exc:  # noqa: BLE001 — transient read error: leave for retry, no attempt
             logger.warn(
                 f"[MemoryConsolidation] turn load failed: {scrub_secrets_text(str(exc))}",
@@ -1633,6 +1513,9 @@ async def _admit_claimed_jobs(
         if not turns:
             await consolidation_jobs.complete(sm, job_id)
             continue
+        turns, remainder = plan_run(
+            turns, max_chunks=max_chunks, failures=job["attempts"], digestible=_digestible
+        )
         project = turns[0].get("project")
         if not await deep_memory_enabled_for(sm, user_id, project, gate_cache):
             if deep_forbidden(gate_cache, user_id):
@@ -1694,18 +1577,22 @@ async def _admit_claimed_jobs(
             )
             _note_fault_alert("no_summarizer", streak + 1, None)
             continue
-        has_llm = any(_is_llm_summarizer(c) for c in candidates)
+        read = _split_promotable(turns)[0]
+        has_llm = bool(read) and any(_is_llm_summarizer(c) for c in candidates)
         est = (
-            _estimate_digest_cost_usd(turns, chunks=len(pack_digest_chunks(turns)))
+            _estimate_digest_cost_usd(read, chunks=len(pack_digest_chunks(read)))
             if has_llm
             else 0.0
         )
         if has_llm:
             reserved[user_id] = reserved.get(user_id, 0.0) + est
         synthesis: list[Summarizer] | None = None
-        if synthesis_on and turns[-1]["ts"] < cutoff_iso:
+        # The roll-up belongs to the run that ends the session.
+        if synthesis_on and not remainder and turns[-1]["ts"] < cutoff_iso:
             synthesis = await resolve_summarizer_for_user(sm, user_id, "synthesis") or None
-        runnable.append(_Runnable(job, turns, project, candidates, has_llm, est, synthesis))
+        runnable.append(
+            _Runnable(job, turns, project, candidates, has_llm, est, synthesis, remainder)
+        )
 
     return runnable, fault_alerts
 
@@ -1814,7 +1701,7 @@ async def _process_claimed_job(
     """Digest and store one admitted job in the digest pass; return True if consolidated."""
     from ..repositories import consolidation_jobs  # noqa: PLC0415
 
-    job, turns, project, candidates, has_llm, est, synthesis_candidates = item
+    job, turns, project, candidates, has_llm, est, synthesis_candidates, remainder = item
     gate_defer_sec = float(cfg["consolidationGateDeferSec"])
     gate_defer_max_sec = float(cfg["consolidationGateDeferMaxSec"])
     fault_alert_threshold = int(cfg["consolidationFaultDeferAlertThreshold"])
@@ -1869,6 +1756,7 @@ async def _process_claimed_job(
                             bucket_day=bucket_day,
                             limiter=limiter,
                             prefetched=prefetched,
+                            remainder=remainder,
                         )
             except (MemoryGateDiscard, SourceErasedError) as exc:
                 discarded = exc

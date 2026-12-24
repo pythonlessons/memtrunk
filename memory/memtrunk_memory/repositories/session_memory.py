@@ -1587,15 +1587,13 @@ async def record_access(
 
 
 async def get_working_turns(
-    sm: async_sessionmaker[AsyncSession], *, user_id: str, session_id: str
+    sm: async_sessionmaker[AsyncSession], *, user_id: str, session_id: str, limit: int | None = None
 ) -> list[dict[str, Any]]:
-    """One session's unconsolidated working turns, oldest-first (digest input).
+    """One session's unconsolidated working turns, oldest-first (digest input), at most *limit*.
 
     Carries each turn's capture-time provenance pair (originClass/sessionKind) so the
-    caller can apply the promotion precondition
-    (memory/ingestion/consolidation._origin_promotable) before spending a digest on it.
-    Neither key reaches the summarizer's prompt — its transcript renders ts/role/content
-    only.
+    caller can apply the promotion precondition (``ingestion/digest_input.py``) before
+    spending a digest on it. Neither key reaches the summarizer's prompt.
     """
     stmt = (
         select(SessionMemory)
@@ -1606,6 +1604,7 @@ async def get_working_turns(
             SessionMemory.consolidatedAt.is_(None),
         )
         .order_by(SessionMemory.ts.asc(), SessionMemory.id.asc())
+        .limit(limit)
     )
     async with sm() as session:
         rows = list((await session.scalars(stmt)).all())

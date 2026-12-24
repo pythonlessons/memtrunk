@@ -243,6 +243,7 @@ RESIDUAL_SETTING_KEYS = (
     # Durable consolidation queue: batch/concurrency/backoff/deadline knobs,
     # dead-letter threshold + gate defer, and digest chunking/spend-cap/truncation-retry.
     "consolidationBatchSize",
+    "consolidationMaxChunksPerRun",
     "consolidationPromoteChunkSize",
     "consolidationMaxRequestsPerMinute",
     "consolidationMaxConcurrency",

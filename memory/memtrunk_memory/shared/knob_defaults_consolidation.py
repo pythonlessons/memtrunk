@@ -63,6 +63,9 @@ QUEUE_KNOB_DEFAULTS: dict[str, Any] = {
     # settings route; surfaced/edited via the memory settings API). The
     # worker reads each with a fail-safe default, so an unset key never breaks it.
     "consolidationBatchSize": 64,  # jobs claimed per tick
+    # Model calls of the digest in one run of a job (one call for each chunk), 0 to 100. 0 is no
+    # limit. A longer session takes several runs, and each run stores one digest.
+    "consolidationMaxChunksPerRun": 12,
     "consolidationPromoteChunkSize": 500,  # promote/stamp UPDATE chunk size
     # Digest call-start ceiling, requests/minute. <= 0 (and None) = UNLIMITED,
     # the OPPOSITE polarity from dailyDigestSpendCapUsd below, whose stored 0 reads as
