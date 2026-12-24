@@ -3,7 +3,7 @@
 A claim of another session that restates a fact becomes a closed row of the tier ``restated``. A
 delete of the fact puts the oldest restatement in its place. Each session states the fact in its
 own words, so a marker word shows which text stays after an erase. The tests run on SQLite. The
-PostgreSQL cases are in test_restated_facts_pg.py.
+sweep cases are in test_restated_sweep.py and the PostgreSQL cases in test_restated_facts_pg.py.
 """
 
 # ruff: noqa: F811 -- the imported fixtures are requested by name
@@ -20,10 +20,10 @@ from sqlalchemy import select, update
 from memtrunk_memory import hooks_cli
 from memtrunk_memory.admin import projects as admin_projects
 from memtrunk_memory.admin.envelope import AdminCall, MemoryActor, MemoryAdminError
-from memtrunk_memory.ingestion import consolidation, dedup_sweep
+from memtrunk_memory.ingestion import consolidation
 from memtrunk_memory.repositories import export, purge, session_erasure, session_memory, stats
 from memtrunk_memory.shared.models import MemoryConcept, MemoryProjectShare, SessionMemory
-from tests.dedup_sweep_support import script, settings, verdict_per_pair
+from tests.dedup_sweep_support import script, verdict_per_pair
 from tests.erase_race_support import (
     OTHER_PROJECT,
     PROJECT,
@@ -157,6 +157,7 @@ async def test_a_handover_keeps_a_corrected_fact_closed(
 ) -> None:
     await _restate_then_correct(sm, monkeypatch)
     correction = (await row(sm, CHANGED)).id
+    closed_at = (await row(sm, ONE)).tvalidEnd
 
     for sessions in calls:
         await forget(sm, *sessions)
@@ -168,6 +169,8 @@ async def test_a_handover_keeps_a_corrected_fact_closed(
     for found in await derived(sm):
         if found.content != CHANGED:
             assert found.supersededBy == correction
+        if found.content == TWO and S1 in itertools.chain(*calls):
+            assert found.tvalidEnd == closed_at
 
 
 @pytest.mark.parametrize("erased", [S1, S2])
@@ -197,6 +200,16 @@ async def test_three_sessions_hand_the_fact_over(sm, monkeypatch, order) -> None
             TEXTS[s]: LATEST if TEXTS[s] == oldest else restated(oldest) for s in remaining
         }
         assert await leaks(sm, MARKS[erased]) == []
+
+
+async def test_an_erase_of_two_sessions_hands_the_fact_to_the_third(sm, monkeypatch) -> None:
+    for session_id in (S1, S2, S3):
+        await say(sm, monkeypatch, session_id)
+
+    await forget(sm, S1, S2)
+
+    assert await shapes(sm) == {THREE: LATEST}
+    assert await leaks(sm, MARKS[S1]) == await leaks(sm, MARKS[S2]) == []
 
 
 async def test_a_session_that_states_a_fact_again_folds_into_it(sm, monkeypatch) -> None:
@@ -258,11 +271,11 @@ async def test_the_same_session_id_of_another_project_is_another_session(sm, mon
     assert await shapes(sm) == {ONE: LATEST, TWO: restated(ONE)}
 
 
-@pytest.mark.parametrize("unknown", ["fact", "claim", "claim without a session"])
+@pytest.mark.parametrize("unknown", ["fact", "claim", "both", "claim without a session"])
 async def test_an_unknown_source_counts_as_another_session(sm, monkeypatch, unknown: str) -> None:
-    await say(sm, monkeypatch, S1, source_ids=[999_999] if unknown == "fact" else None)
-    if unknown == "claim":
-        await say(sm, monkeypatch, S1, TWO, source_ids=[999_999])
+    await say(sm, monkeypatch, S1, source_ids=[999_999] if unknown in ("fact", "both") else None)
+    if unknown in ("claim", "both"):
+        await say(sm, monkeypatch, S1, TWO, source_ids=[999_998])
     elif unknown == "claim without a session":
         source = await digest(sm, None, TWO)
         await say(sm, monkeypatch, S1, TWO, source_ids=[source])
@@ -270,6 +283,14 @@ async def test_an_unknown_source_counts_as_another_session(sm, monkeypatch, unkn
         await say(sm, monkeypatch, S1, TWO)
 
     assert await shapes(sm) == {ONE: LATEST, TWO: restated(ONE)}
+
+
+async def test_two_claims_of_unknown_sessions_share_no_restatement(sm, monkeypatch) -> None:
+    await say(sm, monkeypatch, S1)
+    await say(sm, monkeypatch, S2, TWO, source_ids=[999_998])
+    await say(sm, monkeypatch, S3, THREE, source_ids=[999_999])
+
+    assert await shapes(sm) == {ONE: LATEST, TWO: restated(ONE), THREE: restated(ONE)}
 
 
 async def test_a_partly_unknown_lineage_counts_as_another_session(sm, monkeypatch) -> None:
@@ -529,78 +550,6 @@ async def test_lists_and_counts_leave_restatements_out(sm, monkeypatch) -> None:
     assert TWO in [r["content"] for r in page]
 
 
-# The sweep.
-
-
-async def _two_facts(sm, monkeypatch, *, second_session: str = S2) -> tuple[int, int]:
-    """Two latest facts with near wordings. The longer one survives a sweep."""
-    await say(sm, monkeypatch, S1, verdict="DISTINCT")
-    await say(sm, monkeypatch, second_session, TWO, verdict="DISTINCT")
-    return (await row(sm, ONE)).id, (await row(sm, TWO)).id
-
-
-async def _sweep(sm, monkeypatch) -> dict[str, Any]:
-    settings(monkeypatch, consolidationMaxRequestsPerMinute=0.0)
-    script(monkeypatch, verdict_per_pair("DUPLICATE"))
-    return await dedup_sweep.run_dedup_sweep(sm, user_id=USER, project=PROJECT, dry_run=False)
-
-
-async def test_a_sweep_restates_the_loser_of_another_session(sm, monkeypatch) -> None:
-    survivor, loser = await _two_facts(sm, monkeypatch)
-    before = {r.id: r.sourceIds for r in await derived(sm)}
-
-    assert (await _sweep(sm, monkeypatch))["retired"] == 1
-
-    assert await shapes(sm) == {ONE: LATEST, TWO: restated(ONE)}
-    assert {r.id: r.sourceIds for r in await derived(sm)} == before
-    assert (await row(sm, ONE)).reinforcements == 1
-    assert (await row(sm, TWO)).tvalidEnd is not None
-    found = await search(sm, loser, None)
-    assert found == dict.fromkeys(("lexical", "dense", "concept", "chunk"), False)
-
-
-@pytest.mark.parametrize("erased", [S1, S2])
-async def test_an_erase_after_a_sweep_succeeds(sm, monkeypatch, erased: str) -> None:
-    other = S2 if erased == S1 else S1
-    await _two_facts(sm, monkeypatch)
-    await _sweep(sm, monkeypatch)
-
-    await erase(sm, "session", session_id=erased)
-
-    assert await shapes(sm) == {TEXTS[other]: LATEST}
-    assert await leaks(sm, MARKS[erased]) == []
-
-
-async def test_a_sweep_merges_two_facts_of_one_session(sm, monkeypatch) -> None:
-    await _two_facts(sm, monkeypatch, second_session=S1)
-    sources = [r.sourceIds[0] for r in await derived(sm)]
-
-    await _sweep(sm, monkeypatch)
-
-    assert await shapes(sm) == {ONE: LATEST, TWO: ("semantic", False, ONE)}
-    assert (await row(sm, ONE)).sourceIds == sorted(sources)
-
-
-@pytest.mark.parametrize("loser_session", [S1, S2])
-async def test_a_sweep_moves_the_restatements_of_a_loser(
-    sm, monkeypatch, loser_session: str
-) -> None:
-    await _two_facts(sm, monkeypatch, second_session=loser_session)
-    # The same words in capitals fold into the second fact without an adjudicator.
-    await say(sm, monkeypatch, S3, TWO.upper())
-    assert (await shapes(sm))[TWO] == ("semantic", True, None)
-    (third,) = [r for r in await derived(sm) if r.tier == "restated"]
-    assert third.supersededBy == (await row(sm, TWO)).id
-
-    await _sweep(sm, monkeypatch)
-
-    survivor = (await row(sm, ONE)).id
-    (moved,) = [r for r in await derived(sm) if r.id == third.id]
-    assert (moved.tier, moved.supersededBy) == ("restated", survivor)
-    await forget(sm, *{S1, loser_session})
-    assert await shapes(sm) == {moved.content: LATEST}
-
-
 # The erase during the adjudicator call.
 
 
@@ -656,6 +605,37 @@ async def test_an_erase_after_the_target_read_keeps_the_claim(sm, monkeypatch, w
     await claim_is_latest_and_alone(sm)
 
 
+async def test_a_restatement_that_an_erase_moved_stays_a_restatement(sm, monkeypatch) -> None:
+    """The writer folds into the restatement of its session, and the erase commits after that
+    read. The oldest restatement takes the place of the fact, and the folded one follows it."""
+    from memtrunk_memory.repositories import restatement
+
+    await say(sm, monkeypatch, S1)
+    await say(sm, monkeypatch, S3)
+    await say(sm, monkeypatch, S2)
+    # The third session states the older restatement, so it takes over.
+    async with sm() as session, session.begin():
+        await session.execute(
+            update(SessionMemory).where(SessionMemory.content == THREE).values(ts=TS)
+        )
+    adjudicate_with(monkeypatch, nothing)
+    during(
+        monkeypatch,
+        restatement,
+        "reinforce_fact",
+        lambda: erase(sm, "session", session_id=S1),
+        before=True,
+    )
+    await digest(sm, S2, TWO)
+    await clear_consolidated(sm, S2)
+    install(monkeypatch, Claims(), "facts")
+    digests = [d for d in await session_memory.get_unconsumed_digests(sm) if d["content"] != "x"]
+
+    await consolidation.consolidate_episodic_to_semantic(sm, digests)
+
+    assert await shapes(sm) == {THREE: LATEST, TWO: restated(THREE)}
+
+
 async def test_a_row_that_took_the_id_of_the_target_stays_untouched(sm, monkeypatch) -> None:
     await digest(sm, S2, TWO)
     await clear_consolidated(sm, S2)
@@ -667,7 +647,7 @@ async def test_a_row_that_took_the_id_of_the_target_stays_untouched(sm, monkeypa
         await erase(sm, "session", session_id=S1)
         while target not in newcomers:
             newcomers.append(
-                await fact(sm, f"unrelated row {len(newcomers)}", userId=OTHER_USER, sessionId=S3)
+                await fact(sm, f"unrelated row {len(newcomers)}", sessionId=S3, project=PROJECT)
             )
 
     adjudicate_with(monkeypatch, erase_and_reuse)
@@ -676,9 +656,67 @@ async def test_a_row_that_took_the_id_of_the_target_stays_untouched(sm, monkeypa
 
     await consolidation.consolidate_episodic_to_semantic(sm, digests)
 
-    for unrelated in await derived(sm, OTHER_USER):
-        assert (unrelated.reinforcements, unrelated.sourceIds) == (0, None)
-    assert await shapes(sm) == {TWO: LATEST}
+    for unrelated in await derived(sm):
+        if unrelated.content != TWO:
+            assert (unrelated.reinforcements, unrelated.sourceIds) == (0, None)
+    assert (await shapes(sm))[TWO] == LATEST
+
+
+async def test_a_row_that_took_the_id_after_the_candidate_read_is_not_a_target(
+    sm, monkeypatch
+) -> None:
+    from memtrunk_memory.repositories import restatement
+
+    await digest(sm, S2, TWO)
+    await clear_consolidated(sm, S2)
+    await say(sm, monkeypatch, S1)
+    target = (await row(sm, ONE)).id
+    newcomers: list[int] = []
+
+    async def erase_and_reuse() -> None:
+        await erase(sm, "session", session_id=S1)
+        while target not in newcomers:
+            text = f"unrelated row {len(newcomers)}"
+            newcomers.append(await fact(sm, text, sessionId=S3, project=PROJECT))
+
+    adjudicate_with(monkeypatch, nothing)
+    during(monkeypatch, restatement, "stored_rows", erase_and_reuse, before=True)
+    install(monkeypatch, Claims(), "facts")
+    digests = await session_memory.get_unconsumed_digests(sm)
+
+    await consolidation.consolidate_episodic_to_semantic(sm, digests)
+
+    for unrelated in await derived(sm):
+        if unrelated.content != TWO:
+            assert (unrelated.reinforcements, unrelated.sourceIds) == (0, None)
+    assert (await shapes(sm))[TWO] == LATEST
+
+
+async def test_a_claim_of_a_gone_fact_joins_no_restatement_of_that_id(sm, monkeypatch) -> None:
+    await digest(sm, S2, TWO)
+    await clear_consolidated(sm, S2)
+    await say(sm, monkeypatch, S1)
+    target = (await row(sm, ONE)).id
+    newcomers: list[int] = []
+
+    async def erase_and_reuse() -> None:
+        await erase(sm, "session", session_id=S1)
+        while target not in newcomers:
+            text = f"unrelated row {len(newcomers)}"
+            newcomers.append(await fact(sm, text, sessionId=S3, project=PROJECT))
+        # The new row has a restatement of the second session, the session of the claim.
+        await _link(sm, "a restatement of the new row", S2, target)
+
+    adjudicate_with(monkeypatch, erase_and_reuse)
+    install(monkeypatch, Claims(), "facts")
+    digests = await session_memory.get_unconsumed_digests(sm)
+
+    await consolidation.consolidate_episodic_to_semantic(sm, digests)
+
+    found = await shapes(sm)
+    assert found[TWO] == LATEST
+    assert found["a restatement of the new row"][:2] == ("restated", False)
+    assert (await row(sm, "a restatement of the new row")).reinforcements == 0
 
 
 async def test_a_hidden_arm_stores_no_restatement(sm, monkeypatch) -> None:

@@ -110,7 +110,8 @@ async def place_claim(
     )
     if claim_unit and fact_units == [claim_unit]:
         return "joins"
-    if own := await _restatement_of(session, user_id, fact_id, claim_unit):
+    # A row that took the id of the fact can have restatements, so a gone fact has none here.
+    if current and (own := await _restatement_of(session, user_id, fact_id, claim_unit)):
         own_id = own.id
         await reinforce_fact(
             session,
@@ -167,11 +168,7 @@ async def keep_targets(session: AsyncSession, user_id: str) -> None:
     await require_no_erase(session, user_id)
     seen = [row for _, row in written.values() if row]
     alive = await surviving(session, user_id, seen, with_hidden=True)
-    lost = {
-        own_id: target
-        for own_id, (target, row) in written.items()
-        if row is None or target == own_id or target not in alive
-    }
+    lost = {own_id: target for own_id, (target, _) in written.items() if target not in alive}
     groups: dict[tuple[int, str | None], list[SessionMemory]] = {}
     for row in await _restated(session, SessionMemory.userId == user_id, SessionMemory.id.in_(lost)):
         # An erase that committed in between can have handed this row over already.
@@ -192,10 +189,11 @@ async def hand_over(session: AsyncSession, user_id: str, doomed: Select[tuple[in
         SessionMemory.supersededBy.in_(doomed),
         SessionMemory.id.not_in(doomed),
     )
+    states: dict[int, Any] = {}  # many restatements share a target, so each is read once
     facts: dict[int, Any] = {}
     groups: dict[tuple[int, str | None], list[SessionMemory]] = {}
     for heir in heirs:
-        if fact := await _place_of(session, heir, doomed):
+        if fact := await _place_of(session, heir, doomed, states):
             facts[fact.id] = fact
             groups.setdefault((fact.id, heir.project), []).append(heir)
     for (fact_id, _), group in groups.items():
@@ -204,23 +202,30 @@ async def hand_over(session: AsyncSession, user_id: str, doomed: Select[tuple[in
 
 
 async def _place_of(
-    session: AsyncSession, heir: SessionMemory, doomed: Select[tuple[int]]
+    session: AsyncSession,
+    heir: SessionMemory,
+    doomed: Select[tuple[int]],
+    states: dict[int, Any],
 ) -> Any:
     """The doomed fact whose place *heir* must take. A doomed restatement leads on to its own
     target. When that target stays, *heir* points to it and the result is None."""
-    fact = await _doomed_row(session, heir.supersededBy, doomed)
+    fact = await _doomed_row(session, heir.supersededBy, doomed, states)
     seen: set[int] = set()
     while fact.tier == MEMORY_RESTATED_TIER and fact.id not in seen:
         seen.add(fact.id)
-        if (further := await _doomed_row(session, fact.supersededBy, doomed)) is None:
+        if (further := await _doomed_row(session, fact.supersededBy, doomed, states)) is None:
             heir.supersededBy = fact.supersededBy
             return None
         fact = further
     return fact
 
 
-async def _doomed_row(session: AsyncSession, row_id: Any, doomed: Select[tuple[int]]) -> Any:
+async def _doomed_row(
+    session: AsyncSession, row_id: Any, doomed: Select[tuple[int]], states: dict[int, Any]
+) -> Any:
     """The state of the row *row_id* when the running delete removes it, or None."""
+    if row_id in states:
+        return states[row_id]
     statement = select(
         SessionMemory.id,
         SessionMemory.tier,
@@ -228,7 +233,8 @@ async def _doomed_row(session: AsyncSession, row_id: Any, doomed: Select[tuple[i
         SessionMemory.supersededBy,
         SessionMemory.tvalidEnd,
     ).where(SessionMemory.id == row_id, SessionMemory.id.in_(doomed))
-    return (await session.execute(statement)).first()
+    state = states[row_id] = (await session.execute(statement)).first()
+    return state
 
 
 async def _restated(

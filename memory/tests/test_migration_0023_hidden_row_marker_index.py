@@ -277,5 +277,5 @@ async def test_every_count_sends_its_hidden_read_with_the_predicate_of_the_index
 )
 async def test_the_total_read_of_a_count_carries_no_marker_term(db_engine, read) -> None:
     """The first statement is the original read, so its covering index still serves it."""
-    first, _hidden = await _statements_of(read, db_engine)
+    first, _hidden, _restated = await _statements_of(read, db_engine)
     assert "ORIGINCLASS" not in first and "SESSIONKIND" not in first

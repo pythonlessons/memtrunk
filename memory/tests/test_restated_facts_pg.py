@@ -17,7 +17,7 @@ import pytest
 import pytest_asyncio
 
 from memtrunk_memory.ingestion import consolidation
-from memtrunk_memory.repositories import restatement, session_memory
+from memtrunk_memory.repositories import erase_guard, restatement, session_memory
 from memtrunk_memory.shared.models import MemoryBase
 from tests.erase_race_support import (
     PROJECT,
@@ -61,25 +61,30 @@ from tests.test_restated_facts import (  # noqa: F401 (the shared cases run here
     test_a_hidden_arm_stores_no_restatement,
     test_a_procedure_takes_over_as_a_procedure,
     test_a_project_delete_hands_over_to_another_project,
+    test_a_restatement_that_an_erase_moved_stays_a_restatement,
     test_a_purge_that_stops_part_way_leaves_nothing_on_the_next_run,
     test_a_restatement_keeps_its_own_wording_and_source,
     test_a_session_has_one_restatement_of_a_fact,
-    test_a_sweep_merges_two_facts_of_one_session,
-    test_a_sweep_moves_the_restatements_of_a_loser,
-    test_a_sweep_restates_the_loser_of_another_session,
     test_a_writer_restates_a_fact_of_another_session,
-    test_an_erase_after_a_sweep_succeeds,
     test_an_erase_after_the_target_read_keeps_the_claim,
     test_an_erase_around_a_correction_of_another_session,
     test_an_erase_follows_a_chain_of_restatements,
     test_an_erase_inside_the_adjudicator_call_keeps_the_claim,
     test_an_erase_keeps_what_the_other_session_states,
+    test_an_erase_of_two_sessions_hands_the_fact_to_the_third,
     test_an_erase_that_refused_for_a_global_fact_succeeds,
     test_each_search_finds_the_promoted_row,
     test_lists_and_counts_leave_restatements_out,
     test_no_search_finds_a_restatement,
     test_the_oldest_restatement_of_each_project_takes_over,
     test_three_sessions_hand_the_fact_over,
+)
+from tests.test_restated_sweep import (  # noqa: F401 (the shared cases run here too)
+    test_a_sweep_merges_two_facts_of_one_session,
+    test_a_sweep_moves_the_restatements_of_a_loser,
+    test_a_sweep_restates_between_two_facts_of_unknown_sessions,
+    test_a_sweep_restates_the_loser_of_another_session,
+    test_an_erase_after_a_sweep_succeeds,
 )
 
 pytestmark = pytest.mark.skipif(
@@ -168,6 +173,15 @@ async def test_an_erase_that_meets_a_fold_waits_and_the_writer_discards(sm, monk
     assert await leaks(sm, MARKS[S1]) == []
     assert await consolidation.consolidate_working_to_episodic(sm) == 1
     assert await shapes(sm) == {TWO: LATEST}
+
+
+async def test_a_fold_of_its_own_stores_nothing_while_an_erase_runs(sm, monkeypatch) -> None:
+    await say(sm, monkeypatch, S1)
+    async with sm() as holder, holder.begin():
+        await erase_guard.lock_for_erase(holder, USER)
+        await say(sm, monkeypatch, S2)
+
+    assert await shapes(sm) == {ONE: LATEST}
 
 
 async def test_an_erase_waits_for_a_checked_restatement_and_hands_it_over(sm, monkeypatch) -> None:

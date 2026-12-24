@@ -54,8 +54,8 @@ from ..shared.models import (
     IMPORTED_SIDECHAIN_AGENT_ID,
     MEMORY_NON_PROMOTABLE_ORIGIN_CLASSES,
     MEMORY_NON_PROMOTABLE_SESSION_KINDS,
-    MEMORY_ROLES,
     MEMORY_RESTATED_TIER,
+    MEMORY_ROLES,
     MEMORY_TIERS,
     MemoryCaptureTurn,
     MemoryConcept,
@@ -447,7 +447,8 @@ async def _term_stats(
     The counts leave out the hidden rows of the subagent turn-facts stage. A hidden row would
     otherwise change the weight of a term and so change which live rows a search keeps. They leave
     out the restatements too, because many copies of one fact would make its words look common.
-    Only the SQLite full-text path has term statistics. PostgreSQL ranks with ``ts_rank_cd``, which has none.
+    Only the SQLite full-text path has term statistics. PostgreSQL ranks with ``ts_rank_cd``,
+    which has none.
 
     A file with no row of another owner counts through the full-text index alone. Otherwise each
     count joins the table with the ownership clause of the search, so a user never learns the
@@ -470,8 +471,10 @@ async def _term_stats(
     if rows == everyone:
         count = "(SELECT count(*) FROM session_memory_fts WHERE session_memory_fts MATCH :t{i})"
     else:
+        # CROSS JOIN keeps the full-text index as the outer loop. SQLite can otherwise drive from
+        # the rows of the owner and probe the index once for each of them.
         count = (
-            "(SELECT count(*) FROM session_memory_fts JOIN session_memory sm "
+            "(SELECT count(*) FROM session_memory_fts CROSS JOIN session_memory sm "
             "ON sm.id = session_memory_fts.rowid "
             f"WHERE session_memory_fts MATCH :t{{i}} AND {_ownership_clause(user_id, alias='sm.')} "
             f"AND {_not_hidden_sql('sm.')} AND sm.{original})"

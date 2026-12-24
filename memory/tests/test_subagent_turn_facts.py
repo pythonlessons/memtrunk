@@ -561,7 +561,10 @@ async def test_the_live_arm_counts_a_fold_in_the_ledger_and_reinforces_the_store
     first, second = sorted(await _all(SubagentTurnFactRun), key=lambda row: row.reportId)
     assert (first.newRows, first.folded) == (2, 0)
     assert (second.newRows, second.folded) == (0, 2)
-    assert len(await _derived()) == 2
+    # No report row names a session, so each fold keeps a restatement and reinforces its fact.
+    rows = await _derived()
+    assert sorted(row.tier for row in rows) == ["procedural", "restated", "restated", "semantic"]
+    assert {row.reinforcements for row in rows if row.tier != "restated"} == {1}
 
 
 async def test_the_ledger_marker_closes_a_report_and_mode_even_without_a_fence_row(
