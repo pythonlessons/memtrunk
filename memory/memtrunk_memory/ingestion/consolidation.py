@@ -57,7 +57,6 @@ from ..shared.platform.periodic import (
     stop_periodic,
 )
 from ..shared.pricing_catalog import estimate_cost_with_registry
-from ..shared.project_scope import deep_state_for_project
 from ..shared.runtime_config import (
     bool_setting,
     get_settings,
@@ -80,10 +79,9 @@ from .consolidation_backoff import (
 )
 from .consolidation_memory_gate import (
     DeepGateCache,
-    DeepScope,
     MemoryGateDiscard,
     deep_forbidden,
-    load_deep_scope,
+    deep_memory_enabled_for,
     memory_off_verdict,
     require_memory_on,
 )
@@ -300,40 +298,6 @@ def memory_consolidation_enabled() -> bool:
     enrichment.memory_enrichment_enabled().
     """
     return bool_setting("memoryConsolidationEnabled")
-
-
-async def deep_memory_enabled_for(
-    sm: async_sessionmaker[AsyncSession],
-    user_id: str,
-    project: str | None,
-    cache: DeepGateCache,
-) -> bool:
-    """Per-(user, project) Deep memory gate: True when the
-    user has enabled Deep memory (LLM consolidation) for *project* OR for its nearest enabled
-    filesystem-path ancestor, unless a nearer explicit-OFF overrides it (deep_state_for_project).
-    Opt-in / default-OFF unless the user's ADMIN Deep default is ON (the root default of a project
-    with no explicit ancestor), and always OFF under an admin FORBID; a None project (the "(none)"
-    bucket) is NEVER eligible. The user's ``DeepScope`` (explicit sets plus the admin verdict) is
-    loaded once and cached in *cache* (keyed by user_id) for the caller's scan. FAIL-SAFE: any lookup error resolves to False (skip) and never raises — the
-    worker survives, and a gate failure can never trigger unpaid-for LLM spend on an unverified
-    project (a transient error just defers to the next tick).
-    """
-    if project is None:
-        return False
-    if user_id not in cache:
-        try:
-            async with sm() as session:
-                cache[user_id] = await load_deep_scope(session, user_id)
-        except Exception as exc:  # noqa: BLE001 — fail-safe skip, never break the worker
-            logger.warn(
-                f"[MemoryConsolidation] deep-memory gate lookup failed for user_id={user_id}: "
-                f"{type(exc).__name__}"
-            )
-            return False
-    enabled, disabled, root_default, forbidden = DeepScope(*cache[user_id])
-    if forbidden:
-        return False
-    return deep_state_for_project(project, enabled, disabled, root_default=root_default)
 
 
 async def _insert_derived_row(
