@@ -27,7 +27,7 @@ The stage works in these steps:
 
 1. It cuts the turns into windows and sends one request for each window to the digest summarizer.
 2. It parses each reply with the digest parser. It drops claims that fail the quality gate. The gate is on unless an admin turns off `memoryFactQualityGateEnabled`. It also drops claims that a grammar tag in the transcript text delimited, because a forged tag can fake a claim.
-3. It checks each claim against the rows that the user already has. The stage folds a claim that repeats a stored row.
+3. It checks each claim against the rows that the user already has. The stage folds a claim that repeats a stored row. A claim that repeats a fact of another session becomes a [restatement](../memory/README.md#a-restated-fact).
 4. It writes the new claims as `semantic` rows (facts) and `procedural` rows (procedures).
 
 Nothing in the stage can fail, retry or remove the report. The stage logs a failure and the report stays.
@@ -119,7 +119,7 @@ The table `subagent_turn_fact_run` holds one row for each processed run and each
 
 - `userId`, `reportId`, `mode` and `arm`.
 - `status`: `ok`, `no_items` or `skipped`.
-- Counts: `inputChars`, `windows`, `truncatedWindows`, `items`, `rejects`, `folded`, `newRows` and `wouldSupersede`. The stage always writes 0 in `truncatedWindows`.
+- Counts: `inputChars`, `windows`, `truncatedWindows`, `items`, `rejects`, `folded`, `newRows` and `wouldSupersede`. The stage always writes 0 in `truncatedWindows`. `folded` counts each claim that repeats a stored row, also one that becomes a restatement. `newRows` does not count restatements.
 - `model`, `promptHash` and `costUsd`.
 - `createdAt`.
 

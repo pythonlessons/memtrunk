@@ -750,10 +750,10 @@ class MemorySettings(
     memory_dedup_adjudicator_confidence_bar: Annotated[float, Field(gt=0.0, le=1.0)] = 0.90
     # Max candidate facts sent to the adjudicator per new fact (bounds per-call spend).
     memory_dedup_candidates_per_fact: Annotated[int, Field(ge=1, le=25)] = 5
-    # "Known facts" context shown to the adjudicator so it can compare a new fact
-    # against what's already stored. Master switch.
+    # "Known facts": stored facts of the same session that the digest prompt shows, so the model
+    # does not state one again. Master switch.
     memory_known_facts_enabled: bool = True
-    # Max known facts injected into the adjudicator context.
+    # Max known facts in the digest prompt.
     memory_known_facts_k: Annotated[int, Field(ge=0, le=100)] = 20
     # Char budget for the known-facts context block.
     memory_known_facts_max_chars: Annotated[int, Field(ge=0, le=40_000)] = 4000

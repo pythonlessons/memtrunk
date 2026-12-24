@@ -16,6 +16,7 @@ number lives in `pyproject.toml`.
 - [Run the service](#run-the-service)
 - [Project sharing](#project-sharing)
 - [Saved recall blocks and erases](#saved-recall-blocks-and-erases)
+- [Facts and sessions](#facts-and-sessions)
 - [Lock files](#lock-files)
 - [Configuration](#configuration)
   - [Subagent turn facts](#subagent-turn-facts)
@@ -148,6 +149,70 @@ If your program runs a hop itself, pass a new `RowSources` object for each hop t
 same object to `append_hop_entry`. Without it, a hop shows no agent report, and a save is refused while
 report recall is on or if an erase ran in the last 10 minutes. A block saved without it is cleared by
 each later erase. For another way to delete rows, call `reset_owner(user_id=...)` after the commit.
+
+## Facts and sessions
+
+A session is one user, one project and one session id. The wording of a stored fact comes from one
+session. The limits below give the exceptions.
+
+### A restated fact
+
+- When a session states a stored fact of its own again, memory adds the new source to the fact.
+- When another session states it, memory stores that claim as its own row in the tier `restated`.
+  Memory closes that row behind the stored fact. The row keeps its own text and source. The stored
+  fact still gets more confidence and importance. A source that is missing, or that has no session, counts as
+  another session.
+- A second restatement by the same session folds into the row of that session. So each other
+  session that restates a fact adds one row.
+- The duplicate sweep follows the same rule. The fact that stays keeps its own sources. A duplicate
+  of another session becomes a restatement.
+
+An erase of a session then works as follows.
+
+- When you erase the session of the fact, the oldest restatement takes its place. The other
+  restatements then point to it. A closed fact stays closed, so an erase does not undo a
+  correction.
+- When you erase a session that restated the fact, only its own row goes. The stored fact stays.
+- A project delete and a delete of the rows with no project hand facts over in the same way. A
+  restatement takes over in its own project only.
+
+No search shows a restatement, and lists and counts hide it. `GET /v1/admin/memories?tier=restated`
+shows it, and `GET /v1/admin/export` holds it. An importer must not send `restated` as a tier. The
+ingest API accepts only `working`, `episodic`, `semantic`, `procedural` and `knowledge`.
+
+### Known facts in a prompt
+
+The digest, the facts of an agent report and the subagent turn facts can show stored facts to the
+model, so that it does not state one again. A prompt shows facts of its own session only.
+
+- A fact qualifies when each of its sources is in that session. A fact with no source counts by its
+  own session. A restatement is never shown.
+- The first digest of a session has no known facts, so it needs no embedding for the lookup.
+- `memoryKnownFactsEnabled` (default on) turns the block on or off. `memoryKnownFactsK` (default 20,
+  0 to 100) is the most facts in it. `memoryKnownFactsMaxChars` (default 4000, 0 to 40000) is its
+  character budget.
+- The lookup compares the query with each qualified fact. It reads at most the newest 500 facts that
+  name the session.
+
+The model does not see the claims of other sessions. So a correction across sessions depends on the
+duplicate check. For example, one session says that the port is 4000, and a later one says that it
+is 5000. Both claims stay latest in these cases:
+
+- `memoryDedupAdjudicatorEnabled` is off, or no summarizer can serve the check.
+- The two claims are too far apart for `memoryDedupCandidateFloor`.
+- The verdict is below `memoryDedupAdjudicatorConfidenceBar`.
+
+### Limits
+
+- Rows that exist before the upgrade do not change. A fact that already has sources of two sessions
+  still makes an erase of one of them refuse. No prompt shows it.
+- A graph relation that two sessions share still makes an erase refuse
+  ([issue 122](https://github.com/pythonlessons/memtrunk/issues/122)).
+- The two stages that mine old digests can still store a fact with sources of several sessions. They
+  read only digests from before the current writer.
+- An erase does not undo a correction.
+- The rows of restatements grow with the number of sessions. In a synthetic SQLite test, 200
+  sessions stated the same 20 facts. The store got 3980 more rows and grew by 9 MB.
 
 ## Lock files
 
@@ -942,8 +1007,8 @@ A hook needs the model for the vectors of new facts. It gives the model the same
   them share `lookahead` slots in one batch. A batch has at most `lookahead` early calls in flight,
   plus up to `consolidationMaxConcurrency` inline calls of the sessions that the engine stores.
 - With known facts on (`memoryKnownFactsEnabled` and `memoryKnownFactsK` above 0), the lookahead
-  has no effect. The batch then runs exactly as it runs with a lookahead of 1, because each
-  digest reads the facts that the sessions before it stored.
+  has no effect. The batch then runs exactly as it runs with a lookahead of 1. A digest reads the
+  [known facts](#known-facts-in-a-prompt) that earlier digests of its session stored.
 - Before each early call, the engine reads the memory gate of the user again. It starts no more
   early calls for that user when the gate is off, when the read fails, when a call fails, or when
   a session is not consolidated. An early call that is already in flight when an admin turns
