@@ -18,7 +18,7 @@ import contextlib
 import functools
 import time
 from collections.abc import Callable, Coroutine
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from types import SimpleNamespace
 from typing import Any, NamedTuple
 
@@ -93,7 +93,7 @@ from .ledger import (
     seed_from_parent,
     validate_ledger,
 )
-from .ledger_erase import RowSources
+from .ledger_erase import RowSources, ShareRecord
 from .local_selection import LocalSelectionProvider, local_selection_provider
 from .loop_reading import (
     arm_mechanism_note,
@@ -113,6 +113,15 @@ from .report_consent import block_starts, replayable
 from .search_tool import (
     arm_memory_search_tool,
     memory_search_tool_armed,
+)
+from .share_check import (
+    check_recalled_block,
+    checked_context,
+    checked_entries,
+    covered,
+    item_sharing,
+    shares_hold,
+    shares_of,
 )
 from .share_scope import _expand_share_scope
 from .subagent_recall import SubagentRecall, resolve_subagent_recall
@@ -446,6 +455,8 @@ class _LedgerContext:
     ledger: SessionLedger | None
     seeded: bool = False
     since: int = 0
+    # The records that a pool check of this request passed.
+    checked: set[ShareRecord] = field(default_factory=set)
 
 
 def _ledger_context(
@@ -574,7 +585,7 @@ async def _persist_seeded_event(
         logger.debug(f"[memory] seeded-event persist failed: {type(exc).__name__}")
 
 
-def _side_request_replay(
+async def _side_request_replay(
     *,
     user_id: str,
     pin_key: str | None,
@@ -601,6 +612,7 @@ def _side_request_replay(
 
     An invalid, absent or expired ledger — own or parent's — replays nothing for THIS request
     and is left exactly as found. So is a ledger whose agent reports *policy* does not let replay.
+    A ledger that fails the pool check replays nothing.
     Never raises: any unexpected shape degrades to no replay.
     """
     if pin_key is None:
@@ -610,12 +622,12 @@ def _side_request_replay(
             return ()
         ledger = peek_ledger(user_id=user_id, pin_key=pin_key)
         if ledger and validate_ledger(ledger, messages) and replayable(ledger, policy):
-            return tuple(ledger.entries)
+            return await checked_entries(user_id, ledger)
         if parent_pin_key is None or parent_pin_key == pin_key:
             return ()
         parent = peek_ledger(user_id=user_id, pin_key=parent_pin_key)
         if parent and validate_ledger(parent, messages) and replayable(parent, policy):
-            return tuple(parent.entries)
+            return await checked_entries(user_id, parent)
         return ()
     except Exception as exc:  # noqa: BLE001 — a fork degrades to no replay, never raises
         logger.warn(
@@ -741,8 +753,10 @@ def _ledger_memory(
         ledger = latch_eager_recall(user_id=ctx.user_id, pin_key=ctx.pin_key, messages=ctx.messages)
         if not block:
             recall_metrics.record_empty_recall_latch(user_id=ctx.user_id)
-    # A request that started before the consent ended can save a report here meanwhile.
-    if ledger is not None and not replayable(ledger, scope.agent_policy):
+    # A request that started before the consent or the pool changed can save here meanwhile.
+    if ledger is not None and not (
+        replayable(ledger, scope.agent_policy) and covered(ctx.user_id, ledger, ctx.checked)
+    ):
         reset_ledger(user_id=ctx.user_id, pin_key=ctx.pin_key)
         ledger, ephemeral = None, block
     entries = tuple(ledger.entries) if ledger is not None else ()
@@ -891,6 +905,8 @@ async def _check_recall_gates_and_fork_replay(
     Returns ``(proceed, short_circuit_result)``."""
     arm_mechanism_note(eligible=False)
     arm_memory_search_tool(eligible=False, loop_reading_on=False)
+    # A host can build twice on one request, and the pool can change between the two.
+    request.state._memory_share_scope = None
     if not (memory_injection_enabled() and user_id and _memory_opt_in(request)):
         return False, None
     if await open_principal(request, user_id, local_fail_open=True) is None:
@@ -909,7 +925,7 @@ async def _check_recall_gates_and_fork_replay(
         return False, RecalledMemory(
             block=None,
             loop=None,
-            replay=_side_request_replay(
+            replay=await _side_request_replay(
                 user_id=user_id,
                 pin_key=pin_key,
                 parent_pin_key=parent_pin_key,
@@ -1188,6 +1204,8 @@ def _record_and_schedule_recall_persistence(
     ledger_ctx: _LedgerContext | None,
     subagent_recall: SubagentRecall,
     since: int,
+    shares: set[ShareRecord],
+    pool_holds: bool,
 ) -> RecalledMemory | None:
     """Record recall metrics, schedule summary/event/access persistence, and wrap final memory."""
     from ..observability.recall_metrics import (  # noqa: PLC0415
@@ -1203,9 +1221,14 @@ def _record_and_schedule_recall_persistence(
         scope_user_id=scope.scoped_user_id,
     )
     starts = block_starts(scope.agent_policy, selection.delivery_rows, selection.rendered_ids)
-    sources = RowSources(owners, since, starts)
+    sources = RowSources(owners, since, starts, shares)
+    if not pool_holds:
+        # The event of a block that a pool change refused keeps no id of any recalled row.
+        recall_result = replace(recall_result, rows=[], pool_ids=[], top_relevance=None)
+        selection = replace(selection, inblock=InblockDedupResult([], None))
+        rows = recall_result.rows
     # The one gate for the ledger path and the path without a ledger.
-    if refused := ledger_erase.is_stale(user_id, sources):
+    if refused := not pool_holds or ledger_erase.is_stale(user_id, sources):
         no_drops = replace(selection.inblock, drops=())
         selection = replace(selection, block=None, rendered_ids=[], rendered_chars=[])
         selection = replace(selection, experiment=None, snapshot=None, inblock=no_drops)
@@ -1239,7 +1262,7 @@ def _record_and_schedule_recall_persistence(
     experiment = selection.experiment
     inblock = selection.inblock
 
-    if not rows:
+    if not rows and pool_holds:
         outcome = "empty"
     elif refused or recall_result.abstain or selection.gate_empty:
         outcome = "abstained"
@@ -1449,6 +1472,7 @@ async def _build_recalled_memory(
         messages=messages,
         policy=await request_agent_policy(request, user_id),
     )
+    ledger_ctx = await checked_context(request, ledger_ctx)
     raw_query = get_query_text()
     if not raw_query and ledger_ctx is None and not mechanism_note_armed():
         return None
@@ -1527,6 +1551,9 @@ async def _build_recalled_memory(
                 question_type=question_type,
                 request_now=request_now,
             )
+        shares, pool_holds, ledger_ctx = await check_recalled_block(
+            user_id, scope, selection=selection, read=outcome.read, ctx=ledger_ctx
+        )
         return _record_and_schedule_recall_persistence(
             request=request,
             scope=scope,
@@ -1545,6 +1572,8 @@ async def _build_recalled_memory(
             ledger_ctx=ledger_ctx,
             subagent_recall=subagent_recall,
             since=since,
+            shares=shares,
+            pool_holds=pool_holds,
         )
     except Exception as exc:  # noqa: BLE001 — memory injection must never break the proxy
         arm_mechanism_note(eligible=False)
@@ -1853,6 +1882,10 @@ async def execute_mcp_recall(
     call with *tiers* skips the gate, because the gate scores the unrestricted pool, and reports
     the reason ``tiers``.
 
+    Each item has ``shared``: whether the row is of another member of the pool. No item names that
+    member, and ``sessionId`` of a shared item is None. A row without an owner counts as shared when
+    the scope holds more than one user.
+
     *max_chars* is a further ceiling for the rendered block. It applies to the gate and to the
     original path alike, and it can only lower the product budget. When it is set, ``items`` hold
     the rows that the block shows. When it is not set, nothing changes.
@@ -1906,7 +1939,9 @@ async def execute_mcp_recall(
         shown = set(rendered.rendered_ids)
         rows = [row for row in rows if row.get("id") in shown]
     owners = ledger_erase.row_owners(rows, scope.scoped_user_id)
-    if ledger_erase.is_stale(user_id, RowSources(owners, since)):
+    shown_to = ((row, ledger_erase.row_users(row, scope.scoped_user_id)) for row in rows)
+    pool_holds = await shares_hold(user_id, shares_of(user_id, scope.effective_project, shown_to))
+    if not pool_holds or ledger_erase.is_stale(user_id, RowSources(owners, since)):
         return empty if selection is None else empty | {"selection": selection | {"kept": 0}}
     _schedule(
         lambda: _persist_mcp_recall(
@@ -1922,7 +1957,11 @@ async def execute_mcp_recall(
         )
     )
     result = empty | {
-        "items": [{field: row.get(field) for field in _MCP_ITEM_FIELDS} for row in rows],
+        "items": [
+            {field: row.get(field) for field in _MCP_ITEM_FIELDS}
+            | item_sharing(row, scope.scoped_user_id, user_id)
+            for row in rows
+        ],
         "formatted": rendered.text or "",
     }
     return result if selection is None else result | {"selection": selection}

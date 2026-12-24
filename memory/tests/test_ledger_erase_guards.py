@@ -179,6 +179,7 @@ async def _run_hop(sources: RowSources | None) -> str | None:
         share_authorized_projects={READER: [PROJECT], ERASED: [PROJECT]},
         cross_project=False,
         sources=sources,
+        pool_project=PROJECT,
     )
 
 

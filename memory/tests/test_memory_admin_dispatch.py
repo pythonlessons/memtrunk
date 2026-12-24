@@ -87,6 +87,7 @@ _PARAMS: dict[str, dict[str, Any]] = {
     "ingest.write": {"body": {"turns": [], "captureAllowed": False}},
     "projects.share": {"body": {"project": "/p", "state": "off"}},
     "projects.share_fan_out": {"body": {"oldProject": "/a", "newProject": "/b"}},
+    "reads.owned": {"body": {"ids": [1]}},
     "projects.known_sources": {},
     "projects.source_add": {"body": {"project": "/a", "sourceProject": "/b"}},
     "projects.source_recall": {"body": {"project": "/a", "sourceProject": "/b", "state": "on"}},

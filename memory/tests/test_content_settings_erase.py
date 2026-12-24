@@ -316,6 +316,7 @@ async def test_a_hop_in_the_process_saves_the_owners_of_its_rows(db_session):
         share_authorized_projects={READER: [PROJECT], ERASED: [PROJECT]},
         agent_reports=True,
         sources=sources,
+        pool_project=PROJECT,
     )
     assert rendered is not None and "zq-own-rep" in rendered and "zq-rep" not in rendered
     assert ledger_module.append_hop_entry(
