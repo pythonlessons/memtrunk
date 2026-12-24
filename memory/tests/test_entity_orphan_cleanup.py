@@ -341,9 +341,6 @@ async def test_the_digest_writes_only_graph_rows_after_the_shared_lock(sql_log, 
     async def insert(sm, row, **_kw):
         return 99
 
-    async def nothing(sm, **_kw):
-        return 0
-
     async def no_facts(sm, **_kw):
         return [], []
 
@@ -363,10 +360,11 @@ async def test_the_digest_writes_only_graph_rows_after_the_shared_lock(sql_log, 
     monkeypatch.setattr(consolidation, "embed_documents_off_loop", embed)
     monkeypatch.setattr(consolidation, "_insert_derived_row", insert)
     monkeypatch.setattr(consolidation, "_known_facts_for_digest", no_facts)
-    monkeypatch.setattr(consolidation, "ingest_facts", nothing)
-    monkeypatch.setattr(consolidation, "_ingest_procedures", nothing)
-    # The turn has no stored row, so the source check is stubbed.
+    # The turn has no stored row, so the source check is stubbed. No admission runs, so the
+    # consent check is stubbed too.
     monkeypatch.setattr(consolidation, "require_sources", nothing_to_check)
+    monkeypatch.setattr(consolidation, "require_memory_on", nothing_to_check)
+    monkeypatch.setattr(consolidation, "require_memory_still_on", nothing_to_check)
 
     async def report(phase: str) -> None:
         sql_log.append(f"step {phase}")

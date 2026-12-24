@@ -16,6 +16,10 @@ so it cannot be a per-project ``gate_off``. It is released as ``user_memory_off`
 hard off, because ``gate_off`` parking is expired by the retention sweep and an admin forbid must
 never cause a deletion.
 
+The worker asks before it spends. A user can withdraw while a model call runs. So
+`require_memory_still_on` asks again before a later call, and `require_memory_on` asks in the
+write transaction.
+
 Fail-open vs fail-safe, decided here so no caller re-derives it:
 - local mode (``auth_enabled`` False) and ids with NO mirror row (the evaluation harness) are never
   hard off;
@@ -31,20 +35,24 @@ from typing import Any, NamedTuple
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..repositories import principals
+from ..repositories.erase_guard import begin_write
 from ..shared.memory_state import deep_root_default, deep_state
 from ..shared.platform.logs import logger
+from ..shared.project_scope import deep_state_for_project
 from ..shared.runtime_config import get_settings
 
 
 class MemoryGateDiscard(Exception):
-    """Raised by ``_digest_and_store`` just before its write transaction when the user's memory
-    went hard OFF (or could not be re-read) during the LLM calls: the output is discarded and
-    nothing is written. The spend already incurred stays on the caller's meter, which charges it.
-    ``error`` is the lookup failure, or None when the user is simply off."""
+    """Raised by ``require_memory_on`` when the consent went away (or could not be read) during
+    the model calls: no later call is made, a write transaction rolls back and nothing is stored. The
+    spend already incurred stays on the caller's meter, which charges it. ``error`` is the lookup
+    failure, or None. ``project_off`` is True when only the Deep memory switch of the project is
+    off, and False for a hard off of the user."""
 
-    def __init__(self, error: Exception | None = None) -> None:
+    def __init__(self, error: Exception | None = None, *, project_off: bool = False) -> None:
         super().__init__()
         self.error = error
+        self.project_off = project_off
 
 
 class DeepScope(NamedTuple):
@@ -107,9 +115,43 @@ async def memory_off_verdict(
         return set(), exc
 
 
-async def discard_if_memory_off(sm: async_sessionmaker[AsyncSession], user_id: str) -> None:
-    """Raise :class:`MemoryGateDiscard` when *user_id* is hard off now (fresh read) or the read
-    failed - called after the LLM calls and before any write."""
-    off, error = await memory_off_verdict(sm, {user_id})
-    if off or error is not None:
-        raise MemoryGateDiscard(error)
+async def require_memory_on(
+    session: AsyncSession, user_id: str, project: str | None, *, lock: bool = True
+) -> None:
+    """Raise :class:`MemoryGateDiscard` unless *user_id* may have rows of *project* stored now.
+
+    Call it in the write transaction, after the inserts and before the source check. It reads the
+    hard off of the user and the Deep memory switch of the project. A failed read counts as "do
+    not write".
+
+    With *lock*, it first locks the mirror rows of the user in shared mode. Each mirror write that
+    changes a user changes the principal row, so it cannot commit between this check and the
+    commit. On SQLite the write lock does the same for every writer.
+    """
+    try:
+        if lock:
+            await begin_write(session)
+            await principals.lock_gate_rows(session, user_id)
+        if get_settings().auth_enabled and await principals.hard_off_user_ids(session, [user_id]):
+            raise MemoryGateDiscard
+        scope = await load_deep_scope(session, user_id)
+    except MemoryGateDiscard:
+        raise
+    except Exception as exc:  # noqa: BLE001 - an unread consent stores nothing
+        logger.warn(f"[MemoryConsolidation] memory gate lookup failed: {type(exc).__name__}")
+        raise MemoryGateDiscard(exc) from exc
+    if scope.forbidden:
+        raise MemoryGateDiscard
+    if project is None or not deep_state_for_project(
+        project, scope.enabled, scope.disabled, root_default=scope.root_default
+    ):
+        raise MemoryGateDiscard(project_off=True)
+
+
+async def require_memory_still_on(
+    sm: async_sessionmaker[AsyncSession], user_id: str, project: str | None
+) -> None:
+    """The check of `require_memory_on` in a short session of its own, with no lock. Call it before
+    a later model call or embedding call. It does not decide the write."""
+    async with sm() as session:
+        await require_memory_on(session, user_id, project, lock=False)

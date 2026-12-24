@@ -8,7 +8,9 @@ decay reads that tier.
 Each delete of a fact calls ``hand_over`` first, in the same transaction, so a restatement takes
 the place of the fact. SQLite gives a deleted id to a new row, and an erase can commit during a
 model call. So a writer checks the identity of each row that it folded into or retired before it
-commits (``require_targets``). It stores nothing when one is gone.
+commits (``require_targets``). It stores nothing when one is gone. The model calls run before the
+write transaction. So a fold reads its row again, and a retirement closes a latest row only
+(``retire_latest``).
 
 Lock order: a transaction that writes restatements and facts writes the restatements first. A fold
 writes its restatement before its fact, and a sweep moves the restatements of its losers before it
@@ -66,10 +68,11 @@ Unit = tuple[str | None, str]
 async def stored_rows(
     session: AsyncSession, user_id: str, ids: Collection[int], *, with_hidden: bool = False
 ) -> dict[int, dict[str, Any]]:
-    """The identity and the sources of each row of *ids* that *user_id* owns, by id. A row with
-    the hidden subagent marker is left out unless *with_hidden*. A retirement can give a fact
-    that marker, and that does not remove it."""
-    columns = [getattr(SessionMemory, name) for name in (*_IDENTITY, "sourceIds")]
+    """The identity, the sources, the confidence and the importance of each row of *ids* that
+    *user_id* owns, by id. A row with the hidden subagent marker is left out unless
+    *with_hidden*. A retirement can give a fact that marker, and that does not remove it."""
+    names = (*_IDENTITY, "sourceIds", "confidence", "importance")
+    columns = [getattr(SessionMemory, name) for name in names]
     found: dict[int, dict[str, Any]] = {}
     for chunk in batched(ids, _ID_CHUNK):
         statement = select(SessionMemory.id, *columns).where(
@@ -180,8 +183,43 @@ async def fold_session(
 
 def expect_target(session: AsyncSession, row_id: int, seen: Mapping[str, Any] | None) -> None:
     """Note that this transaction writes to the row *row_id*. *seen* is that row as read before
-    the adjudicator call, or None when it was gone or had other text at that read."""
-    session.info.setdefault(_TARGETS, {})[row_id] = seen
+    the adjudicator call, or None when it was gone or had other text at that read. For a row that
+    this transaction inserted, it is the row as read after the insert.
+
+    Another row under an id that is already noted means that SQLite gave the id of an erased row
+    to a new one. The id is then noted as gone, so the first note is never lost."""
+    targets = session.info.setdefault(_TARGETS, {})
+    if row_id in targets and (
+        (first := targets[row_id]) is None
+        or seen is None
+        or any(first[name] != seen[name] for name in _IDENTITY)
+    ):
+        seen = None
+    targets[row_id] = seen
+
+
+async def retire_latest(
+    session: AsyncSession,
+    *,
+    memory_id: int,
+    user_id: str,
+    new_id: int,
+    tvalid_end: str,
+) -> bool:
+    """Close the row *memory_id* for its successor *new_id*, as ``supersede_memory`` does, but
+    only while it is latest. False when another writer closed it first. That successor then
+    stays. The update checks the state itself, so no close can slip in between."""
+    statement = (
+        update(SessionMemory)
+        .where(
+            SessionMemory.id == memory_id,
+            SessionMemory.userId == user_id,
+            SessionMemory.isLatest.is_(True),
+        )
+        .values(isLatest=False, supersededBy=new_id, tvalidEnd=tvalid_end)
+        .returning(SessionMemory.id)
+    )
+    return (await session.execute(statement)).first() is not None
 
 
 async def place_claim(

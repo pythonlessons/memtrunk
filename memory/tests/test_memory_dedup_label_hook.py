@@ -13,9 +13,10 @@ from typing import Any
 import pytest
 from sqlalchemy import func, select
 
-from memtrunk_memory.ingestion import consolidation
 from memtrunk_memory.ingestion.adjudicator import ADJUDICATOR_PROMPT_SHA256, Verdict
 from memtrunk_memory.ingestion.dedup_label_hook import LabelRun, claim_for, emit_dedup_labels
+from memtrunk_memory.ingestion.ingest_apply import apply_ingest_plan
+from memtrunk_memory.ingestion.ingest_plan import plan_tiers
 from memtrunk_memory.shared import extensions
 from memtrunk_memory.shared.dedup_label_batch import DedupLabelBatch, LabelClaim
 from memtrunk_memory.shared.extensions import MemoryExtension
@@ -94,27 +95,18 @@ async def _ingest_shared(
     facts: list[dict[str, Any]], *, procedures: list[str] | None = None, session_id: str = "s-1"
 ) -> None:
     sm = get_memory_sessionmaker()
+    plans = await plan_tiers(
+        sm,
+        facts=facts,
+        procedures=procedures or [],
+        user_id=USER,
+        event_ts=LATER_TS,
+        project=None,
+        source_session_id=session_id,
+    )
     async with sm() as session:
-        if procedures is None:
-            await consolidation.ingest_facts(
-                sm,
-                user_id=USER,
-                facts=facts,
-                source_ids=[7],
-                event_ts=LATER_TS,
-                session=session,
-                source_session_id=session_id,
-            )
-        else:
-            await consolidation._ingest_procedures(
-                sm,
-                user_id=USER,
-                procedures=procedures,
-                source_ids=[7],
-                event_ts=LATER_TS,
-                session=session,
-                source_session_id=session_id,
-            )
+        for plan in plans:
+            await apply_ingest_plan(sm, plan, source_ids=[7], session=session)
         await session.commit()
 
 

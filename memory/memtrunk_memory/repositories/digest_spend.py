@@ -20,16 +20,15 @@ longer holds the shared row lock until that transaction commits. The reads
 check sees every charge of this process. All buffer state is touched from one event loop, with
 no ``await`` between a read and its write, so it needs no lock.
 
-A charge on a session from ``charging_session`` does not join the transaction of that session. It
-waits in an in-process total until the session closes, and then it goes the way of a charge with
-no session. So a rollback keeps the charge. The cap reads count it while it waits.
+No caller in this package charges inside its own transaction, so a rollback of a write keeps the
+charge. An extension package can pass its session to ``add_daily_cost``.
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Coroutine
-from contextlib import asynccontextmanager, suppress
+from collections.abc import Coroutine
+from contextlib import suppress
 from typing import Any
 
 from sqlalchemy import case, select, update
@@ -48,32 +47,10 @@ _pending: dict[tuple[str, str], tuple[float, int]] = {}
 _flush_sm: async_sessionmaker[AsyncSession] | None = None
 _flush_task: asyncio.Task[None] | None = None
 _flush_stop: asyncio.Event | None = None
-# The charges of the open charging sessions. Each one stays here until its write ends.
-_deferred: dict[tuple[str, str], tuple[float, int]] = {}
-# The key of ``session.info`` that marks a charging session.
-_HELD = "digest_spend_held"
-
-_Charges = list[tuple[tuple[str, str], float]]
 
 
 def _buffered_cost(user_id: str, bucket_day: str) -> float:
-    key = (user_id, bucket_day)
-    return _pending.get(key, (0.0, 0))[0] + _deferred.get(key, (0.0, 0))[0]
-
-
-def _add(
-    totals: dict[tuple[str, str], tuple[float, int]], key: tuple[str, str], cost: float
-) -> None:
-    total, count = totals.get(key, (0.0, 0))
-    totals[key] = (total + cost, count + 1)
-
-
-def _release(key: tuple[str, str], cost: float) -> None:
-    total, count = _deferred[key]
-    if count > 1:
-        _deferred[key] = (total - cost, count - 1)
-    else:
-        del _deferred[key]
+    return _pending.get((user_id, bucket_day), (0.0, 0))[0]
 
 
 class SpendBucketMissingError(LookupError):
@@ -89,18 +66,17 @@ async def get_daily_cost(
 ) -> float:
     """Return *user_id*'s accumulated estimated digest spend for *bucket_day* (0.0 if none).
 
-    Includes spend that this process still buffers or holds for a charging session, so a cap
-    check sees every charge made here whether or not it has reached the database. These totals
-    are read before the database. A write that lands between the two reads can only make the
-    result too high, never too low.
+    Includes spend that this process still buffers, so a cap check sees every charge made here
+    whether or not it has reached the database. This total is read before the database. A write
+    that lands between the two reads can only make the result too high, never too low.
 
     Raises on a DB error — the worker's budget gate treats any lookup failure as
     over-cap (skip, never spend), so this must surface rather than silently return 0.
 
     *session*: when given, the read runs on it directly instead of opening a
-    separate one — required whenever a caller (e.g. the adjudicator) is invoked while
-    mid-transaction on a shared session; see `session_memory.get_semantic_facts`'
-    docstring for why this is a correctness requirement under the SQLite test engine.
+    separate one — required whenever a caller is mid-transaction on a shared session; see
+    `session_memory.get_semantic_facts`' docstring for why this is a correctness requirement
+    under the SQLite test engine.
     """
     buffered = _buffered_cost(user_id, bucket_day)
     stmt = select(DigestSpendDaily.costUsd).where(
@@ -151,42 +127,20 @@ async def add_daily_cost(
     While buffering is on (`start_buffering`) the charge only joins the in-process total. The
     call returns at once and touches neither the database nor *session*. `flush_pending` writes it.
 
-    *session*: when given (and buffering is off), the upsert flushes onto it and the CALLER
-    commits, joining the caller's shared transaction (see `get_daily_cost`'s docstring for why).
-    When omitted (default), unchanged: its own session + commit. A session from
-    `charging_session` is different: the call does not touch the database, and the charge is
-    written after that session closes.
+    *session* is for extension packages, for example to charge two buckets together. No caller in
+    this package passes it. While buffering is off, the upsert joins the transaction of *session*,
+    and the CALLER commits. Without it, the upsert commits on its own session.
     """
-    key = (user_id, bucket_day)
     if _buffering:
-        _add(_pending, key, cost_usd)
+        total, count = _pending.get((user_id, bucket_day), (0.0, 0))
+        _pending[(user_id, bucket_day)] = (total + cost_usd, count + 1)
         return
     if session is not None:
-        if (held := session.info.get(_HELD)) is None:
-            await _upsert(session, user_id, bucket_day, cost_usd, 1)
-        else:
-            held.append((key, cost_usd))
-            _add(_deferred, key, cost_usd)
+        await _upsert(session, user_id, bucket_day, cost_usd, 1)
         return
     async with sm() as owned:
         await _upsert(owned, user_id, bucket_day, cost_usd, 1)
         await owned.commit()
-
-
-async def _write_held(sm: async_sessionmaker[AsyncSession], held: _Charges) -> None:
-    try:
-        while held:
-            (user_id, bucket_day), cost = held[0]
-            try:
-                await add_daily_cost(sm, user_id=user_id, bucket_day=bucket_day, cost_usd=cost)
-            except Exception as exc:  # noqa: BLE001 - a charge failure must not fail the caller
-                logger.warn(f"[DigestSpend] spend accounting failed: {type(exc).__name__}")
-            finally:
-                _release(*held.pop(0))
-    finally:
-        # A cancel ends the loop early. The charges that it did not reach leave the total too.
-        while held:
-            _release(*held.pop(0))
 
 
 async def finish_despite_cancel(write: Coroutine[Any, Any, None]) -> None:
@@ -203,25 +157,6 @@ async def finish_despite_cancel(write: Coroutine[Any, Any, None]) -> None:
         except Exception as exc:  # noqa: BLE001 - a failed write must not replace the cancel
             logger.warn(f"[DigestSpend] spend accounting failed: {type(exc).__name__}")
         raise
-
-
-@asynccontextmanager
-async def charging_session(sm: async_sessionmaker[AsyncSession]) -> AsyncIterator[AsyncSession]:
-    """A session like ``sm()`` whose charges a rollback cannot remove.
-
-    Use it for a write transaction that makes a paid call. ``add_daily_cost`` on this session
-    keeps the charge in the process. The charge is written after the session closes, after a
-    commit, a rollback or a cancel. So the write needs no second connection while the transaction
-    is open, which on SQLite would wait for the write lock of the first one.
-    """
-    held: _Charges = []
-    try:
-        async with sm() as session:
-            session.info[_HELD] = held
-            yield session
-    finally:
-        if held:
-            await finish_despite_cancel(_write_held(sm, held))
 
 
 async def flush_pending(sm: async_sessionmaker[AsyncSession]) -> None:
@@ -379,7 +314,6 @@ __all__ = [
     "SpendBucketMissingError",
     "adjust_daily_cost",
     "add_daily_cost",
-    "charging_session",
     "finish_despite_cancel",
     "flush_pending",
     "get_daily_cost",

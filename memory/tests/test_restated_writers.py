@@ -266,6 +266,7 @@ async def test_a_row_that_took_the_id_of_the_target_stays_untouched(
     else:
         adjudicate_with(monkeypatch, nothing)
         during(monkeypatch, restatement, "stored_rows", erase_and_reuse, before=True)
+    await allow_deep(sm, USER, PROJECT)
     install(monkeypatch, Claims(), "facts")
     digests = await session_memory.get_unconsumed_digests(sm)
 

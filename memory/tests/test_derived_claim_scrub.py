@@ -123,6 +123,7 @@ async def test_the_session_roll_up_is_scrubbed(sm, monkeypatch) -> None:
 
 
 async def test_the_legacy_procedure_mining_is_scrubbed(sm, monkeypatch) -> None:
+    await allow_deep(sm)
     digest_id = await add_row(sm, content="The user deployed the billing service.")
     rows = await session_memory.get_unconsumed_digests(sm, limit=5)
     assert [r["id"] for r in rows] == [digest_id]
@@ -161,7 +162,6 @@ async def _plan(
         get_memory_sessionmaker(),
         user_id="u1",
         facts=[{"text": claim, "type": "setup"}],
-        source_ids=[1],
         event_ts="2020-01-01T00:00:00.000Z",
         project=None,
         tier="semantic",

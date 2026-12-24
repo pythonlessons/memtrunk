@@ -138,31 +138,29 @@ class TestQualityGateWiring:
 
 class TestDigestPathAppliesTheGate:
     """End-to-end at the `_digest_and_store` boundary: a digest carrying debris in its
-    facts, key_decisions and procedures reaches `ingest_facts` / `_ingest_procedures`
-    already filtered."""
+    facts, key_decisions and procedures reaches `plan_tiers` already filtered."""
 
     @pytest.fixture
     def _captured(self, monkeypatch):
         captured: dict[str, Any] = {}
 
-        async def _fake_ingest_facts(sm, **kw):
+        async def _fake_plan_tiers(sm, **kw):
             captured["facts"] = [str(f.get("text") or "") for f in kw["facts"]]
-            return 0
-
-        async def _fake_ingest_procedures(sm, **kw):
             captured["procedures"] = list(kw["procedures"])
-            return 0
+            return []
 
         async def _noop_graph(sm, **kw):
             return None
 
-        monkeypatch.setattr(consolidation, "ingest_facts", _fake_ingest_facts)
-        monkeypatch.setattr(consolidation, "_ingest_procedures", _fake_ingest_procedures)
+        monkeypatch.setattr(consolidation, "plan_tiers", _fake_plan_tiers)
         monkeypatch.setattr(consolidation, "_ingest_graph", _noop_graph)
         monkeypatch.setattr(consolidation, "_insert_derived_row", _insert_ok)
         monkeypatch.setattr(consolidation, "_known_facts_for_digest", _no_known_facts)
-        # The turns have no stored row, so the source check is stubbed.
+        # The turns have no stored row, so the source check is stubbed. No admission runs, so
+        # the consent check is stubbed too.
         monkeypatch.setattr(consolidation, "require_sources", _sources_hold)
+        monkeypatch.setattr(consolidation, "require_memory_on", _sources_hold)
+        monkeypatch.setattr(consolidation, "require_memory_still_on", _sources_hold)
         return captured
 
     async def test_debris_never_reaches_ingest(self, _captured, monkeypatch, db_engine):
@@ -220,7 +218,7 @@ async def _run_digest_and_store(digest: dict[str, Any]) -> None:
 
     `promote_and_stamp` and `consolidation_jobs.complete` are plain UPDATEs, so they are
     left real (no-ops against a fresh DB) — only the row insert, the graph write and the
-    two ingest calls are stubbed by the caller's fixture.
+    plans are stubbed by the caller's fixture.
     """
 
     class _Summarizer:

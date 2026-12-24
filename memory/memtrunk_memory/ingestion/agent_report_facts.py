@@ -17,7 +17,6 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..repositories import agent_report as report_repository
-from ..repositories.digest_spend import charging_session
 from ..repositories.erase_guard import SourceErasedError, require_sources
 from ..repositories.restatement import require_targets
 from ..shared.models import MEMORY_NON_PROMOTABLE_ORIGIN_CLASSES
@@ -28,14 +27,15 @@ from .attempt_guard import MIN_COST_USD, guarded_attempt
 from .consolidation import (
     _DECISION_CONFIDENCE,
     _apply_worker_statement_timeout,
-    _ingest_procedures,
     _keep_claim,
     _known_facts_for_digest,
+    _plan_hooks,
     _queue_settings,
     fact_quality_gate_enabled,
-    ingest_facts,
 )
 from .consolidation_throttle import RateLimiter
+from .ingest_apply import apply_ingest_plan
+from .ingest_plan import plan_tiers
 from .spend_meter import spend_meter_scope
 from .summarizer import (
     ApiSummarizer,
@@ -209,35 +209,32 @@ async def _store(
     procedures: list[str],
     shown: list[Mapping[Any, Any]],
 ) -> int:
-    """Write both tiers in one transaction that opens after the paid call.
+    """Plan both tiers with no transaction, then write them in one short transaction.
 
-    The consent check takes the owner-row lock after both writes and just before the commit, so
-    the lock never spans the embed or the adjudicator call. A withdrawn consent rolls back. So
-    does an erased report row or an erased row of *shown*, which raises ``SourceErasedError``.
+    The plans make the embedding calls and the adjudicator calls. The consent check takes the
+    owner-row lock after both writes and just before the commit. A withdrawn consent rolls back.
+    So does an erased report row or an erased row of *shown*, which raises ``SourceErasedError``.
     """
-    async with charging_session(sm) as session, session.begin():
-        await _apply_worker_statement_timeout(
-            session, int(_queue_settings()["consolidationStatementTimeoutMs"])
-        )
-        changed = await ingest_facts(
-            sm,
-            user_id=job.user_id,
-            facts=facts,
-            source_ids=[job.report_id],
-            event_ts=job.ts,
-            project=job.project,
-            session=session,
-            origin_class=ORIGIN_CLASS,
-        )
-        changed += await _ingest_procedures(
-            sm,
-            user_id=job.user_id,
-            procedures=procedures,
-            source_ids=[job.report_id],
-            event_ts=job.ts,
-            project=job.project,
-            session=session,
-            origin_class=ORIGIN_CLASS,
+    timeout_ms = int(_queue_settings()["consolidationStatementTimeoutMs"])
+    plans = await plan_tiers(
+        sm,
+        facts=facts,
+        procedures=procedures,
+        user_id=job.user_id,
+        event_ts=job.ts,
+        project=job.project,
+        origin_class=ORIGIN_CLASS,
+        statement_timeout_ms=timeout_ms,
+        hooks=_plan_hooks(),
+    )
+    async with sm() as session, session.begin():
+        await _apply_worker_statement_timeout(session, timeout_ms)
+        source_ids = [job.report_id]
+        changed = sum(
+            [
+                await apply_ingest_plan(sm, plan, source_ids=source_ids, session=session)
+                for plan in plans
+            ]
         )
         current = await report_repository.enrollment(
             session, user_id=job.user_id, project=job.project, lock=True

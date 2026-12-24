@@ -1957,7 +1957,7 @@ async def nearest_semantic_facts(
 
     *session*: when given, the read runs on it directly instead of opening a
     separate one — see `get_semantic_facts`' docstring for why this is a correctness
-    requirement (not just an optimization) once a caller shares a session with `ingest_facts`.
+    requirement (not just an optimization) for a caller that holds a transaction open.
     """
     tier_filter = _tier_list(tiers)
 

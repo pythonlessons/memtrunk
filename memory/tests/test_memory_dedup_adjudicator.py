@@ -26,7 +26,7 @@ from memtrunk_memory.shared.platform.engine import get_memory_sessionmaker
 from memtrunk_memory.shared.models import SessionMemory
 from memtrunk_memory.clients.embedder_client import reset_models_for_testing
 from memtrunk_memory.ingestion import adjudicator as adjudicator_module
-from memtrunk_memory.ingestion import consolidation, summarizer_resolution
+from memtrunk_memory.ingestion import consolidation, ingest_plan, summarizer_resolution
 from memtrunk_memory.ingestion.spend_meter import current_spend_meter
 from memtrunk_memory.ingestion.summarizer import (
     _DIGEST_TAGS,
@@ -164,10 +164,10 @@ class _Bed:
     async def _ingest_procedures(
         self, procedures: list[str], *, source_ids: list[int] | None = None
     ) -> int:
-        return await consolidation._ingest_procedures(
+        return await consolidation.ingest_facts(
             get_memory_sessionmaker(),
             user_id="u1",
-            procedures=procedures,
+            **ingest_plan.procedure_ingest_kwargs(procedures),
             source_ids=await self._one_session(source_ids or [99], None),
             event_ts=_TS,
         )

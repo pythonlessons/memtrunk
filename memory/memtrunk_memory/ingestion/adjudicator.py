@@ -47,6 +47,7 @@ from ..shared.platform.logs import logger
 from ..shared.pricing_catalog import estimate_cost_with_registry
 from ..shared.runtime_config import bool_setting, get_settings, optional_float_setting
 from .spend_meter import spend_meter_scope
+from .statement_timeout import reading_session
 from .summarizer import _neutralize_digest_tags, _xml_blocks, adjudication_capable
 from .summarizer_resolution import (
     _is_llm_summarizer,
@@ -434,7 +435,7 @@ async def adjudicate(
     *,
     user_id: str,
     pairs: list[ClaimPair],
-    session: AsyncSession | None = None,
+    statement_timeout_ms: int | None = None,
 ) -> list[Verdict]:
     """One batched verdict per entry of *pairs*, in order. NEVER raises, always returns
     exactly ``len(pairs)`` verdicts, and resolves every degraded path to DISTINCT.
@@ -446,18 +447,10 @@ async def adjudicate(
     charged after the attempt whether or not the reply was usable — a prompt that reliably
     fails still spent tokens, and charging only successes would leave that unbounded.
 
-    *session*: when given, every DB touch here (the spend-cap read, the charge, the
-    adjudicator summarizer-chain resolve) runs on it instead of opening a separate one —
-    required whenever `ingest_facts` invokes this while mid-transaction on a shared
-    session: a cross-tier candidate hit (a procedure staged against an already-flushed
-    fact from the SAME digest, or vice versa) routes here with a non-empty *pairs* even on
-    a session's very first batch, so this is not a rare path. See
-    `session_memory.get_semantic_facts`' docstring for why an independently-closed nested
-    session is a correctness hazard, not just an optimization, under the SQLite test engine.
-
-    The charge is the one exception. With a session from `digest_spend.charging_session` it is
-    written after that session closes, so a rollback of the caller keeps it. With a plain
-    session it joins the transaction of the caller.
+    Call it with no transaction open. The spend read and the chain lookup share one short
+    session, which closes before the model call. *statement_timeout_ms* is its statement timeout,
+    and None keeps the default of the pool. The charge commits at once, so a later write that
+    rolls back keeps it. A cancel does not stop that commit.
     """
     if not pairs:
         return []
@@ -469,18 +462,18 @@ async def adjudicate(
     bucket_day = datetime.now(UTC).strftime("%Y-%m-%d")
     cap = effective_daily_digest_cap_usd()
     try:
-        spent = await digest_spend.get_daily_cost(
-            sm, user_id=user_id, bucket_day=bucket_day, session=session
-        )
+        async with reading_session(sm, statement_timeout_ms) as session:
+            spent = await digest_spend.get_daily_cost(
+                sm, user_id=user_id, bucket_day=bucket_day, session=session
+            )
+            if spent >= cap:
+                return _distinct_batch(pairs, "adjudicator_over_budget")
+            chain = await resolve_summarizer_for_user(sm, user_id, "adjudicator", session=session)
     except Exception as exc:  # noqa: BLE001 — err toward NOT spending
         logger.warn(f"[MemoryAdjudicator] budget lookup failed: {type(exc).__name__}")
         return _distinct_batch(pairs, "adjudicator_over_budget")
-    if spent >= cap:
-        return _distinct_batch(pairs, "adjudicator_over_budget")
 
-    candidates = adjudication_capable(
-        await resolve_summarizer_for_user(sm, user_id, "adjudicator", session=session)
-    )
+    candidates = adjudication_capable(chain)
     if not candidates:
         logger.warn(
             "[MemoryAdjudicator] no adjudication-capable summarizer resolved for the "
@@ -510,12 +503,13 @@ async def adjudicate(
         except Exception as exc:  # noqa: BLE001 — every LLM failure mode fails open
             logger.warn(f"[MemoryAdjudicator] adjudication call failed: {type(exc).__name__}")
     try:
-        await digest_spend.add_daily_cost(
-            sm,
-            user_id=user_id,
-            bucket_day=bucket_day,
-            cost_usd=meter.charge(_estimate_cost_usd(prompt), llm_served=served_llm),
-            session=session,
+        await digest_spend.finish_despite_cancel(
+            digest_spend.add_daily_cost(
+                sm,
+                user_id=user_id,
+                bucket_day=bucket_day,
+                cost_usd=meter.charge(_estimate_cost_usd(prompt), llm_served=served_llm),
+            )
         )
     except Exception as exc:  # noqa: BLE001 — a charge failure must not decide the verdicts
         logger.warn(f"[MemoryAdjudicator] spend accounting failed: {type(exc).__name__}")

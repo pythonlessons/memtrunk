@@ -35,17 +35,16 @@ import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any, NamedTuple, cast
+from typing import Any, NamedTuple
 
 import asyncpg.exceptions
 import sqlalchemy.exc
-from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..clients.embedder_client import current_embedder_model, embed_documents_off_loop, get_embedder
 from ..repositories.erase_guard import SourceErasedError, require_sources, shown_fact_rows
 from ..repositories.events import emit_memory_event
-from ..repositories.restatement import expect_target, facts_of_session, require_targets
+from ..repositories.restatement import facts_of_session, require_targets
 from ..repositories.session_memory import is_statement_timeout
 from ..shared import extensions
 from ..shared.access_mode import access_grace_cutoffs
@@ -84,22 +83,24 @@ from .consolidation_memory_gate import (
     DeepScope,
     MemoryGateDiscard,
     deep_forbidden,
-    discard_if_memory_off,
     load_deep_scope,
     memory_off_verdict,
+    require_memory_on,
+    require_memory_still_on,
 )
 from .consolidation_throttle import RateLimiter, limiter_for
 from .contamination import ALGORITHM_VERSION, score_contamination
-from .dedup_label_hook import emit_ingest_labels
 from .digest_coverage import covered_turns
 from .fact_quality import claim_reject_reason
+from .ingest_apply import apply_ingest_plan
 from .ingest_plan import (
     FACT_BASE_CONFIDENCE,
+    FACT_BASE_IMPORTANCE,
     PROCEDURE_BASE_IMPORTANCE,
     IngestPlan,
     PlanHooks,
     plan_ingest,
-    procedure_ingest_kwargs,
+    plan_tiers,
 )
 from .ingest_plan import verbatim_match as _verbatim_match
 from .item_progress import (
@@ -110,6 +111,7 @@ from .item_progress import (
     _ItemStalled,
 )
 from .spend_meter import SpendMeter, current_spend_meter, spend_meter_scope
+from .statement_timeout import apply_worker_statement_timeout as _apply_worker_statement_timeout
 from .summarizer import (
     ProgressCallback,
     Summarizer,
@@ -264,8 +266,7 @@ _QUEUE_DEFAULTS: dict[str, Any] = {
 # block only needs to be topically close, not exhaustive.
 _KNOWN_FACTS_QUERY_CHARS = 4000
 _DIGEST_BATCH = 32  # unconsumed digests mined for facts/procedures per tick
-_REINFORCE_IMPORTANCE_STEP = 0.1
-_FACT_BASE_IMPORTANCE = 0.6
+_FACT_BASE_IMPORTANCE = FACT_BASE_IMPORTANCE
 _PROCEDURE_BASE_IMPORTANCE = PROCEDURE_BASE_IMPORTANCE
 _FACT_BASE_CONFIDENCE = FACT_BASE_CONFIDENCE
 _DECISION_CONFIDENCE = 0.7
@@ -859,30 +860,6 @@ async def _known_facts_for_digest(
     return [text for fact_id, _, text in facts if fact_id in present], shown
 
 
-async def _apply_worker_statement_timeout(session: AsyncSession, timeout_ms: int) -> None:
-    """Raise this transaction's statement_timeout above the
-    memory-pool listener's 5s default, for the rest of *session*'s transaction.
-
-    Postgres applies a later ``SET LOCAL`` in the same transaction immediately,
-    superseding the listener's ``after_begin`` value for every statement that
-    follows — the same per-transaction-GUC mechanism as ``_apply_hnsw_scan_gucs``
-    (session_memory.py), and required rather than optional here: under PgBouncer
-    transaction pooling a session-level GUC would not reliably reach the statement
-    that needs it. Every OTHER memory-pool transaction keeps the listener's 5s
-    default untouched — only ``_digest_and_store``'s single write
-    transaction calls this, as its first statement. Postgres-only (SQLite has no
-    ``statement_timeout`` GUC and never runs the listener). *timeout_ms* is always
-    an int from validated Settings/server-setting bounds, so the f-string
-    interpolation is not an injection surface (Postgres ``SET`` also rejects bind
-    parameters). Unlike ``_apply_hnsw_scan_gucs``'s best-effort SAVEPOINT, this
-    never swallows a failure: silently keeping the buggy 5s default is exactly the
-    bug this exists to fix, so a failure here must propagate.
-    """
-    if cast(AsyncEngine | AsyncConnection, session.bind).dialect.name != "postgresql":
-        return
-    await session.execute(text(f"SET LOCAL statement_timeout = {int(timeout_ms)}"))
-
-
 class _Runnable(NamedTuple):
     """One admission-cleared item, carried positionally into the digest pass's concurrency loop.
 
@@ -1079,10 +1056,8 @@ async def _synthesize(
     return str(text or "").strip()
 
 
-async def _store_rollup(
-    sm: async_sessionmaker[AsyncSession],
+async def _rollup_row(
     *,
-    session: AsyncSession,
     user_id: str,
     session_id: str,
     project: str | None,
@@ -1090,9 +1065,44 @@ async def _store_rollup(
     event_ts: str,
     stamp: str,
     importance: float | None,
+) -> dict[str, Any]:
+    """The row of the synthesis roll-up, with its embedding. It has no ``sourceIds`` yet.
+
+    It makes the embedding call, so call it before the write transaction opens.
+    """
+    text = scrub_secrets_text(text)
+    vector = (
+        await embed_documents_off_loop(get_embedder(), [text], log_prefix="consolidation:synthesis")
+    )[0]
+    return {
+        "sessionContentId": None,
+        "userId": user_id,
+        "sessionId": session_id,
+        "ts": event_ts,
+        "role": "summary",
+        "content": text,
+        "embedding": vector,
+        "embeddingModel": current_embedder_model(),
+        "importance": importance,
+        "concepts": extract_concepts(text),
+        "enrichedAt": stamp,
+        "tier": "episodic",
+        "project": project,
+        # Consumed at creation, like every digest this pipeline writes — the legacy
+        # digest-mining stages must not re-mine a row whose knowledge was already
+        # extracted at full fidelity from the windows behind it.
+        "consolidatedAt": stamp,
+    }
+
+
+async def _store_rollup(
+    sm: async_sessionmaker[AsyncSession],
+    *,
+    session: AsyncSession,
+    row: dict[str, Any],
     superseded: list[int],
 ) -> None:
-    """Insert the synthesis roll-up and RETIRE the window digests it consumed.
+    """Insert the synthesis roll-up *row* and RETIRE the window digests it consumed.
 
     Supersession is live here, not decorative — verified before it was built rather than
     assumed: recall hydrates every candidate id through
@@ -1114,41 +1124,22 @@ async def _store_rollup(
     """
     from ..repositories.session_memory import supersede_memory  # noqa: PLC0415
 
-    text = scrub_secrets_text(text)
     rollup_id = await _insert_derived_row(
         sm,
-        {
-            "sessionContentId": None,
-            "userId": user_id,
-            "sessionId": session_id,
-            "ts": event_ts,
-            "role": "summary",
-            "content": text,
-            "embedding": (
-                await embed_documents_off_loop(
-                    get_embedder(), [text], log_prefix="consolidation:synthesis"
-                )
-            )[0],
-            "importance": importance,
-            "concepts": extract_concepts(text),
-            "enrichedAt": stamp,
-            "tier": "episodic",
-            # The DIGEST rows this rolled up, not their turns: lineage points one hop back,
-            # exactly as a semantic fact's sourceIds point at the digest that produced it.
-            "sourceIds": superseded,
-            "project": project,
-            # Consumed at creation, like every digest this pipeline writes — the legacy
-            # digest-mining stages must not re-mine a row whose knowledge was already
-            # extracted at full fidelity from the windows behind it.
-            "consolidatedAt": stamp,
-        },
+        # The DIGEST rows this rolled up, not their turns: lineage points one hop back,
+        # exactly as a semantic fact's sourceIds point at the digest that produced it.
+        {**row, "sourceIds": superseded},
         session=session,
     )
     if rollup_id is None:
         raise RuntimeError("synthesis roll-up insert failed")
     for memory_id in superseded:
         await supersede_memory(
-            session, memory_id=memory_id, user_id=user_id, new_id=rollup_id, tvalid_end=event_ts
+            session,
+            memory_id=memory_id,
+            user_id=row["userId"],
+            new_id=rollup_id,
+            tvalid_end=row["ts"],
         )
 
 
@@ -1176,40 +1167,33 @@ async def _digest_and_store(
     (backoff); a successful run ends by completing the job. The final promotion UPDATE
     is chunked in *promote_chunk_size*-sized slices regardless of session size.
 
-    Atomicity: from the digest row onward — the digest insert, its derived
-    facts/procedures/graph, the turn promotion, and the job completion — all share ONE
-    session and commit exactly ONCE, at the very end. A failure anywhere in that span
-    rolls back the entire attempt, so a retry always starts from true-zero: no orphaned
-    digest row left behind by a later step (e.g. ``promote_and_stamp``) that failed after
-    the digest had already committed on its own. The session opens only once the digest
-    LLM call (map-reduce chunked, and the call that dominates wall-clock time for a large
-    session) has already returned plain Python data — never earlier, so a pooled
-    connection is never held idle across it. The one accepted exception is the
-    bounded per-batch adjudicator call inside ``ingest_facts``/``_ingest_procedures``
-    (≤100 facts / ≤40 procedures regardless of session size, per the merge caps).
+    Order: every model call and every embedding call runs first, with no transaction open. That
+    is the digest call, the synthesis call, the two embeddings of the digest and the roll-up, and
+    the plans of the facts and the procedures with their adjudicator calls (`plan_tiers`). One
+    short transaction then writes the result.
 
-    Atomicity vs. best-effort extraction is a real tradeoff, and it is accepted here: on
-    the standalone (``session=None``) path, ``ingest_facts``/``_ingest_procedures``/
-    ``_ingest_graph`` log-and-swallow their own failures, so a facts/procedures/graph
-    error there leaves the digest and turn promotion intact. This function never takes
-    that path — it always calls them with the shared *session* above — and on THAT path
-    they instead RE-RAISE, so a facts/procedures/graph failure now aborts the whole
-    digest attempt (rolling back the digest row and the promotion too) where before it
-    would not have. That is the price of the atomicity described above: keeping one
-    attempt all-or-nothing was the priority. A SAVEPOINT-based refinement
-    (``session.begin_nested()`` around each of the three extraction calls, so they stay
-    independently best-effort while the digest insert and promotion remain atomic) was
-    considered and deliberately deferred to keep the blast radius bounded; it
-    remains a valid future improvement, not a requirement.
+    Atomicity: the digest insert, its derived facts/procedures/graph, the turn promotion, and the
+    job completion — all share ONE session and commit exactly ONCE, at the very end. A failure
+    anywhere in that span rolls back the entire attempt, so a retry always starts from
+    true-zero: no orphaned digest row left behind by a later step (e.g. ``promote_and_stamp``)
+    that failed after the digest had already committed on its own. So a facts, procedures or
+    graph failure aborts the whole digest attempt. Keeping one attempt all-or-nothing was the
+    priority. A SAVEPOINT-based refinement (``session.begin_nested()`` around each extraction
+    write) was considered and deliberately deferred to keep the blast radius bounded.
 
-    The transaction's very first statement (before ``if digest_text:`` below)
-    raises this attempt's ``statement_timeout`` from the memory-pool listener's
-    5s default to *statement_timeout_ms* via ``_apply_worker_statement_timeout``, so a
-    legitimately slow digest/promote/ingest span is not Postgres-cancelled mid-transaction
-    and misclassified as a bare connection loss (see ``is_statement_timeout``).
+    Other writers can change the store during the calls. So the transaction checks again what
+    the plans depend on. A fold builds on the current values of its row, and a retirement leaves
+    a row that another writer closed. After the inserts it checks the consent of the user and of
+    the project (``require_memory_on``), then that no source and no target is gone.
+
+    The transaction's very first statement raises this attempt's ``statement_timeout`` from the
+    memory-pool listener's 5s default to *statement_timeout_ms* via
+    ``_apply_worker_statement_timeout``, so a legitimately slow digest/promote/ingest span is not
+    Postgres-cancelled mid-transaction and misclassified as a bare connection loss (see
+    ``is_statement_timeout``). The short sessions that read for the plans do the same.
 
     *progress* (when the caller supplies one — the worker always does) is reported
-    at each of the six step boundaries below, plus once per map-phase chunk inside the
+    after each slow call and at each step of the write, plus once per map-phase chunk inside the
     summarizer, which is what keeps the item's stall deadline rearmed and its claim
     heartbeat fresh for as long as it is advancing. Deliberately NOT plumbed further down
     into ``session_memory``'s internal chunk loops: every statement there is already bounded
@@ -1250,7 +1234,6 @@ async def _digest_and_store(
     """
     user_id, session_id, job_id = job["userId"], job["sessionId"], job["id"]
     from ..repositories import consolidation_jobs  # noqa: PLC0415
-    from ..repositories.digest_spend import charging_session  # noqa: PLC0415
     from ..repositories.session_memory import (  # noqa: PLC0415
         get_standing_session_digests,
         promote_and_stamp,
@@ -1315,6 +1298,7 @@ async def _digest_and_store(
     summaries.sort(key=lambda summary: summary[0])
     rollup_text = ""
     if synthesis_candidates and len(summaries) >= 2:
+        await require_memory_still_on(sm, user_id, project)
         rollup_text = await _synthesize(
             sm,
             synthesis_candidates,
@@ -1323,111 +1307,119 @@ async def _digest_and_store(
             bucket_day=bucket_day,
             limiter=limiter,
         )
+        await _step("synthesis_call")
+    if digest_text or rollup_text:
+        # The user can withdraw during a call. No later call may send stored text then.
+        await require_memory_still_on(sm, user_id, project)
 
-    await discard_if_memory_off(sm, user_id)
-    digest_id: int | None = None
-    async with charging_session(sm) as session:
-        await _apply_worker_statement_timeout(session, statement_timeout_ms)
-        if digest_text:
-            # Event time of everything distilled from this episode: the episode ends at
-            # its last turn. NOT `stamp` — `ts` is a when-it-happened coordinate, not a
-            # when-we-processed-it one (recall's temporal window and injection read it so).
-            event_ts = promotable[-1]["ts"]
-            digest_id = await _insert_derived_row(
-                sm,
-                {
-                    "sessionContentId": None,
-                    "userId": user_id,
-                    "sessionId": session_id,
-                    "ts": event_ts,
-                    "role": "summary",
-                    "content": digest_text,
-                    "embedding": (
-                        await embed_documents_off_loop(
-                            get_embedder(), [digest_text], log_prefix="consolidation:digest"
-                        )
-                    )[0],
-                    "importance": digest_importance,
-                    "concepts": extract_concepts(digest_text),
-                    "enrichedAt": stamp,
-                    "tier": "episodic",
-                    "sourceIds": turn_ids,
-                    "project": project,
-                    # Consumed at creation: this pipeline already extracted the
-                    # facts/procedures below, so the legacy digest-mining stages must
-                    # not re-mine it.
-                    "consolidatedAt": stamp,
-                },
-                session=session,
+    digest_row: dict[str, Any] | None = None
+    plans: list[IngestPlan] = []
+    if digest_text:
+        # Event time of everything distilled from this episode: the episode ends at
+        # its last turn. NOT `stamp` — `ts` is a when-it-happened coordinate, not a
+        # when-we-processed-it one (recall's temporal window and injection read it so).
+        event_ts = promotable[-1]["ts"]
+        vector = (
+            await embed_documents_off_loop(
+                get_embedder(), [digest_text], log_prefix="consolidation:digest"
             )
+        )[0]
+        digest_row = {
+            "sessionContentId": None,
+            "userId": user_id,
+            "sessionId": session_id,
+            "ts": event_ts,
+            "role": "summary",
+            "content": digest_text,
+            "embedding": vector,
+            # Read now. The plan calls below can outlast a change of the model.
+            "embeddingModel": current_embedder_model(),
+            "importance": digest_importance,
+            "concepts": extract_concepts(digest_text),
+            "enrichedAt": stamp,
+            "tier": "episodic",
+            "sourceIds": turn_ids,
+            "project": project,
+            # Consumed at creation: this pipeline already extracted the
+            # facts/procedures below, so the legacy digest-mining stages must
+            # not re-mine it.
+            "consolidatedAt": stamp,
+        }
+        await _step("digest_embedding")
+        # Derived knowledge from the same extraction — each best-effort, and each first
+        # filtered by the structural quality gate. Decisions ride the same
+        # gate: they become durable semantic rows too, so a truncated or list-shaped one
+        # is exactly as permanent as a malformed fact.
+        gate_on = fact_quality_gate_enabled()
+        facts = [
+            fact
+            for fact in (
+                [
+                    {"text": d, "type": "decision", "confidence": _DECISION_CONFIDENCE}
+                    for d in digest.get("key_decisions") or []
+                ]
+                + list(digest.get("facts") or [])
+            )
+            if _keep_claim(str(fact.get("text") or ""), gate_on=gate_on)
+        ]
+        procedures = [
+            str(p)
+            for p in digest.get("procedures") or []
+            if _keep_claim(str(p or ""), gate_on=gate_on)
+        ]
+        plans = await plan_tiers(
+            sm,
+            facts=facts,
+            procedures=procedures,
+            progress=_step,
+            user_id=user_id,
+            event_ts=event_ts,
+            project=project,
+            source_session_id=session_id,
+            statement_timeout_ms=statement_timeout_ms,
+            hooks=_plan_hooks(),
+        )
+    rollup_row: dict[str, Any] | None = None
+    if rollup_text:
+        rollup_row = await _rollup_row(
+            user_id=user_id,
+            session_id=session_id,
+            project=project,
+            text=rollup_text,
+            # max, not summaries[-1]: the pass that triggers synthesis is normally the
+            # newest slice, but a session can be re-enqueued out of order and a roll-up
+            # dated BEFORE a window it consumed would sit wrong in every ts-ordered read.
+            event_ts=max(ts for ts, _text in summaries),
+            stamp=stamp,
+            importance=_mean_importance(prior, digest_importance),
+        )
+        await _step("synthesis_embedding")
+
+    digest_id: int | None = None
+    async with sm() as session:
+        await _apply_worker_statement_timeout(session, statement_timeout_ms)
+        if digest_row is not None:
+            digest_id = await _insert_derived_row(sm, digest_row, session=session)
             if digest_id is None:
                 # A transient DB failure — raise so the job retries with backoff (turns
                 # stay working+unstamped until a later attempt succeeds).
                 raise RuntimeError("digest insert failed")
             await _step("digest_row")
-            # Derived knowledge from the same extraction — each best-effort, and each first
-            # filtered by the structural quality gate. Decisions ride the same
-            # gate: they become durable semantic rows too, so a truncated or list-shaped one
-            # is exactly as permanent as a malformed fact.
-            gate_on = fact_quality_gate_enabled()
-            facts = [
-                fact
-                for fact in (
-                    [
-                        {"text": d, "type": "decision", "confidence": _DECISION_CONFIDENCE}
-                        for d in digest.get("key_decisions") or []
-                    ]
-                    + list(digest.get("facts") or [])
-                )
-                if _keep_claim(str(fact.get("text") or ""), gate_on=gate_on)
-            ]
-            procedures = [
-                str(p)
-                for p in digest.get("procedures") or []
-                if _keep_claim(str(p or ""), gate_on=gate_on)
-            ]
-            await ingest_facts(
-                sm,
-                user_id=user_id,
-                facts=facts,
-                source_ids=[digest_id],
-                event_ts=event_ts,
-                project=project,
-                session=session,
-                source_session_id=session_id,
-            )
-            await _step("facts")
-            await _ingest_procedures(
-                sm,
-                user_id=user_id,
-                procedures=procedures,
-                source_ids=[digest_id],
-                event_ts=event_ts,
-                project=project,
-                session=session,
-                source_session_id=session_id,
-            )
-            await _step("procedures")
-        if rollup_text:
+            for plan in plans:
+                await apply_ingest_plan(sm, plan, source_ids=[digest_id], session=session)
+                await _step(f"{plan.role}s")
+        if rollup_row is not None:
             await _store_rollup(
                 sm,
                 session=session,
-                user_id=user_id,
-                session_id=session_id,
-                project=project,
-                text=rollup_text,
-                # max, not summaries[-1]: the pass that triggers synthesis is normally the
-                # newest slice, but a session can be re-enqueued out of order and a roll-up
-                # dated BEFORE a window it consumed would sit wrong in every ts-ordered read.
-                event_ts=max(ts for ts, _text in summaries),
-                stamp=stamp,
-                importance=_mean_importance(prior, digest_importance),
+                row=rollup_row,
                 superseded=[int(p["id"]) for p in prior]
                 + ([digest_id] if digest_id is not None else []),
             )
             await _step("synthesis")
-        # An erase can commit during the calls above. No slow call follows this check, and an
-        # erase then waits for the commit.
+        # The user can withdraw and an erase can commit during the calls above. No slow call
+        # follows these checks, and an erase then waits for the commit.
+        await require_memory_on(session, user_id, project)
         sources = [*turns, *(prior if rollup_text else ())]
         await require_sources(
             session, user_id, [{**r, "sessionId": session_id} for r in sources], shown=shown
@@ -2003,6 +1995,11 @@ async def _process_claimed_job(
             )
             await consolidation_jobs.release(sm, job["id"], reason="cancelled")
             return False
+        if discarded is not None and discarded.project_off:
+            await consolidation_jobs.release(
+                sm, job["id"], reason="gate_off", defer_sec=gate_defer_sec
+            )
+            return False
         if discarded is not None:
             await _release_memory_gate_job(
                 sm,
@@ -2221,196 +2218,17 @@ async def consolidate_working_to_episodic(sm: async_sessionmaker[AsyncSession]) 
     return await _execute_consolidation_batch(sm, runnable, cfg=cfg, bucket_day=bucket_day)
 
 
-def _strengthened(row: Mapping[str, Any]) -> dict[str, Any]:
-    """The confidence and the importance of *row* after one more claim states it."""
-    old_conf = row.get("confidence") or _FACT_BASE_CONFIDENCE
-    importance = (row.get("importance") or _FACT_BASE_IMPORTANCE) + _REINFORCE_IMPORTANCE_STEP
-    new_conf = min(1.0, old_conf + 0.1 * (1.0 - old_conf))
-    return {"confidence": new_conf, "importance": min(importance, 1.0)}
-
-
-async def _fold_into_match(
-    sm: async_sessionmaker[AsyncSession],
-    match: dict[str, Any],
-    plan: IngestPlan,
-    claim: Mapping[str, Any],
-    *,
-    session: AsyncSession | None = None,
-) -> None:
-    """Fold a new claim INTO *match* instead of storing it as a fact of its own — the verbatim
-    restatement and an adjudicated DUPLICATE alike (lesson-strengthening): asymptotic
-    confidence, importance bump, decay anchor advanced to wall clock.
-
-    The match takes the sources of *claim* only when both come from one session. A claim of
-    another session is stored as a restatement of the match (repositories/restatement.py), so an
-    erase of one session keeps what the other one states. The row's ``ts`` stays put; only
-    ``lastReinforcedAt`` moves — re-stamping ``ts`` would make a merely-touched stale claim
-    look freshly observed to recall's temporal window. A match still pending in this batch has
-    no id yet and is merged in place on its dict, with no DB write of its own.
-
-    *session*: when given, the writes flush onto it and the CALLER commits, joining the caller's
-    shared transaction. When omitted (default): its own session + commit.
-    """
-    from ..repositories.restatement import fold_session, place_claim  # noqa: PLC0415
-    from ..repositories.session_memory import reinforce_fact  # noqa: PLC0415
-
-    values = _strengthened(match)
-    merged: list[int] | None = sorted(set(match.get("sourceIds") or []) | set(claim["sourceIds"]))
-    if (fact_id := match.get("id")) is not None:
-        async with fold_session(sm, session, plan.user_id) as writer:
-            joins = await place_claim(
-                writer,
-                fact_id=fact_id,
-                seen=plan.targets.get(fact_id),
-                claim=claim,
-                current_model=plan.model,
-                strengthen=_strengthened,
-            )
-            if not joins:
-                merged = match.get("sourceIds")
-            await reinforce_fact(
-                writer,
-                fact_id=fact_id,
-                source_ids=merged if joins else None,
-                touch_iso=now_iso(),
-                **values,
-            )
-    match.update(values, sourceIds=merged)
-
-
-async def _fold_tracked(
-    sm: async_sessionmaker[AsyncSession],
-    match: dict[str, Any],
-    reinforced: dict[int, dict[str, Any]],
-    plan: IngestPlan,
-    claim: Mapping[str, Any],
-    *,
-    session: AsyncSession | None = None,
-) -> None:
-    """`_fold_into_match`, but a committed row folded twice in one batch keeps both folds.
-
-    Each claim's candidate is its own copy of the stored row, read before any fold ran.
-    *reinforced* maps a row id to the values its latest fold wrote. They replace the copy's
-    stale values before the next fold builds on them.
-    """
-    row_id = match.get("id")
-    if row_id is not None:
-        match.update(reinforced.get(row_id, {}))
-    await _fold_into_match(sm, match, plan, claim, session=session)
-    if row_id is not None:
-        reinforced[row_id] = {key: match[key] for key in ("confidence", "importance", "sourceIds")}
-
-
-async def _apply_ingest_plan(
-    sm: async_sessionmaker[AsyncSession],
-    plan: IngestPlan,
-    *,
-    session: AsyncSession | None = None,
-) -> int:
-    """Write what *plan* decided and return ``plan.changed``. A plan can be applied once.
-
-    Verbatim folds reinforce their matches first. Each adjudicated DUPLICATE folds its claim
-    away. Every other claim keeps its row, and a REFINEMENT or CORRECTION also retires one
-    committed row, at most once per batch. The surviving rows, their concepts and the
-    retirements are written together, so a crash never retires a row whose successor is
-    missing. *session* has the meaning that it has for `ingest_facts`.
-    """
-    from ..repositories.session_memory import (  # noqa: PLC0415
-        insert_concepts,
-        insert_memories,
-        supersede_memory,
+def _plan_hooks() -> PlanHooks:
+    """The collaborators of a plan from the globals of this module at call time, so that a test
+    that patches one of those names reaches every plan."""
+    return PlanHooks(
+        embed=embed_documents_off_loop,
+        get_embedder=get_embedder,
+        current_model=current_embedder_model,
+        verbatim_match=_verbatim_match,
+        adjudicate=adjudicate,
+        now_iso=now_iso,
     )
-
-    user_id, event_ts = plan.user_id, plan.event_ts
-    reinforced: dict[int, dict[str, Any]] = {}
-    for verbatim, claim in zip(plan.verbatim_folds, plan.verbatim_claims, strict=True):
-        await _fold_tracked(sm, verbatim, reinforced, plan, claim, session=session)
-        metrics.record_fact_ingest_outcome("band1_reinforce")
-    # (stale row, its successor's row dict) — resolved to ids and written only once the
-    # successor exists, inside the same transaction (see below).
-    supersede_intents: list[tuple[dict[str, Any], dict[str, Any]]] = []
-    # Staged rows an adjudicated DUPLICATE folded away, keyed by identity: two claims in
-    # one batch can carry equal dicts, so `list.remove` could drop the wrong one.
-    folded: set[int] = set()
-    # Committed ids already retired by this batch. A stored row offered as a candidate to
-    # two claims must not be retired twice — the second write would overwrite the first
-    # successor pointer and leave two latest rows contradicting each other.
-    retired_ids: set[int] = set()
-    # Every outcome below describes a row the end-of-batch insert has yet to write, so it
-    # is only true once that insert commits — a failed batch must credit nothing it rolled
-    # back. A fold commits on its own and is counted immediately.
-    deferred_outcomes = list(plan.deferred_outcomes)
-    for (new_row, by_ref), verdict in zip(plan.staged, plan.verdicts):
-        target = by_ref.get(verdict.ref) if verdict.ref is not None else None
-        if target is None:
-            deferred_outcomes.append(verdict.outcome)
-            continue
-        if verdict.decision == "DUPLICATE":
-            folded.add(id(new_row))
-            await _fold_tracked(sm, target, reinforced, plan, new_row, session=session)
-            metrics.record_fact_ingest_outcome(verdict.outcome)
-            continue
-        target_id = target.get("id")
-        if target_id is None or target_id in retired_ids:
-            deferred_outcomes.append("adjudicated_distinct")
-            continue
-        retired_ids.add(target_id)
-        supersede_intents.append((target, new_row))
-        deferred_outcomes.append(verdict.outcome)
-    new_rows = [row for row in plan.new_rows if id(row) not in folded]
-
-    if new_rows:
-
-        async def _write_new_rows(s: AsyncSession) -> None:
-            ids = await insert_memories(s, new_rows, current_model=plan.model)
-            for row_id, row in zip(ids, new_rows):
-                row["id"] = row_id
-            concept_rows = [
-                {"memoryId": row["id"], "userId": user_id, "concept": concept}
-                for row in new_rows
-                for concept in (row.get("concepts") or [])
-            ]
-            if concept_rows:
-                await insert_concepts(s, concept_rows)
-            # Retirements ride the SAME transaction as the successors they point at:
-            # committing them first would leave a crash window where the old claim is
-            # retired and its replacement was never written, and the user loses the
-            # knowledge outright. tvalidEnd is the successor's validity start —
-            # COALESCE(tvalid, ts), and nothing writes tvalid, so event_ts (every new
-            # row's ts) is exactly that.
-            for stale_row, successor in supersede_intents:
-                expect_target(s, stale_row["id"], plan.targets.get(stale_row["id"]))
-                await supersede_memory(
-                    s,
-                    memory_id=stale_row["id"],
-                    new_id=successor["id"],
-                    tvalid_end=event_ts,
-                    user_id=user_id,
-                )
-
-        if session is not None:
-            await _write_new_rows(session)
-        else:
-            async with sm() as owned:
-                await _write_new_rows(owned)
-                await require_targets(owned, user_id)
-                await owned.commit()
-    if session is not None:
-        await emit_ingest_labels(
-            session,
-            user_id=user_id,
-            project=plan.project,
-            source_session_id=plan.source_session_id,
-            role=plan.role,
-            claim_pairs=plan.claim_pairs,
-            staged=plan.staged,
-            verdicts=plan.verdicts,
-            folded=folded,
-            supersede_intents=supersede_intents,
-        )
-    for outcome in deferred_outcomes:
-        metrics.record_fact_ingest_outcome(outcome)
-    return plan.changed
 
 
 async def ingest_facts(
@@ -2424,7 +2242,6 @@ async def ingest_facts(
     tier: str = "semantic",
     role: str = "fact",
     importance: float = _FACT_BASE_IMPORTANCE,
-    session: AsyncSession | None = None,
     source_session_id: str | None = None,
     origin_class: str | None = None,
     row_extra: dict[str, Any] | None = None,
@@ -2434,7 +2251,7 @@ async def ingest_facts(
     *event_ts* is the event-time coordinate of the source material these claims were
     distilled from (the LATEST, when several sources merge) — it becomes each new row's
     ``ts``. *tier*/*role*/*importance* select the durable tier: the defaults are the semantic
-    fact tier, and `_ingest_procedures` passes the procedural ones so both tiers share this
+    fact tier, and `procedure_ingest_kwargs` gives the procedural ones so both tiers share this
     one dedup path. *origin_class* marks each NEW row only. A fold reinforces its match and
     appends *source_ids* to its ``sourceIds`` when both come from one session. A claim of another
     session is stored as a restatement. A fold keeps the origin class of the match.
@@ -2462,8 +2279,7 @@ async def ingest_facts(
     (``supersededBy`` = the successor's id, ``tvalidEnd`` = the successor's validity start).
     Nothing here ever DELETEs. It is deferred to the same session and commit as the insert,
     so a crash can never retire a row whose successor was never written, and a stored row
-    offered as a candidate to two claims in one batch is retired at most once. Fail-open per
-    user batch.
+    offered as a candidate to two claims in one batch is retired at most once.
 
     All claim texts are embedded in ONE batched call, candidate retrieval is
     the indexed pgvector query rather than an O(n) Python scan, and every surviving row is
@@ -2471,38 +2287,15 @@ async def ingest_facts(
     degraded no-embedder path (no model yet, or this claim's embed failed)
     contributes no candidates, so it stores the claim unchanged.
 
-    *session*: when given, every DB touch in this call — including the
-    `get_semantic_facts`/`nearest_semantic_facts` reads, not just the writes — runs on it
-    instead of opening a separate one. Reads join too, not only writes: opening any OTHER
-    session on the same connection while this one is mid-transaction (flushed but not yet
-    committed) is a correctness hazard under the SQLite test engine's single shared
-    (StaticPool) connection — an independently-closed sibling session there implicitly
-    rolls back whatever the shared session had already flushed, silently discarding it
-    with no exception (verified: a bare nested read-then-close on the same StaticPool
-    connection rolls back a sibling's already-flushed, uncommitted insert). Every write
-    (each fold, the final bulk insert/supersede) flushes and the CALLER commits — this
-    call joins whatever larger atomic unit the caller is building (one digest's full
-    write, or one consolidation group) — and a failure anywhere in this function
-    propagates instead of being swallowed, so the caller's rollback covers it too.
-    `adjudicate()`'s own DB touches join the SAME *session* too, with one exception:
-    it is threaded straight through to `adjudicate(sm, ..., session=session)`
-    below, which threads it on into `digest_spend.get_daily_cost`/`add_daily_cost` and
-    `resolve_summarizer_for_user` — so every DB touch this function reaches, including the
-    adjudicator's own spend-cap/resolver calls, is part of the one shared transaction. The
-    exception is the charge on a session from `digest_spend.charging_session`, which is written
-    after that session closes, so a rollback keeps it.
-    A caller that passes *session* calls ``restatement.require_targets`` before it commits, so
-    nothing is stored when a row that a claim folded into or retired is gone.
-    When *session* is omitted (default), unchanged: every write commits on its own, and a
-    failure is logged and swallowed (fail-open per user batch). A failure while planning
-    writes nothing and returns 0. A failure while applying returns the planned count.
+    No transaction is open during the embedding call or the adjudicator call. Every write
+    commits on its own, and a failure is logged and swallowed (fail-open per user batch). A
+    failure while planning writes nothing and returns 0. A failure while applying returns the
+    planned count. A caller that needs one transaction with other writes calls `plan_tiers`
+    before it opens the transaction, and `apply_ingest_plan` inside it.
 
     *source_session_id* names the session the claims were distilled from, or None when they
-    come from several. It only labels the batch that a registered ``dedup_labels`` hook
-    receives. That hook runs only with a shared *session*, after the new rows are written.
-
-    The call is `plan_ingest` (every read and the adjudicator call, no write) followed by
-    `_apply_ingest_plan` (every write). *row_extra* adds columns to each NEW row only.
+    come from several. It only labels a batch for a registered ``dedup_labels`` hook, which
+    runs only when `apply_ingest_plan` gets a session.
     """
     plan: IngestPlan | None = None
     try:
@@ -2510,77 +2303,23 @@ async def ingest_facts(
             sm,
             user_id=user_id,
             facts=facts,
-            source_ids=source_ids,
             event_ts=event_ts,
             project=project,
             tier=tier,
             role=role,
             importance=importance,
-            session=session,
             source_session_id=source_session_id,
             origin_class=origin_class,
             row_extra=row_extra,
-            hooks=PlanHooks(
-                embed=embed_documents_off_loop,
-                get_embedder=get_embedder,
-                current_model=current_embedder_model,
-                verbatim_match=_verbatim_match,
-                adjudicate=adjudicate,
-                now_iso=now_iso,
-            ),
+            hooks=_plan_hooks(),
         )
-        return await _apply_ingest_plan(sm, plan, session=session)
+        return await apply_ingest_plan(sm, plan, source_ids=source_ids)
     except Exception as exc:  # noqa: BLE001
-        if session is not None:
-            # Propagate so the caller's shared transaction rolls back the
-            # whole attempt — never swallow a failure this function did not commit.
-            raise
         logger.warn(
             f"[MemoryConsolidation] fact ingestion failed: {scrub_secrets_text(str(exc))}",
             exc_info=True,
         )
     return plan.changed if plan is not None else 0
-
-
-async def _ingest_procedures(
-    sm: async_sessionmaker[AsyncSession],
-    *,
-    user_id: str,
-    procedures: list[str],
-    source_ids: list[int],
-    event_ts: str,
-    project: str | None = None,
-    session: AsyncSession | None = None,
-    source_session_id: str | None = None,
-    origin_class: str | None = None,
-    row_extra: dict[str, Any] | None = None,
-) -> int:
-    """Fold-or-store procedural how-to rows; return rows changed.
-
-    Delegates to `ingest_facts` on the procedural tier, which is the whole point: the probe
-    this replaces was a byte-exact, case-SENSITIVE ``content.in_(...)`` with no project
-    scope, no ``isLatest`` filter and no embedding, and it folded NOTHING in the corpus's
-    lifetime.
-    Routing this tier through the shared verbatim fold + LLM adjudicator gives a
-    near-duplicate procedure a real decision, and — because `nearest_semantic_facts` is
-    cross-tier by default — lets a procedure and the semantic claim restating it see each
-    other at last.
-
-    *session* and *source_session_id*: passed straight through to `ingest_facts`. See its
-    docstring.
-    """
-    return await ingest_facts(
-        sm,
-        user_id=user_id,
-        **procedure_ingest_kwargs(procedures),
-        source_ids=source_ids,
-        event_ts=event_ts,
-        project=project,
-        session=session,
-        source_session_id=source_session_id,
-        origin_class=origin_class,
-        row_extra=row_extra,
-    )
 
 
 async def _ingest_graph(
@@ -2763,19 +2502,18 @@ async def consolidate_episodic_to_semantic(
     retire another's — the same leak `get_semantic_facts`' project scope closed on the
     per-session path.
 
-    Each group's `ingest_facts` call runs inside its OWN shared session, opened
-    after that group's `extract_facts` LLM call has already returned, with one commit per
-    group — so a mid-group failure (any fold, or the final bulk write) rolls back that
-    group's writes atomically while leaving sibling groups' already-committed work intact.
-    The existing per-group `try/except` still isolates one group's failure from the rest.
+    Each group is planned first, with its `extract_facts`, embedding and adjudicator calls and no
+    transaction. Its own short session then writes the plan and commits once — so a mid-group
+    failure (any fold, or the final bulk write) rolls back that group's writes atomically while
+    leaving sibling groups' already-committed work intact. The existing per-group `try/except`
+    still isolates one group's failure from the rest.
 
-    A group whose digests or fold targets changed during a model call stores nothing. Its digest
-    ids go to *retry*, so the caller leaves them for a later run.
+    A group whose digests or fold targets changed during a model call stores nothing. So does a
+    group whose user or project withdrew the consent. Its digest ids go to *retry*, so the caller
+    leaves them for a later run.
     """
     if not digests:
         return 0
-
-    from ..repositories.digest_spend import charging_session  # noqa: PLC0415
 
     by_scope: dict[tuple[str, str | None], list[dict[str, Any]]] = {}
     for digest in digests:
@@ -2790,30 +2528,42 @@ async def consolidate_episodic_to_semantic(
             if not candidates:
                 continue
             texts = [d["content"] for d in scope_digests]
+            # Before the extract call and after it, because the user can withdraw during a call.
+            await require_memory_still_on(sm, user_id, project)
             facts = await _run_with_failover(candidates, "facts", lambda s: s.extract_facts(texts))
+            await require_memory_still_on(sm, user_id, project)
             gate_on = fact_quality_gate_enabled()
             facts = [f for f in facts if _keep_claim(f, gate_on=gate_on)]
             if not facts:
                 continue
-            async with charging_session(sm) as session:
-                group_changed = await ingest_facts(
-                    sm,
-                    user_id=user_id,
-                    facts=[
-                        {"text": fact, "type": "fact", "confidence": _FACT_BASE_CONFIDENCE}
-                        for fact in facts
-                    ],
-                    source_ids=[d["id"] for d in scope_digests],
-                    event_ts=max(d["ts"] for d in scope_digests),
-                    project=project,
-                    session=session,
+            plans = await plan_tiers(
+                sm,
+                facts=[
+                    {"text": fact, "type": "fact", "confidence": _FACT_BASE_CONFIDENCE}
+                    for fact in facts
+                ],
+                procedures=[],
+                user_id=user_id,
+                event_ts=max(d["ts"] for d in scope_digests),
+                project=project,
+                hooks=_plan_hooks(),
+            )
+            source_ids = [d["id"] for d in scope_digests]
+            async with sm() as session:
+                group_changed = sum(
+                    [
+                        await apply_ingest_plan(sm, plan, source_ids=source_ids, session=session)
+                        for plan in plans
+                    ]
                 )
+                await require_memory_on(session, user_id, project)
                 await require_sources(session, user_id, scope_digests)
                 await require_targets(session, user_id)
                 await session.commit()
             changed += group_changed
-        except SourceErasedError:
-            logger.info("[MemoryConsolidation] semantic stage discarded, a row changed")
+        except (MemoryGateDiscard, SourceErasedError) as exc:
+            reason = "the consent is gone" if isinstance(exc, MemoryGateDiscard) else "a row changed"
+            logger.info(f"[MemoryConsolidation] semantic stage discarded, {reason}")
             if retry is not None:
                 retry.update(d["id"] for d in scope_digests)
         except Exception as exc:  # noqa: BLE001
@@ -2824,7 +2574,10 @@ async def consolidate_episodic_to_semantic(
 
 
 async def consolidate_to_procedural(
-    sm: async_sessionmaker[AsyncSession], digests: list[dict[str, Any]]
+    sm: async_sessionmaker[AsyncSession],
+    digests: list[dict[str, Any]],
+    *,
+    retry: set[int] | None = None,
 ) -> int:
     """Extract procedural how-to rows from *digests* (grouped per user AND project); return
     the number inserted. No dedup pass in v1 — batch stamping guarantees a
@@ -2843,6 +2596,9 @@ async def consolidate_to_procedural(
     every procedure inserted so far for that group instead of losing only the failed one
     while its earlier siblings stay stranded half-committed. The existing per-group
     `try/except` still isolates one group's failure from the rest.
+
+    A group whose user or project withdrew the consent stores nothing, and its digest ids go to
+    *retry*.
     """
     if not digests:
         return 0
@@ -2860,9 +2616,11 @@ async def consolidate_to_procedural(
             if not candidates:
                 continue
             texts = [d["content"] for d in user_digests]
+            await require_memory_still_on(sm, user_id, project)
             procedures = await _run_with_failover(
                 candidates, "procedures", lambda s: s.extract_procedures(texts)
             )
+            await require_memory_still_on(sm, user_id, project)
             gate_on = fact_quality_gate_enabled()
             procedures = [
                 p
@@ -2900,9 +2658,14 @@ async def consolidate_to_procedural(
                     )
                     if row_id is not None:
                         group_inserted += 1
+                await require_memory_on(session, user_id, project)
                 await require_sources(session, user_id, user_digests)
                 await session.commit()
             inserted += group_inserted
+        except MemoryGateDiscard:
+            logger.info("[MemoryConsolidation] procedural stage discarded, the consent is gone")
+            if retry is not None:
+                retry.update(d["id"] for d in user_digests)
         except Exception as exc:  # noqa: BLE001
             logger.warn(
                 f"[MemoryConsolidation] procedural stage failed for one user: {type(exc).__name__}"
@@ -3043,7 +2806,8 @@ async def _consolidate_and_mine(sm: async_sessionmaker[AsyncSession]) -> int:
     await consolidate_episodic_to_semantic(sm, digests, retry=retry)
     # Neither stage consumes a digest of a discarded group, so a later run mines it again.
     digests = [digest for digest in digests if digest["id"] not in retry]
-    await consolidate_to_procedural(sm, digests)
+    await consolidate_to_procedural(sm, digests, retry=retry)
+    digests = [digest for digest in digests if digest["id"] not in retry]
 
     try:
         async with sm() as session:

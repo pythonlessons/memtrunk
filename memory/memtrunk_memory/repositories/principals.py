@@ -368,6 +368,25 @@ async def hard_off_user_ids(session: AsyncSession, user_ids: Collection[str]) ->
     }
 
 
+async def lock_gate_rows(session: AsyncSession, user_id: str) -> None:
+    """Lock the mirror rows that decide the consent of *user_id* until the transaction ends.
+
+    The lock is shared, so two writers of one user or one org do not wait for each other. A mirror
+    write waits for them. The order is the principal and then its org, as for the agent reports.
+    """
+    org_id = await session.scalar(
+        select(MemoryPrincipal.orgId)
+        .where(MemoryPrincipal.userId == user_id)
+        .with_for_update(read=True)
+    )
+    if org_id is not None:
+        await session.execute(
+            select(MemoryPrincipalOrg.orgId)
+            .where(MemoryPrincipalOrg.orgId == org_id)
+            .with_for_update(read=True)
+        )
+
+
 def _judge_layer_states(
     project: type[MemoryPrincipalProject] | None,
 ) -> list[SQLColumnExpression[str | None]]:

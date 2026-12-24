@@ -419,10 +419,10 @@ LEGACY = {
 
 
 async def _mine_digests(sm: Sessionmaker, monkeypatch, stage: str, hook: Hook) -> int:
+    await allow_deep(sm)
     await add_row(sm, content=ERASED_TEXT)
     install(monkeypatch, Model(hook, at=stage), stage)
-    digests = await session_memory.get_unconsumed_digests(sm)
-    assert digests
+    assert (digests := await session_memory.get_unconsumed_digests(sm))
     return await LEGACY[stage](sm, digests)
 
 

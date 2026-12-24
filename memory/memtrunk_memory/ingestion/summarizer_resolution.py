@@ -271,9 +271,7 @@ async def resolve_summarizer_for_user(
     ``None``.
 
     *session*: when given, the lookup runs on it directly instead of opening a
-    separate one — required whenever a caller (e.g. the adjudicator) is invoked while
-    mid-transaction on a shared session; see `session_memory.get_semantic_facts`'
-    docstring for why this is a correctness requirement under the SQLite test engine.
+    separate one.
     """
     default = get_summarizer()
     try:

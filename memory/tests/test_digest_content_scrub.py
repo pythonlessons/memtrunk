@@ -64,6 +64,9 @@ def harness(monkeypatch, db_engine) -> _Harness:
     async def _noop(sm, **_kw):
         return 0
 
+    async def _no_plans(sm, **_kw):
+        return []
+
     async def _sources_hold(*_args, **_kwargs):
         return None
 
@@ -78,12 +81,14 @@ def harness(monkeypatch, db_engine) -> _Harness:
     monkeypatch.setattr(consolidation, "get_embedder", lambda: object())
     monkeypatch.setattr(consolidation, "embed_documents_off_loop", _embed)
     monkeypatch.setattr(consolidation, "_insert_derived_row", _insert)
-    monkeypatch.setattr(consolidation, "ingest_facts", _noop)
-    monkeypatch.setattr(consolidation, "_ingest_procedures", _noop)
+    monkeypatch.setattr(consolidation, "plan_tiers", _no_plans)
     monkeypatch.setattr(consolidation, "_ingest_graph", _noop)
     monkeypatch.setattr(consolidation, "_synthesize", _synthesize)
-    # The turns and the prior digest have no stored row, so the source check is stubbed.
+    # The turns and the prior digest have no stored row, so the source check is stubbed. No
+    # admission runs, so the consent check is stubbed too.
     monkeypatch.setattr(consolidation, "require_sources", _sources_hold)
+    monkeypatch.setattr(consolidation, "require_memory_on", _sources_hold)
+    monkeypatch.setattr(consolidation, "require_memory_still_on", _sources_hold)
     monkeypatch.setattr(
         "memtrunk_memory.repositories.session_memory.get_standing_session_digests", _prior
     )
