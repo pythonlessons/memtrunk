@@ -20,7 +20,8 @@ longer holds the shared row lock until that transaction commits. The reads
 check sees every charge of this process. All buffer state is touched from one event loop, with
 no ``await`` between a read and its write, so it needs no lock.
 
-A charge never joins the transaction of a caller, so a rollback of the caller keeps it.
+No caller in this package charges inside its own transaction, so a rollback of a write keeps the
+charge. An extension package can pass its session to ``add_daily_cost``.
 """
 
 from __future__ import annotations
@@ -112,19 +113,30 @@ async def _upsert(
 
 
 async def add_daily_cost(
-    sm: async_sessionmaker[AsyncSession], *, user_id: str, bucket_day: str, cost_usd: float
+    sm: async_sessionmaker[AsyncSession],
+    *,
+    user_id: str,
+    bucket_day: str,
+    cost_usd: float,
+    session: AsyncSession | None = None,
 ) -> None:
     """Upsert-increment the estimated cost of one operation into its (userId, bucketDay)
     bucket (costUsd += cost, digestCount += 1), mirroring compression_estimate.record_estimate.
     The operation can be a digest, a failed digest or one synthesis or adjudicator call.
 
     While buffering is on (`start_buffering`) the charge only joins the in-process total. The
-    call returns at once and does not touch the database. `flush_pending` writes it. Else the
-    upsert commits on its own session.
+    call returns at once and touches neither the database nor *session*. `flush_pending` writes it.
+
+    *session* is for extension packages, for example to charge two buckets together. No caller in
+    this package passes it. While buffering is off, the upsert joins the transaction of *session*,
+    and the CALLER commits. Without it, the upsert commits on its own session.
     """
     if _buffering:
         total, count = _pending.get((user_id, bucket_day), (0.0, 0))
         _pending[(user_id, bucket_day)] = (total + cost_usd, count + 1)
+        return
+    if session is not None:
+        await _upsert(session, user_id, bucket_day, cost_usd, 1)
         return
     async with sm() as owned:
         await _upsert(owned, user_id, bucket_day, cost_usd, 1)

@@ -24,8 +24,10 @@ async def _buffering_off():
     await digest_spend.stop_buffering()
 
 
-async def _charge(db, cost: float, *, day: str = DAY, user_id: str = USER) -> None:
-    await digest_spend.add_daily_cost(db.sm, user_id=user_id, bucket_day=day, cost_usd=cost)
+async def _charge(db, cost: float, *, day: str = DAY, user_id: str = USER, **kwargs: Any) -> None:
+    await digest_spend.add_daily_cost(
+        db.sm, user_id=user_id, bucket_day=day, cost_usd=cost, **kwargs
+    )
 
 
 async def _stored(db, day: str = DAY, user_id: str = USER) -> tuple[float, int] | None:
@@ -62,10 +64,30 @@ async def test_without_buffering_a_charge_writes_through(fence_db):
     assert digest_spend._pending == {}
 
 
-async def test_a_buffered_charge_does_not_touch_the_database(fence_db, monkeypatch):
+@pytest.mark.parametrize("outcome", ["commit", "rollback"])
+async def test_two_charges_on_the_session_of_a_caller_follow_its_transaction(
+    fence_db, outcome: str
+):
+    async with fence_db.sm() as session:
+        await _charge(fence_db, 0.5, session=session)
+        await _charge(fence_db, 0.25, day=FAMILY_BUCKET, session=session)
+        await getattr(session, outcome)()
+    kept = outcome == "commit"
+    assert await _stored(fence_db) == ((0.5, 1) if kept else None)
+    assert await _stored(fence_db, FAMILY_BUCKET) == ((0.25, 1) if kept else None)
+
+
+async def test_a_buffered_charge_touches_neither_the_database_nor_the_session(
+    fence_db, monkeypatch
+):
     _stop_the_loop(monkeypatch)
     digest_spend.start_buffering(fence_db.sm)
-    await _charge(fence_db, 0.5)
+
+    class _ForbiddenSession:
+        def __getattr__(self, name: str) -> Any:
+            raise AssertionError("a buffered charge must not use the session")
+
+    await _charge(fence_db, 0.5, session=_ForbiddenSession())
     await _charge(fence_db, 0.25)
     assert await _stored(fence_db) is None
     assert digest_spend._pending == {(USER, DAY): (0.75, 2)}

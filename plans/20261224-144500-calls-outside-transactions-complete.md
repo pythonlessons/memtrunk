@@ -12,7 +12,7 @@ Test gate: targeted (the files below), full suite left to the MR pipeline. CI ha
 - PostgreSQL can remove dead rows while these calls wait.
 - The write transaction reads each stored fact again before it changes it. A change of another writer during the calls is kept.
 - The consent check and the erase check run in the write transaction, after the inserts and before the commit.
-- The digest and the two mining stages also check the consent before each later model call, with no lock.
+- The digest and the two mining stages also check the consent after the digest call, the synthesis call and each extract call, with no lock.
 - On SQLite, a new row can take the id of an erased row. Such a row now counts as an erased target, and the write is discarded.
 
 ## What a user can notice
@@ -21,6 +21,7 @@ Test gate: targeted (the files below), full suite left to the MR pipeline. CI ha
 - Before, the digest checked the account only, after its model calls. The two mining stages checked nothing.
 - A digest that stops at the project switch waits like any session of a project that is off.
 - There is no new setting and no migration. A normal run stores the same rows.
+- For code that imports the package: `plan_ingest` lost `session` and `source_ids`. `ingest_facts` and `adjudicate` lost `session`. `digest_spend.charging_session` is gone. `add_daily_cost` keeps `session` for an extension package.
 
 ## Acceptance criteria
 
@@ -54,7 +55,7 @@ Left to CI: the full suite, `test_hidden_row_counts_pg.py`, `test_nearest_semant
 - A claim can still fold into a fact that another writer closed during the call. This is the behavior of before, and a test pins it.
 - Two sessions can state the same new claim during the calls. Both rows then stay until the duplicate sweep joins them.
 - The semantic stage reads with the default statement timeout, as before.
-- A withdrawal during a claim embedding or an adjudicator call stops the write. It does not stop the later calls of that plan, the plan of the procedures or the embedding of the roll-up. Before, the digest did the same.
+- A withdrawal during the embedding of the digest, a claim embedding or an adjudicator call stops the write. It does not stop the later calls of that plan, the plan of the procedures or the embedding of the roll-up. Before, the digest did the same.
 - The roll-up compares an earlier digest by event time, text and session. A new row that matches all three under the same id would pass. This comes from reading the code, and no test covers it.
 - After an erase, the procedural stage does not mine the other digests of that group again. This is the behavior of before.
 - Nobody measured the number of dead rows before and after the change.
