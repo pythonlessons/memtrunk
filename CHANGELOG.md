@@ -40,7 +40,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
-- The run time tests of the text scans no longer fail on a busy host. They compare a larger input with a wider limit, and they still fail for a scan with quadratic run time.
+- The run time tests of the text scans fail less often on a busy host. They compare a larger input with a wider limit, and they still fail for a scan with quadratic run time.
 - On PostgreSQL, the lock of the re-embed pass and of the injection signal scan no longer keeps a transaction open. Before, PostgreSQL could not remove rows that died while such a pass ran, in any table of the database. A failed release now closes the connection, so the lock does not stay on a pooled connection. Behind a transaction pooler, set `MEMORY_DATABASE_DIRECT_URL` before you upgrade. Without it, the two passes can stop until the pooler closes the server connection that holds the lock, and the service logs a warning.
 - The enrichment worker checks the recall switches of the selected turns again before it enriches them. A turn of a switched-off project that arrives during the selection is left out. This adds one small query to a tick that selects turns.
 - A manual leave of a project pool lasts. The automatic join no longer adds the person to that pool again. A new manual join does. `project_share_leave` of `memtrunk_memory.api` stores this mark too.

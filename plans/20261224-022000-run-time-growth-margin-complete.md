@@ -11,7 +11,7 @@
 
 ## Checks
 
-- On the scan code before "perf(memory): scan long text in linear time", the old test and the new limits fail the same 13 of 14 cases. The other case was already linear there.
+- On the scan code before "perf(memory): scan long text in linear time", the old test and the new limits fail the same 13 of 14 cases. The other case was already linear there. Two of the 13 can also stop at the 120 s limit of a test.
 - The run time cases passed 20 of 20 runs on a busy host. That run used the same sizes and the same limit, plus an early stop that the review removed.
 - The final file: 89 passed.
 - Test gate: targeted, full suite left to the PR pipeline.
