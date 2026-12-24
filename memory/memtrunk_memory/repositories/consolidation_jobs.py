@@ -79,6 +79,7 @@ before its UPDATE so the UPDATE takes a fresh write snapshot (no stale-snapshot 
 
 from __future__ import annotations
 
+from enum import Enum, auto
 from typing import Any, Final, Literal, cast
 
 from sqlalchemy import (
@@ -87,7 +88,6 @@ from sqlalchemy import (
     and_,
     case,
     delete,
-    func,
     or_,
     select,
     text,
@@ -99,11 +99,24 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..shared.platform import clock
 from ..shared.models import ConsolidationJob, ConsolidationJobProgress
+from .consolidation_revive import NO_REVIVES, requeue
+from .consolidation_views import DEFER_KIND, consolidation_gate_health, list_dead, status_counts
+
+# The releases that follow a paid model call. They share one streak, so a job that changes
+# between them reaches the cap of its free defers.
+PAID_DEFER_REASONS: Final = ("stalled", "connection_lost", "statement_timeout", "summarizer_unavailable")  # fmt: skip
 
 # Heartbeat UPSERT: every column except the jobId PK is overwritten from
 # excluded — a progress report always replaces the prior one (mirrors
 # embedder_health.upsert_by_url's full-overwrite shape, never UsageStat's additive one).
 _PROGRESS_UPSERT_COLS = ("claimedBy", "heartbeatAt", "phase", "units", "updatedAt")
+
+
+class _Stored(Enum):
+    """``release`` keeps the stored project of the job."""
+
+    KEEP = auto()
+
 
 # release()'s non-failure-skip reasons. "cancelled" (graceful worker
 # shutdown mid-item) is the one NEUTRAL reason — release() leaves every deferral
@@ -138,29 +151,6 @@ DeferReason = Literal[
     "stalled",
     "cancelled",
 ]
-# deliberate: the system chose to skip this tick on purpose (a policy/cap, not a
-#   defect) — gate_off (memoryConsolidationEnabled=false), budget_cap (over the daily
-#   digest spend cap) and user_memory_off (the user's memory is hard off) are all working
-#   as designed.
-# fault: something failed while trying to make progress (a lookup error, no
-#   summarizer available, a gateway-class summarizer failure, a mid-operation DB
-#   connection loss, a worker-side statement timeout, or an item that stopped
-#   progressing at all) — the signal an admin alert should watch.
-# neutral: no judgement either way — cancelled is a shutdown artifact.
-DEFER_KIND: Final[dict[str, str]] = {
-    "gate_off": "deliberate",
-    "user_memory_off": "deliberate",
-    "budget_cap": "deliberate",
-    "budget_error": "fault",
-    "turn_load_error": "fault",
-    "no_summarizer": "fault",
-    "summarizer_unavailable": "fault",
-    "connection_lost": "fault",
-    "statement_timeout": "fault",
-    "stalled": "fault",
-    "cancelled": "neutral",
-}
-
 # Claim candidate ordering: per-user round-robin, ranked by EFFECTIVE eligibility
 # time — COALESCE("nextAttemptAt", "createdAt"), not raw arrival order —
 # so one user's backlog can't starve others AND a job stuck on a bounded-forever
@@ -168,17 +158,18 @@ DEFER_KIND: Final[dict[str, str]] = {
 # rank forever once its defer window elapses. A never-deferred job still ranks by
 # its immutable createdAt (COALESCE falls through); a job mid-recycle ranks by its
 # recent nextAttemptAt instead — closing the steady-state gap the
-# same-tick-only WHERE-clause fix left open.
+# same-tick-only WHERE-clause fix left open. The same time orders the users inside one round, so
+# a job that goes back to the queue also goes behind the waiting jobs of other users.
 _CANDIDATE_CTE = """
     SELECT id FROM (
-        SELECT id, ROW_NUMBER() OVER (
+        SELECT id, COALESCE("nextAttemptAt", "createdAt") AS ready, ROW_NUMBER() OVER (
             PARTITION BY "userId" ORDER BY COALESCE("nextAttemptAt", "createdAt"), id
         ) AS rn
         FROM consolidation_job
         WHERE (status = 'pending' AND ("nextAttemptAt" IS NULL OR "nextAttemptAt" <= :now))
            OR (status = 'failed' AND "nextAttemptAt" <= :now)
     ) ranked
-    ORDER BY rn, id
+    ORDER BY rn, ready, id
     LIMIT :lim
 """
 
@@ -193,7 +184,8 @@ _CLAIM_SQL_PG = f"""
         WHERE id IN ({_CANDIDATE_CTE})
         FOR UPDATE SKIP LOCKED
     )
-    RETURNING id, "userId", "sessionId", project, attempts, deferrals, "lastDeferReason"
+    RETURNING id, "userId", "sessionId", project, attempts, deferrals, "lastDeferReason",
+        "reviveCount"
 """
 
 # SQLite (test engine): no SKIP LOCKED. The single atomic UPDATE + the status re-check
@@ -203,8 +195,12 @@ _CLAIM_SQL_SQLITE = f"""
     UPDATE consolidation_job
     SET status = 'claimed', "claimedAt" = :now, "claimedBy" = :claimed_by, "updatedAt" = :now
     WHERE id IN ({_CANDIDATE_CTE})
-    RETURNING id, "userId", "sessionId", project, attempts, deferrals, "lastDeferReason"
+    RETURNING id, "userId", "sessionId", project, attempts, deferrals, "lastDeferReason",
+        "reviveCount"
 """
+
+
+_MAX_REVIVE_DELAY_SEC: Final = 86_400
 
 
 async def has_claimable(sm: async_sessionmaker[AsyncSession], *, now: str) -> bool:
@@ -257,6 +253,7 @@ async def enqueue_idle_sessions(
                     "attempts": 0,
                     "nextAttemptAt": now,
                     "updatedAt": now,
+                    **NO_REVIVES,
                 },
                 where=ConsolidationJob.status == "done",
             )
@@ -275,7 +272,8 @@ async def claim_batch(
     """Atomically claim up to *limit* claimable jobs (round-robin fair across users).
 
     Returns the claimed jobs as dicts (id, userId, sessionId, project, attempts,
-    deferrals, lastDeferReason). The last two travel together on purpose:
+    deferrals, lastDeferReason, reviveCount). ``deferrals`` and ``lastDeferReason`` travel
+    together on purpose:
     ``deferrals`` is a per-reason CONSECUTIVE streak, so it only means anything paired
     with the reason it was counted for — a caller deriving fault backoff must compare
     ``lastDeferReason`` against the reason it is about to defer on, and treat a
@@ -304,8 +302,12 @@ async def complete(
     *,
     project: str | None = None,
     session: AsyncSession | None = None,
+    remainder: bool = False,
 ) -> None:
     """Mark a claimed job done. Persists *project* (resolved at process time) when given.
+
+    With *remainder* the run stored a part of the session. The job goes back to ``pending`` with
+    no attempt, and it waits from now, so it goes behind each job that already waits.
 
     *session*: when given, the UPDATE flushes onto it and the CALLER commits —
     job completion joins the same atomic unit as the memory writes that precede it, so a
@@ -321,9 +323,18 @@ async def complete(
         "lastDeferAt": None,
         "lastDeferError": None,
         "deferrals": 0,
+        **NO_REVIVES,
     }
     if project is not None:
         values["project"] = project
+    if remainder:
+        values |= {
+            "status": "pending",
+            "attempts": 0,
+            "nextAttemptAt": values["updatedAt"],
+            "claimedAt": None,
+            "claimedBy": None,
+        }
     stmt = update(ConsolidationJob).where(ConsolidationJob.id == job_id).values(**values)
     if session is not None:
         await session.execute(stmt)
@@ -342,13 +353,15 @@ async def fail(
     backoff_max: float,
     dead_threshold: int,
     project: str | None = None,
+    revive_backoff_sec: float = 3600.0,
 ) -> bool:
     """Record a processing failure: attempts++, then either dead-letter or schedule a retry.
 
-    At ``attempts >= dead_threshold`` the job parks as ``dead`` (nextAttemptAt cleared —
-    it waits for admin requeue); otherwise it becomes ``failed`` with
-    ``nextAttemptAt = now + min(backoff_base * 2**attempts, backoff_max)`` (exponential
-    backoff). ``lastError`` stores *error_type* — the exception TYPE name only, never a
+    At ``attempts >= dead_threshold``, or at once for a revived job, the job parks as ``dead``
+    (nextAttemptAt cleared). ``reviveNotBefore`` then holds the time of its next chance, which is
+    *revive_backoff_sec* times 2 to the power of the earlier revives, at most one day. Otherwise
+    it becomes ``failed`` with ``nextAttemptAt = now + min(backoff_base * 2**attempts,
+    backoff_max)`` (exponential backoff). ``lastError`` stores *error_type* — the exception TYPE name only, never a
     raw message (no credential surface). Only the worker holding the claim calls this, so
     the count is stable; the read and the write use SEPARATE short transactions (never a
     read snapshot held across the write) so the write is a fresh single UPDATE — robust
@@ -362,13 +375,18 @@ async def fail(
     dead-letter notify.
     """
     async with sm() as read_session:
-        current = await read_session.scalar(
-            select(ConsolidationJob.attempts).where(ConsolidationJob.id == job_id)
-        )
+        current = (
+            await read_session.execute(
+                select(ConsolidationJob.attempts, ConsolidationJob.reviveCount).where(
+                    ConsolidationJob.id == job_id
+                )
+            )
+        ).first()
     if current is None:
         return False
-    attempts = current + 1
-    dead = attempts >= dead_threshold
+    attempts = current.attempts + 1
+    # A revived job has one attempt, also after an admin raised the threshold.
+    dead = attempts >= dead_threshold or current.reviveCount > 0
     values: dict[str, Any] = {
         "attempts": attempts,
         "lastError": error_type,
@@ -383,8 +401,11 @@ async def fail(
         "deferrals": 0,
     }
     if dead:
+        delay = min(revive_backoff_sec * 2**current.reviveCount, _MAX_REVIVE_DELAY_SEC)
         values["status"] = "dead"
         values["nextAttemptAt"] = None
+        values["deadAt"] = values["updatedAt"]
+        values["reviveNotBefore"] = clock.iso_after_seconds(delay)
     else:
         values["status"] = "failed"
         values["nextAttemptAt"] = clock.iso_after_seconds(
@@ -409,6 +430,7 @@ async def release(
     reason: DeferReason,
     defer_sec: float | None = None,
     error_type: str | None = None,
+    project: str | None | Literal[_Stored.KEEP] = _Stored.KEEP,
 ) -> None:
     """Return a claimed job to the pending pool WITHOUT counting an attempt.
 
@@ -419,6 +441,10 @@ async def release(
     gateway-class summarizer failure, a mid-operation DB connection loss, or a
     graceful worker-shutdown cancellation) so the session is retried on a later
     tick without ever advancing toward the dead-letter threshold.
+
+    The reasons of ``PAID_DEFER_REASONS`` count as one reason for the streak. A ``gate_off``
+    release stores *project*, the project whose switch is closed. Without *project*, the stored
+    project stays. ``cancelled`` with *defer_sec* also serves a run that waits for its window.
 
     *reason* is REQUIRED and must be a :data:`DeferReason` — the
     caller (consolidation.py) already knows which of the eight skip points it hit;
@@ -464,12 +490,16 @@ async def release(
         "updatedAt": clock.now_iso(),
         "nextAttemptAt": clock.iso_after_seconds(defer_sec) if defer_sec is not None else None,
     }
+    if reason == "gate_off" and project is not _Stored.KEEP:
+        values["project"] = project
     if reason != "cancelled":
         values["lastDeferReason"] = reason
         values["lastDeferAt"] = clock.now_iso()
         values["lastDeferError"] = error_type
+        same_streak = PAID_DEFER_REASONS if reason in PAID_DEFER_REASONS else (reason,)
         values["deferrals"] = case(
-            (ConsolidationJob.lastDeferReason == reason, ConsolidationJob.deferrals + 1), else_=1
+            (ConsolidationJob.lastDeferReason.in_(same_streak), ConsolidationJob.deferrals + 1),
+            else_=1,
         )
     async with sm() as session:
         await session.execute(
@@ -697,38 +727,6 @@ async def prune_progress_for_settled_jobs(sm: async_sessionmaker[AsyncSession]) 
     return cast(CursorResult[Any], result).rowcount or 0
 
 
-async def list_dead(
-    sm: async_sessionmaker[AsyncSession], *, limit: int = 100
-) -> list[dict[str, Any]]:
-    """Dead-lettered jobs, newest-updated first (admin dead-letter view).
-
-    Returns only routing metadata (never content): id, userId, sessionId, project,
-    attempts, lastError (exception TYPE name), and the claim/timestamp fields.
-    """
-    stmt = (
-        select(ConsolidationJob)
-        .where(ConsolidationJob.status == "dead")
-        .order_by(ConsolidationJob.updatedAt.desc(), ConsolidationJob.id.desc())
-        .limit(limit)
-    )
-    async with sm() as session:
-        rows = list((await session.scalars(stmt)).all())
-    return [
-        {
-            "id": r.id,
-            "userId": r.userId,
-            "sessionId": r.sessionId,
-            "project": r.project,
-            "attempts": r.attempts,
-            "lastError": r.lastError,
-            "claimedBy": r.claimedBy,
-            "createdAt": r.createdAt,
-            "updatedAt": r.updatedAt,
-        }
-        for r in rows
-    ]
-
-
 async def list_stale_claimed(
     sm: async_sessionmaker[AsyncSession],
     *,
@@ -771,106 +769,6 @@ async def list_stale_claimed(
         }
         for r in rows
     ]
-
-
-async def requeue(sm: async_sessionmaker[AsyncSession], job_id: int) -> bool:
-    """Requeue a dead-lettered job (dead -> pending, attempts -> 0). Returns whether a
-    dead row was actually requeued (False if the id is absent or not dead)."""
-    async with sm() as session:
-        result = await session.execute(
-            update(ConsolidationJob)
-            .where(ConsolidationJob.id == job_id, ConsolidationJob.status == "dead")
-            .values(
-                status="pending",
-                attempts=0,
-                nextAttemptAt=clock.now_iso(),
-                lastError=None,
-                claimedAt=None,
-                claimedBy=None,
-                updatedAt=clock.now_iso(),
-            )
-        )
-        await session.commit()
-    return (cast(CursorResult[Any], result).rowcount or 0) > 0
-
-
-async def status_counts(sm: async_sessionmaker[AsyncSession]) -> dict[str, int]:
-    """status -> row count across the whole queue (dead-letter view summary)."""
-    stmt = select(ConsolidationJob.status, func.count()).group_by(ConsolidationJob.status)
-    async with sm() as session:
-        rows = (await session.execute(stmt)).all()
-    return {status: count for status, count in rows}
-
-
-async def consolidation_gate_health(sm: async_sessionmaker[AsyncSession]) -> dict[str, Any]:
-    """Per-reason deferral counts + staleness signal across currently-PENDING jobs.
-    Unlike :func:`status_counts`, this only looks at ``pending`` rows
-    still carrying a ``lastDeferReason`` — i.e. a job stuck behind a gate/budget/
-    fault skip right now, not every row ever deferred historically (``complete()``/
-    ``fail()`` clear the three defer fields, so a completed or dead-lettered job
-    never shows up here). ``"cancelled"`` never appears (release() never sets it).
-
-    Returns ``{"byReason": {reason: {"count", "kind", "oldestDeferAt", "lastError"}},
-    "oldestPendingCreatedAt": iso|None}``. ``kind`` is looked up from
-    :data:`DEFER_KIND` (falling back to ``"fault"`` for a reason this build doesn't
-    recognise, e.g. mid-deploy skew across blue-green colours). Three SELECTs in one
-    session (mirrors ``embedder_health_view``'s multi-query-one-session shape) —
-    this is a low-traffic settings-page read, not a hot path.
-    """
-    # Newest lastDeferError per reason, picked in SQL (ROW_NUMBER, as in
-    # _CANDIDATE_CTE — portable, unlike PostgreSQL-only DISTINCT ON) so the query
-    # returns one row per reason instead of every pending deferred row.
-    ranked_errors = (
-        select(
-            ConsolidationJob.lastDeferReason.label("reason"),
-            ConsolidationJob.lastDeferError.label("error"),
-            func.row_number()
-            .over(
-                partition_by=ConsolidationJob.lastDeferReason,
-                order_by=ConsolidationJob.lastDeferAt.desc(),
-            )
-            .label("rn"),
-        )
-        .where(
-            ConsolidationJob.status == "pending",
-            ConsolidationJob.lastDeferReason.is_not(None),
-        )
-        .subquery()
-    )
-    async with sm() as session:
-        by_reason_rows = (
-            await session.execute(
-                select(
-                    ConsolidationJob.lastDeferReason,
-                    func.count(),
-                    func.min(ConsolidationJob.lastDeferAt),
-                )
-                .where(
-                    ConsolidationJob.status == "pending",
-                    ConsolidationJob.lastDeferReason.is_not(None),
-                )
-                .group_by(ConsolidationJob.lastDeferReason)
-            )
-        ).all()
-        error_rows = (
-            await session.execute(
-                select(ranked_errors.c.reason, ranked_errors.c.error).where(ranked_errors.c.rn == 1)
-            )
-        ).all()
-        oldest_pending = await session.scalar(
-            select(func.min(ConsolidationJob.createdAt)).where(ConsolidationJob.status == "pending")
-        )
-    last_error_by_reason: dict[str, str | None] = {reason: error for reason, error in error_rows}
-    by_reason = {
-        reason: {
-            "count": count,
-            "kind": DEFER_KIND.get(reason, "fault"),
-            "oldestDeferAt": oldest_defer_at,
-            "lastError": last_error_by_reason.get(reason),
-        }
-        for reason, count, oldest_defer_at in by_reason_rows
-    }
-    return {"byReason": by_reason, "oldestPendingCreatedAt": oldest_pending}
 
 
 __all__ = [

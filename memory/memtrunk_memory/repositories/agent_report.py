@@ -27,12 +27,12 @@ from ..shared.models import (
     MemoryPrincipalProject,
     SessionMemory,
 )
-from . import session_memory
+from . import principals, session_memory
 from .erase_guard import require_no_erase
 from .session_memory import AgentRunKey
 from ..shared.memory_state import agent_report_window, deep_root_default, deep_state
 from ..shared.platform.clock import now_iso
-from ..shared.project_scope import path_segments
+from ..shared.linked_deep import deep_state_with_links
 
 
 class RunChangedError(Exception):
@@ -60,9 +60,9 @@ def may_consent() -> ColumnElement[bool]:
 
 async def _owner(
     session: AsyncSession, user_id: str, *, lock: bool = False
-) -> tuple[str, bool] | None:
-    """Owner consent for agent reports over the MIRRORED principal: ``(consent, deep_root_default)``,
-    or None when the user is not enrolled. Deliberately its own predicate, not ``memory_open``: it
+) -> tuple[str, bool, dict[str, str]] | None:
+    """Owner consent for agent reports over the MIRRORED principal:
+    ``(consent, deep_root_default, links)``, or None when the user is not enrolled. Deliberately its own predicate, not ``memory_open``: it
     reads ``sessionContentOptIn`` and the org's ``active`` status, and does not read
     ``memoryEnabled``. A user or org with no mirror row is not enrolled.
 
@@ -131,50 +131,24 @@ async def _owner(
     )
     if not window.active or window.enabled_at is None or deep.reason == "forbidden":
         return None
-    return window.enabled_at, deep_root_default(deep)
-
-
-def _explicit_deep(user_id: str, project: str):
-    """The nearest explicitly-set Deep state of *project* or an ancestor of it: True, False, or no
-    row at all (the user never set one on this path)."""
-    segments = path_segments(project)
-    ancestors = (
-        [project]
-        if project.startswith("git:")
-        else ["/" if project.startswith("/") else ""]
-        + [
-            ("/" if project.startswith("/") else "") + "/".join(segments[:i])
-            for i in range(1, len(segments) + 1)
-        ]
-    )
-    return (
-        select(
-            MemoryPrincipalProject.deepMemoryEnabled.is_(True)
-            & MemoryPrincipalProject.deepMemoryDisabled.is_(False)
-        )
-        .where(
-            MemoryPrincipalProject.userId == user_id,
-            MemoryPrincipalProject.project.in_(ancestors),
-            or_(
-                MemoryPrincipalProject.deepMemoryEnabled.is_(True),
-                MemoryPrincipalProject.deepMemoryDisabled.is_(True),
-            ),
-        )
-        .order_by(func.length(MemoryPrincipalProject.project).desc())
-        .limit(1)
-    )
+    return window.enabled_at, deep_root_default(deep), principal.links or {}
 
 
 async def enrollment(
     session: AsyncSession, *, user_id: str, project: str | None, lock: bool = False
 ) -> str | None:
-    """The owner's consent when *project* is enrolled: Deep memory is on for it (an explicit state
-    on the nearest path, else the admin default) and capture is not off for it."""
+    """The owner's consent when *project* is enrolled: Deep memory is on for it
+    (``shared/linked_deep.py``) and capture is not off for it."""
     if not project or (owner := await _owner(session, user_id, lock=lock)) is None:
         return None
-    consent, root_default = owner
-    explicit = await session.scalar(_explicit_deep(user_id, project))
-    if not (root_default if explicit is None else explicit):
+    consent, root_default, links = owner
+    if not deep_state_with_links(
+        project,
+        await principals.get_deep_memory_enabled_projects(session, user_id),
+        await principals.get_deep_memory_disabled_projects(session, user_id),
+        links=links,
+        root_default=root_default,
+    ):
         return None
     capture_off = await session.scalar(
         select(MemoryPrincipalProject.userId)

@@ -438,7 +438,9 @@ environment. No default sets a limit, so a recall works as before until you chan
 Each recall that shows memories records the access of each shown row. It adds 1 to `accessCount`
 and writes `lastAccessedAt`. Decay and retention read `lastAccessedAt`. A derived memory that was
 used inside `memoryDecayAccessGraceDays` (14 days by default) does not decay. The retention sweep
-keeps a turn that was used inside `memoryRetentionDays`.
+keeps a turn that was used inside `memoryRetentionDays`. With consolidation on, a turn expires only
+after a digest covers it, or when it waits behind a closed Deep memory switch. See
+[The digest queue](../memory/README.md#the-digest-queue).
 
 The setting `memoryAccessWriteDaily` (env `MEMORY_ACCESS_WRITE_DAILY`) is `false` by default. With
 `true`, a row is written at most once for each UTC day. The gain is fewer writes. The table has many
@@ -480,10 +482,10 @@ See [Upgrade notes](upgrading.md#upgrade-notes).
 
 The scrub covers the text that a model reply gives. Such text passes the scrub before it is
 embedded, compared, shown in a prompt or stored. This applies to digests, roll-ups, facts,
-decisions, procedures, agent reports, and the graph names and concepts of these rows. Stored text
-passes it again when it goes into a prompt. Direct ingest uses the same scrub for the text that you
-send. Graph names and concepts that come from a captured turn do not pass it. The scrub replaces
-each secret with `***redacted***`.
+decisions, procedures, agent reports, and the graph names and concepts of these rows. The text of
+such a row passes it again when it goes into a prompt. Direct ingest uses the same scrub for the
+text that you send. Captured turns do not pass it, and neither do the graph names and concepts that
+come from them. The scrub replaces each secret with `***redacted***`.
 
 The scrub finds these forms:
 

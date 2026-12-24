@@ -62,10 +62,9 @@ from .vector_codec import decode_json_vector, pack_vector
 
 MARKER_TABLE = MemoryDataMigration.__tablename__
 
-# Tables only the target holds: the marker, the standalone service's own API keys, the instance
-# fallback summarizer, the judge tool-excerpt store, the recall-query store, the dedup-label store,
-# the session-memory archive, the subagent turn-facts ledger and the recall totals. None ever
-# existed in a gateway database, so none has a source to copy from or to erase.
+# Tables only the target holds: the marker, the service's API keys, the fallback summarizer, the
+# tool-excerpt, recall-query and dedup-label stores, the archive, the turn-facts ledger and the
+# recall totals. No gateway database held one, so none has a source to copy from or to erase.
 TARGET_ONLY_TABLES = frozenset(
     {
         MARKER_TABLE,
@@ -105,18 +104,19 @@ TARGET_ONLY_COLUMNS = frozenset(
         ("memory_usefulness_label", "duplicateOfMemoryId"),
         ("memory_usefulness_judgement", "blockEffect"),
         ("session_memory", "agentId"),
+        ("consolidation_job", "reviveCount"),
+        ("consolidation_job", "deadAt"),
+        ("consolidation_job", "reviveNotBefore"),
     }
 )
 
-# Tables whose rows are copied: every memory table a gateway database held. ``sorted_tables`` is
-# dependency order, so a table's foreign-key parent is always copied first (the backfill run before
-# its items).
+# Tables whose rows are copied: each memory table that a gateway database held. ``sorted_tables``
+# is dependency order, so a foreign-key parent is copied first (the backfill run before its items).
 COPIED_TABLES: tuple[Table, ...] = tuple(
     table for table in MemoryBase.metadata.sorted_tables if table.name not in TARGET_ONLY_TABLES
 )
 
-# A sequence is never left below its floor: memory_capture_turn ids start above every id the
-# gateway-side table ever issued (the same floor memory's baseline sets).
+# A sequence floor: memory_capture_turn ids start above each id that the gateway table issued.
 SEQUENCE_FLOORS = {"memory_capture_turn": 1_000_000_000}
 DEFAULT_WINDOW_ROWS = 1000
 

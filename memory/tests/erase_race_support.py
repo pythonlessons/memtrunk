@@ -403,11 +403,12 @@ async def start_held(
     return task, release
 
 
-async def seed_report_run(sm: Sessionmaker) -> AgentRunKey:
+async def seed_report_run(sm: Sessionmaker, *, project: str = PROJECT) -> AgentRunKey:
     """The consolidated subagent turns of one finished run, which no report covers yet."""
     await seed_turns(
         sm,
         role="assistant",
+        project=project,
         turn_fields={"agentId": AGENT, "sessionKind": "subagent"},
         memory_fields={
             "agentId": AGENT,
@@ -416,7 +417,7 @@ async def seed_report_run(sm: Sessionmaker) -> AgentRunKey:
             "consolidatedAt": TS,
         },
     )
-    return AgentRunKey(ERASED, AGENT, PROJECT, TS, TS, 2)
+    return AgentRunKey(ERASED, AGENT, project, TS, TS, 2)
 
 
 async def report_attempt(

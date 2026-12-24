@@ -30,15 +30,16 @@ Fail-open vs fail-safe, decided here so no caller re-derives it:
 from __future__ import annotations
 
 from collections.abc import Collection, Mapping
+from types import MappingProxyType
 from typing import Any, NamedTuple
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..repositories import principals
 from ..repositories.erase_guard import begin_write
-from ..shared.memory_state import deep_root_default, deep_state
+from ..shared.memory_state import admin_value, deep_root_default, deep_state
 from ..shared.platform.logs import logger
-from ..shared.project_scope import deep_state_for_project
+from ..shared.linked_deep import deep_state_with_links
 from ..shared.runtime_config import get_settings
 
 
@@ -61,35 +62,63 @@ class DeepScope(NamedTuple):
     ``enabled`` / ``disabled`` are the user's explicit per-project sets; ``root_default`` is their
     ADMIN Deep default (the fallback of a project with no explicit ancestor), lowered by the user's
     own global off; ``forbidden`` is an admin Deep FORBID, which overrides even an explicit project
-    ON. The defaulted tail keeps a bare ``(enabled, disabled)`` pair a valid cache entry, so
-    ``DeepScope(*entry)`` reads both."""
+    ON. ``links`` is the path key to git key map of the user. ``self_off_default`` is True when the
+    ADMIN Deep default is ON and the user's own global off lowers it. The defaulted tail keeps a bare
+    ``(enabled, disabled)`` pair a valid cache entry, so ``DeepScope(*entry)`` reads both."""
 
     enabled: set[str]
     disabled: set[str]
     root_default: bool = False
     forbidden: bool = False
+    links: Mapping[str, str] = MappingProxyType({})
+    self_off_default: bool = False
+
+    def expires(self, project: str | None) -> bool:
+        """Whether the waiting turns of *project* may expire: the gate is closed, and not only by
+        the global switch of the user. A switch of the whole user never deletes a turn."""
+        if self.allows(project):
+            return False
+        return not (self.self_off_default and self._replace(root_default=True).allows(project))
+
+    def allows(self, project: str | None) -> bool:
+        """Whether Deep memory is on for *project* (``shared/linked_deep.py``). Never for None."""
+        if self.forbidden or project is None:
+            return False
+        return deep_state_with_links(
+            project, self.enabled, self.disabled, links=self.links, root_default=self.root_default
+        )
 
 
 DeepGateCache = dict[str, tuple[Any, ...]]
 
 
 async def load_deep_scope(session: AsyncSession, user_id: str) -> DeepScope:
-    """The user's explicit Deep sets plus their user-level Deep verdict, in one session.
+    """The user's explicit Deep sets, their links and their user-level Deep verdict, in one session.
 
-    The verdict is read only in multi-tenant mode and only for a user with a mirror row (the
-    evaluation harness mints ids with none), so local mode and no-row ids see exactly the
-    explicit sets. Only an admin FORBID is carried as ``forbidden``: a platform hard off (org off,
-    admin memory off, ...) is ``memory_off_verdict``'s, released before the project gate runs.
+    The links hold in both modes. The verdict is read only in multi-tenant mode and only for a user
+    with a mirror row (the evaluation harness mints ids with none), so local mode and no-row ids
+    see the explicit sets and the links. Only an admin FORBID is carried as ``forbidden``: a
+    platform hard off (org off, admin memory off, ...) is ``memory_off_verdict``'s, released before
+    the project gate runs.
     """
     enabled = await principals.get_deep_memory_enabled_projects(session, user_id)
     disabled = await principals.get_deep_memory_disabled_projects(session, user_id)
+    links = await principals.get_links(session, user_id)
     if (
         not get_settings().auth_enabled
         or (gate := (await principals.get_gate_inputs(session, [user_id])).get(user_id)) is None
     ):
-        return DeepScope(enabled, disabled)
+        return DeepScope(enabled, disabled, links=links)
     state = deep_state(gate)
-    return DeepScope(enabled, disabled, deep_root_default(state), state.reason == "forbidden")
+    return DeepScope(
+        enabled,
+        disabled,
+        deep_root_default(state),
+        state.reason == "forbidden",
+        links,
+        state.reason == "user_off"
+        and admin_value("deep", gate["user"]["memoryGrants"], gate["org_defaults"]).state == "on",
+    )
 
 
 def deep_forbidden(cache: Mapping[str, tuple[Any, ...]], user_id: str) -> bool:
@@ -115,36 +144,54 @@ async def memory_off_verdict(
         return set(), exc
 
 
+async def read_deep_scope(
+    session: AsyncSession, user_id: str, *, lock: bool = True
+) -> DeepScope | None:
+    """The Deep scope of *user_id* now, or None when memory is hard off for the user or an admin
+    forbids Deep memory.
+
+    With *lock*, it first locks the mirror rows of the user in shared mode until the transaction
+    ends. Each mirror write that changes a user changes the principal row, so the switches and the
+    links that it returns stay true up to the commit. On SQLite the write lock does the same for
+    every writer.
+    """
+    if lock:
+        await begin_write(session)
+        await principals.lock_gate_rows(session, user_id)
+    if get_settings().auth_enabled and await principals.hard_off_user_ids(session, [user_id]):
+        return None
+    scope = await load_deep_scope(session, user_id)
+    return None if scope.forbidden else scope
+
+
+async def read_expiry_scope(session: AsyncSession, user_id: str) -> DeepScope | None:
+    """``read_deep_scope`` for a delete of turns that wait.
+
+    With auth on, a user with no mirror row has no switch that a lock can hold. So the answer is
+    None, and nothing of that user expires."""
+    scope = await read_deep_scope(session, user_id)
+    if scope is None or not get_settings().auth_enabled:
+        return scope
+    return scope if await principals.get_gate_inputs(session, [user_id]) else None
+
+
 async def require_memory_on(
     session: AsyncSession, user_id: str, project: str | None, *, lock: bool = True
 ) -> None:
     """Raise :class:`MemoryGateDiscard` unless *user_id* may have rows of *project* stored now.
 
     Call it in the write transaction, after the inserts and before the source check. It reads the
-    hard off of the user and the Deep memory switch of the project. A failed read counts as "do
-    not write".
-
-    With *lock*, it first locks the mirror rows of the user in shared mode. Each mirror write that
-    changes a user changes the principal row, so it cannot commit between this check and the
-    commit. On SQLite the write lock does the same for every writer.
+    hard off of the user and the Deep memory switch of the project (``read_deep_scope``, which also
+    takes *lock*). A failed read counts as "do not write".
     """
     try:
-        if lock:
-            await begin_write(session)
-            await principals.lock_gate_rows(session, user_id)
-        if get_settings().auth_enabled and await principals.hard_off_user_ids(session, [user_id]):
-            raise MemoryGateDiscard
-        scope = await load_deep_scope(session, user_id)
-    except MemoryGateDiscard:
-        raise
+        scope = await read_deep_scope(session, user_id, lock=lock)
     except Exception as exc:  # noqa: BLE001 - an unread consent stores nothing
         logger.warn(f"[MemoryConsolidation] memory gate lookup failed: {type(exc).__name__}")
         raise MemoryGateDiscard(exc) from exc
-    if scope.forbidden:
+    if scope is None:
         raise MemoryGateDiscard
-    if project is None or not deep_state_for_project(
-        project, scope.enabled, scope.disabled, root_default=scope.root_default
-    ):
+    if not scope.allows(project):
         raise MemoryGateDiscard(project_off=True)
 
 
@@ -155,3 +202,32 @@ async def require_memory_still_on(
     a later model call or embedding call. It does not decide the write."""
     async with sm() as session:
         await require_memory_on(session, user_id, project, lock=False)
+
+
+async def deep_memory_enabled_for(
+    sm: async_sessionmaker[AsyncSession],
+    user_id: str,
+    project: str | None,
+    cache: DeepGateCache,
+) -> bool:
+    """Per-(user, project) Deep memory gate of a tick: ``DeepScope.allows`` for *project*.
+
+    Opt-in: OFF unless the user turned it on for the project or a parent folder, or the ADMIN
+    Deep default of the user is ON. A None project (the "(none)" bucket) is never eligible. The
+    ``DeepScope`` of the user is loaded once and cached in *cache* (keyed by user_id). FAIL-SAFE:
+    a lookup error resolves to False and never raises, so a transient error cannot cause spend on
+    an unverified project and only defers to the next tick.
+    """
+    if project is None:
+        return False
+    if user_id not in cache:
+        try:
+            async with sm() as session:
+                cache[user_id] = await load_deep_scope(session, user_id)
+        except Exception as exc:  # noqa: BLE001 — fail-safe skip, never break the worker
+            logger.warn(
+                f"[MemoryConsolidation] deep-memory gate lookup failed for user_id={user_id}: "
+                f"{type(exc).__name__}"
+            )
+            return False
+    return DeepScope(*cache[user_id]).allows(project)

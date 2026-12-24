@@ -38,8 +38,9 @@ This page lists the changes that need action when you upgrade.
   their names, defaults and bounds. The first digest of a session shows none. A correction across
   sessions now depends on the duplicate check. See
   [Known facts in a prompt](../memory/README.md#known-facts-in-a-prompt).
-- **The memory database has seven new migrations since 0.8.0.** The new head is `0025_facts_hnsw_index`.
-  They add tables and indexes, drop one duplicate index and change no stored row.
+- **The memory database has eight new migrations since 0.8.0.** The new head is
+  `0026_consolidation_job_revive`. They add tables, indexes and columns, drop one duplicate index and
+  change no stored row.
   - On PostgreSQL, the memory service does not migrate when it starts. Run
     `memtrunk-memory db upgrade` before you start the new version. The Docker Compose stack runs
     this command for you.
@@ -66,6 +67,17 @@ This page lists the changes that need action when you upgrade.
   - A build also waits for older transactions. If a lock wait is longer than 30 seconds, the
     command fails. End the long transaction and run the command again. The new run removes the
     invalid index that a failed build left.
+  - `0026_consolidation_job_revive` adds three columns to `consolidation_job`. It rewrites no table
+    and builds no index. It takes an `ACCESS EXCLUSIVE` lock on `consolidation_job`. If it cannot get
+    the lock in 3 seconds, the command fails and changes nothing. Run it again. The times below are
+    from a busy test host with 300,000 synthetic jobs:
+
+    | Upgrade of `consolidation_job`, 300,000 rows | Wait for the lock | Lock held |
+    | --- | --- | --- |
+    | No other work | 1 to 3 ms | 4 to 6 ms |
+    | The claim of the old version repeats | 100 to 130 ms | 5 to 32 ms |
+
+    The whole upgrade command took 0.6 seconds while the claim repeated.
   - On SQLite, these migrations do not run. The hooks, `memtrunk mcp` and `memtrunk db upgrade`
     create the two new tables. An existing table gets none of the new indexes. For the HTTP service,
     copy the file, run `memtrunk-memory db upgrade`, then start it. That command is also one-way.
@@ -82,10 +94,47 @@ This page lists the changes that need action when you upgrade.
     `MEMTRUNK_CONFIG_DIR=~/.memtrunk memtrunk db upgrade`.
   - A file that you do not convert keeps working. The scan stays as slow as before for each
     unconverted row.
+- **The way back from `0026_consolidation_job_revive`.** A build whose head is
+  `0025_facts_hnsw_index` works on the new schema. Its service starts, and its jobs run.
+  - Its `db current` and `db upgrade` stop with
+    `Can't locate revision identified by '0026_consolidation_job_revive'`. The Docker Compose stack
+    runs `db upgrade` before the service, so the old stack does not start.
+  - To go back to such a build, stop the new service. Then run this command with the new version,
+    against the same database:
+
+    ```bash
+    python -c "from alembic import command; from memtrunk_memory.shared.platform.migrations import make_memory_alembic_config as config; command.downgrade(config(), '0025_facts_hnsw_index')"
+    ```
+
+  - The downgrade drops the three columns, so the revive counts are lost. It takes the same lock.
+    With 300,000 jobs it took 0.3 seconds. The lock was held for 3 to 15 ms, also while a claim
+    repeated.
+  - SQLite needs no step. The old build works on a file that the new build changed.
+- **Turns of a switched-off project now expire. This deletes text.** With consolidation on, a turn
+  of a project with Deep memory off stayed for ever, because no digest covered it. The retention
+  sweep now deletes it when it is older than `memoryRetentionDays`. This includes turns that wait
+  since before the upgrade, and turns with no project that no digest can read. The default window is
+  36500 days, so a default install deletes nothing. If you set a shorter window and you want to keep
+  these turns, act before you start the new version. Raise `memoryRetentionDays`, or set
+  `memoryRetentionAction` to `retain-inactive`, which archives each row before the delete. See [The
+  digest queue](../memory/README.md#the-digest-queue).
+- **Jobs that are already dead get later chances.** The worker takes at most 20 of them in each
+  tick. Each one gets one attempt after each delay, at most `consolidationDeadReviveMax` times. This
+  can cost model calls. The daily spend cap still holds. Set `consolidationDeadReviveMax` to 0 to
+  keep them dead.
+  - While two versions run, an old worker can fail a revived job. It stores no time for the next
+    chance, so a new worker revives that job at once. The count of chances still holds.
+- **One digest covers one project.** A session with turns of several projects now gets a digest for
+  each project with Deep memory on. Turns of a switched-off project in such a session are no longer
+  digested. Before, the digest of an open project could hold them. A turn with no project now goes
+  with the project of the nearest earlier turn of its session. Stored digests do not change.
+- **A very long session now gets several digests,** one for each run of
+  `consolidationMaxChunksPerRun` chunks. Set it to 0 for no limit.
 - **A failed digest now keeps its turns for a later run.** 0.8.0 marked a failed chunk's turns as
   consolidated. On the HTTP service, a user with a stored digest summarizer, or with a fallback
   below its daily cap, gets no extractive digest, unless a database read of that lookup fails.
-  - By default, 5 failures in a row make a job dead, and later turns of that session wait. On the HTTP
+  - By default, 5 failures in a row make a job dead, and later turns of that session wait until a
+    later chance succeeds. On the HTTP
     service, list dead jobs with `GET /v1/admin/consolidation/dead-letter`. Requeue one with
     `POST /v1/admin/consolidation/{job_id}/requeue`. Send the service token and this header:
     `X-Memory-Actor: {"user_id":"op","role":"master_admin","auth_enabled":false,"can_read_all":true,"is_master_admin":true,"read_only":false,"impersonating":false}`

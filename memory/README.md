@@ -17,6 +17,7 @@ number lives in `pyproject.toml`.
 - [Project sharing](#project-sharing)
 - [Saved recall blocks and erases](#saved-recall-blocks-and-erases)
 - [Facts and sessions](#facts-and-sessions)
+- [The digest queue](#the-digest-queue)
 - [Lock files](#lock-files)
 - [Configuration](#configuration)
   - [Subagent turn facts](#subagent-turn-facts)
@@ -242,10 +243,10 @@ stays in the list, so that you can erase it.
 
 ### Secrets in derived memories
 
-Each derived row passes `scrub_for_storage` (`shared/text_scrub.py`) before the quality gate, the
-embedding, the duplicate check, a prompt and the insert. A writer of a claim, a digest or a name
-calls `scrub_derived_text`, which returns an empty string when only a redaction remains. The writer
-then drops the record. A new writer of a derived row must call it. The forms and the limits are in
+Each row that a model reply gives passes `scrub_for_storage` (`shared/text_scrub.py`) before the
+quality gate, the embedding, the duplicate check, a prompt and the insert. A writer of a claim, a
+digest or a name calls `scrub_derived_text`, which returns an empty string when only a redaction
+remains. The writer then drops the record. A new writer of a derived row must call it. The forms and the limits are in
 [Secrets in stored memories](https://github.com/pythonlessons/memtrunk/blob/main/docs/how-it-works.md#secrets-in-stored-memories).
 
 ### Known facts in a prompt
@@ -281,6 +282,95 @@ is 5000. Both claims stay latest in these cases:
 - An erase does not undo a correction.
 - The rows of restatements grow with the number of sessions. In a synthetic SQLite test, 200
   sessions stated the same 20 facts. The store got 3980 more rows and grew by 9 MB.
+
+## The digest queue
+
+With consolidation on, the worker digests the sessions that went idle. Each session has one job in
+a queue. These settings bound the work of a job. A stored value outside the bounds counts as the
+nearest bound.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `consolidationMaxChunksPerRun` | `12` | 0 to 100. The model calls of the digest in one run of a job. 0 is no limit. |
+| `consolidationDeadReviveMax` | `5` | 0 to 50. The later chances of a dead job. 0 turns them off. |
+| `consolidationDeadReviveBackoffSec` | `3600` | 60 to 86400. The delay before the first later chance, in seconds. |
+
+**A long session takes several runs.** The digest reads a session in chunks, and each chunk is one
+model call. One run takes the oldest turns up to the chunk limit, and it stores one digest. The job
+then goes back to the queue behind the jobs that already wait. So a very long session gets several
+digests. The roll-up of `memorySynthesisEnabled` runs on the last run of a project only. A failed chunk keeps
+its turns for a later run. A job with two or more failures takes a later part of the session, so
+one bad chunk cannot hide the turns behind it. When only failing chunks are left, the job goes to
+the dead-letter queue.
+
+**One digest covers one project.** A session can hold turns of several projects. One run reads the
+turns of one of them, a project with Deep memory on. It takes the one with the oldest unread turn
+among those that are due, else the one with the oldest unread turn. So each check of a switch asks
+about the project of every turn in the run. Turns of a project with Deep memory off
+are not digested. The job then takes the next open project, or it waits behind the closed switch. A
+session with turns outside a run is digested only when the turns of the run are due: they are older
+than `memoryConsolidationIdleSec`, or they fill a window. This stops one small digest for each new
+turn. A roll-up reads and replaces only the earlier digests of its project. Two keys of one
+repository, such as a folder and its subfolder, count as two projects here.
+
+**A turn with no project belongs to the project before it.** Such a turn is unattributed, and no
+switch names it. It belongs to the project of the nearest earlier turn of its session that has one,
+and it goes with the runs of that project. So a turn that follows the text of one project does not
+go into the digest of another. A turn of a subagent places no other turn, because it can run in
+another project. A turn with no project and no such earlier turn belongs to none. No digest reads
+it, for example each turn of a session with no project at all.
+
+The worker finds the earlier turn among the stored turns and digests. So a turn with no project can
+move to the project before it when the rows of its project are gone. An erase of that project does
+this, and so does the expiry of read turns that gave no digest.
+
+**A dead job gets later chances.** A job is dead after `consolidationDeadLetterThreshold` failures.
+It becomes claimable again when its delay is over. The delay is
+`consolidationDeadReviveBackoffSec`, and it doubles with each revive, up to 24 hours. A revived job
+gets one attempt. One attempt can still make a few model calls, because the free retries of a
+stall or a lost connection stay. A tick revives at most 20 jobs, the oldest death first. A success,
+an admin requeue and new turns of a finished session set the count to 0. The dead-letter view
+shows `reviveCount` and `nextReviveAt`. The user gets one alert at the first death, and one when
+no retry is left.
+
+**Text of a client program is not digested.** A client such as Claude Code sends its own user
+turns, for example helper prompts and continuation texts. The digest does not read them. The turn
+stays stored and searchable, and retention can expire it. The answers of the assistant are still
+digested. A turn that a person typed and that starts like such a text is not digested either.
+
+**A Deep memory switch holds for linked projects.** The project links of a user map a path to a git
+key, so one repository can have several project keys. A subfolder of a linked directory belongs to
+the same repository. The linked directory of a project is the project itself, or its nearest parent
+folder that has a link. The worker decides in this order:
+
+1. A setting that is at least as near as the linked directory wins, on or off. This is a setting of
+   the project, or of a parent folder at or below the linked directory.
+2. A key that is linked through that directory and that is off, by its own setting or by a parent
+   folder, turns the project off. A setting of a subfolder of such a key does not count.
+3. Else the nearest parent folder decides, then the default of the admin.
+
+A linked key that is on turns nothing on. An admin forbid stays above all. The local engine has no
+project links. Capture and recall have their own switches, and this rule does not change them.
+
+**A turn behind a closed switch expires.** With consolidation on, a turn expires only when a digest
+covers it. A turn of a project with Deep memory off never gets a digest. It now expires by
+`memoryRetentionDays`, `memoryRetentionMode` and `memoryRetentionAction`, like any other turn. A
+turn with no project expires with the project that it belongs to, and one that belongs to none
+expires too. In a session of several projects, one sweep expires the turns of the oldest closed one,
+and the later ones wait until that one has nothing left.
+These turns stay:
+
+- A turn whose job waits for another reason, such as no summarizer, a spend cap or a fault.
+- A turn whose job failed, is dead or is in progress, and a turn with no job yet.
+- A turn of a user whose memory is off, also by the org or by an admin forbid.
+- A turn of a project that only the user's own Deep memory switch for all projects closes.
+- With `AUTH_ENABLED=true`, each turn of a user that the principal mirror does not hold.
+- A turn whose captured turn is still in the inbox. `memoryCaptureRetentionDays` ends that.
+- A turn of a project while a newer turn with no project, which belongs to that project, still waits
+  in the session. Else that newer turn would pass to an earlier project.
+
+The sweep reads the switches again before it deletes. So a switch that a person turned on again
+keeps the turns, and the sweep makes their job due.
 
 ## Lock files
 
@@ -1026,9 +1116,10 @@ decides which gate it opens.
   directory. A Codex session that starts in the home directory gets none.
 - Work that does not fit in the limit goes back to the queue, and the next hook or the server
   continues it.
-- A session is never consolidated twice, because the digest and the job state are written in one
-  transaction. A stop in the middle of a summarizer call can still bill that call, and the next run
-  asks again.
+- A turn is never digested twice, because a digest and the job state are written in one
+  transaction. A long session takes several runs, one digest each. A stop in the middle of a
+  summarizer call can still bill that call, and the next run asks again. See
+  [The digest queue](#the-digest-queue).
 
 **The time limit.** The `consolidate` hook stops itself after 30 seconds. `--time-limit SECONDS` sets
 another limit, and it bounds `--wait` too. Without `--time-limit`, `--wait` has no limit. The
@@ -1059,7 +1150,8 @@ A hook needs the model for the vectors of new facts. It gives the model the same
 - A user with a stored digest summarizer, or one that the fallback summarizer serves, gets no
   extractive digest. This holds also when no stored candidate can be built. When no summarizer of
   the chain can serve, the job waits or counts a failure, and its turns stay unread for a later
-  run. After repeated failures the job goes to the dead-letter queue. Two faults are exceptions
+  run. After repeated failures the job goes to the dead-letter queue, and it gets
+  [later chances](#the-digest-queue). Two faults are exceptions
   on the HTTP service. When the chain lookup fails, an extractive digest can still serve. When
   the spend read of the fallback fails, it can serve a user with no stored digest summarizer.
 - A spend read that fails keeps the job queued too. The job tries again after a short delay.

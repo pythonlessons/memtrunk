@@ -7,6 +7,7 @@ from typing import Any
 
 from ..shared.platform.engine import get_memory_sessionmaker
 from ..ingestion.consolidation import effective_claim_lease_sec, effective_heartbeat_cutoff_sec
+from ..ingestion.dead_revive import effective_revive_max
 from ..repositories.consolidation_jobs import (
     consolidation_gate_health,
     list_dead,
@@ -82,7 +83,7 @@ async def dead_letter(actor: MemoryActor, call: AdminCall) -> AdminResult:
     return AdminResult(
         {
             "counts": await status_counts(sm),
-            "deadLetter": await list_dead(sm),
+            "deadLetter": await list_dead(sm, revive_max=effective_revive_max(cfg)),
             "staleClaimed": await list_stale_claimed(
                 sm, claim_cutoff_iso=lease_cutoff_iso, heartbeat_cutoff_iso=heartbeat_cutoff_iso
             ),

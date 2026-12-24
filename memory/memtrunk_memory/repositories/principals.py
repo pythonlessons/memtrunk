@@ -512,6 +512,13 @@ async def get_capture_disabled_projects(session: AsyncSession, user_id: str) -> 
     )
 
 
+async def get_links(session: AsyncSession, user_id: str) -> dict[str, str]:
+    """The path key to git key map of *user_id*, empty with no mirror row. It always reads the
+    row, also when the session holds an older copy."""
+    stmt = select(MemoryPrincipal.links).where(MemoryPrincipal.userId == user_id)
+    return await session.scalar(stmt) or {}
+
+
 async def get_deep_memory_enabled_projects(session: AsyncSession, user_id: str) -> set[str]:
     return set(
         await session.scalars(

@@ -67,7 +67,8 @@ async def upsert_entities(
     ts_iso: str,
     entity_type: str = "concept",
 ) -> dict[str, int]:
-    """Insert-or-touch entities for *names*; return {normalizedName: entityId}.
+    """Insert-or-touch entities for *names*; return {normalizedName: entityId}. An empty name and a
+    name that is only a redaction have no entry in the result.
 
     Dedup is by (userId, normalizedName) across ALL types — a deterministic
     'concept' mention and a later LLM-typed entity must land on the same node.
