@@ -50,6 +50,7 @@ _HOP_KEYS = (
     "exclude_scope",
     "suppress_scope",
     "share_authorized_projects",
+    "pool_project",
 )
 
 
@@ -142,7 +143,9 @@ async def _hop(reply: RecallServiceResponse, markers: set[str]) -> set[str]:
     """The markers that one hop over the loop context of *reply* returns."""
     assert reply.loop is not None
     hop = await execute_service_hop(
-        HopServiceRequest(query=QUESTION, **{key: reply.loop[key] for key in _HOP_KEYS})
+        HopServiceRequest.from_wire_dict(
+            {"query": QUESTION} | {key: reply.loop[key] for key in _HOP_KEYS if key in reply.loop}
+        )
     )
     return _found(hop.rendered or "", markers)
 

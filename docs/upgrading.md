@@ -10,6 +10,18 @@ This page lists the changes that need action when you upgrade.
 
 ## Memory service and database
 
+- **Project sharing is off by default.** `memoryProjectSharingEnabled` was on by default. An
+  install with a stored value of this setting sees no change. To keep sharing on, a master admin
+  stores it with `PUT /v1/admin/settings` and the body
+  `{"updates": {"memoryProjectSharingEnabled": true}}`. Send the service token and an
+  `X-Memory-Actor` header of a `master_admin`, as in the requeue call below. The stored pool rows
+  stay while the setting is off. A memory that a member already received can also stay in the memory
+  of that member. A saved reply can repeat it, and project sharing can pass that copy on. A leave, a
+  consent change or an erase of the first owner does not remove the copy. No migration is necessary.
+- **A hop needs the pool of its request.** A host that forwards the loop fields to `POST /v1/hop`, or
+  that calls `run_hop`, must pass `pool_project` from the loop context. Without it, a hop shows the
+  rows of the caller only. A host loses the shared rows in hops until it passes the field. Nothing
+  else changes. No migration is necessary.
 - **Project sharing needs an organization.** People without an organization no longer share project
   memory with each other. The manual join answers them with status 400, so a program that shows a
   sharing switch must show the error text or hide the switch. See
@@ -49,6 +61,12 @@ This page lists the changes that need action when you upgrade.
     the median.
   - After `0025_facts_hnsw_index`, a new or changed fact row is also written to this second vector
     index, so such a write costs more.
+  - PostgreSQL builds and drops these indexes with `CONCURRENTLY`, so writes to the tables
+    continue. On a large table a build can take a long time, and it adds CPU and disk load. Only
+    the vector index of `0025_facts_hnsw_index` has a measured build time.
+  - A build also waits for older transactions. If a lock wait is longer than 30 seconds, the
+    command fails. End the long transaction and run the command again. The new run removes the
+    invalid index that a failed build left.
   - `0026_consolidation_job_revive` adds three columns to `consolidation_job`. It rewrites no table
     and builds no index. It takes an `ACCESS EXCLUSIVE` lock on `consolidation_job`. With 300,000
     synthetic jobs on a busy test host, the whole upgrade command took 0.6 seconds. With no other
@@ -56,12 +74,6 @@ This page lists the changes that need action when you upgrade.
     waited about 100 to 130 ms for it, and then held the lock for 5 to 32 ms. If it cannot get the
     lock in 3 seconds, the command fails and changes nothing. Run it again. The old version works on
     the new schema.
-  - PostgreSQL builds and drops these indexes with `CONCURRENTLY`, so writes to the tables
-    continue. On a large table a build can take a long time, and it adds CPU and disk load. Only
-    the vector index of `0025_facts_hnsw_index` has a measured build time.
-  - A build also waits for older transactions. If a lock wait is longer than 30 seconds, the
-    command fails. End the long transaction and run the command again. The new run removes the
-    invalid index that a failed build left.
   - On SQLite, these migrations do not run. The hooks, `memtrunk mcp` and `memtrunk db upgrade`
     create the two new tables. An existing table gets none of the new indexes. For the HTTP service,
     copy the file, run `memtrunk-memory db upgrade`, then start it. That command is also one-way.

@@ -184,8 +184,18 @@ async def fold_session(
 def expect_target(session: AsyncSession, row_id: int, seen: Mapping[str, Any] | None) -> None:
     """Note that this transaction writes to the row *row_id*. *seen* is that row as read before
     the adjudicator call, or None when it was gone or had other text at that read. For a row that
-    this transaction inserted, it is the row as read after the insert."""
-    session.info.setdefault(_TARGETS, {})[row_id] = seen
+    this transaction inserted, it is the row as read after the insert.
+
+    Another row under an id that is already noted means that SQLite gave the id of an erased row
+    to a new one. The id is then noted as gone, so the first note is never lost."""
+    targets = session.info.setdefault(_TARGETS, {})
+    if row_id in targets and (
+        (first := targets[row_id]) is None
+        or seen is None
+        or any(first[name] != seen[name] for name in _IDENTITY)
+    ):
+        seen = None
+    targets[row_id] = seen
 
 
 async def retire_latest(

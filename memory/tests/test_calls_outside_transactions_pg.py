@@ -18,7 +18,8 @@ import pytest_asyncio
 from sqlalchemy import text, update
 
 from memtrunk_memory import api
-from memtrunk_memory.repositories import session_memory
+from memtrunk_memory.ingestion import adjudicator
+from memtrunk_memory.repositories import digest_spend, session_memory
 from memtrunk_memory.shared.models import (
     MemoryBase,
     MemoryPrincipal,
@@ -132,38 +133,45 @@ async def test_a_target_that_another_writer_closed_keeps_its_successor_on_postgr
 async def test_the_planning_reads_run_at_the_worker_statement_timeout(
     bed, monkeypatch, place: str
 ) -> None:
-    """The reads of the plans have the raised timeout that the write transaction has."""
+    """The reads of the plans and of the adjudicator have the raised timeout that the write
+    transaction has."""
     seen: list[tuple[str, str]] = []
 
-    def record(name: str) -> None:
-        real = getattr(session_memory, name)
+    def record(owner: Any, name: str) -> None:
+        real = getattr(owner, name)
 
         async def reading(*args: Any, **kwargs: Any) -> Any:
             found = await real(*args, **kwargs)
-            setting = "SELECT setting FROM pg_settings WHERE name = 'statement_timeout'"
-            seen.append((name, await kwargs["session"].scalar(text(setting))))
+            # The admission reads the spend of the day with no session.
+            if session := kwargs.get("session"):
+                setting = "SELECT setting FROM pg_settings WHERE name = 'statement_timeout'"
+                seen.append((name, await session.scalar(text(setting))))
             return found
 
-        monkeypatch.setattr(session_memory, name, reading)
+        monkeypatch.setattr(owner, name, reading)
 
     job = await writer(bed, monkeypatch, place, Calls())
-    record("get_semantic_facts")
-    record("nearest_semantic_facts")
+    reads = (
+        (session_memory, "get_semantic_facts"),
+        (session_memory, "nearest_semantic_facts"),
+        (digest_spend, "get_daily_cost"),
+        (adjudicator, "resolve_summarizer_for_user"),
+    )
+    for owner, name in reads:
+        record(owner, name)
 
     await job.run()
 
-    assert set(seen) == {
-        ("get_semantic_facts", str(_WORKER_TIMEOUT_MS)),
-        ("nearest_semantic_facts", str(_WORKER_TIMEOUT_MS)),
-    }
+    assert set(seen) == {(name, str(_WORKER_TIMEOUT_MS)) for _, name in reads}
 
 
+@pytest.mark.parametrize("auth", ["true", "false"], ids=["multi-tenant", "local"])
 @pytest.mark.parametrize("mirror", [MemoryPrincipal, MemoryPrincipalOrg], ids=["user", "org"])
 async def test_a_mirror_write_waits_for_a_writer_that_checked_the_consent(
-    bed, monkeypatch, mirror: Any
+    bed, monkeypatch, mirror: Any, auth: str
 ) -> None:
     """The check locks the mirror rows, so no withdrawal commits between it and the commit."""
-    monkeypatch.setenv("AUTH_ENABLED", "true")
+    monkeypatch.setenv("AUTH_ENABLED", auth)
     reset_settings_caches()
     job = await writer(bed, monkeypatch, "digest", Calls())
     async with bed() as session, session.begin():

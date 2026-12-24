@@ -5,6 +5,9 @@ with the pool and principal tables only. SQLite cannot show these facts, because
 
 * an automatic join and a leave of one user take turns, whichever starts first;
 * the reserved prefix of a leave mark filters in SQL the way it does on SQLite.
+
+The last tests run two processes on one migrated database. Each has its own engine, saved blocks and
+settings cache. A change that one commits is seen by the other at its next use of a saved block.
 """
 
 from __future__ import annotations
@@ -12,16 +15,22 @@ from __future__ import annotations
 import asyncio
 import os
 import uuid
+from collections import OrderedDict
 from collections.abc import Iterator
+from dataclasses import dataclass, field, replace
+from typing import Any
 
 import pytest
 import pytest_asyncio
 from sqlalchemy.dialects import postgresql
+from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 from sqlalchemy.schema import CreateIndex, CreateTable
 
 from memtrunk_memory import api
 from memtrunk_memory.admin import projects
+from memtrunk_memory.injection import ledger_erase, recall_injection
 from memtrunk_memory.repositories import memory_project_share as pool
+from memtrunk_memory.shared import knob_store
 from memtrunk_memory.shared.models import (
     MemoryPrincipal,
     MemoryPrincipalProject,
@@ -29,7 +38,21 @@ from memtrunk_memory.shared.models import (
 )
 from memtrunk_memory.shared.platform import engine as db_engine
 from memtrunk_memory.shared.settings import get_memory_settings
-from tests.test_migration_revisions_pg import _execute, _url
+from tests.project_pool_support import (
+    ANN,
+    BOB,
+    OTHER_ORG,
+    ask,
+    hop,
+    mine,
+    saved,
+    sent,
+    setup,
+    theirs,
+)
+from tests.test_ledger_erase_forms import _principal
+from tests.test_migration_revisions_pg import _execute, _migrate, _url
+from tests.test_recall_loop_scope import PROJECT, providers  # noqa: F401
 
 pytestmark = pytest.mark.skipif(
     not os.environ.get("MEMTRUNK_TEST_PG_DIRECT_URL"),
@@ -123,3 +146,119 @@ async def test_two_leaves_at_the_same_time_store_one_mark(sessions, person) -> N
     async with sessions() as session:
         assert await pool.has_left(session, NEW, person.user_id) is True
         assert await pool.list_shared_projects_for_user(session, person.user_id) == [OLD]
+
+
+@pytest.fixture(scope="module")
+def schema_template() -> Iterator[str]:
+    name = f"mtpool_{uuid.uuid4().hex[:10]}"
+    _execute(_url("postgres"), f'CREATE DATABASE "{name}"')
+    try:
+        _migrate(_url(name), "upgrade", "head")
+        yield name
+    finally:
+        _execute(_url("postgres"), f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+
+
+@dataclass
+class _Process:
+    """What one process holds for itself: its engine, saved blocks and settings cache."""
+
+    engine: AsyncEngine
+    ledgers: OrderedDict[Any, Any] = field(default_factory=OrderedDict)
+    knobs: tuple[Any, Any] = (None, None)
+
+
+class _Processes:
+    """Two processes on one database. Only one runs at a time."""
+
+    def __init__(self, url: str) -> None:
+        self.serving = _Process(create_async_engine(url))
+        self.other = _Process(create_async_engine(url))
+        self._current: _Process | None = None
+
+    async def run_as(self, process: _Process) -> None:
+        if self._current is not None:
+            self._current.ledgers = OrderedDict(ledger_erase.STORE)
+            self._current.knobs = (knob_store._cache, knob_store._normalized_cache)
+        ledger_erase.STORE.clear()
+        ledger_erase.STORE.update(process.ledgers)
+        knob_store._cache, knob_store._normalized_cache = process.knobs
+        db_engine.use_memory_engine(
+            process.engine, async_sessionmaker(process.engine, expire_on_commit=False)
+        )
+        self._current = process
+        await knob_store.ensure_loaded()
+
+
+@pytest_asyncio.fixture
+async def processes(schema_template: str, providers):  # noqa: F811
+    name = f"mtpool_{uuid.uuid4().hex[:10]}"
+    _execute(_url("postgres"), f'CREATE DATABASE "{name}" TEMPLATE "{schema_template}"')
+    pair = _Processes(_url(name))
+    try:
+        await pair.run_as(pair.serving)
+        async with db_engine.get_memory_sessionmaker()() as session:
+            await setup(session)
+        yield pair
+        await recall_injection.drain_pending_writes()
+    finally:
+        db_engine.reset_memory_engine_for_testing()
+        await pair.serving.engine.dispose()
+        await pair.other.engine.dispose()
+        _execute(_url("postgres"), f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+
+
+async def _push(user_id: str, **over: Any) -> None:
+    async with db_engine.get_memory_sessionmaker()() as session, session.begin():
+        await api.upsert_principal(session, replace(_principal(user_id), **over))
+
+
+async def _member_leaves() -> None:
+    actor = api.MemoryActor(
+        user_id=ANN,
+        role="member",
+        org_id="org-1",
+        auth_enabled=True,
+        can_read_all=False,
+        is_master_admin=False,
+        read_only=False,
+        impersonating=False,
+    )
+    await api.memory_admin_call("projects.share", actor, body={"project": PROJECT, "state": "off"})
+
+
+_CHANGES = {
+    "member_leaves": _member_leaves,
+    "member_disabled": lambda: _push(ANN, enabled=False),
+    "member_changes_org": lambda: _push(ANN, orgId=OTHER_ORG),
+    "reader_loses_org": lambda: _push(BOB, orgId=None),
+    "sharing_off": lambda: knob_store.set_knobs({"memoryProjectSharingEnabled": False}),
+}
+
+
+@pytest.mark.parametrize("change", _CHANGES)
+async def test_a_change_from_another_process_reaches_each_saved_use(processes, change) -> None:
+    loop_reply = await ask(pin="loop")
+    await ask()
+    assert theirs(sent(await ask(later=True)))
+
+    await processes.run_as(processes.other)
+    await _CHANGES[change]()
+    await processes.run_as(processes.serving)
+
+    assert not theirs(sent(await ask(later=True, is_side_request=True)))
+    result = await hop(loop_reply, pin=None)
+    assert not theirs(result.rendered or "") and mine(result.rendered or "")
+    reply = await ask(later=True)
+    assert not theirs(sent(reply) + saved().replace(sent(loop_reply), ""))
+    assert mine(sent(reply))
+
+
+async def test_two_processes_keep_the_shared_block_without_a_change(processes) -> None:
+    await ask()
+
+    await processes.run_as(processes.other)
+    await processes.run_as(processes.serving)
+
+    assert theirs(sent(await ask(later=True)))
+    assert theirs(sent(await ask(later=True, is_side_request=True)))

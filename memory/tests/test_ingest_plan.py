@@ -51,7 +51,7 @@ def _claims(*texts: str) -> list[dict[str, Any]]:
 def _verdicts(decision: str, *, outcome: str | None = None):
     """An adjudicator stand-in that gives every pair the same verdict on its first candidate."""
 
-    async def adjudicate(_sm, *, user_id, pairs):
+    async def adjudicate(_sm, *, user_id, pairs, **_kwargs):
         return [
             Verdict(decision, 1 if decision != "DISTINCT" else None, 0.99, outcome or decision)
             for _pair in pairs

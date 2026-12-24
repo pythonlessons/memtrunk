@@ -183,6 +183,7 @@ CLASSIFIED: dict[str, dict[str, tuple[str, ...]]] = {
     f"{REPOS}label_stat.py": {
         "delete_memory_labels_for_project": _PURGE,
     },
+    f"{REPOS}memory_ownership.py": {"owned_ids": _HIDDEN},
     f"{REPOS}restatement.py": {
         "stored_rows": ("id-list-lookup", "explicit ids of targets and sources"),
         "facts_of_session": _GATED,

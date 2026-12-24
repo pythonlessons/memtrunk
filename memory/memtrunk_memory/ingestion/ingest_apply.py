@@ -92,7 +92,10 @@ async def _fold_into_match(
 
 async def _resolve_pending(session: AsyncSession, plan: IngestPlan) -> None:
     """Give each candidate that the earlier plan inserted the id of its row, and read those rows
-    as targets. This transaction inserted them, so no erase can take one before the commit."""
+    as targets. This transaction inserted them, so no erase can take one before the commit.
+
+    SQLite can give such a row the id of a stored target that an erase removed during a call. That
+    target is then noted as gone, so ``require_targets`` discards the write."""
     from ..repositories.restatement import stored_rows  # noqa: PLC0415
 
     offered = [*plan.verbatim_folds, *(c for _, by_ref in plan.staged for c in by_ref.values())]
@@ -100,7 +103,10 @@ async def _resolve_pending(session: AsyncSession, plan: IngestPlan) -> None:
         if (inserted := plan.pending.get(row.get("id", 0))) is not None:
             row["id"] = inserted["id"]
     ids = [row["id"] for row in plan.pending.values()]
-    plan.targets.update(await stored_rows(session, plan.user_id, ids, with_hidden=True))
+    inserted_rows = await stored_rows(session, plan.user_id, ids, with_hidden=True)
+    plan.targets.update(
+        {row_id: None if row_id in plan.targets else row for row_id, row in inserted_rows.items()}
+    )
 
 
 async def apply_ingest_plan(

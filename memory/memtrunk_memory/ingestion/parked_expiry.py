@@ -26,7 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from ..repositories import parked_turns
 from ..shared.platform.clock import now_iso
 from ..shared.platform.logs import logger
-from .consolidation_memory_gate import locked_deep_scope
+from .consolidation_memory_gate import read_deep_scope
 
 DeleteBatch = Callable[[AsyncSession], Awaitable[int]]
 # Runs a batch statement in committed transactions while the budget of the sweep lasts. It
@@ -53,7 +53,7 @@ async def _wake_open(
     project."""
     closed: dict[str | None, list[str]] = defaultdict(list)
     async with sm() as session:
-        if (scope := await locked_deep_scope(session, user_id)) is None:
+        if (scope := await read_deep_scope(session, user_id)) is None:
             return closed
         projects = await parked_turns.parked_projects(
             session, user_id=user_id, session_ids=[job.sessionId for job in jobs]
@@ -89,7 +89,7 @@ async def _delete_batch(
 ) -> int:
     """One delete batch in the transaction of *session*, after a locked read of the gate."""
     try:
-        scope = await locked_deep_scope(session, user_id)
+        scope = await read_deep_scope(session, user_id)
     except Exception as exc:  # noqa: BLE001 - an unread gate expires nothing
         logger.warn(f"[MemoryEnrichment] parked turns kept, gate unread: {type(exc).__name__}")
         await session.rollback()

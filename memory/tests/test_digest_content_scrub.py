@@ -88,6 +88,7 @@ def harness(monkeypatch, db_engine) -> _Harness:
     # admission runs, so the consent check is stubbed too.
     monkeypatch.setattr(consolidation, "require_sources", _sources_hold)
     monkeypatch.setattr(consolidation, "require_memory_on", _sources_hold)
+    monkeypatch.setattr(consolidation, "require_memory_still_on", _sources_hold)
     monkeypatch.setattr(
         "memtrunk_memory.repositories.session_memory.get_standing_session_digests", _prior
     )
