@@ -1,4 +1,12 @@
-"""Which turns of a session a digest may read, and the shadow measurement of those turns."""
+"""Which turns of a session a digest may read, and the shadow measurement of those turns.
+
+A turn that the digest does not read gets no promotion. It is stamped in place, so the queue does
+not find it again, and retention can expire it. Two kinds of turn are withheld: a turn whose
+provenance disqualifies it (``_origin_promotable``), and a user turn that a client program wrote,
+such as a helper prompt or a continuation text (``is_harness_user_turn``). A person can type a
+text that starts like one of those literals. Such a turn is then not digested either. It stays
+stored and searchable.
+"""
 
 from __future__ import annotations
 
@@ -7,6 +15,7 @@ from typing import Any
 
 # Absolute on purpose: relatively importing the top-level metrics module from inside a
 # memory/ subpackage can silently resolve to a memory-local `metrics`.
+from ..shared.content_filters import is_harness_user_turn
 from ..shared.models import (
     MEMORY_NON_PROMOTABLE_ORIGIN_CLASSES,
     MEMORY_NON_PROMOTABLE_SESSION_KINDS,
@@ -48,7 +57,9 @@ def _origin_promotable(turn: dict[str, Any]) -> bool:
 
 def _digestible(turn: dict[str, Any]) -> bool:
     """Whether the digest reads *turn*."""
-    return _origin_promotable(turn)
+    return _origin_promotable(turn) and not is_harness_user_turn(
+        turn.get("role"), turn.get("content")
+    )
 
 
 def _split_promotable(

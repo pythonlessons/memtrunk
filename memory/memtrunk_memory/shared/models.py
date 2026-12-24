@@ -64,13 +64,9 @@ MEMORY_ORIGIN_CLASSES = ("owner", "agent", "untrusted")
 MEMORY_SESSION_KINDS = ("interactive", "subagent", "unknown")
 
 # The subset of the two domains above that POSITIVELY disqualifies a captured turn.
-# Two readers that MUST agree, which is why the values live here and not in either of them:
-# memory/ingestion/consolidation._origin_promotable withholds such a turn from consolidation,
-# and memory/repositories/session_memory._expiry_clause exempts it from digest-gated expiry —
-# a withheld turn never reaches the summarizer, so its session may hold no digest at all and
-# requiring one to expire would make the very debris this design declines to promote the only
-# working turn immune to retention. NULL is deliberately absent from both sets: it means
-# "not recorded", so neither reader may act on it (see _origin_promotable).
+# ingestion/digest_input._origin_promotable withholds such a turn from consolidation and stamps it
+# in place. Retention reads that state, not these values (session_memory._expiry_clause). NULL is
+# deliberately absent from both sets: it means "not recorded", so no reader may act on it.
 MEMORY_NON_PROMOTABLE_ORIGIN_CLASSES = frozenset({"untrusted"})
 
 MEMORY_NON_PROMOTABLE_SESSION_KINDS = frozenset({"subagent"})
@@ -1043,11 +1039,9 @@ class SessionMemory(MemoryBase):
     # Capture-time provenance copied verbatim from the source session_content row at
     # enrichment (like `project`); derived and knowledge rows carry NULL. Read as a
     # PRECONDITION on promotion into a durable tier by
-    # memory/ingestion/consolidation._origin_promotable — NULL passes there (unknown
+    # ingestion/digest_input._origin_promotable — NULL passes there (unknown
     # provenance is not hostile provenance), only a positively disqualifying value
-    # withholds a turn — and, as the same fact at retention time, by
-    # memory/repositories/session_memory._expiry_clause, which exempts a withheld turn from
-    # digest-gated expiry since it will never have a digest. Closed sets:
+    # withholds a turn. Closed sets:
     # MEMORY_ORIGIN_CLASSES / MEMORY_SESSION_KINDS / MEMORY_NON_PROMOTABLE_*.
     originClass: Mapped[str | None] = mapped_column(String, nullable=True)
     sessionKind: Mapped[str | None] = mapped_column(String, nullable=True)

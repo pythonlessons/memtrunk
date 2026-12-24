@@ -52,8 +52,6 @@ from ..shared.fts_terms import FtsQuery, TermStats, build_fts_query, term_stats
 from ..shared.models import (
     FTS5_AVAILABLE,
     IMPORTED_SIDECHAIN_AGENT_ID,
-    MEMORY_NON_PROMOTABLE_ORIGIN_CLASSES,
-    MEMORY_NON_PROMOTABLE_SESSION_KINDS,
     MEMORY_RESTATED_TIER,
     MEMORY_ROLES,
     MEMORY_TIERS,
@@ -2487,23 +2485,12 @@ _SWEEPABLE = and_(
     SessionMemory.role.in_(["user", "assistant"]),
 )
 
-# A turn deliberately WITHHELD from consolidation on capture-time provenance:
-# still 'working' because it was never promoted, ALREADY consolidatedAt-stamped because
-# consolidation is finished with it, and positively disqualifying on originClass/sessionKind
-# — exactly the state memory/ingestion/consolidation._digest_and_store leaves it in, and a
-# state nothing else produces (the one tier write, promote_and_stamp, sets tier and stamp
-# together and never writes 'working'). Such a turn is exempt from the digest gate below
-# because withholding is precisely what guarantees it will never have a digest: gating it
-# would make the debris the design declines to promote the ONLY working turn immune to
-# retention. NULL provenance cannot match — `NULL IN (...)` is NULL, never true — so the
-# entire corpus captured before that provenance existed keeps its previous expiry behaviour.
+# A turn that a finished digest run did not read (ingestion/digest_input.py): still 'working'
+# because it was never promoted, and consolidatedAt-stamped because consolidation is finished
+# with it. Only stamp_consolidated writes that state, because promote_and_stamp sets the tier with
+# the stamp. No digest will ever cover such a turn, so the digest gate below must not hold it.
 _WITHHELD_FROM_CONSOLIDATION = and_(
-    SessionMemory.tier == "working",
-    SessionMemory.consolidatedAt.is_not(None),
-    or_(
-        SessionMemory.originClass.in_(sorted(MEMORY_NON_PROMOTABLE_ORIGIN_CLASSES)),
-        SessionMemory.sessionKind.in_(sorted(MEMORY_NON_PROMOTABLE_SESSION_KINDS)),
-    ),
+    SessionMemory.tier == "working", SessionMemory.consolidatedAt.is_not(None)
 )
 
 
