@@ -85,18 +85,21 @@ async def test_the_second_plan_does_not_replace_the_note_of_an_erased_target(
     await _assert_the_write_was_discarded(sm)
 
 
+@pytest.mark.parametrize(
+    "facts", [[CANDIDATE, CLAIM], [CLOSE_TO_THE_CLAIM, CANDIDATE]], ids=["old first", "new first"]
+)
 async def test_two_reads_that_disagree_about_the_text_of_a_target_discard_the_write(
-    sm, monkeypatch
+    sm, monkeypatch, facts: list[str]
 ) -> None:
     """One claim repeats the target, as read before the embedding call. Another claim finds the
-    row that took its id as a candidate. The first claim must not fold into that row."""
+    row that took its id as a candidate. No claim may fold into that row, in either order."""
     calls = Calls()
     job = await writer(
         sm,
         monkeypatch,
         "digest",
         calls,
-        facts=[CANDIDATE, CLAIM],
+        facts=facts,
         procedures=[],
         candidate=False,
     )

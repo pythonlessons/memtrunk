@@ -12,15 +12,16 @@ Test gate: targeted (the files below), full suite left to the MR pipeline. CI ha
 - PostgreSQL can remove dead rows while these calls wait.
 - The write transaction reads each stored fact again before it changes it. A change of another writer during the calls is kept.
 - The consent check and the erase check run in the write transaction, after the inserts and before the commit.
-- The digest and the two mining stages also check the consent before each later model call, with no lock.
+- The digest and the two mining stages also check the consent after the digest call, the synthesis call and each extract call, with no lock.
 - On SQLite, a new row can take the id of an erased row. Such a row now counts as an erased target, and the write is discarded.
 
 ## What a user can notice
 
-- A person can switch memory off for the account or for the project while a model call runs. No later model call or embedding call follows the digest call, the synthesis call or an extract call. Nothing is stored.
+- A person can switch memory off for the account or for the project while a model call runs. Nothing is then stored. When it happens during the digest call, the synthesis call or an extract call, no later call follows.
 - Before, the digest checked the account only, after its model calls. The two mining stages checked nothing.
 - A digest that stops at the project switch waits like any session of a project that is off.
 - There is no new setting and no migration. A normal run stores the same rows.
+- For code that imports the package: `plan_ingest` lost `session` and `source_ids`. `ingest_facts` and `adjudicate` lost `session`. `digest_spend.charging_session` is gone. `add_daily_cost` keeps `session` for an extension package.
 
 ## Acceptance criteria
 
@@ -38,12 +39,12 @@ Test gate: targeted (the files below), full suite left to the MR pipeline. CI ha
 
 ## Evidence
 
-- `test_calls_outside_transactions.py`: 117 passed. `test_reused_target_ids.py`: 4 passed. `test_calls_outside_transactions_pg.py`: 67 passed on PostgreSQL 16 with pgvector.
+- `test_calls_outside_transactions.py`: 117 passed. `test_reused_target_ids.py`: 5 passed. `test_calls_outside_transactions_pg.py`: 67 passed on PostgreSQL 16 with pgvector.
 - `test_memory_retention_pg.py`, the turn facts files, the statement timeout file, the sweep file and the dense search settings file for PostgreSQL: 140 passed, 1 skipped.
 - 77 SQLite files that use a changed module, in two runs: 4690 passed and 21 skipped, then 1155 passed.
 - `test_public_qa_consolidation.py` and `test_locomo_benchmark_metrics.py`: 142 passed. Two tests of the second file hit their time limits in an earlier run on a loaded host.
 - With the package code from before the change, the tests for idle transactions, consent, folds and closed facts fail.
-- Each guard has a mutant that makes a test fail. The review fixes have 15 such mutants.
+- Each guard has a mutant that makes a test fail. The fixes of the two reviews have 16 such mutants.
 - `ruff check` and `mypy` pass.
 
 Left to CI: the full suite, `test_hidden_row_counts_pg.py`, `test_nearest_semantic_facts_pg.py` and 11 other files `test_public_qa_*.py`.
@@ -54,14 +55,14 @@ Left to CI: the full suite, `test_hidden_row_counts_pg.py`, `test_nearest_semant
 - A claim can still fold into a fact that another writer closed during the call. This is the behavior of before, and a test pins it.
 - Two sessions can state the same new claim during the calls. Both rows then stay until the duplicate sweep joins them.
 - The semantic stage reads with the default statement timeout, as before.
-- A withdrawal during a claim embedding or an adjudicator call stops the write. It does not stop the later calls of that plan. Before, the digest did the same.
+- A withdrawal during the embedding of the digest, a claim embedding or an adjudicator call stops the write. It does not stop the later calls of that plan, the plan of the procedures or the embedding of the roll-up. Before, the digest did the same.
 - The roll-up compares an earlier digest by event time, text and session. A new row that matches all three under the same id would pass. This comes from reading the code, and no test covers it.
 - After an erase, the procedural stage does not mine the other digests of that group again. This is the behavior of before.
 - Nobody measured the number of dead rows before and after the change.
 
-Revision cycles: 1
+Revision cycles: 2
 
-Reflection rows written: 1
+Reflection rows written: 2
 
 ## Follow-ups
 
