@@ -11,6 +11,8 @@ from typing import Any
 import pytest
 
 from memtrunk_memory import api
+from memtrunk_memory.admin import projects as admin_projects
+from memtrunk_memory.admin.envelope import AdminCall
 from memtrunk_memory.injection import ledger as ledger_module
 from memtrunk_memory.injection import loop_reading, recall_injection
 from memtrunk_memory.injection.ledger_erase import RowSources, erase_number
@@ -194,6 +196,31 @@ async def test_a_leave_covers_each_linked_key_of_the_project(db_session, named):
     assert await _pools_of(BOB) == {PROJECT, GIT}
     assert not any([await _fan_out(ANN, old, new) for old in KEYS for new in KEYS])
     assert await _pools_of(ANN) == set()
+
+
+async def test_the_audit_event_of_a_leave_names_each_key(db_session):
+    await _linked(db_session)
+    call = AdminCall(body={"project": PROJECT, "state": "off"})
+
+    result = await admin_projects.share(_actor(ANN), call)
+
+    assert result.body == {"project": PROJECT, "shared": False}
+    assert result.audit[0].after == {
+        "project": PROJECT,
+        "shared": False,
+        "leftProjects": sorted([PROJECT, GIT]),
+    }
+
+
+async def test_a_hop_of_a_disabled_reader_shows_no_shared_row(db_session):
+    await _linked(db_session)
+    first = await ask(query_text="", project=GIT)
+    await write_principal(BOB, enabled=False, links={PROJECT: GIT})
+
+    rendered = (await hop(first)).rendered or ""
+
+    assert not theirs(rendered)
+    assert mine(rendered)
 
 
 async def test_a_join_after_a_leave_adds_the_named_key_only(db_session):

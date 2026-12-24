@@ -130,17 +130,19 @@ async def _add_row(session: AsyncSession, project: str, user_id: str) -> None:
     await session.flush()
 
 
-async def leave(session: AsyncSession, project: str, user_id: str) -> None:
+async def leave(session: AsyncSession, project: str, user_id: str) -> list[str]:
     """Remove *user_id* from the share pool of *project* by their own choice, and store the mark
     that keeps the automatic join from adding them again. Both happen for each key that the link
     map of *user_id* joins to *project*, or for *project* alone without a mirrored principal.
-    Idempotent."""
+    Returns these keys in order. Idempotent."""
     await lock_membership(session, user_id)
     principal = await principals.get_principal(session, user_id)
     keys = expand_project_scope(principal.links, project) if principal else project
-    for key in [keys] if isinstance(keys, str) else keys:
+    left = [keys] if isinstance(keys, str) else sorted(keys)
+    for key in left:
         await remove(session, key, user_id)
         await _add_row(session, _left_key(key, user_id), user_id)
+    return left
 
 
 async def remove(session: AsyncSession, project: str, user_id: str) -> None:

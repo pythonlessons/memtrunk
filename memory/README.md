@@ -113,7 +113,8 @@ organization shares as its own group.
   the pool members of that organization.
 - **A manual leave covers each linked key.** A path key and a git key can name one project. A leave
   removes the person from the pool of each key that the link map of the person joins to the project.
-  Without a mirrored principal, it removes the one key.
+  Without a mirrored principal, it removes the one key. A leave covers the keys that are linked at
+  that time. If you link another key later, leave it again.
 - **A manual leave lasts.** The automatic join does not add the person to those pools again. A manual
   join does, for the key that the person names. A project delete keeps the leave, and a user purge removes it. A leave that an older
   version ran left no record, so the automatic join can still undo that one.
@@ -178,7 +179,8 @@ no event, so it also sees a change that another process committed.
 - While `memoryCrossProject` is on, a recall pools nobody. A saved block with shared rows is dropped
   then.
 - A check that cannot run counts as failed. A block with rows of the caller only needs no check and
-  no extra statement. A hop whose caller names other members reads the pool in each case.
+  no extra statement. A hop with `pool_project` whose caller names
+  other members reads that pool in each case.
 
 | How you run memtrunk | Saves blocks | What you do after an erase |
 |---|---|---|

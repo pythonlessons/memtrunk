@@ -8,6 +8,8 @@ layer that owns the folding.
 
 from __future__ import annotations
 
+from typing import Any
+
 from sqlalchemy.exc import IntegrityError
 
 from ..shared.platform.engine import get_memory_sessionmaker
@@ -80,10 +82,12 @@ async def share(actor: MemoryActor, call: AdminCall) -> AdminResult:
     refused while the admin switch ``memoryProjectSharingEnabled`` is off and for a caller without an
     organization. The other members decide nothing, so the answer tells nothing about them. Recall
     pools only members of one organization. Leaving is never gated, and it lasts: only another manual
-    join undoes it. A concurrent double join that hits the unique index is the caller's intent
+    join undoes it. It covers each linked key of the project, and the audit event names them. A
+    concurrent double join that hits the unique index is the caller's intent
     satisfied, not an error.
     """
     project, state = call.body["project"], call.body["state"]
+    after: dict[str, Any] = {"project": project, "shared": state == "on"}
     if state == "on" and not bool_setting("memoryProjectSharingEnabled"):
         raise MemoryAdminError(400, "Project memory sharing is disabled by your administrator.")
     if state == "on" and not actor.org_id:
@@ -100,17 +104,18 @@ async def share(actor: MemoryActor, call: AdminCall) -> AdminResult:
                 else:
                     await session.commit()
         else:
-            await project_share_leave(session, project, actor.user_id)
+            left = await project_share_leave(session, project, actor.user_id)
+            if left != [project]:
+                after["leftProjects"] = left
             await session.commit()
-    shared = state == "on"
     audit = AuditEvent(
         "user.projectShare",
         "user",
         actor.user_id,
         before={"project": project, "shared": was_member},
-        after={"project": project, "shared": shared},
+        after=after,
     )
-    return AdminResult({"project": project, "shared": shared}, (audit,))
+    return AdminResult({"project": project, "shared": state == "on"}, (audit,))
 
 
 async def share_fan_out(actor: MemoryActor, call: AdminCall) -> AdminResult:

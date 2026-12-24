@@ -46,7 +46,7 @@ async def _share_members(
     principal that is MISSING is excluded, never assumed eligible. The read takes only the members
     of the organization of *user_id*:
 
-    * *user_id* must itself hold an active row for *project* AND have a principal — sharing is
+    * *user_id* must itself hold an active row for *project* AND have an enabled principal — sharing is
       symmetric, so a non-member neither gives nor receives.
     * A candidate must be in the caller's OWN org (``same_organization``). A person without an
       org is pooled with nobody, in either direction. The join checks the same rule, but a pool
@@ -65,7 +65,7 @@ async def _share_members(
     async with get_memory_sessionmaker()() as db:
         rows = await memory_project_share.org_members(db, project, user_id)
         mirrored = {member.userId: member for member in rows}
-        if (caller := mirrored.get(user_id)) is None:
+        if (caller := mirrored.get(user_id)) is None or not caller.enabled:
             return user_id
         _, org_defaults = await principals.get_org_gate(db, caller.orgId)
         candidates = [

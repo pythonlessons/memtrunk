@@ -9,12 +9,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 
 - Project sharing is off by default. `memoryProjectSharingEnabled` was on by default. A stored value keeps its effect, on or off. See the [upgrade notes](docs/upgrading.md#upgrade-notes).
-- Memory now applies the pool rule each time it sends shared memory. A check that fails drops the block. See [Saved recall blocks and erases](memory/README.md#saved-recall-blocks-and-erases).
+- Memory applies the pool rule each time it sends shared memory. A check that fails drops the block. See [Saved recall blocks and erases](memory/README.md#saved-recall-blocks-and-erases).
   - A host that forwards the loop fields to the hop route, or that calls `run_hop`, must pass `pool_project`. Without it, a hop shows the rows of the caller only. See the [upgrade notes](docs/upgrading.md#upgrade-notes).
   - While `memoryCrossProject` is on, a saved block with shared rows is not sent.
   - With auth on, a block that `append_hop_entry` saved without `sources` is not sent again. The next request of the session runs its own recall.
   - A host that passes the `sources` object of `run_hop` to `append_hop_entry` needs no change for the save.
-- A leave of a project pool now covers each key that the link map of the person joins to the project.
+- A leave of a project pool covers each key that the link map of the person joins to the project. With more than one key, the audit event of the leave names them in `leftProjects`.
 - A join of a project pool needs only the organization of the caller, also the automatic join. The members of one project key can belong to several organizations, and each organization shares as its own group. `project_share_is_org_compatible` is gone from `memtrunk_memory.api`.
 - The prompts of the digest, the report facts and the subagent turn facts now show stored facts of the same session only. Before, they showed the closest facts of all sessions of the user. The first digest of a session shows no known facts and needs no embedding for the lookup. `memoryKnownFactsEnabled`, `memoryKnownFactsK` and `memoryKnownFactsMaxChars` keep their names, defaults and bounds.
   - The model no longer sees a claim of another session. So a correction across sessions depends on the duplicate check. With the check off, both claims stay latest.
