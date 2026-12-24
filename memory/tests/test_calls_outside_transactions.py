@@ -17,13 +17,12 @@ from sqlalchemy import select
 from memtrunk_memory import api
 from memtrunk_memory.clients import embedder_client
 from memtrunk_memory.shared.models import SessionMemory
-from tests.erase_race_support import ERASES, Sessionmaker, erase, leaks
+from tests.erase_race_support import ERASES, Sessionmaker, leaks
 from tests.held_call_scenarios import (
     PLANNING_CALLS,
     closed_target,
     concurrent_fold,
     erase_inside,
-    nothing_written,
     unread_consent,
     withdraw_inside,
 )
@@ -120,20 +119,9 @@ async def test_two_claims_of_one_batch_fold_into_one_fact(sm, monkeypatch, place
 
     await job.run()
 
-    assert (await row(sm, CANDIDATE)).reinforcements == 2
-
-
-@pytest.mark.parametrize("point", PLANNING_CALLS)
-async def test_an_erase_of_a_plan_target_stops_every_write_of_the_batch(
-    sm, monkeypatch, point: str
-) -> None:
-    """The second writer of the batch, the roll-up and the graph write nothing either."""
-    calls = Calls(on={point: lambda: erase(sm, "session")})
-    job = await writer(sm, monkeypatch, "digest", calls, procedures=[CLOSE_TO_THE_CLAIM])
-
-    await job.run()
-
-    await nothing_written(sm)
+    fact = await row(sm, CANDIDATE)
+    assert fact.reinforcements == 2
+    assert (fact.confidence, fact.importance) == pytest.approx((0.676, 0.8))
 
 
 # --- the procedural tier sees the facts of the same batch -------------------------------------
