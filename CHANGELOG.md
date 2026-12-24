@@ -8,6 +8,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- With consolidation on, a turn of a project with Deep memory off now expires. Before, it stayed for ever, because no digest covered it. **This deletes stored text** on an install with a short retention window. The default `memoryRetentionDays` is 36500. To keep the text, raise `memoryRetentionDays`, or set `memoryRetentionAction` to `retain-inactive`, which archives each row first. See [The digest queue](memory/README.md#the-digest-queue).
+  - A turn with no project expires too. A turn that waits for any other reason stays, and a memory switch of the whole user, of the org or an admin forbid never expires a turn.
+- A very long session now takes several digest runs, and each run stores one digest. One run reads at most `consolidationMaxChunksPerRun` chunks, and the rest goes back to the queue behind the jobs that already wait. The roll-up runs on the last run only.
+  - In one claim round, the queue now serves the user who waited longest first. Before, the oldest job id won.
+- A dead digest job now becomes claimable again after a delay, at most `consolidationDeadReviveMax` times. Jobs that were already dead get these chances too, so an upgrade can cost model calls. The daily spend cap still holds. The user gets one alert at the first death and one when no retry is left.
+- The free retries after a stall, a lost connection, a statement timeout and an unavailable summarizer now share one count. Before, a job that changed between them could stay free for ever.
 - The prompts of the digest, the report facts and the subagent turn facts now show stored facts of the same session only. Before, they showed the closest facts of all sessions of the user. The first digest of a session shows no known facts and needs no embedding for the lookup. `memoryKnownFactsEnabled`, `memoryKnownFactsK` and `memoryKnownFactsMaxChars` keep their names, defaults and bounds.
   - The model no longer sees a claim of another session. So a correction across sessions depends on the duplicate check. With the check off, both claims stay latest.
 - A claim that restates a fact of another session now becomes its own closed row with the tier `restated`. Before, the stored fact took the source of that session, and the wording of the claim was lost. The duplicate sweep follows the same rule. See [Facts and sessions](memory/README.md#facts-and-sessions).
@@ -25,6 +31,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- The settings `consolidationMaxChunksPerRun` (default 12, from 0 to 100, 0 is no limit), `consolidationDeadReviveMax` (default 5, from 0 to 50, 0 turns it off) and `consolidationDeadReviveBackoffSec` (default 3600, from 60 to 86400).
+- Revision `0026_consolidation_job_revive` adds the columns `reviveCount`, `deadAt` and `reviveNotBefore` to `consolidation_job`. It rewrites no table and builds no index. See the [upgrade notes](docs/upgrading.md#upgrade-notes).
+- The dead-letter view shows `reviveCount` and `nextReviveAt` for each job.
 - The setting `memoryDenseExactMaxRows` (env `MEMORY_DENSE_EXACT_MAX_ROWS`, default 8000, from 0 to 100000) is the cap of the exact scan. The value 0 restores the former recall search. The search for the nearest facts can still use the new index.
 - Revision `0025_facts_hnsw_index` adds `ix_session_memory_facts_hnsw_half`, a partial vector index over the latest semantic and procedural rows. The search for the nearest facts can use it for a scope above the cap. It builds with `CONCURRENTLY`. See the [upgrade notes](docs/upgrading.md#upgrade-notes).
 - `memoryAccessWriteDaily` (env `MEMORY_ACCESS_WRITE_DAILY`, default `false`) writes `accessCount` and `lastAccessedAt` of a memory at most once for each UTC day. A recall then writes less, which matters on a table with many indexes. `accessCount` then counts the days with an access, also in the archive, the export and the candidate features of an injection event. While the setting is on, the grace cutoffs of decay and retention move back to the start of their UTC day, so a row can stay up to one day longer. The setting has no effect while `memoryAccessWeight` is above 0 or a candidate scorer is active. [Writes of the access fields](docs/how-it-works.md#writes-of-the-access-fields) describes it.
@@ -46,6 +55,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- The digest no longer reads user turns that a client program wrote, such as helper prompts and continuation texts. They add no source, no importance and no event time to a digest. They stay stored and searchable, and retention can expire them. A turn that a person typed and that starts like one of these texts is not digested either.
+- A Deep memory switch now holds for linked projects. Before, a project that was off under its git key was still digested under a linked path when a parent folder or the admin default was on. This covers the digest, the mining of old digests, the agent reports and the subagent turn facts.
 - The background jobs no longer hold a database transaction open while they wait for an embedding call or a model call. Before, PostgreSQL could not remove rows that died during such a call, in any table of the database. This covers the session digest, the semantic stage, the typed claims of an agent report and the subagent turn facts.
   - A consent that a user or an admin withdraws during these calls now stops the write of the digest and of the two mining stages. This covers memory turned off, an admin forbid of Deep memory and the Deep memory switch of the project.
   - A fact that another writer strengthens during the calls keeps that change. A fact that another writer closes keeps its successor, and the new claim is stored beside it.

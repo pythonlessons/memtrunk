@@ -26,8 +26,9 @@ This page lists the changes that need action when you upgrade.
   their names, defaults and bounds. The first digest of a session shows none. A correction across
   sessions now depends on the duplicate check. See
   [Known facts in a prompt](../memory/README.md#known-facts-in-a-prompt).
-- **The memory database has seven new migrations since 0.8.0.** The new head is `0025_facts_hnsw_index`.
-  They add tables and indexes, drop one duplicate index and change no stored row.
+- **The memory database has eight new migrations since 0.8.0.** The new head is
+  `0026_consolidation_job_revive`. They add tables, indexes and columns, drop one duplicate index and
+  change no stored row.
   - On PostgreSQL, the memory service does not migrate when it starts. Run
     `memtrunk-memory db upgrade` before you start the new version. The Docker Compose stack runs
     this command for you.
@@ -48,6 +49,13 @@ This page lists the changes that need action when you upgrade.
     the median.
   - After `0025_facts_hnsw_index`, a new or changed fact row is also written to this second vector
     index, so such a write costs more.
+  - `0026_consolidation_job_revive` adds three columns to `consolidation_job`. It rewrites no table
+    and builds no index. It takes an `ACCESS EXCLUSIVE` lock on `consolidation_job`. With 300,000
+    synthetic jobs on a busy test host, the whole upgrade command took 0.6 seconds. With no other
+    work, the lock was held for 4 to 6 ms. While the claim of the old version repeated, the `ALTER`
+    waited about 100 to 130 ms for it, and then held the lock for 5 to 32 ms. If it cannot get the
+    lock in 3 seconds, the command fails and changes nothing. Run it again. The old version works on
+    the new schema.
   - PostgreSQL builds and drops these indexes with `CONCURRENTLY`, so writes to the tables
     continue. On a large table a build can take a long time, and it adds CPU and disk load. Only
     the vector index of `0025_facts_hnsw_index` has a measured build time.
@@ -70,10 +78,25 @@ This page lists the changes that need action when you upgrade.
     `MEMTRUNK_CONFIG_DIR=~/.memtrunk memtrunk db upgrade`.
   - A file that you do not convert keeps working. The scan stays as slow as before for each
     unconverted row.
+- **Turns of a switched-off project now expire. This deletes text.** With consolidation on, a turn
+  of a project with Deep memory off stayed for ever, because no digest covered it. The retention
+  sweep now deletes it when it is older than `memoryRetentionDays`. This includes turns that wait
+  since before the upgrade, and turns with no project. The default window is 36500 days, so a
+  default install deletes nothing. If you set a shorter window and you want to keep these turns,
+  act before you start the new version. Raise `memoryRetentionDays`, or set
+  `memoryRetentionAction` to `retain-inactive`, which archives each row before the delete. See
+  [The digest queue](../memory/README.md#the-digest-queue).
+- **Jobs that are already dead get later chances.** The worker takes at most 20 of them in each
+  tick. Each one gets one attempt after each delay, at most `consolidationDeadReviveMax` times. This
+  can cost model calls. The daily spend cap still holds. Set `consolidationDeadReviveMax` to 0 to
+  keep them dead.
+- **A very long session now gets several digests,** one for each run of
+  `consolidationMaxChunksPerRun` chunks. Set it to 0 for one digest, as before.
 - **A failed digest now keeps its turns for a later run.** 0.8.0 marked a failed chunk's turns as
   consolidated. On the HTTP service, a user with a stored digest summarizer, or with a fallback
   below its daily cap, gets no extractive digest, unless a database read of that lookup fails.
-  - By default, 5 failures in a row make a job dead, and later turns of that session wait. On the HTTP
+  - By default, 5 failures in a row make a job dead, and later turns of that session wait until a
+    later chance succeeds. On the HTTP
     service, list dead jobs with `GET /v1/admin/consolidation/dead-letter`. Requeue one with
     `POST /v1/admin/consolidation/{job_id}/requeue`. Send the service token and this header:
     `X-Memory-Actor: {"user_id":"op","role":"master_admin","auth_enabled":false,"can_read_all":true,"is_master_admin":true,"read_only":false,"impersonating":false}`

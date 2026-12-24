@@ -67,7 +67,7 @@ An erase clears saved recall blocks only in the process that runs it. If you run
 that serve the API, restart the other processes after an erase. See
 [Saved recall blocks and erases](../memory/README.md#saved-recall-blocks-and-erases).
 
-Two settings have a full rule in [memory/README.md](../memory/README.md):
+These settings have a full rule in [memory/README.md](../memory/README.md):
 
 - `MEMORY_EMBEDDING_CACHE_PATH` is empty by default, which leaves the cache off. It names one SQLite
   file that caches vectors of the `local` provider. The file keeps vectors that derive from text.
@@ -75,6 +75,13 @@ Two settings have a full rule in [memory/README.md](../memory/README.md):
 - `consolidationLookahead` is 1 by default. It lets the digest calls of one user overlap during
   consolidation. The host accepts values from 1 to 8. See
   [Local consolidation](../memory/README.md#local-consolidation).
+- `consolidationMaxChunksPerRun` is 12 by default, from 0 to 100. It bounds the model calls of one
+  digest run. 0 is no limit. A longer session takes several runs.
+- `consolidationDeadReviveMax` is 5 by default, from 0 to 50, and 0 turns it off.
+  `consolidationDeadReviveBackoffSec` is 3600 by default, from 60 to 86400. A dead job gets later
+  chances with them.
+- With consolidation on, `memoryRetentionDays` also expires the turns of a project with Deep memory
+  off. See [The digest queue](../memory/README.md#the-digest-queue).
 
 ## 4. Mint an API key and connect a client
 

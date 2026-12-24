@@ -17,6 +17,7 @@ number lives in `pyproject.toml`.
 - [Project sharing](#project-sharing)
 - [Saved recall blocks and erases](#saved-recall-blocks-and-erases)
 - [Facts and sessions](#facts-and-sessions)
+- [The digest queue](#the-digest-queue)
 - [Lock files](#lock-files)
 - [Configuration](#configuration)
   - [Subagent turn facts](#subagent-turn-facts)
@@ -221,6 +222,64 @@ is 5000. Both claims stay latest in these cases:
 - An erase does not undo a correction.
 - The rows of restatements grow with the number of sessions. In a synthetic SQLite test, 200
   sessions stated the same 20 facts. The store got 3980 more rows and grew by 9 MB.
+
+## The digest queue
+
+With consolidation on, the worker digests the sessions that went idle. Each session has one job in
+a queue. These settings bound the work of a job. A stored value outside the bounds counts as the
+nearest bound.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `consolidationMaxChunksPerRun` | `12` | 0 to 100. The model calls of the digest in one run of a job. 0 is no limit. |
+| `consolidationDeadReviveMax` | `5` | 0 to 50. The later chances of a dead job. 0 turns them off. |
+| `consolidationDeadReviveBackoffSec` | `3600` | 60 to 86400. The delay before the first later chance, in seconds. |
+
+**A long session takes several runs.** The digest reads a session in chunks, and each chunk is one
+model call. One run takes the oldest turns up to the chunk limit, and it stores one digest. The job
+then goes back to the queue behind the jobs that already wait. So a very long session gets several
+digests. The roll-up of `memorySynthesisEnabled` runs on the last run only. A failed chunk keeps
+its turns for a later run. A job with two or more failures takes a later part of the session, so
+one bad chunk cannot hide the turns behind it. When only failing chunks are left, the job goes to
+the dead-letter queue.
+
+**A dead job gets later chances.** A job is dead after `consolidationDeadLetterThreshold` failures.
+It becomes claimable again when its delay is over. The delay is
+`consolidationDeadReviveBackoffSec`, and it doubles with each revive, up to 24 hours. A revived job
+gets one attempt. One attempt can still make a few model calls, because the free retries of a
+stall or a lost connection stay. A tick revives at most 20 jobs, the oldest death first. A success,
+an admin requeue and new turns of a finished session set the count to 0. The dead-letter view
+shows `reviveCount` and `nextReviveAt`. The user gets one alert at the first death, and one when
+no retry is left.
+
+**Text of a client program is not digested.** A client such as Claude Code sends its own user
+turns, for example helper prompts and continuation texts. The digest does not read them. The turn
+stays stored and searchable, and retention can expire it. The answers of the assistant are still
+digested. A turn that a person typed and that starts like such a text is not digested either.
+
+**A Deep memory switch holds for linked projects.** The project links of a user map a path to a git
+key, so one repository can have several project keys. The worker decides in this order:
+
+1. A setting of the project itself wins, on or off.
+2. A linked key that is off, by its own setting or by a parent folder, turns the project off.
+3. Else the nearest parent folder decides, then the default of the admin.
+
+A linked key that is on turns nothing on. An admin forbid stays above all. The local engine has no
+project links. Capture and recall have their own switches, and this rule does not change them.
+
+**A turn behind a closed switch expires.** With consolidation on, a turn expires only when a digest
+covers it. A turn of a project with Deep memory off never gets a digest. It now expires by
+`memoryRetentionDays`, `memoryRetentionMode` and `memoryRetentionAction`, like any other turn. This
+also applies to a turn with no project, which Deep memory never covers. These turns stay:
+
+- A turn whose job waits for another reason, such as no summarizer, a spend cap or a fault.
+- A turn whose job failed, is dead or is in progress, and a turn with no job yet.
+- A turn of a user whose memory is off, also by the org or by an admin forbid.
+- A turn of a project that only the user's own Deep memory switch for all projects closes.
+- A turn whose captured turn is still in the inbox. `memoryCaptureRetentionDays` ends that.
+
+The sweep reads the switches again before it deletes. So a switch that a person turned on again
+keeps the turns, and their job runs at once.
 
 ## Lock files
 
@@ -966,9 +1025,10 @@ decides which gate it opens.
   directory. A Codex session that starts in the home directory gets none.
 - Work that does not fit in the limit goes back to the queue, and the next hook or the server
   continues it.
-- A session is never consolidated twice, because the digest and the job state are written in one
-  transaction. A stop in the middle of a summarizer call can still bill that call, and the next run
-  asks again.
+- A turn is never digested twice, because a digest and the job state are written in one
+  transaction. A long session takes several runs, one digest each. A stop in the middle of a
+  summarizer call can still bill that call, and the next run asks again. See
+  [The digest queue](#the-digest-queue).
 
 **The time limit.** The `consolidate` hook stops itself after 30 seconds. `--time-limit SECONDS` sets
 another limit, and it bounds `--wait` too. Without `--time-limit`, `--wait` has no limit. The
@@ -999,7 +1059,8 @@ A hook needs the model for the vectors of new facts. It gives the model the same
 - A user with a stored digest summarizer, or one that the fallback summarizer serves, gets no
   extractive digest. This holds also when no stored candidate can be built. When no summarizer of
   the chain can serve, the job waits or counts a failure, and its turns stay unread for a later
-  run. After repeated failures the job goes to the dead-letter queue. Two faults are exceptions
+  run. After repeated failures the job goes to the dead-letter queue, and it gets
+  [later chances](#the-digest-queue). Two faults are exceptions
   on the HTTP service. When the chain lookup fails, an extractive digest can still serve. When
   the spend read of the fallback fails, it can serve a user with no stored digest summarizer.
 - A spend read that fails keeps the job queued too. The job tries again after a short delay.

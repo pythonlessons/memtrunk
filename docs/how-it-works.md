@@ -437,7 +437,9 @@ environment. No default sets a limit, so a recall works as before until you chan
 Each recall that shows memories records the access of each shown row. It adds 1 to `accessCount`
 and writes `lastAccessedAt`. Decay and retention read `lastAccessedAt`. A derived memory that was
 used inside `memoryDecayAccessGraceDays` (14 days by default) does not decay. The retention sweep
-keeps a turn that was used inside `memoryRetentionDays`.
+keeps a turn that was used inside `memoryRetentionDays`. With consolidation on, a turn expires only
+after a digest covers it, or when it waits behind a closed Deep memory switch. See
+[The digest queue](../memory/README.md#the-digest-queue).
 
 The setting `memoryAccessWriteDaily` (env `MEMORY_ACCESS_WRITE_DAILY`) is `false` by default. With
 `true`, a row is written at most once for each UTC day. The gain is fewer writes. The table has many
