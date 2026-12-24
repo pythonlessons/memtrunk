@@ -47,4 +47,4 @@ Memory applies one pool rule each time it sends shared memory: a new recall, a s
   - A recall item says if it belongs to another member, and a host can ask which memory ids the caller owns.
   - A host with a stored value of the setting sees no change. The upgrade notes name the setting that keeps sharing on.
 
-A security review reads the whole change.
+A security review reads the whole change. It approved the change after one revision.
