@@ -16,7 +16,8 @@ Test gate: targeted (the files below), full suite left to the CI of the pull req
 
 ## One project for each run
 
-- The admission reads the unread turns of the session grouped by project, with no text. The run belongs to the open project with the oldest turn. It loads the turns of that project only.
+- The admission reads the unread turns of the session grouped by project, with no text. The run belongs to the first open project that is due, else to the open project with the oldest turn. It loads the turns of that project only.
+- One pass over the session places the turns with no project. The run takes its turns by their ids. One placing statement reads at most 100 sessions.
 - A turn with no project belongs to the project of the nearest earlier turn of its session that has one. It goes with the runs of that project. One with no such turn is never digested. The earlier turn can be read already, and a digest row counts too. So the retention of read turns keeps the place.
 - The parked sweep deletes such turns before the turns that place them. A turn stays while a newer turn with no project belongs to its project through it.
 - A session with unread turns outside the run is digested only when the turns of the run are idle or fill a window. This rule reads the unread turns and not the defer reason. So a session of one project behaves as before, also right after a switch opens.
@@ -25,7 +26,33 @@ Test gate: targeted (the files below), full suite left to the CI of the pull req
 - The parked sweep expires the turns of the oldest closed project of a session. Turns that belong to no project count as closed.
 - With auth on, the sweep keeps each turn of a user with no mirror row.
 - The window of a failing job loads more rows when turns that the digest does not read push it past the first load.
-- An admission of a one-project session runs one more statement with auth on, the grouped read. With auth off it runs two more, because it now reads the links. The count went from 4 to 6 in a local-mode test.
+- An admission of a one-project session runs two more statements with auth on, the grouped read and the read of the ids. With auth off it runs three more, because it now reads the links. The count went from 4 to 7 in a local-mode test.
+
+## Time of the reads
+
+PostgreSQL 16 and SQLite on a busy host, with sessions of 20,000 unread turns. On PostgreSQL, another user had 50,000 rows in the table.
+
+| Session | PostgreSQL grouped read | PostgreSQL load of a run | SQLite grouped read | SQLite load of a run |
+|---|---|---|---|---|
+| No project at all | 0.15 to 0.37 s | 0.09 to 0.12 s | 0.36 s | 0.33 s |
+| A project on the first turn only | 0.12 to 0.19 s | 0.21 to 0.38 s | 0.30 s | 0.40 s |
+| Mixed projects and no project | 0.13 to 0.17 s | 0.12 to 0.19 s | 0.30 s | 0.44 s |
+| Each turn has a project | 0.13 to 0.26 s | 0.18 to 0.23 s | 0.37 s | 0.48 s |
+
+The PostgreSQL ranges cover fresh and old table statistics. With old statistics, a join of the placing pass to the table hit the 5-second statement timeout. So each read passes a list of ids.
+
+| Parked sweep on PostgreSQL | Time | Result |
+|---|---|---|
+| 20,000 jobs of 10 turns, nothing old | 0.05 to 0.15 s | 0 rows |
+| 20,000 jobs, all old, with a project | 26 s | 100,000 rows, stops at its batch limit |
+| 20,000 jobs, all old, no project | 26 s | 100,000 rows, stops at its batch limit |
+| 20,000 jobs, all old, project on the first turn | 35 s | 100,000 rows, stops at its batch limit |
+| 1 job of 20,000 old turns, no project | 4.0 to 5.5 s | 20,000 rows in 11 batches |
+| 1 job of 20,000 old turns, project on the first turn | 4.5 to 7.5 s | 20,000 rows in 11 batches |
+
+The one-job cases take 3.2 s on SQLite. The sweeps of this table ran with no time limit. A real sweep also stops at its time budget of 60 seconds. The host load was 20 to 35.
+
+For 500 sessions of 1,000 turns each, one statement over all of them took 4.3 s. The statement timeout is 5 s. So a placing statement takes at most 100 sessions. The same data then takes 6 s over 5 statements. From these numbers, 100 sessions of about 4,000 turns each would reach the timeout. Nobody measured that case.
 
 ## Settings
 
@@ -82,11 +109,12 @@ No new argument is required, and each moved function still imports from its old 
 
 ## Evidence
 
-- 108 SQLite test files that use a changed module or reach the worker: 7990 passed, 22 skipped.
-- 8 PostgreSQL files: 238 passed.
+- 109 SQLite test files that use a changed module or reach the worker: 8003 passed, 22 skipped. This run was before the bound of 100 sessions.
+- On the final code, 5 SQLite files that cover the bound: 3643 passed, 21 skipped.
+- 8 PostgreSQL files: 241 passed. This run had a bound of 50 sessions, and no test there depends on the bound.
+- The old and the new placing gave the same result on random sessions: 100 seeds on SQLite and 40 seeds on PostgreSQL.
 - The PostgreSQL files run one project for each run and the linked rule through the queue, with auth on and off. They also run many waiting jobs when a switch opens.
 - Each rule has a mutant that makes a test fail. One mutant survived on purpose: the status check of the revive, which only a database without row locks needs.
-- The parked part of a sweep over 20,000 parked jobs of 200 users takes 0.05 seconds when no turn is old. When all turns are old, one sweep deletes about 14,000 rows in 13 seconds and stops at its batch limit. The second time is from before the per-project change, which reads more for each session with old turns. Nobody measured it again.
 - `ruff check` and `mypy` pass.
 
 Left to CI: the full suite.
@@ -98,7 +126,8 @@ Left to CI: the full suite.
 - The local engine runs no retention sweep, so parked turns do not expire there.
 - Two keys of one repository, such as a folder and its subfolder, count as two projects for a run.
 - The place of a turn with no project comes from the stored turns and digests. An erase of a project removes both, so a later turn with no project then moves to the project before it. A turn that enrichment stores late can also change the place.
-- The statements that place a turn with no project are correlated subqueries. Nobody measured them on a session with many such turns.
+- A run with `consolidationMaxChunksPerRun` at 0 loads each turn of its project. For 20,000 turns this took up to 1.4 s on PostgreSQL.
+- No PostgreSQL test guards the plan with old statistics. The growth test counts steps on SQLite.
 - While the oldest closed project of a session has no retention cutoff, a later closed project of that session does not expire. This can happen with `active-days`.
 - During a deploy with two versions, an old worker that fails a revived job stores no time for the next chance. A new worker then revives it at once. The upgrade notes name this.
 - A data copy between databases starts dead jobs at count 0.
@@ -114,6 +143,7 @@ Reflection rows written: 1
 |---|---|---|---|---|
 | The recall switch does not hold for linked projects | decision | MEDIUM | `memory/memtrunk_memory/injection/recall_injection.py`, `share_scope.py` | not filed: no issue writes from this session |
 | The backlog view uses the old project rule | bug | LOW | `memory/memtrunk_memory/admin/reads.py` | not filed: no issue writes from this session |
+| An erase of one project can move a later turn with no project to the project before it | bug | MEDIUM | `memory/memtrunk_memory/repositories/unread_turns.py` (`placed_turns`) | not filed: no issue writes from this session |
 | A retention window below the capture window can make a deleted row again | bug | MEDIUM | `memory/memtrunk_memory/repositories/session_memory.py` (`get_unenriched`) | not filed: no issue writes from this session |
 | A private key header with no footer hides the text behind it | bug | LOW | `memory/memtrunk_memory/shared/text_scrub.py` | not filed: no issue writes from this session |
 | Markdown forms such as `**Password:** value` stay visible | bug | LOW | `memory/memtrunk_memory/shared/text_scrub.py` | not filed: no issue writes from this session |

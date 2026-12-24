@@ -302,8 +302,9 @@ one bad chunk cannot hide the turns behind it. When only failing chunks are left
 the dead-letter queue.
 
 **One digest covers one project.** A session can hold turns of several projects. One run reads the
-turns of one of them: the project with Deep memory on that has the oldest unread turn. So each check
-of a switch asks about the project of every turn in the run. Turns of a project with Deep memory off
+turns of one of them, a project with Deep memory on. It takes the one with the oldest unread turn
+among those that are due, else the one with the oldest unread turn. So each check of a switch asks
+about the project of every turn in the run. Turns of a project with Deep memory off
 are not digested. The job then takes the next open project, or it waits behind the closed switch. A
 session with turns outside a run is digested only when the turns of the run are due: they are older
 than `memoryConsolidationIdleSec`, or they fill a window. This stops one small digest for each new
