@@ -39,6 +39,23 @@ from tests.service_support import make_service  # noqa: F401 — fixture for the
 from tests.settings_support import reset_settings_caches
 from tests.subagent_recall_support import subagent_recall_env  # noqa: F401 — fixture for the subagent recall tests
 
+# These module fixtures run full benchmark smoke runs. The first test that uses one pays for its
+# setup inside its own time limit, and pytest caches a timeout there for all the other users.
+SLOW_FIXTURES = {
+    "test_longmemeval_benchmark.py": "smoked",
+    "test_merge_shards_partial.py": "launched",
+}
+SLOW_FIXTURE_SECONDS = 300
+
+
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    """Give each user of a slow module fixture a longer limit, unless it sets its own."""
+    for item in items:
+        fixture = SLOW_FIXTURES.get(item.path.name)
+        uses_it = fixture in getattr(item, "fixturenames", ())
+        if uses_it and not item.get_closest_marker("timeout"):
+            item.add_marker(pytest.mark.timeout(SLOW_FIXTURE_SECONDS))
+
 
 @pytest.fixture(scope="session", autouse=True)
 def _isolate_config_dir(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
