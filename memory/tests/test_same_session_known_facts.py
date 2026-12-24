@@ -104,6 +104,20 @@ async def test_the_prompt_shows_the_facts_of_its_session_only(sm, monkeypatch, n
     assert _shown(model) == {OWN_DIGESTED, OWN_STORED, OWN_PROCEDURE}
 
 
+async def test_a_session_holds_its_own_latest_facts_only(sm) -> None:
+    """The ranking repeats the owner and latest filters, so only this list shows them here."""
+    await _seed_facts_of_the_session_and_of_others(sm)
+
+    async with sm() as session:
+        ids = await restatement.facts_of_session(session, USER, PROJECT, KEPT)
+        statement = select(SessionMemory.content).where(SessionMemory.id.in_(ids))
+        found = set(await session.scalars(statement))
+
+    # The model of the vector does not change the session of a fact.
+    old_vector = "Not for this prompt: an old vector."
+    assert found == {OWN_DIGESTED, OWN_STORED, OWN_PROCEDURE, old_vector}
+
+
 @pytest.mark.parametrize("name", WRITERS)
 async def test_an_erase_of_the_same_text_in_another_session_keeps_the_rows(
     sm, monkeypatch, name: str
