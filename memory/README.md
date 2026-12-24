@@ -241,10 +241,10 @@ stays in the list, so that you can erase it.
 
 ### Secrets in derived memories
 
-Each derived row passes `scrub_for_storage` (`shared/text_scrub.py`) before the quality gate, the
-embedding, the duplicate check, a prompt and the insert. A writer of a claim, a digest or a name
-calls `scrub_derived_text`, which returns an empty string when only a redaction remains. The writer
-then drops the record. A new writer of a derived row must call it. The forms and the limits are in
+Each row that a model reply gives passes `scrub_for_storage` (`shared/text_scrub.py`) before the
+quality gate, the embedding, the duplicate check, a prompt and the insert. A writer of a claim, a
+digest or a name calls `scrub_derived_text`, which returns an empty string when only a redaction
+remains. The writer then drops the record. A new writer of a derived row must call it. The forms and the limits are in
 [Secrets in stored memories](https://github.com/pythonlessons/memtrunk/blob/main/docs/how-it-works.md#secrets-in-stored-memories).
 
 ### Known facts in a prompt

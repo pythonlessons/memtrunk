@@ -482,10 +482,10 @@ See [Upgrade notes](upgrading.md#upgrade-notes).
 
 The scrub covers the text that a model reply gives. Such text passes the scrub before it is
 embedded, compared, shown in a prompt or stored. This applies to digests, roll-ups, facts,
-decisions, procedures, agent reports, and the graph names and concepts of these rows. Stored text
-passes it again when it goes into a prompt. Direct ingest uses the same scrub for the text that you
-send. Graph names and concepts that come from a captured turn do not pass it. The scrub replaces
-each secret with `***redacted***`.
+decisions, procedures, agent reports, and the graph names and concepts of these rows. The text of
+such a row passes it again when it goes into a prompt. Direct ingest uses the same scrub for the
+text that you send. Captured turns do not pass it, and neither do the graph names and concepts that
+come from them. The scrub replaces each secret with `***redacted***`.
 
 The scrub finds these forms:
 
