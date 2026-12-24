@@ -10,6 +10,8 @@ from __future__ import annotations
 import re
 from collections import Counter
 
+from ..shared.text_scrub import REDACTED
+
 _WORD_RE = re.compile(r"\w+")
 _MIN_TOKEN_LEN = 3
 
@@ -40,7 +42,7 @@ def extract_concepts(text: str, *, max_concepts: int = 10) -> list[str]:
     """
     tokens = [
         t
-        for t in _WORD_RE.findall(text.lower())
+        for t in _WORD_RE.findall(text.replace(REDACTED, " ").lower())
         if len(t) >= _MIN_TOKEN_LEN and t not in _STOPWORDS
     ]
     return [token for token, _count in Counter(tokens).most_common(max_concepts)]

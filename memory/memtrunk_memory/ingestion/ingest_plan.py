@@ -24,7 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from ..clients.embedder_client import current_embedder_model, embed_documents_off_loop, get_embedder
 from ..shared.platform.clock import now_iso
 from ..shared.runtime_config import get_settings, optional_int_setting
-from ..shared.text_scrub import scrub_secrets_text
+from ..shared.text_scrub import scrub_derived_text
 from .adjudicator import (
     ClaimPair,
     StoredClaim,
@@ -270,8 +270,9 @@ async def plan_ingest(
     LLM. Every other claim WITH candidates goes to the batched LLM adjudicator in ONE call.
     A claim with no candidate is planned as a plain insert.
 
-    Each claim text is secret-scrubbed first, so the embedding, the duplicate match, the
-    adjudicator prompt and the new row hold the scrubbed text.
+    Each claim text gets the storage scrub first, so the embedding, the duplicate match, the
+    adjudicator prompt and the new row hold the scrubbed text. A claim that is only a redaction
+    is dropped.
 
     All claim texts are embedded in ONE batched call. The degraded no-embedder path (no model
     yet, or this claim's embed failed) contributes no candidates, so it plans a plain insert.
@@ -300,7 +301,7 @@ async def plan_ingest(
     texts = [
         (claim, text)
         for claim in facts
-        if (text := scrub_secrets_text(str(claim.get("text") or "")).strip())
+        if (text := scrub_derived_text(str(claim.get("text") or "")))
     ]
     retired = _decided(after)[1] if after else set()
     rows = plan_outcome(after).rows if after else []

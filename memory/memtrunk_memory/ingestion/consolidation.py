@@ -64,7 +64,12 @@ from ..shared.runtime_config import (
     optional_int_setting,
     server_settings,
 )
-from ..shared.text_scrub import scrub_secrets_text
+from ..shared.text_scrub import (
+    REDACTED,
+    scrub_derived_text,
+    scrub_for_storage,
+    scrub_secrets_text,
+)
 from .adjudicator import (
     DAILY_LLM_SPEND_CAP_USD,
     adjudicate,
@@ -681,7 +686,7 @@ async def _known_facts_for_digest(
         facts = [
             (row["id"], row["content"], text)
             for row in rows
-            if (text := scrub_secrets_text(row["content"]).strip())
+            if (text := scrub_derived_text(row["content"]))
         ]
         # The character budget can cut the list, and an erase of a cut fact must not discard.
         # The neutralizer escapes a closing tag inside a fact, so each tag ends one rendered fact.
@@ -850,7 +855,7 @@ async def _synthesize(
     bucket_day: str,
     limiter: RateLimiter | None = None,
 ) -> str:
-    """ONE reduce pass over *summaries* -> the roll-up text, or "" when it could not run.
+    """ONE reduce pass over *summaries* -> the scrubbed roll-up text, or "" when it could not run.
 
     Fail-open by construction, and that direction is load-bearing: raising here would roll
     back the window digest this same job just paid an LLM call to produce, so a synthesis
@@ -895,7 +900,7 @@ async def _synthesize(
             logger.warn(
                 f"[MemoryConsolidation] synthesis spend accounting failed: {type(exc).__name__}"
             )
-    return str(text or "").strip()
+    return scrub_derived_text(str(text or ""))
 
 
 async def _rollup_row(
@@ -912,7 +917,6 @@ async def _rollup_row(
 
     It makes the embedding call, so call it before the write transaction opens.
     """
-    text = scrub_secrets_text(text)
     vector = (
         await embed_documents_off_loop(get_embedder(), [text], log_prefix="consolidation:synthesis")
     )[0]
@@ -1125,7 +1129,7 @@ async def _digest_and_store(
     digest_text = str(digest.get("summary") or "").strip()
     if digest.get("title"):
         digest_text = f"{digest['title']}: {digest_text}" if digest_text else digest["title"]
-    digest_text = scrub_secrets_text(digest_text)
+    digest_text = scrub_derived_text(digest_text)
     importances = [t["importance"] for t in promotable if t.get("importance") is not None]
     digest_importance = (sum(importances) / len(importances)) if importances else None
 
@@ -1136,7 +1140,9 @@ async def _digest_and_store(
         if synthesis_candidates
         else []
     )
-    summaries = [(str(p["ts"]), text) for p in prior if (text := str(p["content"] or "").strip())]
+    summaries = [
+        (str(p["ts"]), t) for p in prior if (t := scrub_derived_text(str(p["content"] or "")))
+    ]
     if digest_text:
         summaries.append((str(promotable[-1]["ts"]), digest_text))
     # A retry digests turns that are older than the earlier digests of the session.
@@ -1197,7 +1203,7 @@ async def _digest_and_store(
         # is exactly as permanent as a malformed fact.
         gate_on = fact_quality_gate_enabled()
         facts = [
-            fact
+            {**fact, "text": text}
             for fact in (
                 [
                     {"text": d, "type": "decision", "confidence": _DECISION_CONFIDENCE}
@@ -1205,12 +1211,13 @@ async def _digest_and_store(
                 ]
                 + list(digest.get("facts") or [])
             )
-            if _keep_claim(str(fact.get("text") or ""), gate_on=gate_on)
+            if (text := scrub_derived_text(str(fact.get("text") or "")))
+            and _keep_claim(text, gate_on=gate_on)
         ]
         procedures = [
-            str(p)
+            text
             for p in digest.get("procedures") or []
-            if _keep_claim(str(p or ""), gate_on=gate_on)
+            if (text := scrub_derived_text(str(p or ""))) and _keep_claim(text, gate_on=gate_on)
         ]
         plans = await plan_tiers(
             sm,
@@ -2221,15 +2228,15 @@ async def _ingest_graph(
     async def _write(s: AsyncSession) -> None:
         name_to_id: dict[str, int] = {}
         for entity in entities:
-            name = str(entity.get("name") or "").strip()
-            if not name:
+            if not (name := scrub_derived_text(str(entity.get("name") or ""))):
                 continue
+            kind = scrub_for_storage(str(entity.get("type") or "concept"))
             ids = await upsert_entities(
                 s,
                 user_id=user_id,
                 names=[name],
                 ts_iso=ts_iso,
-                entity_type=str(entity.get("type") or "concept"),
+                entity_type="concept" if REDACTED in kind else kind,
             )
             name_to_id.update(ids)
         if name_to_id:
@@ -2240,16 +2247,19 @@ async def _ingest_graph(
                 memory_id=memory_id,
             )
         for relation in relations:
-            source_id = name_to_id.get(normalize_entity(str(relation.get("source") or "")))
-            target_id = name_to_id.get(normalize_entity(str(relation.get("target") or "")))
+            source_id, target_id = (
+                name_to_id.get(normalize_entity(scrub_derived_text(str(relation.get(end) or ""))))
+                for end in ("source", "target")
+            )
             if source_id is None or target_id is None or source_id == target_id:
                 continue
+            kind = scrub_for_storage(str(relation.get("type") or "related_to"))
             await upsert_relation(
                 s,
                 user_id=user_id,
                 source_entity_id=source_id,
                 target_entity_id=target_id,
-                relation_type=str(relation.get("type") or "related_to")[:40],
+                relation_type="related_to" if REDACTED in kind else kind[:40],
                 weight=float(relation.get("weight") or 0.5),
                 source_memory_ids=[memory_id],
                 ts_iso=ts_iso,
@@ -2394,13 +2404,17 @@ async def consolidate_episodic_to_semantic(
             candidates = await resolve_summarizer_for_user(sm, user_id, "facts")
             if not candidates:
                 continue
-            texts = [d["content"] for d in scope_digests]
+            texts = [scrub_for_storage(d["content"]) for d in scope_digests]
             # Before the extract call and after it, because the user can withdraw during a call.
             await require_memory_still_on(sm, user_id, project)
             facts = await _run_with_failover(candidates, "facts", lambda s: s.extract_facts(texts))
             await require_memory_still_on(sm, user_id, project)
             gate_on = fact_quality_gate_enabled()
-            facts = [f for f in facts if _keep_claim(f, gate_on=gate_on)]
+            facts = [
+                f
+                for raw in facts
+                if (f := scrub_derived_text(raw)) and _keep_claim(f, gate_on=gate_on)
+            ]
             if not facts:
                 continue
             plans = await plan_tiers(
@@ -2482,7 +2496,7 @@ async def consolidate_to_procedural(
             candidates = await resolve_summarizer_for_user(sm, user_id, "procedures")
             if not candidates:
                 continue
-            texts = [d["content"] for d in user_digests]
+            texts = [scrub_for_storage(d["content"]) for d in user_digests]
             await require_memory_still_on(sm, user_id, project)
             procedures = await _run_with_failover(
                 candidates, "procedures", lambda s: s.extract_procedures(texts)
@@ -2492,7 +2506,7 @@ async def consolidate_to_procedural(
             procedures = [
                 p
                 for raw in procedures
-                if _keep_claim(p := scrub_secrets_text(raw), gate_on=gate_on)
+                if (p := scrub_derived_text(raw)) and _keep_claim(p, gate_on=gate_on)
             ]
             digest_ids = [d["id"] for d in user_digests]
             # Several digests merge into one procedural row: take the latest event time.

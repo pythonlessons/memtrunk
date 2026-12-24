@@ -66,6 +66,7 @@ from ..shared import extensions
 from ..shared.dedup_label_batch import LabelClaim
 from ..shared.platform.logs import logger
 from ..shared.platform.clock import now_iso
+from ..shared.text_scrub import scrub_for_storage
 from ..clients.embedder_client import current_embedder_model
 from ..shared.runtime_config import (
     bool_setting,
@@ -860,7 +861,7 @@ def _cluster_label_claim(
     seed = cluster.seed
     try:
         return claim_for(
-            text=str(seed.get("content") or ""),
+            text=scrub_for_storage(str(seed.get("content") or "")),
             project=seed["project"],
             tier=seed.get("tier"),
             knowledge_type=seed.get("knowledgeType"),

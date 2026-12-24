@@ -176,7 +176,9 @@ The stage bounds the work for each run:
 - A run starts no new window after 240 seconds, and one request stops after 120 seconds.
 - The stage refuses a reply of more than 70,000 characters or with more than 1,000 `<` characters. It does this before the parser runs.
 
-The stage removes secrets from the turn text before it builds a prompt.
+The stage removes secrets from the turn text before it builds a prompt. It runs the scrub before it
+cuts a long turn. The claims pass the same scrub. See
+[Secrets in stored memories](how-it-works.md#secrets-in-stored-memories).
 
 ## Roll out in steps
 

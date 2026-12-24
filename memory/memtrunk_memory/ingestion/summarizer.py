@@ -78,6 +78,7 @@ from ..shared.llm_vocab import is_plain_claude_model
 from ..shared.platform.http import get_http_client, get_single_attempt_client
 from ..shared.platform.logs import logger
 from ..shared.platform.net_guard import validate_base_url
+from ..shared.text_scrub import scrub_for_storage
 from ..shared.runtime_config import (
     bool_setting,
     get_settings,
@@ -729,7 +730,8 @@ class ExtractiveSummarizer:
         a coherent mini-narrative, a score-ordered one doesn't.
         """
         budget = effective_summary_max_chars()
-        corpus = " ".join(str(t.get("content") or "") for t in turns)
+        contents = [scrub_for_storage(str(t.get("content") or "")) for t in turns]
+        corpus = " ".join(contents)
         session_concepts = set(extract_concepts(corpus, max_concepts=30))
         concept_freq = Counter(
             tok for tok in _WORD_RE.findall(corpus.lower()) if tok in session_concepts
@@ -737,8 +739,8 @@ class ExtractiveSummarizer:
 
         scored: list[tuple[int, float, str]] = []
         position = 0
-        for turn in turns:
-            for sentence in _split_sentences(str(turn.get("content") or "")):
+        for content in contents:
+            for sentence in _split_sentences(content):
                 tokens = _WORD_RE.findall(sentence.lower())
                 if not tokens:
                     continue
@@ -799,7 +801,7 @@ class ExtractiveSummarizer:
 
         digest = _empty_digest()
         digest["summary"] = await self.summarize_session(turns)
-        contents = [str(t.get("content") or "") for t in turns]
+        contents = [scrub_for_storage(str(t.get("content") or "")) for t in turns]
         seen: set[str] = set()
         for text in contents:
             for sentence in _split_sentences(text):
@@ -975,6 +977,13 @@ def _digest_user_prompt(
     return f"{date_line}{block}Digest this session:\n\n{transcript}"
 
 
+def _cut(text: str, limit: int) -> str:
+    """The first *limit* characters of *text*. When the cut drops text, the storage scrub runs
+    first, so that no part of a secret stays. A text that fits does not change here, so that a
+    writer can still see a secret that sits across two fields."""
+    return text if len(text) <= limit else scrub_for_storage(text)[:limit]
+
+
 def parse_digest_xml(text: str, *, prompt: str | None = None) -> dict[str, Any]:
     """Parse the digest XML into the digest dict; lenient, never raises.
 
@@ -1011,10 +1020,10 @@ def parse_digest_xml(text: str, *, prompt: str | None = None) -> dict[str, Any]:
     forged = _forged_digest_values(prompt) if prompt else frozenset()
     titles = [body for _a, body in _xml_blocks(text, "title") if body.casefold() not in forged]
     summaries = [body for _a, body in _xml_blocks(text, "summary") if body.casefold() not in forged]
-    digest["title"] = titles[0][:200] if titles else ""
-    digest["summary"] = summaries[0][:_MAX_SUMMARY_CHARS] if summaries else ""
+    digest["title"] = _cut(titles[0], 200) if titles else ""
+    digest["summary"] = _cut(summaries[0], _MAX_SUMMARY_CHARS) if summaries else ""
     digest["key_decisions"] = [
-        body[: _MAX_FACT_CHARS * 2]
+        _cut(body, _MAX_FACT_CHARS * 2)
         for _a, body in _xml_blocks(text, "decision")
         if body and body.casefold() not in forged
     ][:20]
@@ -1024,7 +1033,7 @@ def parse_digest_xml(text: str, *, prompt: str | None = None) -> dict[str, Any]:
         fact_type = attrs.get("type", "fact").strip().lower()
         digest["facts"].append(
             {
-                "text": body[: _MAX_FACT_CHARS * 2],
+                "text": _cut(body, _MAX_FACT_CHARS * 2),
                 "type": fact_type if fact_type in KNOWLEDGE_TYPES else "fact",
                 "confidence": _clamp_confidence(attrs.get("confidence")),
             }
@@ -1035,7 +1044,7 @@ def parse_digest_xml(text: str, *, prompt: str | None = None) -> dict[str, Any]:
             continue
         entity_type = attrs.get("type", "concept").strip().lower()
         digest["entities"].append(
-            {"name": name[:200], "type": entity_type if entity_type in ENTITY_TYPES else "concept"}
+            {"name": _cut(name, 200), "type": entity_type if entity_type in ENTITY_TYPES else "concept"}
         )
     for attrs, _body in _xml_blocks(text, "relation"):
         source, target = attrs.get("source", "").strip(), attrs.get("target", "").strip()
@@ -1043,14 +1052,14 @@ def parse_digest_xml(text: str, *, prompt: str | None = None) -> dict[str, Any]:
             continue
         digest["relations"].append(
             {
-                "source": source[:200],
-                "target": target[:200],
-                "type": (attrs.get("type") or "related_to").strip().lower()[:40],
+                "source": _cut(source, 200),
+                "target": _cut(target, 200),
+                "type": scrub_for_storage(attrs.get("type") or "related_to").strip().lower()[:40],
                 "weight": _clamp_confidence(attrs.get("weight")),
             }
         )
     digest["procedures"] = [
-        body[: _MAX_PROCEDURE_CHARS * 2]
+        _cut(body, _MAX_PROCEDURE_CHARS * 2)
         for _a, body in _xml_blocks(text, "procedure")
         if body and body.casefold() not in forged
     ][:20]
@@ -1070,9 +1079,9 @@ def _merge_digests(digests: list[dict[str, Any]]) -> dict[str, Any]:
     session can never yield an unbounded episodic row. The title is the first chunk's."""
     merged = _empty_digest()
     titles = [str(d.get("title") or "").strip() for d in digests]
-    merged["title"] = next((t for t in titles if t), "")[:200]
+    merged["title"] = _cut(next((t for t in titles if t), ""), 200)
     summaries = [str(d.get("summary") or "").strip() for d in digests]
-    merged["summary"] = " ".join(s for s in summaries if s)[:_MAX_SUMMARY_CHARS]
+    merged["summary"] = _cut(" ".join(s for s in summaries if s), _MAX_SUMMARY_CHARS)
 
     def _dedup_str(items: list[Any], cap: int) -> list[str]:
         seen: set[str] = set()
@@ -1565,7 +1574,7 @@ class ApiSummarizer:
             digest = await self.digest_session(turns)
         budget = effective_summary_max_chars()
         title = f"{digest['title']}: " if digest["title"] else ""
-        return (title + digest["summary"])[:budget]
+        return _cut(title + digest["summary"], budget)
 
     async def extract_facts(self, texts: list[str]) -> list[str]:
         prompt = _neutralize_digest_tags("\n---\n".join(texts))
@@ -1574,7 +1583,7 @@ class ApiSummarizer:
             " fact per line, no numbering, no commentary. Output nothing if none.",
             prompt,
         )
-        return _drop_echoed_lines(text, prompt)[:50]
+        return _drop_echoed_lines(scrub_for_storage(text), prompt)[:50]
 
     async def extract_procedures(self, texts: list[str]) -> list[str]:
         prompt = _neutralize_digest_tags("\n---\n".join(texts))
@@ -1584,7 +1593,7 @@ class ApiSummarizer:
             " line, no numbering, no commentary. Output nothing if none.",
             prompt,
         )
-        return _drop_echoed_lines(text, prompt)[:20]
+        return _drop_echoed_lines(scrub_for_storage(text), prompt)[:20]
 
     async def complete_adjudication(
         self, system: str, prompt: str, *, max_tokens: int, extra_body: Mapping[str, Any] | None = None, single_attempt: bool = False, caller_key_policy: bool = False
