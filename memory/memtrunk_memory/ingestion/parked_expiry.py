@@ -1,0 +1,172 @@
+"""A turn that waits behind a closed Deep memory switch expires by the normal retention rule.
+
+With consolidation on, a turn expires only when a digest covers it. No digest covers a turn while
+the switch of its project is closed. So the retention sweep handles these parked turns here.
+
+A job keeps the reason ``gate_off`` until its next claim, so a person can open the switch before
+that. The sweep reads the gate again first and wakes each job that is open now. Then each delete
+transaction reads the gate one more time, under a lock of the mirror rows. A failed read means
+that nothing of that user expires in this sweep.
+
+Turns expire only for a switch of the project, or for the default that a project starts with. A
+memory switch of the whole user, of the org or an admin forbid never expires a turn.
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass
+from functools import partial
+from itertools import batched, groupby
+from operator import attrgetter
+
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from ..repositories import parked_turns
+from ..shared.platform.clock import now_iso
+from ..shared.platform.logs import logger
+from .consolidation_memory_gate import locked_deep_scope
+
+DeleteBatch = Callable[[AsyncSession], Awaitable[int]]
+# Runs a batch statement in committed transactions while the budget of the sweep lasts. It
+# returns the rows deleted and whether the work is drained.
+Drain = Callable[[DeleteBatch], Awaitable[tuple[int, bool]]]
+# The retention cutoff of one (userId, project) scope, or None when nothing expires there.
+CutoffOf = Callable[[tuple[str, str | None]], str | None]
+
+
+@dataclass(frozen=True, slots=True)
+class _Expiry:
+    cutoff_of: CutoffOf
+    grace_cutoff_iso: str | None
+    archive: bool
+    limit: int
+
+
+async def _wake_open(
+    sm: async_sessionmaker[AsyncSession],
+    user_id: str,
+    jobs: Sequence[parked_turns.ParkedJob],
+) -> dict[str | None, list[str]]:
+    """Wake the jobs whose gate is open now. Return the sessions whose turns may expire, by
+    project."""
+    closed: dict[str | None, list[str]] = defaultdict(list)
+    async with sm() as session:
+        if (scope := await locked_deep_scope(session, user_id)) is None:
+            return closed
+        projects = await parked_turns.parked_projects(
+            session, user_id=user_id, session_ids=[job.sessionId for job in jobs]
+        )
+        opened: list[int] = []
+        moved: dict[str | None, list[int]] = defaultdict(list)
+        for job in jobs:
+            if job.sessionId not in projects:
+                continue
+            project = projects[job.sessionId]
+            if scope.allows(project):
+                opened.append(job.id)
+                continue
+            if job.project != project:
+                moved[project].append(job.id)
+            if scope.expires(project):
+                closed[project].append(job.sessionId)
+        await parked_turns.wake(session, opened, now=now_iso())
+        for project, job_ids in moved.items():
+            await parked_turns.store_project(session, job_ids, project=project)
+        await session.commit()
+    return closed
+
+
+async def _delete_batch(
+    session: AsyncSession,
+    *,
+    user_id: str,
+    session_ids: Sequence[str],
+    project: str | None,
+    cutoff_iso: str,
+    expiry: _Expiry,
+) -> int:
+    """One delete batch in the transaction of *session*, after a locked read of the gate."""
+    try:
+        scope = await locked_deep_scope(session, user_id)
+    except Exception as exc:  # noqa: BLE001 - an unread gate expires nothing
+        logger.warn(f"[MemoryEnrichment] parked turns kept, gate unread: {type(exc).__name__}")
+        await session.rollback()
+        return 0
+    if scope is None or not scope.expires(project):
+        return 0
+    return await parked_turns.delete_parked_turns(
+        session,
+        user_id=user_id,
+        session_ids=session_ids,
+        project=project,
+        cutoff_iso=cutoff_iso,
+        grace_cutoff_iso=expiry.grace_cutoff_iso,
+        limit=expiry.limit,
+        archive=expiry.archive,
+    )
+
+
+async def _expire_of_user(
+    sm: async_sessionmaker[AsyncSession],
+    user_id: str,
+    closed: dict[str | None, list[str]],
+    expiry: _Expiry,
+    drain: Drain,
+) -> tuple[int, bool]:
+    total = 0
+    for project, session_ids in closed.items():
+        if (cutoff_iso := expiry.cutoff_of((user_id, project))) is None:
+            continue
+        async with sm() as session:
+            # Only a session with an expired turn spends a batch of the sweep budget.
+            expired = await parked_turns.sessions_with_expired_turns(
+                session,
+                user_id=user_id,
+                session_ids=session_ids,
+                project=project,
+                cutoff_iso=cutoff_iso,
+                grace_cutoff_iso=expiry.grace_cutoff_iso,
+            )
+        for chunk in batched(expired, parked_turns.SESSIONS_PER_STATEMENT):
+            deleted, drained = await drain(
+                partial(
+                    _delete_batch,
+                    user_id=user_id,
+                    session_ids=chunk,
+                    project=project,
+                    cutoff_iso=cutoff_iso,
+                    expiry=expiry,
+                )
+            )
+            total += deleted
+            if not drained:
+                return total, False
+    return total, True
+
+
+async def expire_parked_turns(
+    sm: async_sessionmaker[AsyncSession],
+    *,
+    drain: Drain,
+    cutoff_of: CutoffOf,
+    grace_cutoff_iso: str | None,
+    archive: bool,
+    limit: int,
+) -> tuple[int, bool]:
+    """Wake the parked jobs that are open now, then expire the old turns of the rest. Return the
+    rows deleted and whether the work is drained. *limit* is the rows of one batch."""
+    expiry = _Expiry(cutoff_of, grace_cutoff_iso, archive, limit)
+    total = 0
+    for user_id, jobs in groupby(await parked_turns.parked_jobs(sm), key=attrgetter("userId")):
+        try:
+            closed = await _wake_open(sm, user_id, list(jobs))
+        except Exception as exc:  # noqa: BLE001 - an unread gate expires nothing
+            logger.warn(f"[MemoryEnrichment] parked turns kept, gate unread: {type(exc).__name__}")
+            continue
+        deleted, drained = await _expire_of_user(sm, user_id, closed, expiry, drain)
+        total += deleted
+        if not drained:
+            return total, False
+    return total, True

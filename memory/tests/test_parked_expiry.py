@@ -1,0 +1,354 @@
+"""A turn that waits behind a closed Deep memory switch expires by the normal retention rule.
+
+Each test runs the real retention sweep on its own SQLite file. The turns are from 2020 and the
+window is 1 day, so every turn is old enough to expire.
+"""
+
+# ruff: noqa: F811 -- the imported fixtures are requested by name
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+from sqlalchemy import select, update
+
+from memtrunk_memory import api
+from memtrunk_memory.ingestion import consolidation, consolidation_memory_gate, enrichment
+from memtrunk_memory.repositories import parked_turns, session_memory
+from memtrunk_memory.shared.models import ConsolidationJob, MemoryPrincipal, SessionMemory
+from tests import parked_expiry_support as parked
+from tests import test_digest_chunk_coverage as coverage
+from tests.capture_support import capture_turn
+from tests.erase_race_support import (
+    ERASED,
+    KEPT,
+    OTHER_PROJECT,
+    PROJECT,
+    USER,
+    Model,
+    Sessionmaker,
+    install,
+)
+from tests.held_call_support import add_principal
+from tests.settings_support import reset_settings_caches
+
+_job = coverage._job
+sm = coverage.sm
+
+
+async def _closed_session(sm: Sessionmaker, **fields: Any) -> list[int]:
+    """Two old turns of a project that is off, with their parked job from the real worker."""
+    await parked.switch(sm, on=False)
+    ids = [await parked.turn(sm, **fields), await parked.turn(sm, role="assistant", **fields)]
+    assert await consolidation.consolidate_working_to_episodic(sm) == 0
+    job = await _job(sm)
+    assert (job.status, job.lastDeferReason, job.project) == ("pending", "gate_off", PROJECT)
+    return ids
+
+
+@pytest.mark.parametrize("action", parked.ACTIONS)
+@pytest.mark.parametrize("mode", parked.MODES)
+async def test_the_turns_of_a_closed_project_expire(sm, mode: str, action: str) -> None:
+    ids = await _closed_session(sm)
+    await parked.newer_day(sm)
+    await parked.settings(mode, action)
+
+    assert await parked.sweep(sm) == 2
+
+    assert await parked.kept(sm, ids) == []
+    assert await parked.archived(sm) == (ids if action == "retain-inactive" else [])
+
+
+async def test_a_day_inside_the_window_stays(sm) -> None:
+    """One active day with a window of 1 day expires nothing."""
+    ids = await _closed_session(sm)
+    await parked.settings("active-days")
+
+    assert await parked.sweep(sm) == 0
+
+    assert await parked.kept(sm, ids) == ids
+
+
+@pytest.mark.parametrize(
+    "job",
+    [
+        None,
+        {"lastDeferReason": None},
+        *[
+            {"lastDeferReason": reason}
+            for reason in (
+                "user_memory_off",
+                "budget_cap",
+                "budget_error",
+                "turn_load_error",
+                "no_summarizer",
+                "summarizer_unavailable",
+                "connection_lost",
+                "statement_timeout",
+                "stalled",
+            )
+        ],
+        *[{"status": status} for status in ("claimed", "failed", "dead", "done")],
+    ],
+    ids=lambda job: "no_job" if job is None else str(next(iter(job.values()))),
+)
+async def test_a_turn_that_waits_for_another_reason_stays(sm, job: dict[str, Any] | None) -> None:
+    await parked.switch(sm, on=False)
+    ids = [await parked.turn(sm)]
+    if job is not None:
+        await parked.park(sm, **job)
+    await parked.settings()
+
+    assert await parked.sweep(sm) == 0
+
+    assert await parked.kept(sm, ids) == ids
+
+
+async def test_a_switch_that_opened_again_protects_its_turns_and_wakes_the_job(
+    sm, monkeypatch
+) -> None:
+    ids = await _closed_session(sm)
+    await parked.switch(sm, on=True)
+    await parked.settings()
+    install(monkeypatch, Model(), "digest")
+
+    assert await parked.sweep(sm) == 0
+
+    job = await _job(sm)
+    assert (job.status, job.lastDeferReason, job.deferrals) == ("pending", None, 0)
+    assert job.nextAttemptAt == job.updatedAt
+    assert await parked.kept(sm, ids) == ids
+    assert await consolidation.consolidate_working_to_episodic(sm) == 1
+
+
+async def test_a_switch_that_opens_after_the_wake_step_stops_the_delete(sm, monkeypatch) -> None:
+    """The delete transaction reads the gate again."""
+    ids = await _closed_session(sm)
+    await parked.settings()
+    real = parked_turns.sessions_with_expired_turns
+
+    async def opened(*args: Any, **kwargs: Any) -> list[str]:
+        found = await real(*args, **kwargs)
+        await parked.switch(sm, on=True)
+        return found
+
+    monkeypatch.setattr(parked_turns, "sessions_with_expired_turns", opened)
+
+    assert await parked.sweep(sm) == 0
+
+    assert await parked.kept(sm, ids) == ids
+
+
+async def test_a_job_that_a_worker_claims_before_the_delete_keeps_its_turns(
+    sm, monkeypatch
+) -> None:
+    ids = await _closed_session(sm)
+    await parked.settings()
+    real = parked_turns.sessions_with_expired_turns
+
+    async def claimed(*args: Any, **kwargs: Any) -> list[str]:
+        found = await real(*args, **kwargs)
+        await parked.set_job(sm, status="claimed")
+        return found
+
+    monkeypatch.setattr(parked_turns, "sessions_with_expired_turns", claimed)
+
+    assert await parked.sweep(sm) == 0
+
+    assert await parked.kept(sm, ids) == ids
+
+
+@pytest.mark.parametrize("fails", ["first", "second"])
+async def test_an_unread_gate_expires_nothing(sm, monkeypatch, fails: str) -> None:
+    ids = await _closed_session(sm)
+    await parked.settings()
+    real = consolidation_memory_gate.load_deep_scope
+    reads: list[str] = []
+
+    async def read(*args: Any) -> Any:
+        reads.append("read")
+        if len(reads) == (1 if fails == "first" else 2):
+            raise RuntimeError("gate store down")
+        return await real(*args)
+
+    monkeypatch.setattr(consolidation_memory_gate, "load_deep_scope", read)
+
+    assert await parked.sweep(sm) == 0
+
+    assert len(reads) == (1 if fails == "first" else 2)
+    assert await parked.kept(sm, ids) == ids
+
+
+async def test_a_memory_row_stays_while_its_capture_turn_exists(sm) -> None:
+    """A deleted row would come back from its capture turn, and then expire again."""
+    await parked.switch(sm, on=False)
+    async with sm() as session, session.begin():
+        # The capture turn is new enough to stay in the inbox. Its memory row is old.
+        source = capture_turn(
+            userId=USER,
+            sessionId=ERASED,
+            project=PROJECT,
+            ts="2999-01-01T00:00:00.000Z",
+            role="user",
+            content="The user asked about the invoices of the billing service.",
+        )
+        session.add(source)
+        await session.flush()
+        source_id = source.id
+    ids = [await parked.turn(sm, sessionContentId=source_id), await parked.turn(sm)]
+    await parked.park(sm)
+    await parked.settings()
+
+    assert await parked.sweep(sm) == 1
+
+    assert await parked.kept(sm, ids) == ids[:1]
+    assert await session_memory.get_unenriched(sm) == []
+
+
+async def test_the_turns_of_another_project_in_the_session_stay(sm) -> None:
+    ids = await _closed_session(sm)
+    other = await parked.turn(sm, project=OTHER_PROJECT, ts="2020-01-02T00:00:00.000Z")
+    await parked.settings()
+
+    assert await parked.sweep(sm) == 2
+
+    assert await parked.kept(sm, [*ids, other]) == [other]
+
+
+async def test_a_session_with_no_project_expires(sm) -> None:
+    ids = [await parked.turn(sm, project=None)]
+    assert await consolidation.consolidate_working_to_episodic(sm) == 0
+    await parked.settings()
+
+    assert await parked.sweep(sm) == 1
+
+    assert await parked.kept(sm, ids) == []
+
+
+async def test_a_recent_recall_keeps_a_parked_turn(sm) -> None:
+    ids = await _closed_session(sm, lastAccessedAt="2999-01-01T00:00:00.000Z")
+    await parked.settings()
+
+    assert await parked.sweep(sm) == 0
+
+    assert await parked.kept(sm, ids) == ids
+
+
+async def test_a_project_that_the_job_does_not_name_is_read_from_the_turns(sm) -> None:
+    """A job from before the release stored the project has none, or an old one."""
+    await parked.switch(sm, on=False)
+    await parked.switch(sm, on=True, project=OTHER_PROJECT)
+    ids = [await parked.turn(sm)]
+    await parked.park(sm, project=OTHER_PROJECT)
+    await parked.settings()
+
+    assert await parked.sweep(sm) == 1
+
+    assert await parked.kept(sm, ids) == []
+    assert (await _job(sm)).project == PROJECT
+
+
+async def test_many_parked_sessions_expire_in_batches(sm, monkeypatch) -> None:
+    monkeypatch.setattr(parked_turns, "SESSIONS_PER_STATEMENT", 2)
+    monkeypatch.setattr(enrichment, "_SWEEP_BATCH", 2)
+    await parked.switch(sm, on=False)
+    ids = []
+    for n in range(7):
+        ids += [await parked.turn(sm, sessionId=f"s-{n}") for _ in range(2)]
+        await parked.park(sm, f"s-{n}")
+    await parked.settings()
+
+    assert await parked.sweep(sm) == 14
+
+    assert await parked.kept(sm, ids) == []
+
+
+async def test_with_no_time_left_in_the_budget_the_parked_turns_wait(sm, monkeypatch) -> None:
+    ids = await _closed_session(sm)
+    await parked.settings()
+    monkeypatch.setattr(enrichment, "_SWEEP_MAX_BATCHES", 1)
+
+    assert await parked.sweep(sm) == 0
+
+    assert await parked.kept(sm, ids) == ids
+
+
+async def _multi_tenant(sm: Sessionmaker, monkeypatch, **principal: Any) -> list[int]:
+    """A parked session of a mirrored user, whose job still has the old reason."""
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    reset_settings_caches()
+    await add_principal(sm)
+    await parked.switch(sm, on=False)
+    ids = [await parked.turn(sm)]
+    await parked.park(sm)
+    if principal:
+        async with sm() as session, session.begin():
+            await session.execute(update(MemoryPrincipal).values(**principal))
+    await parked.settings()
+    return ids
+
+
+@pytest.mark.parametrize(
+    "principal",
+    [
+        {"memorySelfEnabled": False},
+        {"memoryAdminEnabled": False},
+        {"enabled": False},
+        {"orgId": "org-without-a-row"},
+        {"memoryGrants": {"deep": {"state": "off"}}},
+    ],
+    ids=["self_off", "admin_off", "user_disabled", "org_off", "admin_forbid"],
+)
+async def test_a_switch_of_the_whole_user_never_expires_a_turn(
+    sm, monkeypatch, principal: dict[str, Any]
+) -> None:
+    ids = await _multi_tenant(sm, monkeypatch, **principal)
+
+    assert await parked.sweep(sm) == 0
+
+    assert await parked.kept(sm, ids) == ids
+
+
+async def test_a_project_switch_of_a_mirrored_user_expires(sm, monkeypatch) -> None:
+    ids = await _multi_tenant(sm, monkeypatch)
+
+    assert await parked.sweep(sm) == 1
+
+    assert await parked.kept(sm, ids) == []
+
+
+@pytest.mark.parametrize(("admin", "expired"), [("on", 0), ("off_by_default", 1)])
+async def test_the_global_deep_off_of_the_user_keeps_what_only_it_closes(
+    sm, monkeypatch, admin: str, expired: int
+) -> None:
+    """The user turned Deep memory off for all projects. The project has no setting of its own."""
+    self_off = {"memorySelf": {"deep": {"state": "off"}}}
+    if admin == "on":
+        self_off["memoryGrants"] = {"deep": {"state": "on"}}
+    ids = await _multi_tenant(sm, monkeypatch, **self_off)
+    async with sm() as session, session.begin():
+        row = await session.get(parked.MemoryPrincipalProject, (USER, PROJECT))
+        row.deepMemoryDisabled = False
+
+    assert await parked.sweep(sm) == expired
+
+    assert len(await parked.kept(sm, ids)) == 1 - expired
+
+
+async def test_with_consolidation_off_the_normal_sweep_takes_the_turns(sm) -> None:
+    ids = [await parked.turn(sm, sessionId=KEPT)]
+    await parked.settings()
+    await api.set_memory_settings({"memoryConsolidationEnabled": False})
+
+    assert await parked.sweep(sm) == 1
+
+    assert await parked.kept(sm, ids) == []
+
+
+async def test_the_release_of_a_closed_gate_stores_the_project(sm) -> None:
+    await _closed_session(sm)
+
+    async with sm() as session:
+        assert (await session.scalars(select(ConsolidationJob.project))).one() == PROJECT
+        assert (await session.scalars(select(SessionMemory.project))).first() == PROJECT

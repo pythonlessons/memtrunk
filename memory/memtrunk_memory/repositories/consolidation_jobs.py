@@ -98,6 +98,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..shared.platform import clock
 from ..shared.models import ConsolidationJob, ConsolidationJobProgress
+from .consolidation_revive import NO_REVIVES, requeue
 from .consolidation_views import DEFER_KIND, consolidation_gate_health, list_dead, status_counts
 
 # The releases that follow a paid model call. They share one streak, so a job that changes
@@ -191,8 +192,6 @@ _CLAIM_SQL_SQLITE = f"""
 """
 
 
-# A success, a requeue and new turns give the job all its later chances again.
-_NO_REVIVES: Final[dict[str, Any]] = {"reviveCount": 0, "deadAt": None, "reviveNotBefore": None}
 _MAX_REVIVE_DELAY_SEC: Final = 86_400
 
 
@@ -246,7 +245,7 @@ async def enqueue_idle_sessions(
                     "attempts": 0,
                     "nextAttemptAt": now,
                     "updatedAt": now,
-                    **_NO_REVIVES,
+                    **NO_REVIVES,
                 },
                 where=ConsolidationJob.status == "done",
             )
@@ -316,7 +315,7 @@ async def complete(
         "lastDeferAt": None,
         "lastDeferError": None,
         "deferrals": 0,
-        **_NO_REVIVES,
+        **NO_REVIVES,
     }
     if project is not None:
         values["project"] = project
@@ -423,6 +422,7 @@ async def release(
     reason: DeferReason,
     defer_sec: float | None = None,
     error_type: str | None = None,
+    project: str | None = None,
 ) -> None:
     """Return a claimed job to the pending pool WITHOUT counting an attempt.
 
@@ -434,7 +434,8 @@ async def release(
     graceful worker-shutdown cancellation) so the session is retried on a later
     tick without ever advancing toward the dead-letter threshold.
 
-    The reasons of ``PAID_DEFER_REASONS`` count as one reason for the streak.
+    The reasons of ``PAID_DEFER_REASONS`` count as one reason for the streak. A ``gate_off``
+    release stores *project*, the project whose switch is closed.
 
     *reason* is REQUIRED and must be a :data:`DeferReason` — the
     caller (consolidation.py) already knows which of the eight skip points it hit;
@@ -480,6 +481,8 @@ async def release(
         "updatedAt": clock.now_iso(),
         "nextAttemptAt": clock.iso_after_seconds(defer_sec) if defer_sec is not None else None,
     }
+    if reason == "gate_off":
+        values["project"] = project
     if reason != "cancelled":
         values["lastDeferReason"] = reason
         values["lastDeferAt"] = clock.now_iso()
@@ -757,28 +760,6 @@ async def list_stale_claimed(
         }
         for r in rows
     ]
-
-
-async def requeue(sm: async_sessionmaker[AsyncSession], job_id: int) -> bool:
-    """Requeue a dead-lettered job (dead -> pending, attempts -> 0). Returns whether a
-    dead row was actually requeued (False if the id is absent or not dead)."""
-    async with sm() as session:
-        result = await session.execute(
-            update(ConsolidationJob)
-            .where(ConsolidationJob.id == job_id, ConsolidationJob.status == "dead")
-            .values(
-                status="pending",
-                attempts=0,
-                nextAttemptAt=clock.now_iso(),
-                lastError=None,
-                claimedAt=None,
-                claimedBy=None,
-                updatedAt=clock.now_iso(),
-                **_NO_REVIVES,
-            )
-        )
-        await session.commit()
-    return (cast(CursorResult[Any], result).rowcount or 0) > 0
 
 
 __all__ = [

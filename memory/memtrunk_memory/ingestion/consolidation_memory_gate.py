@@ -36,7 +36,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..repositories import principals
 from ..repositories.erase_guard import begin_write
-from ..shared.memory_state import deep_root_default, deep_state
+from ..shared.memory_state import admin_value, deep_root_default, deep_state
 from ..shared.platform.logs import logger
 from ..shared.linked_deep import deep_state_with_links
 from ..shared.runtime_config import get_settings
@@ -61,7 +61,8 @@ class DeepScope(NamedTuple):
     ``enabled`` / ``disabled`` are the user's explicit per-project sets; ``root_default`` is their
     ADMIN Deep default (the fallback of a project with no explicit ancestor), lowered by the user's
     own global off; ``forbidden`` is an admin Deep FORBID, which overrides even an explicit project
-    ON. ``links`` is the path key to git key map of the user. The defaulted tail keeps a bare
+    ON. ``links`` is the path key to git key map of the user. ``self_off_default`` is True when the
+    ADMIN Deep default is ON and the user's own global off lowers it. The defaulted tail keeps a bare
     ``(enabled, disabled)`` pair a valid cache entry, so ``DeepScope(*entry)`` reads both."""
 
     enabled: set[str]
@@ -69,6 +70,14 @@ class DeepScope(NamedTuple):
     root_default: bool = False
     forbidden: bool = False
     links: Mapping[str, str] = MappingProxyType({})
+    self_off_default: bool = False
+
+    def expires(self, project: str | None) -> bool:
+        """Whether the waiting turns of *project* may expire: the gate is closed, and not only by
+        the global switch of the user. A switch of the whole user never deletes a turn."""
+        if self.allows(project):
+            return False
+        return not (self.self_off_default and self._replace(root_default=True).allows(project))
 
     def allows(self, project: str | None) -> bool:
         """Whether Deep memory is on for *project* (``shared/linked_deep.py``). Never for None."""
@@ -104,6 +113,8 @@ async def load_deep_scope(session: AsyncSession, user_id: str) -> DeepScope:
         deep_root_default(state),
         state.reason == "forbidden",
         await principals.get_links(session, user_id),
+        state.reason == "user_off"
+        and admin_value("deep", gate["user"]["memoryGrants"], gate["org_defaults"]).state == "on",
     )
 
 

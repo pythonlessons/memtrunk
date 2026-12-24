@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
-from typing import Any, cast
+from typing import Any, Final, cast
 
 from sqlalchemy import ColumnElement, CursorResult, and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..shared.models import ConsolidationJob
+from ..shared.platform import clock
+
+# A success, a requeue and new turns give the job all its later chances again.
+NO_REVIVES: Final[dict[str, Any]] = {"reviveCount": 0, "deadAt": None, "reviveNotBefore": None}
 
 
 def _due(now: str, revive_max: int) -> ColumnElement[bool]:
@@ -67,3 +71,25 @@ async def revive_dead(
         )
         await session.commit()
     return cast(CursorResult[Any], result).rowcount or 0
+
+
+async def requeue(sm: async_sessionmaker[AsyncSession], job_id: int) -> bool:
+    """Requeue a dead-lettered job (dead -> pending, attempts -> 0). Returns whether a
+    dead row was actually requeued (False if the id is absent or not dead)."""
+    async with sm() as session:
+        result = await session.execute(
+            update(ConsolidationJob)
+            .where(ConsolidationJob.id == job_id, ConsolidationJob.status == "dead")
+            .values(
+                status="pending",
+                attempts=0,
+                nextAttemptAt=clock.now_iso(),
+                lastError=None,
+                claimedAt=None,
+                claimedBy=None,
+                updatedAt=clock.now_iso(),
+                **NO_REVIVES,
+            )
+        )
+        await session.commit()
+    return (cast(CursorResult[Any], result).rowcount or 0) > 0

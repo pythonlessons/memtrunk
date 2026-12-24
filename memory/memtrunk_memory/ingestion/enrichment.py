@@ -72,6 +72,7 @@ from ..shared.runtime_config import (
 )
 from ..shared.text_scrub import scrub_secrets_text
 from . import backlog_cursor
+from .parked_expiry import CutoffOf, expire_parked_turns
 from .backlog_cursor import _cascade_disabled_pairs
 from .concepts import extract_concepts
 
@@ -1374,20 +1375,13 @@ async def _sweep_live_memory(sm: async_sessionmaker[AsyncSession]) -> int:
     require_digest = server.get("memoryConsolidationEnabled") is True
     archive = retention_action() == "retain-inactive"
     budget = _SweepBudget(_SWEEP_MAX_BATCHES, time.monotonic() + _SWEEP_MAX_SECONDS)
+    options: dict[str, Any] = {"grace_cutoff_iso": access_iso, "archive": archive}
+    gated: dict[str, Any] = {**options, "limit": _SWEEP_BATCH, "require_digest": require_digest}
     deleted, drained = 0, True
+    cutoff_of: CutoffOf = lambda _scope: grace_iso  # noqa: E731
     if mode == "calendar-days":
-        deleted, drained = await _drain_batches(
-            sm,
-            budget,
-            partial(
-                delete_old,
-                cutoff_iso=grace_iso,
-                limit=_SWEEP_BATCH,
-                grace_cutoff_iso=access_iso,
-                require_digest=require_digest,
-                archive=archive,
-            ),
-        )
+        batch = partial(delete_old, cutoff_iso=grace_iso, **gated)
+        deleted, drained = await _drain_batches(sm, budget, batch)
     else:
         # active-days (default): per-scope cutoffs that only advance on
         # days the scope was actually used — dormant projects keep memory. The cutoffs come
@@ -1395,24 +1389,24 @@ async def _sweep_live_memory(sm: async_sessionmaker[AsyncSession]) -> int:
         # only the statement timeout bounds it.
         async with sm() as session:
             cutoffs = await activity_cutoffs(session, active_days=days)
+        cutoff_of = {(user, project): cutoff for user, project, cutoff in cutoffs}.get
         for user_id, project, cutoff_iso in cutoffs:
-            scope_deleted, drained = await _drain_batches(
-                sm,
-                budget,
-                partial(
-                    delete_expired_in_scope,
-                    user_id=user_id,
-                    project=project,
-                    cutoff_iso=cutoff_iso,
-                    limit=_SWEEP_BATCH,
-                    grace_cutoff_iso=access_iso,
-                    require_digest=require_digest,
-                    archive=archive,
-                ),
-            )
+            scope: dict[str, Any] = {
+                "user_id": user_id,
+                "project": project,
+                "cutoff_iso": cutoff_iso,
+            }
+            batch = partial(delete_expired_in_scope, **scope, **gated)
+            scope_deleted, drained = await _drain_batches(sm, budget, batch)
             deleted += scope_deleted
             if not drained:
                 break
+    if require_digest and drained:  # No digest covers a turn behind a closed switch.
+        drain = partial(_drain_batches, sm, budget)
+        parked, drained = await expire_parked_turns(
+            sm, drain=drain, cutoff_of=cutoff_of, limit=_SWEEP_BATCH, **options
+        )
+        deleted += parked
     if not drained:
         logger.info(
             f"[MemoryEnrichment] retention sweep stopped at its budget after {deleted} row(s); "

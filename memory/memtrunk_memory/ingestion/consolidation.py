@@ -1504,7 +1504,7 @@ async def _admit_claimed_jobs(
                 )
                 continue
             await consolidation_jobs.release(
-                sm, job_id, reason="gate_off", defer_sec=gate_defer_sec
+                sm, job_id, reason="gate_off", defer_sec=gate_defer_sec, project=project
             )
             continue
         if user_id not in daily_cost:
@@ -1859,7 +1859,7 @@ async def _process_claimed_job(
             return False
         if discarded is not None and discarded.project_off:
             await consolidation_jobs.release(
-                sm, job["id"], reason="gate_off", defer_sec=gate_defer_sec
+                sm, job["id"], reason="gate_off", defer_sec=gate_defer_sec, project=project
             )
             return False
         if discarded is not None:

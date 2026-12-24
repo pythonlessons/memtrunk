@@ -299,6 +299,11 @@ CLASSIFIED: dict[str, dict[str, tuple[str, ...]]] = {
         "unreconstructable_pending_ids": _PENDING,
         "count_pending_agent_turns": _PENDING,
     },
+    f"{REPOS}parked_turns.py": {
+        "parked_projects": _VECTORS,
+        "sessions_with_expired_turns": _VECTORS,
+        "_expired": _PURGE,
+    },
     f"{REPOS}session_scan.py": {
         "get_idle_working_sessions": _WORKING,
         "get_material_working_sessions": _WORKING,
