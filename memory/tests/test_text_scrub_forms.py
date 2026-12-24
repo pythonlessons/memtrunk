@@ -147,8 +147,8 @@ def test_a_short_value_that_does_not_look_random_stays(value: str) -> None:
     _assert_kept(f'"password": "{value}"')
 
 
-@pytest.mark.parametrize("text", [f"password: {MIXED8}", f"TOKEN : {MIXED8}"])
-def test_a_short_unquoted_value_after_a_colon_stays(text: str) -> None:
+@pytest.mark.parametrize("text", ["password: " + "Abcdef" + "g9", "TOKEN : " + "Abcdef" + "g9"])
+def test_a_short_value_with_one_digit_after_a_colon_stays(text: str) -> None:
     _assert_kept(text)
 
 

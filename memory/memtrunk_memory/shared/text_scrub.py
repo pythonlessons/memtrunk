@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import re
+from collections.abc import Callable
 from typing import Final
 
 REDACTED = "***redacted***"
@@ -100,7 +101,7 @@ _SECRET_SHAPE_PATTERN = re.compile(
             r"(?P<q_sep>(?:\\?[\x22'`])?\s{0,8}[=:]\s{0,8})(?P<q_open>\\?(?P<q_mark>[\x22'`]))"
             r"(?P<q_val>(?:(?!\\?(?P=q_mark))\S){8,4096}+)(?=(?P=q_open))",
             r"(?<![A-Za-z0-9])(?P<hdr_key>(?i:X-API-KEY))"
-            r"(?P<hdr_sep>\s{0,8}:\s{0,8})(?P<hdr_val>[^\s\x22'`]{16,256})",
+            r"(?P<hdr_sep>\s{0,8}:\s{0,8})(?P<hdr_val>[^\s\x22'`]{8,256})",
             r"(?<![A-Za-z0-9])(?P<basic_prefix>(?i:Authorization)\s{0,8}[=:]\s{0,8}"
             r"(?i:Basic)\s{1,8})(?P<basic_val>[A-Za-z0-9+/_\-]{8,512}={0,2})",
             r"(?P<proxy_prefix>https?://[^/\s]{1,253}/)"
@@ -121,6 +122,10 @@ _PLACEHOLDER = re.compile(
     r"\$\{?(?:[A-Z_][A-Z0-9_]*|[a-z_][a-z0-9_]*)\}?"
     r"|%[A-Z_][A-Z0-9_]*%"
     r"|<(?:[A-Z0-9_\-]+|[a-z0-9_\-]+)>"
+)
+# A name such as Base64Url, with one run of digits between words. Punctuation can follow it.
+_NAME_WITH_NUMBER = re.compile(
+    r"[A-Za-z][a-z]++(?:[A-Z][a-z]++)*+[0-9]++(?:[A-Z][a-z]++)++[;,.:)\]}|=]*+"
 )
 # A written escape such as \n, or a final backslash that escapes the quote behind the value.
 _ESCAPE = re.compile(r"\\(?:[nrt]|\Z)")
@@ -181,6 +186,16 @@ def _looks_random(value: str) -> bool:
     )
 
 
+def _looks_random_after_colon(value: str) -> bool:
+    """The gate of a short value after ``:``. YAML and prose put plain words and type names there,
+    so the value also needs two digits, and a name such as ``Base64Url`` does not pass."""
+    return (
+        sum(map(str.isdigit, value)) >= 2
+        and _looks_random(value)
+        and not _NAME_WITH_NUMBER.fullmatch(value)
+    )
+
+
 def _alnum_secret_length(value: str) -> int:
     """Length of the hex or base32 style secret at the start of value, or 0."""
     if not (m := _ALNUM_RUN.match(value)):
@@ -198,6 +213,26 @@ def _is_file_path(value: str) -> bool:
     return _FILE_PATH.fullmatch(value) is not None
 
 
+def _short_value_length(value: str, gate: Callable[[str], bool]) -> int:
+    """How many characters of a short unquoted value to hide. It ends at a written escape, so the
+    escape and the text behind it stay. A placeholder and a file path stay."""
+    core = _ESCAPE.split(value, maxsplit=1)[0]
+    if len(core) < _MIN_SHORT_LEN or _PLACEHOLDER.fullmatch(core) or _is_file_path(core):
+        return 0
+    # A redaction mark of an earlier pass does not count for the gate.
+    return len(core) if gate(core.replace(REDACTED, "")) else 0
+
+
+def _header_secret_length(value: str) -> int:
+    """The gate of an ``X-API-Key`` value. Under 16 characters it is the gate of a short value
+    after ``:``, and a call or a subscript stays."""
+    if len(value) >= _MIN_GATED_LEN:
+        return len(value) if _has_letter_and_digit(value) and not _is_file_path(value) else 0
+    if _CUT_AT_BRACKET.search(value):
+        return 0
+    return _short_value_length(value, _looks_random_after_colon)
+
+
 def _unquoted_secret_length(m: re.Match[str], key_form: str) -> int:
     """The gate of a KEY=value match. key_form is ``kv`` (upper-case key) or ``kvi``."""
     value = m[f"{key_form}_val"]
@@ -211,14 +246,10 @@ def _unquoted_secret_length(m: re.Match[str], key_form: str) -> int:
         return 0
     if length := _alnum_secret_length(value):
         return length
-    # A short value ends at an escape, so the escape and the text behind it stay.
-    core = _ESCAPE.split(value, maxsplit=1)[0]
-    if "=" not in m[f"{key_form}_sep"] or len(core) < _MIN_SHORT_LEN:
-        return 0
-    if _PLACEHOLDER.fullmatch(core) or _is_file_path(core):
-        return 0
-    # A redaction mark of an earlier pass does not count for the gate.
-    return len(core) if _looks_random(core.replace(REDACTED, "")) else 0
+    if "=" in m[f"{key_form}_sep"]:
+        return _short_value_length(value, _looks_random)
+    length = _short_value_length(value, _looks_random_after_colon)
+    return length if length < _MIN_GATED_LEN else 0
 
 
 def _is_quoted_secret(key: str, value: str) -> bool:
@@ -248,8 +279,9 @@ def _secret_length(m: re.Match[str], group: str) -> int:
     strong symbol. A KEY=value secret of 16 characters also passes with three character classes
     (upper-case key) or with an upper-case letter, a lower-case letter and a digit (any other case).
     A run of 20 or more letters and digits with 4 digits and a letter also passes. A file path does
-    not pass. A header value needs a letter and a digit, a Basic value must decode to printable
-    ``user:password`` text and a proxy token needs three character classes.
+    not pass. After ``:`` without quotes, a value of 8 to 15 characters needs two digits too. A
+    header value of 16 or more characters needs a letter and a digit, a Basic value must decode to
+    printable ``user:password`` text and a proxy token needs three character classes.
     """
     value = m[group]
     match group:
@@ -258,7 +290,7 @@ def _secret_length(m: re.Match[str], group: str) -> int:
         case "q_val":
             secret = _is_quoted_secret(m["q_key"], value)
         case "hdr_val":
-            secret = _has_letter_and_digit(value) and not _is_file_path(value)
+            return _header_secret_length(value)
         case "basic_val":
             secret = _decodes_to_user_and_password(value)
         case _:
@@ -298,6 +330,9 @@ def _redact_shape_match(m: re.Match[str]) -> tuple[str, int]:
             tail = _TAILS.get(group) if length == _MAX_UNQUOTED_LEN else None
             if tail and (rest := tail.match(m.string, end)):
                 end = rest.end()
+            # A backslash at the end can escape the quote behind the value, as in encoded JSON.
+            # It stays, so that the text stays valid.
+            end = start + len(m.string[start:end].rstrip("\\"))
             return kept + REDACTED, end
     if m["url_pass"] is not None:
         return f"{m['url_scheme']}{m['url_user']}:{REDACTED}@", m.end()
@@ -327,15 +362,18 @@ def scrub_secret_shapes(text: str) -> str:
     the record when this raises (non-str input, MemoryError) rather than persist the raw text.
 
     These forms stay visible, by design of the patterns. Free-text credentials in them are stored
-    as written.
+    as written. ``docs/how-it-works.md`` holds the same list.
 
     - A value under 8 characters, and a value of letters only.
-    - A value that does not look random (upper, lower and digit, or letter, digit and a symbol
-      other than ``_ - . / : ,``), unless it passes the longer gate of its key from 16 characters or
-      is a run of 20 letters and digits with 4 digits.
-    - An unquoted value after ``:`` that fails that longer gate and is no such run.
-    - An unquoted value that a bracket cuts, unless its first part passes the gate of 16
-      characters.
+    - After ``=`` or in quotes, a value that does not look random: upper, lower and digit, or
+      letter, digit and a symbol other than ``_ - . / : ,``. From 16 characters the longer gate of
+      its key, or a run of 20 letters and digits with 4 digits, can still hide it.
+    - After ``:`` without quotes, a value of 8 to 15 characters that does not look random, has
+      fewer than 2 digits or is a name such as ``Base64Url``.
+    - After ``:`` without quotes, a value of 16 or more characters that fails the longer gate of its
+      key and is no run of 20 letters and digits with 4 digits.
+    - An unquoted value that a bracket cuts, such as a call, unless its first part passes the gate
+      of 16 characters.
     - A file path: a value that starts with ``~/``, ``./``, ``../`` or a common root directory
       such as ``/home/`` or ``/etc/``, and holds path characters only.
     - A placeholder such as ``$NAME``, ``${NAME}``, ``%NAME%`` or ``<name>``, when it is quoted or
@@ -344,8 +382,15 @@ def scrub_secret_shapes(text: str) -> str:
       quotes that are escaped twice.
     - A camelCase key name (``clientSecret=...``), a key name that the list does not hold
       (``PWD``, ``passphrase``), and the ``:=`` and ``=>`` separators.
+    - Quotes written as XML entities, as a model reply can hold them
+      (``&quot;password&quot;: &quot;...&quot;``).
+    - A ``KEY=value`` that follows an AWS key id with no separator between them.
     - Credentials passed as ``curl -u user:pass``.
     - The part of a PEM private key body beyond 4096 characters.
+    - A secret that the text states without a key name, when it has no known shape.
+
+    The scrub can also hide normal text. For example, it hides the value in
+    ``next_token=page2&limit=100``.
     """
     if not text:
         return text

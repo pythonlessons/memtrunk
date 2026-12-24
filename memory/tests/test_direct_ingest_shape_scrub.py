@@ -180,8 +180,11 @@ async def test_a_shape_that_ends_at_an_escaped_quote_leaves_the_tool_use_json_va
 ) -> None:
     value = f"echo {PASSWORD_LINE}" + '"'
     encoded = json.dumps([{"command": value}], separators=(",", ":"))
+    assert json.loads(scrub_for_storage(encoded)) == [{"command": f'echo PASSWORD={REDACTED}"'}]
+    # A key block with no footer takes the closing quote with it, so the scrub reads decoded text.
+    block = json.dumps(["-----BEGIN PRIVATE " + "KEY-----"])
     with pytest.raises(json.JSONDecodeError):
-        json.loads(scrub_for_storage(encoded))
+        json.loads(scrub_for_storage(block))
 
     turns = [{"role": "assistant", "content": "ran it", "tool_uses": [{"command": value}]}]
     await execute_service_ingest(_request(turns))

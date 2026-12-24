@@ -131,6 +131,9 @@ _GRAMMAR_OPEN_RE: Final = re.compile(
     rf"(?:<|&lt;|&#60;|&#x3c;)(?!/)(?:{_TAG_ALTERNATION})\b", re.IGNORECASE
 )
 _PROMPT_HASH_CHARS: Final = 12
+# More than the longest secret form that needs its end to be found, such as a quoted value or a
+# private key. The scrub reads this much behind the cut of a turn.
+_SCRUB_MARGIN: Final = 8_192
 _LABEL = "MemorySubagentTurnFacts"
 
 
@@ -170,12 +173,23 @@ class Extraction:
     ineligible: bool = False
 
 
+def _scrubbed_start(text: str) -> str:
+    """The first ``MAX_TURN_CHARS`` characters of the storage scrub of *text*. A turn can hold a
+    megabyte, so the scrub reads ``_SCRUB_MARGIN`` characters behind the cut and no more."""
+    if len(text) <= (read := MAX_TURN_CHARS + _SCRUB_MARGIN):
+        return scrub_for_storage(text)[:MAX_TURN_CHARS]
+    scrubbed = scrub_for_storage(text[:read])
+    # The read can end inside a secret, and redactions can move that part in front of the cut.
+    return scrubbed[: min(MAX_TURN_CHARS, max(len(scrubbed) - _SCRUB_MARGIN, 0))]
+
+
 def assistant_text_turns(rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
     """The assistant rows with non-blank text, in order, with the credentials scrubbed from the text.
 
     A turn keeps its first ``MAX_TURN_CHARS`` characters, because a stored turn can hold a megabyte
     and the cost of a window grows with its characters. The storage scrub runs before this cut, so
-    the cut leaves no part of a secret visible. A row that then holds more than
+    the cut leaves no part of a secret visible. The scrub reads a bounded start of the turn, so a
+    turn with many secrets can keep fewer characters. A row that then holds more than
     ``MAX_TURN_GRAMMAR_TAGS`` opening grammar tags is dropped. It is either an attack on the parser
     or text that no digest can use. Each kept turn carries its count of opening grammar tags in
     ``grammarTags``, which ``make_windows`` reads.
@@ -184,7 +198,7 @@ def assistant_text_turns(rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]
     for row in rows:
         if row.get("role") != "assistant" or not str(row.get("content") or "").strip():
             continue
-        content = scrub_for_storage(str(row["content"]))[:MAX_TURN_CHARS]
+        content = _scrubbed_start(str(row["content"]))
         if (tags := len(_GRAMMAR_OPEN_RE.findall(content))) > MAX_TURN_GRAMMAR_TAGS:
             logger.debug(f"[{_LABEL}] turn dropped: {tags} opening grammar tags")
             continue

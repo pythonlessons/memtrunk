@@ -409,7 +409,8 @@ def test_a_shape_inside_a_declined_proxy_token_segment_is_still_found() -> None:
 
 @pytest.mark.parametrize(("length", "redacted"), [(15, False), (16, True)])
 def test_a_lower_case_key_value_needs_at_least_16_chars(length: int, redacted: bool) -> None:
-    text = f"token: {('aB3' * 6)[:length]}"
+    # One digit, so the rule for a short value after ":" does not apply.
+    text = f"token: {('aB3' + 'cDe' * 5)[:length]}"
     assert (scrub_secret_shapes(text) == f"token: {REDACTED}") is redacted
     assert redacted or scrub_secret_shapes(text) == text
 

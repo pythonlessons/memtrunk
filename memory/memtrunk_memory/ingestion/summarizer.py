@@ -1583,7 +1583,7 @@ class ApiSummarizer:
             " fact per line, no numbering, no commentary. Output nothing if none.",
             prompt,
         )
-        return _drop_echoed_lines(text, prompt)[:50]
+        return _drop_echoed_lines(scrub_for_storage(text), prompt)[:50]
 
     async def extract_procedures(self, texts: list[str]) -> list[str]:
         prompt = _neutralize_digest_tags("\n---\n".join(texts))
@@ -1593,7 +1593,7 @@ class ApiSummarizer:
             " line, no numbering, no commentary. Output nothing if none.",
             prompt,
         )
-        return _drop_echoed_lines(text, prompt)[:20]
+        return _drop_echoed_lines(scrub_for_storage(text), prompt)[:20]
 
     async def complete_adjudication(
         self, system: str, prompt: str, *, max_tokens: int, extra_body: Mapping[str, Any] | None = None, single_attempt: bool = False, caller_key_policy: bool = False

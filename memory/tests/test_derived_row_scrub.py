@@ -138,6 +138,33 @@ async def test_a_legacy_stage_holds_no_secret(
     await _assert_no_column_leaks(sm)
 
 
+@pytest.mark.parametrize(
+    ("stage", "role", "task"),
+    [
+        (consolidation.consolidate_episodic_to_semantic, "fact", "facts"),
+        (consolidation.consolidate_to_procedural, "procedure", "procedures"),
+    ],
+    ids=["semantic", "procedural"],
+)
+async def test_a_key_block_over_several_lines_of_a_mined_reply_is_hidden(
+    sm, monkeypatch, embedded, stage: Any, role: str, task: str
+) -> None:
+    await allow_deep(sm)
+    await add_row(sm, content="The user deployed the billing service.")
+    digests = await session_memory.get_unconsumed_digests(sm, limit=5)
+    body = [JWT.split(".")[1] + UNQUOTED[0], JWT.split(".")[2] + UNQUOTED[1]]
+    block = ["-----BEGIN PRIVATE " + "KEY-----", *body, "-----END PRIVATE " + "KEY-----"]
+    kept = "Restart the billing service after you replace its signing key."
+    model = ReplyModel(lines=[*block, kept])
+    install(monkeypatch, model, task)
+
+    assert await stage(sm, digests) == 1
+
+    assert (await _by_role(sm))[role] == [kept]
+    assert _leaked(embedded) == []
+    await _assert_no_column_leaks(sm)
+
+
 async def test_a_claim_or_a_name_that_is_only_a_secret_is_dropped(sm, monkeypatch) -> None:
     await api.set_memory_settings({"memoryFactQualityGateEnabled": False})
     await allow_deep(sm)

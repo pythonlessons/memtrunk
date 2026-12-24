@@ -478,10 +478,12 @@ See [Upgrade notes](upgrading.md#upgrade-notes).
 
 ## Secrets in stored memories
 
-Every memory that the service derives passes a secret scrub before it is embedded, compared, shown
-in a prompt or stored. A derived memory is a digest, a roll-up, a fact, a decision, a procedure, an
-agent report, a graph name or a concept. Direct ingest uses the same scrub for the text that you
-send. The scrub replaces each secret with `***redacted***`.
+The scrub covers the text that a model reply gives. Such text passes the scrub before it is
+embedded, compared, shown in a prompt or stored. This applies to digests, roll-ups, facts,
+decisions, procedures, agent reports, and the graph names and concepts of these rows. Stored text
+passes it again when it goes into a prompt. Direct ingest uses the same scrub for the text that you
+send. Graph names and concepts that come from a captured turn do not pass it. The scrub replaces
+each secret with `***redacted***`.
 
 The scrub finds these forms:
 
@@ -493,18 +495,42 @@ The scrub finds these forms:
 - The value of a secret key name such as `PASSWORD`, `TOKEN`, `API_KEY` or `CLIENT_SECRET`, after
   `=` or `:` or in quotes.
 
-After `=` or in quotes, a value of 8 or more characters that looks random is hidden. It looks random
-when it holds an upper-case letter, a lower-case letter and a digit, or a letter, a digit and a
-symbol other than `_ - . / : ,`. Some longer values are hidden by other rules too.
+A value looks random when it holds an upper-case letter, a lower-case letter and a digit, or a
+letter, a digit and a symbol other than `_ - . / : ,`.
 
-A file path stays visible. A path starts with `~/`, `./`, `../` or a common root directory such as
-`/home/` or `/etc/`, and it holds path characters only.
+- After `=` or in quotes, a value of 8 or more characters that looks random is hidden.
+- After `:` without quotes, a value of 8 to 15 characters is hidden when it looks random and holds
+  at least 2 digits. A name such as `Base64Url` stays.
+- Some longer values are hidden by other rules too.
 
-The scrub works on patterns, so it cannot find every secret. It does not find these:
+The scrub works on patterns, so it cannot find every secret. These forms stay visible:
 
-- A value under 8 characters, or a value of letters only.
+- A value under 8 characters, and a value of letters only.
+- After `=` or in quotes, a value that does not look random. From 16 characters the longer gate of
+  its key, or a run of 20 letters and digits with 4 digits, can still hide it.
+- After `:` without quotes, a value of 8 to 15 characters that does not look random, has fewer than
+  2 digits or is a name such as `Base64Url`.
+- After `:` without quotes, a value of 16 or more characters that fails the longer gate of its key
+  and is no run of 20 letters and digits with 4 digits.
+- An unquoted value that a bracket cuts, such as a call, unless its first part passes the gate of
+  16 characters.
+- A file path: a value that starts with `~/`, `./`, `../` or a common root directory such as
+  `/home/` or `/etc/`, and holds path characters only.
+- A placeholder such as `$NAME`, `${NAME}`, `%NAME%` or `<name>`, when it is quoted or under 16
+  characters.
+- A quoted value with whitespace or a quote of its own kind, over 4096 characters, or inside quotes
+  that are escaped twice.
+- A camelCase key name (`clientSecret=...`), a key name that the list does not hold (`PWD`,
+  `passphrase`), and the `:=` and `=>` separators.
+- Quotes written as XML entities, as a model reply can hold them
+  (`&quot;password&quot;: &quot;...&quot;`).
+- A `KEY=value` that follows an AWS key id with no separator between them.
+- Credentials passed as `curl -u user:pass`.
+- The part of a PEM private key body beyond 4096 characters.
 - A secret that the text states without a key name, when it has no known shape.
-- A value under a key name that the list does not hold, such as `passphrase` or `clientSecret`.
+
+The scrub can also hide normal text. For example, it hides the value in
+`next_token=page2&limit=100`.
 
 A captured turn is not a derived memory. Direct ingest scrubs the turns that you send to it. The
 capture seam of a host application stores each turn as the host passes it, so the host must redact

@@ -233,7 +233,8 @@ async def test_the_turn_facts_stage_holds_no_secret(sm, monkeypatch, embedded, a
 
     ids, prompts = await _run_turn_facts(sm, monkeypatch, SENTENCES, reply)
 
-    assert prompts and _leaked([*prompts, *embedded, *adjudicated]) == []
+    assert "billing service" in "".join(prompts)
+    assert _leaked([*prompts, *embedded, *adjudicated]) == []
     await _drop(sm, *ids)
     await _assert_no_column_leaks(sm)
 
@@ -245,6 +246,33 @@ async def test_the_cut_of_a_long_turn_leaves_no_part_of_a_secret(sm, monkeypatch
     _ids, prompts = await _run_turn_facts(sm, monkeypatch, [turn], reply)
 
     assert AKIA[:8] not in "".join(prompts)
+
+
+def test_the_scrub_of_a_long_turn_reads_a_bounded_start(monkeypatch) -> None:
+    read: list[int] = []
+    real = turn_facts.scrub_for_storage
+    monkeypatch.setattr(
+        turn_facts, "scrub_for_storage", lambda text: read.append(len(text)) or real(text)
+    )
+    content = "The importer reads the bucket. " * 40_000
+
+    (turn,) = turn_facts.assistant_text_turns([{"role": "assistant", "content": content}])
+
+    assert read == [turn_facts.MAX_TURN_CHARS + turn_facts._SCRUB_MARGIN]
+    assert turn["content"] == content[: turn_facts.MAX_TURN_CHARS]
+
+
+def test_a_secret_at_the_end_of_the_bounded_read_does_not_move_into_the_turn() -> None:
+    # Many long secrets shorten the text, so the end of the read moves in front of the cut.
+    filler = f"TOKEN={'aB3' * 80} " + "plain words " * 10
+    read = turn_facts.MAX_TURN_CHARS + turn_facts._SCRUB_MARGIN
+    head = (filler * (read // len(filler)))[: read - 20]
+    content = head[: head.rindex(" ") + 1].ljust(read - 10, ".") + " " + AKIA + " tail"
+
+    (turn,) = turn_facts.assistant_text_turns([{"role": "assistant", "content": content}])
+
+    assert REDACTED in turn["content"]
+    assert AKIA[:8] not in turn["content"]
 
 
 async def test_the_sweep_prompt_and_its_labels_hold_no_secret_of_an_old_row(

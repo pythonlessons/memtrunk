@@ -21,10 +21,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - The scrub covers digests, roll-ups, facts, decisions, procedures, the two stages that mine old digests, agent reports, report facts, turn facts, graph entity names and types, relation types and concepts. It runs before the quality gate, the embedding, the duplicate check and the insert. A claim or a name that is only a redaction is dropped.
   - Stored text that goes into a prompt again passes the scrub too. This covers known facts, earlier digests, the old digests that are mined and the candidates of the duplicate check. The turn facts prompt uses the same scrub for the turn text, before it cuts a long turn.
   - The scrub also hides temporary AWS key ids, values in quotes and short values of a secret key name. After `=` or in quotes, a value of 8 or more characters that looks random is hidden. It looks random when it holds an upper-case letter, a lower-case letter and a digit, or a letter, a digit and a strong symbol.
+  - After `:` without quotes, a value of 8 to 15 characters is hidden when it looks random and holds at least 2 digits. A name such as `Base64Url` stays. This also applies to `X-API-Key`.
   - A file path stays visible, for example `PRIVATE_KEY=~/.ssh/id_ed25519`.
   - A value longer than 256 characters is now hidden to its end. Before, the rest stayed visible, and a second pass could change the text again.
   - A value no longer takes the name of the next assignment with it, as in `token=<value>;password: <value>`. Before, the second value could stay visible.
-  - These stay visible: a value under 8 characters, a value of letters only and a value that does not look random under 16 characters. So does a value under a key name that the list does not hold. The docstring of `scrub_secret_shapes` lists all forms.
+  - A backslash behind a hidden value now stays, so that an encoded JSON text stays valid.
+  - The two stages that mine old digests now scrub the whole model reply before they split it into lines. So a private key block over several lines is hidden.
+  - The turn facts stage now scrubs a bounded start of a long turn, so a very long turn costs less time. A turn with many secrets can keep fewer characters.
+  - Short values, values of letters only, file paths, values that do not look random and, after `:`, values with fewer than 2 digits stay visible. The scrub can also hide normal text. See [the full list](docs/how-it-works.md#secrets-in-stored-memories).
   - Captured turns do not pass this change. A turn from the capture seam of a host application is stored, embedded and tagged as the host passes it. The digest and agent report models read captured turns as before.
   - Rows that are already stored do not change.
 - The prompts of the digest, the report facts and the subagent turn facts now show stored facts of the same session only. Before, they showed the closest facts of all sessions of the user. The first digest of a session shows no known facts and needs no embedding for the lookup. `memoryKnownFactsEnabled`, `memoryKnownFactsK` and `memoryKnownFactsMaxChars` keep their names, defaults and bounds.
