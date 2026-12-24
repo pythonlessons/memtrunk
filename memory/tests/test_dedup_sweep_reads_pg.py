@@ -400,6 +400,8 @@ async def test_a_fold_and_a_sweep_of_one_fact_do_not_deadlock(sm, monkeypatch) -
         return None
 
     async def start_the_sweep() -> None:
+        if sweeping:
+            return
         members = [
             {"id": r.id, "sourceIds": r.sourceIds, "importance": r.importance, "reinforcements": 0}
             for r in (survivor, loser)
@@ -416,7 +418,9 @@ async def test_a_fold_and_a_sweep_of_one_fact_do_not_deadlock(sm, monkeypatch) -
         sweeping.append(asyncio.ensure_future(merge))
         waited.append(await waits_for_a_lock(sm, sweeping[0]))
 
-    during(monkeypatch, restatement, "reinforce_fact", start_the_sweep)
+    # The sweep starts after the first write of the fold, so the test sees the order of the two.
+    for module in (restatement, session_memory):
+        during(monkeypatch, module, "reinforce_fact", start_the_sweep)
 
     claim = await say(sm, monkeypatch, S2, ONE.upper())
     await asyncio.wait_for(sweeping[0], timeout=30)
