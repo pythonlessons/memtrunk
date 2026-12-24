@@ -21,15 +21,16 @@ A temporary pytest plugin held that build thread for 50 ms after its release. Th
 
 - The service can store a model after its shutdown began, because the load thread keeps running until the build ends.
 - This has no effect on requests. The model lives in the process that is about to end, and no code of the running service resets the models.
-- The process waits for that thread before it exits. A stop during a load can therefore take as long as the rest of the build.
+- After `SIGINT`, or after `SIGTERM` when the service is PID 1 in a container, the process waits for that thread. Such a stop during a load can take as long as the rest of the build, up to the grace time of the container.
+- In other cases `SIGTERM` ends the process and the thread at once.
 
 ## Checks
 
 - Embedder suite: 380 passed, 5 skipped. `ruff check` and `ruff format --check` pass on the changed files.
 - Test gate: targeted, full suite left to the PR pipeline.
 
-Revision cycles: 0
-Reflection rows written: 0
+Revision cycles: 1
+Reflection rows written: 1
 
 ## Follow-ups
 
