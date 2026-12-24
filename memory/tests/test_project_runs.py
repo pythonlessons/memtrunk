@@ -12,7 +12,7 @@ import pytest
 from sqlalchemy import delete, select
 
 from memtrunk_memory import api
-from memtrunk_memory.ingestion import consolidation
+from memtrunk_memory.ingestion import consolidation, project_run
 from memtrunk_memory.repositories import unread_turns
 from memtrunk_memory.shared.models import ConsolidationJob, MemoryEntity, SessionMemory
 from memtrunk_memory.shared.platform.clock import now_iso
@@ -307,6 +307,42 @@ async def test_a_live_session_with_a_closed_project_gets_no_small_digests(sm, mo
 
     assert model.calls == [[3, 4], [5]]
     assert await _state(sm) == ("pending", "gate_off", B)
+
+
+async def test_an_idle_open_project_does_not_wait_for_an_older_live_one(sm, monkeypatch) -> None:
+    ids = await _turns(sm, A, B)
+    ids |= await _turns(sm, A, live=True, start=3)
+    await _switches(sm)
+    _window_of(monkeypatch, 100)
+    model = _record(monkeypatch)
+    async with sm() as session, session.begin():
+        session.add(
+            ConsolidationJob(
+                userId=USER,
+                sessionId=ERASED,
+                status="pending",
+                nextAttemptAt=coverage._ts(0),
+                createdAt=coverage._ts(0),
+                updatedAt=coverage._ts(0),
+            )
+        )
+
+    assert await _tick(sm) == 1
+
+    assert model.calls == [[2]]
+    assert await _sources(sm) == [(B, [ids[2]])]
+    assert await _state(sm) == ("pending", None, B)
+
+
+async def test_a_run_reads_its_turns_in_several_statements(sm, monkeypatch) -> None:
+    monkeypatch.setattr(project_run, "IDS_PER_STATEMENT", 2)
+    await _turns(sm, A, A, B, A, A, A)
+    await _switches(sm, b=False)
+    model = _record(monkeypatch)
+
+    assert await _tick(sm) == 1
+
+    assert model.calls == [[1, 2], [4, 5], [6]]
 
 
 async def test_two_live_open_projects_wait_for_their_windows(sm, monkeypatch) -> None:

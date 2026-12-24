@@ -20,6 +20,7 @@ from memtrunk_memory.repositories import consolidation_jobs, consolidation_reviv
 from memtrunk_memory.shared.models import ConsolidationJob, MemoryBase
 from memtrunk_memory.shared.platform import clock
 from tests import parked_queue_scenarios as queue_scenarios
+from tests import test_unread_turns as placing
 from tests.erase_race_support import configure
 from tests.test_migration_revisions_pg import (  # noqa: F401 (fixtures)
     _execute,
@@ -154,6 +155,11 @@ async def test_many_waiting_jobs_run_one_project_each_when_a_switch_opens(
     configure(monkeypatch)
 
     await queue_scenarios.many_waiting_jobs(queue, monkeypatch)
+
+
+@pytest.mark.parametrize("seed", range(3))
+async def test_the_reads_that_place_turns_follow_the_rule(queue, seed: int) -> None:
+    await placing.follows_the_rule(queue, seed)
 
 
 def _columns(url: str) -> list[tuple]:

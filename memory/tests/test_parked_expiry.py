@@ -326,6 +326,18 @@ async def test_the_expiry_of_unattributed_turns_leaves_those_of_a_project(sm) ->
     assert await parked.kept(sm, ids) == ids[1:]
 
 
+async def test_turns_with_no_project_expire_over_several_statements(sm, monkeypatch) -> None:
+    monkeypatch.setattr(parked_turns, "IDS_PER_STATEMENT", 2)
+    await parked.switch(sm, on=False)
+    ids = [await parked.turn(sm)] + [await parked.turn(sm, project=None) for _ in range(5)]
+    await parked.park(sm)
+    await parked.settings()
+
+    assert await parked.sweep(sm) == 6
+
+    assert await parked.kept(sm, ids) == []
+
+
 async def test_a_turn_with_no_project_expires_when_it_alone_is_old_and_unread(sm) -> None:
     """The turn of the closed PROJECT before it was read, so only the later turn waits."""
     await parked.switch(sm, on=False)
@@ -418,7 +430,7 @@ async def test_with_auth_on_a_user_with_no_mirror_row_keeps_each_turn(
 
 async def test_many_parked_sessions_expire_in_batches(sm, monkeypatch) -> None:
     monkeypatch.setattr(parked_turns, "SESSIONS_PER_STATEMENT", 2)
-    monkeypatch.setattr(unread_turns, "SESSIONS_PER_STATEMENT", 2)
+    monkeypatch.setattr(unread_turns, "SESSIONS_PER_PASS", 2)
     monkeypatch.setattr(enrichment, "_SWEEP_BATCH", 2)
     await parked.switch(sm, on=False)
     ids = []
@@ -428,6 +440,21 @@ async def test_many_parked_sessions_expire_in_batches(sm, monkeypatch) -> None:
     await parked.settings()
 
     assert await parked.sweep(sm) == 14
+
+    assert await parked.kept(sm, ids) == []
+
+
+async def test_turns_with_no_project_expire_in_many_parked_sessions(sm, monkeypatch) -> None:
+    monkeypatch.setattr(unread_turns, "SESSIONS_PER_PASS", 2)
+    await parked.switch(sm, on=False)
+    ids = []
+    for n in range(5):
+        ids.append(await parked.turn(sm, sessionId=f"s-{n}"))
+        ids.append(await parked.turn(sm, sessionId=f"s-{n}", project=None))
+        await parked.park(sm, f"s-{n}")
+    await parked.settings()
+
+    assert await parked.sweep(sm) == 10
 
     assert await parked.kept(sm, ids) == []
 

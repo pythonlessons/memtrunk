@@ -7,17 +7,22 @@ while the switch is closed, so retention expires them on their age alone
 
 from __future__ import annotations
 
+from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
 from itertools import batched
 
 from sqlalchemy import ColumnElement, and_, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-from sqlalchemy.orm import aliased
 
 from ..shared.models import ConsolidationJob, MemoryCaptureTurn, SessionMemory
 from .session_memory import _delete_doomed_batch, _expiry_clause
-from .unread_turns import SESSIONS_PER_STATEMENT, turn_project, unread_turns
+from .unread_turns import (
+    IDS_PER_STATEMENT,
+    SESSIONS_PER_STATEMENT,
+    loose_places,
+    unread_turns,
+)
 
 _PARKED = and_(ConsolidationJob.status == "pending", ConsolidationJob.lastDeferReason == "gate_off")
 
@@ -51,19 +56,21 @@ async def old_parked_turns(
     sm: async_sessionmaker[AsyncSession], *, cutoff_iso: str, grace_cutoff_iso: str | None
 ) -> list[OldTurns]:
     """Each parked session that holds a turn which expires before *cutoff_iso*, by project, the
-    jobs of one user together. One statement, so a sweep with nothing old reads no gate.
+    jobs of one user together. A sweep with nothing old runs one statement and reads no gate.
 
     *cutoff_iso* is the latest cutoff of any scope. The caller applies the cutoff of each scope to
-    ``oldest_ts``.
+    ``oldest_ts``. The project of a turn is the one that it belongs to. Only the sessions with an
+    old turn that has no project need the pass that places it (``unread_turns.loose_places``).
     """
-    turns = (
+    expires = and_(_expiry_clause(cutoff_iso, grace_cutoff_iso), ~_capture_turn_exists())
+    stmt = (
         select(
             ConsolidationJob.id,
             ConsolidationJob.userId,
             ConsolidationJob.sessionId,
-            ConsolidationJob.project.label("job_project"),
-            turn_project().label("project"),
-            SessionMemory.ts,
+            ConsolidationJob.project,
+            SessionMemory.project,
+            func.min(SessionMemory.ts),
         )
         .join(
             SessionMemory,
@@ -76,30 +83,31 @@ async def old_parked_turns(
             _PARKED,
             SessionMemory.tier == "working",
             SessionMemory.consolidatedAt.is_(None),
-            _expiry_clause(cutoff_iso, grace_cutoff_iso),
-            ~_capture_turn_exists(),
+            expires,
         )
-        .subquery()
+        .group_by(ConsolidationJob.id, SessionMemory.project)
+        .order_by(ConsolidationJob.userId, ConsolidationJob.id)
     )
-    stmt = (
-        select(
-            turns.c.id,
-            turns.c.userId,
-            turns.c.sessionId,
-            turns.c.job_project,
-            turns.c.project,
-            func.min(turns.c.ts),
-        )
-        .group_by(
-            turns.c.id, turns.c.userId, turns.c.sessionId, turns.c.job_project, turns.c.project
-        )
-        .order_by(turns.c.userId, turns.c.id)
-    )
+    oldest: dict[tuple[ParkedJob, str | None], str] = {}
+    loose: dict[str, dict[str, ParkedJob]] = defaultdict(dict)
     async with sm() as session:
-        return [
-            OldTurns(ParkedJob(row[0], row[1], row[2], row[3]), row[4], row[5])
-            for row in await session.execute(stmt)
-        ]
+        for row in await session.execute(stmt):
+            job = ParkedJob(row[0], row[1], row[2], row[3])
+            if row[4] is None:
+                loose[job.userId][job.sessionId] = job
+            else:
+                oldest[job, row[4]] = row[5]
+        for user_id, jobs in loose.items():
+            for chunk in batched(jobs, SESSIONS_PER_STATEMENT):
+                places = await loose_places(session, user_id=user_id, session_ids=chunk)
+                placed = {turn_id: owner for turn_id, _, owner in places}
+                stmt_old = select(
+                    SessionMemory.id, SessionMemory.sessionId, SessionMemory.ts
+                ).where(unread_turns(user_id, chunk), SessionMemory.project.is_(None), expires)
+                for turn_id, session_id, ts in await session.execute(stmt_old):
+                    key = jobs[session_id], placed.get(turn_id)
+                    oldest[key] = min(ts, oldest.get(key, ts))
+    return [OldTurns(job, project, ts) for (job, project), ts in oldest.items()]
 
 
 async def wake(session: AsyncSession, job_ids: Sequence[int], *, now: str) -> None:
@@ -130,35 +138,14 @@ async def store_project(
         )
 
 
-def _unread_unattributed(user_id: str, project: str) -> ColumnElement[bool]:
-    """Whether the session of the row holds an unread turn with no project that belongs to
-    *project*."""
-    other = aliased(SessionMemory)
-    owner = turn_project(other)
-    return (
-        select(other.id)
-        .where(
-            other.userId == user_id,
-            other.sessionId == SessionMemory.sessionId,
-            other.tier == "working",
-            other.consolidatedAt.is_(None),
-            other.project.is_(None),
-            owner == project,
-        )
-        .correlate(SessionMemory)
-        .exists()
-    )
-
-
 def _expired(
     user_id: str,
     session_ids: Sequence[str],
-    project: str | None,
     *,
     cutoff_iso: str,
     grace_cutoff_iso: str | None,
 ) -> ColumnElement[bool]:
-    """The normal expiry rule over the unread turns of parked sessions, of one project.
+    """The normal expiry rule over the unread turns of parked sessions.
 
     A turn whose capture turn still exists stays. Without this, enrichment would make its memory
     row again, and the next sweep would delete it again.
@@ -175,7 +162,6 @@ def _expired(
     return and_(
         _expiry_clause(cutoff_iso, grace_cutoff_iso),
         unread_turns(user_id, session_ids),
-        turn_project().is_(None) if project is None else turn_project() == project,
         still_parked,
         ~_capture_turn_exists(),
     )
@@ -200,13 +186,20 @@ async def delete_parked_turns(
     still belongs to the project through it. Else that turn would pass to an earlier project.
     """
     clause = _expired(
-        user_id, session_ids, project, cutoff_iso=cutoff_iso, grace_cutoff_iso=grace_cutoff_iso
+        user_id, session_ids, cutoff_iso=cutoff_iso, grace_cutoff_iso=grace_cutoff_iso
     )
+    places = await loose_places(session, user_id=user_id, session_ids=session_ids)
+    deleted = 0
+    loose = [turn_id for turn_id, _, owner in places if owner == project]
+    for chunk in batched(loose, IDS_PER_STATEMENT):
+        chosen = and_(clause, SessionMemory.id.in_(chunk))
+        deleted += await _delete_doomed_batch(session, chosen, limit - deleted, archive=archive)
+        if deleted >= limit:
+            return deleted
     if project is None:
-        return await _delete_doomed_batch(session, clause, limit, archive=archive)
-    loose = and_(clause, SessionMemory.project.is_(None))
-    deleted = await _delete_doomed_batch(session, loose, limit, archive=archive)
-    if deleted >= limit:
         return deleted
-    own = and_(clause, SessionMemory.project == project, ~_unread_unattributed(user_id, project))
+    if deleted:
+        places = await loose_places(session, user_id=user_id, session_ids=session_ids)
+    needed = {session_id for _, session_id, owner in places if owner == project}
+    own = and_(clause, SessionMemory.project == project, SessionMemory.sessionId.not_in(needed))
     return deleted + await _delete_doomed_batch(session, own, limit - deleted, archive=archive)
