@@ -16,12 +16,14 @@ import pytest
 from sqlalchemy import select
 
 from memtrunk_memory import hooks_cli
+from memtrunk_memory.ingestion import summarizer
 from memtrunk_memory.injection import recall_injection
 from memtrunk_memory.retrieval import recall as recall_module
 from memtrunk_memory.retrieval.shared_rows import pooled_rows
 from memtrunk_memory.shared.models import SessionMemory
 from memtrunk_memory.shared.platform.clock import now_iso
 from memtrunk_memory.shared.platform.engine import get_memory_sessionmaker
+from memtrunk_memory.shared.selection_scoring import KNOWLEDGE_TYPES
 from tests.project_pool_support import (
     ANN,
     BOB,
@@ -134,7 +136,10 @@ async def _hook_output(monkeypatch: pytest.MonkeyPatch, capsys: Any, project: st
 
 
 async def test_a_free_label_of_another_member_is_in_no_output(
-    db_session, layout, monkeypatch, capsys
+    db_session,
+    layout,  # noqa: F811
+    monkeypatch,
+    capsys,
 ):
     await setup(db_session, rows=False)
     await _seed(
@@ -237,6 +242,10 @@ def test_the_label_is_removed_from_a_copy_of_the_row():
 
     assert [row["knowledgeType"] for row in rows] == [None, None]
     assert other["knowledgeType"] == ownerless["knowledgeType"] == FREE
+
+
+def test_each_type_that_the_summarizer_writes_is_a_known_type():
+    assert summarizer.KNOWLEDGE_TYPES <= set(KNOWLEDGE_TYPES)
 
 
 def test_an_empty_pool_has_no_caller_to_filter_by():
