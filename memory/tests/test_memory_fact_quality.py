@@ -160,6 +160,7 @@ class TestDigestPathAppliesTheGate:
         # the consent check is stubbed too.
         monkeypatch.setattr(consolidation, "require_sources", _sources_hold)
         monkeypatch.setattr(consolidation, "require_memory_on", _sources_hold)
+        monkeypatch.setattr(consolidation, "require_memory_still_on", _sources_hold)
         return captured
 
     async def test_debris_never_reaches_ingest(self, _captured, monkeypatch, db_engine):

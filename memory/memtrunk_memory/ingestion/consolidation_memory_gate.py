@@ -16,8 +16,9 @@ so it cannot be a per-project ``gate_off``. It is released as ``user_memory_off`
 hard off, because ``gate_off`` parking is expired by the retention sweep and an admin forbid must
 never cause a deletion.
 
-The worker asks before it spends, and `require_memory_on` asks again in the write transaction,
-because a user can withdraw while a model call runs.
+The worker asks before it spends. A user can withdraw while a model call runs. So
+`require_memory_still_on` asks again before a later call, and `require_memory_on` asks in the
+write transaction.
 
 Fail-open vs fail-safe, decided here so no caller re-derives it:
 - local mode (``auth_enabled`` False) and ids with NO mirror row (the evaluation harness) are never
@@ -42,8 +43,8 @@ from ..shared.runtime_config import get_settings
 
 
 class MemoryGateDiscard(Exception):
-    """Raised by ``require_memory_on`` in a write transaction when the consent went away (or could
-    not be read) during the model calls: the transaction rolls back and nothing is stored. The
+    """Raised by ``require_memory_on`` when the consent went away (or could not be read) during
+    the model calls: no later call is made, a write transaction rolls back and nothing is stored. The
     spend already incurred stays on the caller's meter, which charges it. ``error`` is the lookup
     failure, or None. ``project_off`` is True when only the Deep memory switch of the project is
     off, and False for a hard off of the user."""
@@ -114,21 +115,25 @@ async def memory_off_verdict(
         return set(), exc
 
 
-async def require_memory_on(session: AsyncSession, user_id: str, project: str | None) -> None:
+async def require_memory_on(
+    session: AsyncSession, user_id: str, project: str | None, *, lock: bool = True
+) -> None:
     """Raise :class:`MemoryGateDiscard` unless *user_id* may have rows of *project* stored now.
 
     Call it in the write transaction, after the inserts and before the source check. It reads the
-    hard off of the user and the Deep memory switch of the project. It first locks the mirror rows
-    of the user in shared mode, so a mirror write cannot commit between this check and the commit.
-    A failed read counts as "do not write".
+    hard off of the user and the Deep memory switch of the project. A failed read counts as "do
+    not write".
+
+    With *lock*, it first locks the mirror rows of the user in shared mode. Each mirror write that
+    changes a user changes the principal row, so it cannot commit between this check and the
+    commit. On SQLite the write lock does the same for every writer.
     """
     try:
-        # On SQLite the write lock keeps the answer true until the commit.
-        await begin_write(session)
-        if get_settings().auth_enabled:
+        if lock:
+            await begin_write(session)
             await principals.lock_gate_rows(session, user_id)
-            if await principals.hard_off_user_ids(session, [user_id]):
-                raise MemoryGateDiscard
+        if get_settings().auth_enabled and await principals.hard_off_user_ids(session, [user_id]):
+            raise MemoryGateDiscard
         scope = await load_deep_scope(session, user_id)
     except MemoryGateDiscard:
         raise
@@ -141,3 +146,12 @@ async def require_memory_on(session: AsyncSession, user_id: str, project: str | 
         project, scope.enabled, scope.disabled, root_default=scope.root_default
     ):
         raise MemoryGateDiscard(project_off=True)
+
+
+async def require_memory_still_on(
+    sm: async_sessionmaker[AsyncSession], user_id: str, project: str | None
+) -> None:
+    """The check of `require_memory_on` in a short session of its own, with no lock. Call it before
+    a later model call or embedding call. It does not decide the write."""
+    async with sm() as session:
+        await require_memory_on(session, user_id, project, lock=False)

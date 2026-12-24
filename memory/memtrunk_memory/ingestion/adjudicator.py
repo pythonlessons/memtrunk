@@ -47,6 +47,7 @@ from ..shared.platform.logs import logger
 from ..shared.pricing_catalog import estimate_cost_with_registry
 from ..shared.runtime_config import bool_setting, get_settings, optional_float_setting
 from .spend_meter import spend_meter_scope
+from .statement_timeout import reading_session
 from .summarizer import _neutralize_digest_tags, _xml_blocks, adjudication_capable
 from .summarizer_resolution import (
     _is_llm_summarizer,
@@ -434,6 +435,7 @@ async def adjudicate(
     *,
     user_id: str,
     pairs: list[ClaimPair],
+    statement_timeout_ms: int | None = None,
 ) -> list[Verdict]:
     """One batched verdict per entry of *pairs*, in order. NEVER raises, always returns
     exactly ``len(pairs)`` verdicts, and resolves every degraded path to DISTINCT.
@@ -445,8 +447,9 @@ async def adjudicate(
     charged after the attempt whether or not the reply was usable — a prompt that reliably
     fails still spent tokens, and charging only successes would leave that unbounded.
 
-    Call it with no transaction open. Every database access here uses its own short session, and
-    each one closes before the model call. The charge commits at once, so a later write that
+    Call it with no transaction open. The spend read and the chain lookup share one short
+    session, which closes before the model call. *statement_timeout_ms* is its statement timeout,
+    and None keeps the default of the pool. The charge commits at once, so a later write that
     rolls back keeps it. A cancel does not stop that commit.
     """
     if not pairs:
@@ -459,14 +462,18 @@ async def adjudicate(
     bucket_day = datetime.now(UTC).strftime("%Y-%m-%d")
     cap = effective_daily_digest_cap_usd()
     try:
-        spent = await digest_spend.get_daily_cost(sm, user_id=user_id, bucket_day=bucket_day)
+        async with reading_session(sm, statement_timeout_ms) as session:
+            spent = await digest_spend.get_daily_cost(
+                sm, user_id=user_id, bucket_day=bucket_day, session=session
+            )
+            if spent >= cap:
+                return _distinct_batch(pairs, "adjudicator_over_budget")
+            chain = await resolve_summarizer_for_user(sm, user_id, "adjudicator", session=session)
     except Exception as exc:  # noqa: BLE001 — err toward NOT spending
         logger.warn(f"[MemoryAdjudicator] budget lookup failed: {type(exc).__name__}")
         return _distinct_batch(pairs, "adjudicator_over_budget")
-    if spent >= cap:
-        return _distinct_batch(pairs, "adjudicator_over_budget")
 
-    candidates = adjudication_capable(await resolve_summarizer_for_user(sm, user_id, "adjudicator"))
+    candidates = adjudication_capable(chain)
     if not candidates:
         logger.warn(
             "[MemoryAdjudicator] no adjudication-capable summarizer resolved for the "

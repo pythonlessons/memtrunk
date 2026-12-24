@@ -16,14 +16,25 @@ from sqlalchemy import select
 
 from memtrunk_memory import api
 from memtrunk_memory.clients import embedder_client
+from memtrunk_memory.ingestion import consolidation
 from memtrunk_memory.shared.models import SessionMemory
-from tests.erase_race_support import ERASES, Sessionmaker, leaks
+from tests.erase_race_support import (
+    ERASED,
+    ERASES,
+    OTHER_PROJECT,
+    PROJECT,
+    Sessionmaker,
+    add_row,
+    allow_deep,
+    leaks,
+)
 from tests.held_call_scenarios import (
     PLANNING_CALLS,
     closed_target,
     concurrent_fold,
     erase_inside,
     unread_consent,
+    withdraw_early,
     withdraw_inside,
 )
 from tests.held_call_support import (
@@ -37,7 +48,7 @@ from tests.held_call_support import (
     unmined_digests,
     writer,
 )
-from tests.restated_support import derived, row
+from tests.restated_support import derived, fact, row
 from tests.settings_support import reset_settings_caches
 from tests.test_erase_during_model_call import db_path, sm  # noqa: F401 (fixtures)
 
@@ -122,6 +133,51 @@ async def test_two_claims_of_one_batch_fold_into_one_fact(sm, monkeypatch, place
     fact = await row(sm, CANDIDATE)
     assert fact.reinforcements == 2
     assert (fact.confidence, fact.importance) == pytest.approx((0.676, 0.8))
+
+
+FIRST_CALLS = [
+    ("digest", "digest"),
+    ("digest", "synthesis"),
+    ("mining", "facts"),
+    ("mining", "procedures"),
+    ("report", "single"),
+    ("turns", "single"),
+    ("shadow", "single"),
+]
+
+
+@pytest.mark.parametrize("withdrawal", WITHDRAWALS)
+@pytest.mark.parametrize(("place", "call"), FIRST_CALLS)
+async def test_no_call_follows_a_call_during_which_the_consent_was_withdrawn(
+    sm, monkeypatch, place: str, call: str, withdrawal: str
+) -> None:
+    await withdraw_early(sm, monkeypatch, place, call, withdrawal)
+
+
+async def test_no_embedding_follows_a_withdrawal_during_a_digest_without_a_roll_up(
+    sm, monkeypatch
+) -> None:
+    await api.set_memory_settings({"memorySynthesisEnabled": False})
+
+    await withdraw_early(sm, monkeypatch, "digest", "digest", "project")
+
+
+@pytest.mark.parametrize("call", ["facts", "procedures"])
+async def test_a_withdrawal_during_one_project_stops_the_calls_for_the_next(
+    sm, monkeypatch, call: str
+) -> None:
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    reset_settings_caches()
+    calls = Calls(on={call: lambda: WITHDRAWALS["user"](sm)})
+    job = await writer(sm, monkeypatch, "mining", calls)
+    await add_row(sm, project=OTHER_PROJECT, content="Digest. Notes of another project.")
+    await allow_deep(sm, project=OTHER_PROJECT)
+
+    await job.run()
+
+    assert calls.seen.count(call) == 1
+    assert calls.seen[calls.seen.index(call) + 1 :] == []
+    assert await unmined_digests(sm) == 2
 
 
 # --- the procedural tier sees the facts of the same batch -------------------------------------
@@ -244,6 +300,53 @@ async def test_a_fact_that_the_fact_tier_retires_is_no_candidate_of_a_procedure(
 
     _facts, procedures = calls.prompts
     assert CANDIDATE not in procedures.split("</new_claim>", 1)[1]
+
+
+async def test_a_retired_fact_takes_no_place_of_the_candidate_cap(sm, monkeypatch) -> None:
+    """The second stored fact is closer to the procedure than the new fact. It must be offered,
+    although the retired fact is closer than both."""
+    await api.set_memory_settings({"memoryDedupCandidatesPerFact": 1})
+    second = f"{CANDIDATE} otterthird"
+    calls = Calls()
+    job = await writer(
+        sm, monkeypatch, "digest", calls, procedures=[f"{CANDIDATE} today"], verdict="CORRECTION"
+    )
+    await fact(sm, second, sessionId=ERASED, project=PROJECT)
+
+    await job.run()
+
+    _facts, procedures = calls.prompts
+    assert f">{second}</stored>" in procedures and procedures.count("<stored ") == 1
+
+
+async def test_a_new_fact_of_another_embedder_model_is_no_candidate_by_similarity(
+    sm, monkeypatch
+) -> None:
+    """The model changes between the two plans, so their vectors cannot be compared."""
+    calls = Calls()
+    job = await writer(
+        sm, monkeypatch, "digest", calls, procedures=[CLOSE_TO_THE_CLAIM], candidate=False
+    )
+    embed, model = embedder_client.embed_documents_classified, consolidation.current_embedder_model
+    switched: list[str] = []
+
+    async def embedding(embedder: Any, texts: list[str], *, log_prefix: str) -> Any:
+        if log_prefix == "consolidation:procedures":
+            switched.append("another-model")
+        return await embed(embedder, texts, log_prefix=log_prefix)
+
+    monkeypatch.setattr(embedder_client, "embed_documents_classified", embedding)
+    monkeypatch.setattr(
+        consolidation, "current_embedder_model", lambda: switched[0] if switched else model()
+    )
+
+    assert await job.run() == 1
+
+    assert calls.prompts == []
+    assert await _tiers(sm) == [
+        ("semantic", CLAIM, True, 0),
+        ("procedural", CLOSE_TO_THE_CLAIM, True, 0),
+    ]
 
 
 async def test_a_hidden_arm_plans_both_tiers_against_the_stored_rows_only(sm, monkeypatch) -> None:

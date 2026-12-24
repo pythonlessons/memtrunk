@@ -15,13 +15,11 @@ this module. The collaborators that tests patch on `consolidation` arrive throug
 from __future__ import annotations
 
 import math
-from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any, Final, NamedTuple, cast
+from typing import Any, Final, NamedTuple
 
-from sqlalchemy import text as sql_text
-from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..clients.embedder_client import current_embedder_model, embed_documents_off_loop, get_embedder
 from ..shared.platform.clock import now_iso
@@ -36,39 +34,11 @@ from .adjudicator import (
     effective_semantic_duplicate_ceiling,
 )
 from .concepts import extract_concepts
+from .statement_timeout import reading_session
 
 FACT_BASE_CONFIDENCE: Final = 0.6
 FACT_BASE_IMPORTANCE: Final = 0.6
 PROCEDURE_BASE_IMPORTANCE: Final = 0.6
-
-
-async def apply_worker_statement_timeout(session: AsyncSession, timeout_ms: int) -> None:
-    """Raise this transaction's statement_timeout above the memory-pool listener's 5s default,
-    for the rest of *session*'s transaction.
-
-    A later ``SET LOCAL`` in the same transaction supersedes the listener's ``after_begin``
-    value. Under PgBouncer transaction pooling a session-level GUC would not reliably reach the
-    statement that needs it. The worker calls this first in each write transaction and in each
-    short session that reads for a plan. Every other memory-pool transaction keeps the default.
-    Postgres only, because SQLite has no ``statement_timeout``. *timeout_ms* is an int from
-    validated settings bounds, so the f-string is no injection surface. ``SET`` rejects bind
-    parameters. A failure propagates, because keeping the 5s default silently is the bug that
-    this exists to fix.
-    """
-    if cast(AsyncEngine | AsyncConnection, session.bind).dialect.name != "postgresql":
-        return
-    await session.execute(sql_text(f"SET LOCAL statement_timeout = {int(timeout_ms)}"))
-
-
-@asynccontextmanager
-async def _reading(
-    sm: async_sessionmaker[AsyncSession], timeout_ms: int | None
-) -> AsyncIterator[AsyncSession]:
-    """A short session for the reads of a plan. The caller closes it before its next slow call."""
-    async with sm() as session:
-        if timeout_ms is not None:
-            await apply_worker_statement_timeout(session, timeout_ms)
-        yield session
 
 
 def procedure_ingest_kwargs(procedures: list[str]) -> dict[str, Any]:
@@ -200,6 +170,7 @@ class IngestPlan:
 
     *verbatim_claims* holds the row of each of those claims, in the same order. *targets* holds
     each committed row that a claim can fold into, as it was read before the adjudicator call.
+    None stands for a row that was already gone then.
 
     *pending* holds the rows that the earlier plan will insert, keyed by the negative id under
     which this plan offers each of them. Apply replaces that id with the id of the insert.
@@ -223,7 +194,7 @@ class IngestPlan:
     model: str | None
     verbatim_folds: list[dict[str, Any]]
     verbatim_claims: list[dict[str, Any]]
-    targets: dict[int, dict[str, Any]]
+    targets: dict[int, dict[str, Any] | None]
     pending: dict[int, dict[str, Any]]
     new_rows: list[dict[str, Any]]
     staged: list[tuple[dict[str, Any], dict[int, dict[str, Any]]]]
@@ -309,8 +280,8 @@ async def plan_ingest(
     then sees its outcome. A row that *after* inserts is a candidate as a stored row is, and a
     row that *after* retires is none.
 
-    *statement_timeout_ms* is the statement timeout of the reads here. None keeps the default
-    of the pool. The adjudicator reads its spend and its summarizer chain in its own sessions.
+    *statement_timeout_ms* is the statement timeout of the reads here and of the adjudicator.
+    None keeps the default of the pool.
 
     *row_extra* adds columns to every NEW row. A fold never adds them to its match. The
     restatement that a fold can write is a new row and carries them.
@@ -334,7 +305,7 @@ async def plan_ingest(
     retired = _decided(after)[1] if after else set()
     rows = plan_outcome(after).rows if after else []
     pending = {-number: row for number, row in enumerate(rows, start=1)}
-    async with _reading(sm, statement_timeout_ms) as session:
+    async with reading_session(sm, statement_timeout_ms) as session:
         stored = await get_semantic_facts(
             sm,
             user_id=user_id,
@@ -361,7 +332,7 @@ async def plan_ingest(
     staged: list[tuple[dict[str, Any], dict[int, dict[str, Any]]]] = []
     claim_pairs: list[ClaimPair] = []
     next_ref = 1
-    async with _reading(sm, statement_timeout_ms) as session:
+    async with reading_session(sm, statement_timeout_ms) as session:
         for (claim, text), vec in zip(texts, vecs):
             knowledge_type = claim.get("type") or "fact"
             candidates: list[dict[str, Any]] = []
@@ -441,13 +412,21 @@ async def plan_ingest(
             staged.append((new_row, by_ref))
 
         matched = [*verbatim_folds, *(row for _, by_ref in staged for row in by_ref.values())]
-        texts_read = {
-            row_id: row["content"] for row in matched if (row_id := row.get("id")) and row_id > 0
+        # SQLite can give the id of an erased row to a new row between two reads. A target whose
+        # reads disagree about its text is gone, and None stands for it.
+        texts_read: dict[int, str | None] = {}
+        for row in matched:
+            if (row_id := row.get("id")) and row_id > 0:
+                if texts_read.setdefault(row_id, row["content"]) != row["content"]:
+                    texts_read[row_id] = None
+        found = await stored_rows(session, user_id, texts_read, with_hidden=True)
+        targets = {
+            row_id: kept if (kept := found.get(row_id)) and kept["content"] == seen else None
+            for row_id, seen in texts_read.items()
         }
-        targets = await stored_rows(session, user_id, texts_read, with_hidden=True)
-        # SQLite can give the id of a candidate to a new row between its read and this one.
-        targets = {i: row for i, row in targets.items() if row["content"] == texts_read[i]}
-    verdicts = await hooks.adjudicate(sm, user_id=user_id, pairs=claim_pairs)
+    verdicts = await hooks.adjudicate(
+        sm, user_id=user_id, pairs=claim_pairs, statement_timeout_ms=statement_timeout_ms
+    )
     return IngestPlan(
         user_id=user_id,
         project=project,

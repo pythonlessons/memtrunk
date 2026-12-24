@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- For code that imports the package: `plan_ingest` no longer takes `session` or `source_ids`, and `apply_ingest_plan` takes `source_ids`. `ingest_facts`, `adjudicate` and `add_daily_cost` no longer take `session`.
 - The prompts of the digest, the report facts and the subagent turn facts now show stored facts of the same session only. Before, they showed the closest facts of all sessions of the user. The first digest of a session shows no known facts and needs no embedding for the lookup. `memoryKnownFactsEnabled`, `memoryKnownFactsK` and `memoryKnownFactsMaxChars` keep their names, defaults and bounds.
   - The model no longer sees a claim of another session. So a correction across sessions depends on the duplicate check. With the check off, both claims stay latest.
 - A claim that restates a fact of another session now becomes its own closed row with the tier `restated`. Before, the stored fact took the source of that session, and the wording of the claim was lost. The duplicate sweep follows the same rule. See [Facts and sessions](memory/README.md#facts-and-sessions).
@@ -47,7 +48,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - The background jobs no longer hold a database transaction open while they wait for an embedding call or a model call. Before, PostgreSQL could not remove rows that died during such a call, in any table of the database. This covers the session digest, the semantic stage, the typed claims of an agent report and the subagent turn facts.
-  - A consent that a user or an admin withdraws during these calls now stops the write of the digest and of the two mining stages. This covers memory turned off, an admin forbid of Deep memory and the Deep memory switch of the project.
+  - A consent that a user or an admin withdraws during a model call now stops the later calls and the write. This covers the digest and the two mining stages, and memory turned off, an admin forbid of Deep memory and the Deep memory switch of the project.
   - A fact that another writer strengthens during the calls keeps that change. A fact that another writer closes keeps its successor, and the new claim is stored beside it.
 - An erase of a session no longer refuses because another session restated one of its facts. The oldest restatement takes the place of the fact, with the wording of its own session. Rows from before the upgrade do not change, so a fact that already has sources of two sessions still refuses. A graph relation that two sessions share still refuses too ([issue 122](https://github.com/pythonlessons/memtrunk/issues/122)).
 - A claim that folds into a stored fact is no longer lost when an erase removes that fact during the model call. When a row that a claim folds into or retires is gone at the check before the commit, the writer stores nothing. A discarded digest runs again, and the stage that mines old digests keeps them for a later run. A discarded report or subagent run stores no facts.
