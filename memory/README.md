@@ -163,7 +163,8 @@ session. The limits below give the exceptions.
   fact still gets more confidence and importance. A source that is missing, or that has no session, counts as
   another session.
 - A second restatement by the same session folds into the row of that session. So each other
-  session that restates a fact adds one row.
+  session that restates a fact usually adds one row. A sweep that merges two facts can leave two
+  rows of one session. A claim with no known session adds a new row each time.
 - The duplicate sweep follows the same rule. The fact that stays keeps its own sources. A duplicate
   of another session becomes a restatement.
 - An erase or another change can commit while a writer waits for a model call. When a stored row that

@@ -2140,8 +2140,7 @@ async def _execute_consolidation_batch(
     if lookahead > 1 and overlap_possible and not digest_input_is_session_local():
         logger.info(
             f"[MemoryConsolidation] consolidationLookahead={lookahead} not applied: "
-            "the digest prompt carries known facts, so each digest waits for the store "
-            "of the session before it"
+            "the digest prompt carries known facts, so the batch runs as with a value of 1"
         )
         lookahead = 1
     if lookahead > 1 and overlap_possible:
