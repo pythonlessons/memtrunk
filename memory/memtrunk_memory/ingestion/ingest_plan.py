@@ -2,8 +2,11 @@
 
 `plan_ingest` embeds the claims, retrieves the dedup candidates of each claim, decides the
 cheap verbatim folds and runs the one batched adjudicator call. It returns an `IngestPlan`.
-`consolidation._apply_ingest_plan` turns that plan into writes. A caller that needs the
+`ingest_apply.apply_ingest_plan` turns that plan into writes. A caller that needs the
 decisions without the writes calls `plan_ingest` alone and reads the plan.
+
+No transaction is open during the embedding call or the adjudicator call. The stored rows are
+read in short sessions that close before each call. So the apply step reads each target again.
 
 This module must not import `consolidation` at module level, because `consolidation` imports
 this module. The collaborators that tests patch on `consolidation` arrive through `PlanHooks`.
@@ -12,11 +15,13 @@ this module. The collaborators that tests patch on `consolidation` arrive throug
 from __future__ import annotations
 
 import math
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import Any, Final, NamedTuple
+from typing import Any, Final, NamedTuple, cast
 
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy import text as sql_text
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession, async_sessionmaker
 
 from ..clients.embedder_client import current_embedder_model, embed_documents_off_loop, get_embedder
 from ..shared.platform.clock import now_iso
@@ -33,7 +38,37 @@ from .adjudicator import (
 from .concepts import extract_concepts
 
 FACT_BASE_CONFIDENCE: Final = 0.6
+FACT_BASE_IMPORTANCE: Final = 0.6
 PROCEDURE_BASE_IMPORTANCE: Final = 0.6
+
+
+async def apply_worker_statement_timeout(session: AsyncSession, timeout_ms: int) -> None:
+    """Raise this transaction's statement_timeout above the memory-pool listener's 5s default,
+    for the rest of *session*'s transaction.
+
+    A later ``SET LOCAL`` in the same transaction supersedes the listener's ``after_begin``
+    value. Under PgBouncer transaction pooling a session-level GUC would not reliably reach the
+    statement that needs it. The worker calls this first in each write transaction and in each
+    short session that reads for a plan. Every other memory-pool transaction keeps the default.
+    Postgres only, because SQLite has no ``statement_timeout``. *timeout_ms* is an int from
+    validated settings bounds, so the f-string is no injection surface. ``SET`` rejects bind
+    parameters. A failure propagates, because keeping the 5s default silently is the bug that
+    this exists to fix.
+    """
+    if cast(AsyncEngine | AsyncConnection, session.bind).dialect.name != "postgresql":
+        return
+    await session.execute(sql_text(f"SET LOCAL statement_timeout = {int(timeout_ms)}"))
+
+
+@asynccontextmanager
+async def _reading(
+    sm: async_sessionmaker[AsyncSession], timeout_ms: int | None
+) -> AsyncIterator[AsyncSession]:
+    """A short session for the reads of a plan. The caller closes it before its next slow call."""
+    async with sm() as session:
+        if timeout_ms is not None:
+            await apply_worker_statement_timeout(session, timeout_ms)
+        yield session
 
 
 def procedure_ingest_kwargs(procedures: list[str]) -> dict[str, Any]:
@@ -135,7 +170,7 @@ def verbatim_match(
 class PlanHooks:
     """The collaborators of `plan_ingest` that a caller may substitute.
 
-    `consolidation.ingest_facts` fills every field from its own module globals at call time,
+    `consolidation._plan_hooks` fills every field from its own module globals at call time,
     so a test that patches one of those names on `consolidation` still reaches the plan.
     A caller outside `consolidation` uses the defaults.
     """
@@ -166,7 +201,11 @@ class IngestPlan:
     *verbatim_claims* holds the row of each of those claims, in the same order. *targets* holds
     each committed row that a claim can fold into, as it was read before the adjudicator call.
 
+    *pending* holds the rows that the earlier plan will insert, keyed by the negative id under
+    which this plan offers each of them. Apply replaces that id with the id of the insert.
+
     *new_rows* are the rows apply may insert, one for each claim that did not fold verbatim.
+    No row of the plan has ``sourceIds``. Apply sets them.
     *staged* holds the claims among them that have candidates, as ``(new_row, by_ref)``.
     *by_ref* maps the batch-local reference that the prompt showed to the candidate row.
     *claim_pairs* and *verdicts* run in the same order as *staged*.
@@ -180,12 +219,12 @@ class IngestPlan:
     project: str | None
     role: str
     event_ts: str
-    source_ids: list[int]
     source_session_id: str | None
     model: str | None
     verbatim_folds: list[dict[str, Any]]
     verbatim_claims: list[dict[str, Any]]
     targets: dict[int, dict[str, Any]]
+    pending: dict[int, dict[str, Any]]
     new_rows: list[dict[str, Any]]
     staged: list[tuple[dict[str, Any], dict[int, dict[str, Any]]]]
     claim_pairs: list[ClaimPair]
@@ -202,12 +241,11 @@ class PlanOutcome(NamedTuple):
     would_supersede: int
 
 
-def plan_outcome(plan: IngestPlan) -> PlanOutcome:
-    """The rows *plan* would insert, the claims it folds and the retirements it would write.
-    The rows leave out the restatement that a fold into a fact of another session writes.
+def _decided(plan: IngestPlan) -> tuple[set[int], set[int]]:
+    """The staged rows, by identity, that a DUPLICATE verdict folds away, and the ids of the
+    stored rows that a REFINEMENT or CORRECTION retires.
 
-    Walks the verdicts the way `consolidation._apply_ingest_plan` does. A DUPLICATE verdict
-    folds its claim, and a REFINEMENT or CORRECTION retires one committed row once.
+    Walks the verdicts the way `ingest_apply.apply_ingest_plan` does.
     """
     folded_rows: set[int] = set()
     retired: set[int] = set()
@@ -218,8 +256,21 @@ def plan_outcome(plan: IngestPlan) -> PlanOutcome:
             folded_rows.add(id(new_row))
         elif (target_id := target.get("id")) is not None:
             retired.add(target_id)
+    return folded_rows, retired
+
+
+def plan_outcome(plan: IngestPlan) -> PlanOutcome:
+    """The rows *plan* would insert, the claims it folds and the retirements it would write.
+    The rows leave out the restatement that a fold into a fact of another session writes.
+    """
+    folded_rows, retired = _decided(plan)
     rows = [row for row in plan.new_rows if id(row) not in folded_rows]
     return PlanOutcome(rows, len(plan.verbatim_folds) + len(folded_rows), len(retired))
+
+
+def _candidate(ref: int, row: dict[str, Any]) -> dict[str, Any]:
+    """The pending *row* of an earlier plan, as a stored row is offered to a claim."""
+    return {"id": ref, **{k: row[k] for k in ("content", "tier", "knowledgeType", "project")}}
 
 
 async def plan_ingest(
@@ -227,16 +278,16 @@ async def plan_ingest(
     *,
     user_id: str,
     facts: list[dict[str, Any]],
-    source_ids: list[int],
     event_ts: str,
     project: str | None,
     tier: str,
     role: str,
     importance: float,
-    session: AsyncSession | None = None,
     source_session_id: str | None = None,
     origin_class: str | None = None,
     row_extra: dict[str, Any] | None = None,
+    after: IngestPlan | None = None,
+    statement_timeout_ms: int | None = None,
     hooks: PlanHooks = DEFAULT_HOOKS,
 ) -> IngestPlan:
     """Decide what `ingest_facts` will do with *facts*, and write nothing.
@@ -254,7 +305,13 @@ async def plan_ingest(
     All claim texts are embedded in ONE batched call. The degraded no-embedder path (no model
     yet, or this claim's embed failed) contributes no candidates, so it plans a plain insert.
 
-    *session*: when given, every read here and the adjudicator's own reads run on it.
+    *after* is the plan that the caller applies before this one, on the same session. This plan
+    then sees its outcome. A row that *after* inserts is a candidate as a stored row is, and a
+    row that *after* retires is none.
+
+    *statement_timeout_ms* is the statement timeout of the reads here. None keeps the default
+    of the pool. The adjudicator reads its spend and its summarizer chain in its own sessions.
+
     *row_extra* adds columns to every NEW row. A fold never adds them to its match. The
     restatement that a fold can write is a new row and carries them.
     """
@@ -274,13 +331,19 @@ async def plan_ingest(
         for claim in facts
         if (text := scrub_secrets_text(str(claim.get("text") or "")).strip())
     ]
-    existing = await get_semantic_facts(
-        sm,
-        user_id=user_id,
-        project=project,
-        session=session,
-        texts=[text for _claim, text in texts],
-    )
+    retired = _decided(after)[1] if after else set()
+    rows = plan_outcome(after).rows if after else []
+    pending = {-number: row for number, row in enumerate(rows, start=1)}
+    async with _reading(sm, statement_timeout_ms) as session:
+        stored = await get_semantic_facts(
+            sm,
+            user_id=user_id,
+            project=project,
+            session=session,
+            texts=[text for _claim, text in texts],
+        )
+    existing = [row for row in stored if row["id"] not in retired]
+    existing += [_candidate(ref, row) for ref, row in pending.items()]
     vecs = await hooks.embed(
         hooks.get_embedder(),
         [text for _claim, text in texts],
@@ -298,93 +361,104 @@ async def plan_ingest(
     staged: list[tuple[dict[str, Any], dict[int, dict[str, Any]]]] = []
     claim_pairs: list[ClaimPair] = []
     next_ref = 1
-    for (claim, text), vec in zip(texts, vecs):
-        knowledge_type = claim.get("type") or "fact"
-        candidates: list[dict[str, Any]] = []
-        if model is not None and vec is not None:
-            candidates = await nearest_semantic_facts(
-                sm,
-                user_id=user_id,
-                query_vector=vec,
-                embedding_model=model,
-                project=project,
-                limit=per_claim,
-                min_similarity=floor,
-                session=session,
-            )
-        new_row = {
-            "sessionContentId": None,
-            "userId": user_id,
-            "sessionId": None,  # cross-session by construction
-            "ts": event_ts,
-            "role": role,
-            "content": text,
-            "embedding": vec,
-            "importance": importance,
-            "concepts": extract_concepts(text),
-            "enrichedAt": hooks.now_iso(),
-            "tier": tier,
-            "sourceIds": list(source_ids),
-            "knowledgeType": knowledge_type,
-            "confidence": float(claim.get("confidence") or FACT_BASE_CONFIDENCE),
-            "isLatest": True,
-            "project": project,
-            "originClass": origin_class,
-            **(row_extra or {}),
-        }
-        if (match := hooks.verbatim_match(text, vec, candidates, existing, ceiling)) is not None:
-            verbatim_folds.append(match)
-            verbatim_claims.append(new_row)
-            changed += 1
-            continue
-        new_rows.append(new_row)
-        existing.append(new_row)
-        changed += 1
-        if not candidates:
-            deferred_outcomes.append("insert_only")
-            continue
-        by_ref = dict(enumerate(candidates, start=next_ref))
-        next_ref += len(candidates)
-        claim_pairs.append(
-            ClaimPair(
-                text=text,
-                knowledge_type=knowledge_type,
-                stored=[
-                    StoredClaim(
-                        ref=ref,
-                        content=str(row.get("content") or ""),
-                        tier=str(row.get("tier") or ""),
-                        knowledge_type=str(row.get("knowledgeType") or ""),
-                        similarity=float(row.get("similarity") or 0.0),
+    async with _reading(sm, statement_timeout_ms) as session:
+        for (claim, text), vec in zip(texts, vecs):
+            knowledge_type = claim.get("type") or "fact"
+            candidates: list[dict[str, Any]] = []
+            if model is not None and vec is not None:
+                candidates = await nearest_semantic_facts(
+                    sm,
+                    user_id=user_id,
+                    query_vector=vec,
+                    embedding_model=model,
+                    project=project,
+                    limit=per_claim + len(retired),
+                    min_similarity=floor,
+                    session=session,
+                )
+                candidates = [row for row in candidates if row["id"] not in retired]
+                if after and after.model == model:
+                    near = [
+                        {**_candidate(ref, row), "similarity": score}
+                        for ref, row in pending.items()
+                        if row["embedding"] is not None
+                        and (score := _cosine(vec, row["embedding"])) >= floor
+                    ]
+                    candidates = sorted(
+                        [*candidates, *near], key=lambda row: row["similarity"], reverse=True
                     )
-                    for ref, row in by_ref.items()
-                ],
+                candidates = candidates[:per_claim]
+            new_row = {
+                "sessionContentId": None,
+                "userId": user_id,
+                "sessionId": None,  # cross-session by construction
+                "ts": event_ts,
+                "role": role,
+                "content": text,
+                "embedding": vec,
+                "importance": importance,
+                "concepts": extract_concepts(text),
+                "enrichedAt": hooks.now_iso(),
+                "tier": tier,
+                "knowledgeType": knowledge_type,
+                "confidence": float(claim.get("confidence") or FACT_BASE_CONFIDENCE),
+                "isLatest": True,
+                "project": project,
+                "originClass": origin_class,
+                **(row_extra or {}),
+            }
+            if (
+                match := hooks.verbatim_match(text, vec, candidates, existing, ceiling)
+            ) is not None:
+                verbatim_folds.append(match)
+                verbatim_claims.append(new_row)
+                changed += 1
+                continue
+            new_rows.append(new_row)
+            existing.append(new_row)
+            changed += 1
+            if not candidates:
+                deferred_outcomes.append("insert_only")
+                continue
+            by_ref = dict(enumerate(candidates, start=next_ref))
+            next_ref += len(candidates)
+            claim_pairs.append(
+                ClaimPair(
+                    text=text,
+                    knowledge_type=knowledge_type,
+                    stored=[
+                        StoredClaim(
+                            ref=ref,
+                            content=str(row.get("content") or ""),
+                            tier=str(row.get("tier") or ""),
+                            knowledge_type=str(row.get("knowledgeType") or ""),
+                            similarity=float(row.get("similarity") or 0.0),
+                        )
+                        for ref, row in by_ref.items()
+                    ],
+                )
             )
-        )
-        staged.append((new_row, by_ref))
+            staged.append((new_row, by_ref))
 
-    matched = [*verbatim_folds, *(row for _, by_ref in staged for row in by_ref.values())]
-    texts_read = {row_id: row["content"] for row in matched if (row_id := row.get("id"))}
-    targets: dict[int, dict[str, Any]] = {}
-    if texts_read and session is not None:
+        matched = [*verbatim_folds, *(row for _, by_ref in staged for row in by_ref.values())]
+        texts_read = {
+            row_id: row["content"] for row in matched if (row_id := row.get("id")) and row_id > 0
+        }
         targets = await stored_rows(session, user_id, texts_read, with_hidden=True)
-    elif texts_read:
-        async with sm() as owned:
-            targets = await stored_rows(owned, user_id, texts_read, with_hidden=True)
-    # SQLite can give the id of a candidate to a new row between its read and this one.
-    targets = {i: row for i, row in targets.items() if row["content"] == texts_read[i]}
-    verdicts = await hooks.adjudicate(sm, user_id=user_id, pairs=claim_pairs, session=session)
+        # SQLite can give the id of a candidate to a new row between its read and this one.
+        targets = {i: row for i, row in targets.items() if row["content"] == texts_read[i]}
+    verdicts = await hooks.adjudicate(sm, user_id=user_id, pairs=claim_pairs)
     return IngestPlan(
         user_id=user_id,
         project=project,
         role=role,
         event_ts=event_ts,
-        source_ids=list(source_ids),
         source_session_id=source_session_id,
         model=model,
         verbatim_folds=verbatim_folds,
         verbatim_claims=verbatim_claims,
         targets=targets,
+        pending=pending,
         new_rows=new_rows,
         staged=staged,
         claim_pairs=claim_pairs,
@@ -392,3 +466,33 @@ async def plan_ingest(
         deferred_outcomes=deferred_outcomes,
         changed=changed,
     )
+
+
+async def plan_tiers(
+    sm: async_sessionmaker[AsyncSession],
+    *,
+    facts: list[dict[str, Any]],
+    procedures: list[str],
+    chain: bool = True,
+    progress: Callable[[str], Awaitable[None]] | None = None,
+    **common: Any,
+) -> list[IngestPlan]:
+    """Plan the fact tier, then the procedural tier, and write nothing. An empty tier has no plan.
+
+    With *chain*, the second plan sees what the first one will do. Apply both in this order on one
+    session. Without it, each tier is planned against the stored rows only. *progress* is told
+    about each plan. *common* holds the other arguments of `plan_ingest`.
+    """
+    plans: list[IngestPlan] = []
+    tiers = (
+        {"facts": facts, "tier": "semantic", "role": "fact", "importance": FACT_BASE_IMPORTANCE},
+        procedure_ingest_kwargs(procedures),
+    )
+    for tier in tiers:
+        if not tier["facts"]:
+            continue
+        after = plans[-1] if chain and plans else None
+        plans.append(plan := await plan_ingest(sm, **tier, **common, after=after))
+        if progress is not None:
+            await progress(f"{plan.role}s_plan")
+    return plans

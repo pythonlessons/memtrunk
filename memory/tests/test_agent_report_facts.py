@@ -277,22 +277,17 @@ async def test_a_consent_change_inside_the_write_rolls_the_rows_back(
 async def test_the_consent_lock_is_taken_after_both_writes(db_engine_concurrent, monkeypatch):
     _set_knob(True)
     order: list[str] = []
-    real_facts, real_procedures = facts_stage.ingest_facts, facts_stage._ingest_procedures
+    real_apply = facts_stage.apply_ingest_plan
 
-    async def facts(*args, **kwargs):
-        order.append("facts")
-        return await real_facts(*args, **kwargs)
-
-    async def procedures(*args, **kwargs):
-        order.append("procedures")
-        return await real_procedures(*args, **kwargs)
+    async def apply(sm, plan, **kwargs):
+        order.append(f"{plan.role}s")
+        return await real_apply(sm, plan, **kwargs)
 
     async def enrollment(session, **kwargs):
         order.append(f"enrollment-lock={kwargs['lock']}")
         return CONSENT
 
-    monkeypatch.setattr(facts_stage, "ingest_facts", facts)
-    monkeypatch.setattr(facts_stage, "_ingest_procedures", procedures)
+    monkeypatch.setattr(facts_stage, "apply_ingest_plan", apply)
     monkeypatch.setattr(facts_stage.report_repository, "enrollment", enrollment)
     assert await _run(_summarizer()) == "written"
     assert order == ["facts", "procedures", "enrollment-lock=True"]

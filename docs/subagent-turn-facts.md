@@ -160,7 +160,7 @@ The day is the UTC day. The cap is one counter for each user and day, and the di
 
 The fence charges the reservation. It does not meter the real token use. As a result, the daily cap counts the reservation of each run.
 
-The share covers only the window requests. It does not cover the embedder or the dedup adjudicator that the write step calls. A `shadow` or `holdout` run still pays the adjudicator, because it plans the same dedup as a live run.
+The share covers only the window requests. It does not cover the embedder or the dedup adjudicator. The stage calls both before it opens the write transaction. A `shadow` or `holdout` run still pays the adjudicator, because it plans the same dedup as a live run.
 
 The fence allows one try for each run. The stage never repeats a failed run. If a window fails, the run stops. The stage still writes the claims from earlier windows. If no earlier window gave a claim, the run writes nothing and leaves no ledger row.
 

@@ -46,20 +46,19 @@ class RecordingSession:
 def store_events(monkeypatch):
     events: list[str] = []
 
-    async def read(*_, session, **__):
-        await session.execute(text("SELECT read"))
-        return 1
+    async def plans(*_, **__):
+        return ["read", "read_procedures"]
 
-    async def read_procedures(*_, session, **__):
-        await session.execute(text("SELECT read_procedures"))
+    async def apply(_sm, plan, *, session, **__):
+        await session.execute(text(f"SELECT {plan}"))
         return 1
 
     async def enrollment(session, **_):
         await session.execute(text("SELECT lock"))
         return CONSENT
 
-    monkeypatch.setattr(facts_stage, "ingest_facts", read)
-    monkeypatch.setattr(facts_stage, "_ingest_procedures", read_procedures)
+    monkeypatch.setattr(facts_stage, "plan_tiers", plans)
+    monkeypatch.setattr(facts_stage, "apply_ingest_plan", apply)
     monkeypatch.setattr(facts_stage.report_repository, "enrollment", enrollment)
 
     async def sources_hold(*_, **_kwargs):

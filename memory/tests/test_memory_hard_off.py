@@ -236,6 +236,7 @@ async def test_a_lookup_error_is_returned_not_raised_and_not_read_as_on(
 
     assert off == set()
     assert isinstance(error, RuntimeError)
-    with pytest.raises(consolidation_memory_gate.MemoryGateDiscard) as raised:
-        await consolidation_memory_gate.discard_if_memory_off(get_memory_sessionmaker(), "u1")
+    async with get_memory_sessionmaker()() as session:
+        with pytest.raises(consolidation_memory_gate.MemoryGateDiscard) as raised:
+            await consolidation_memory_gate.require_memory_on(session, "u1", "/w/p")
     assert isinstance(raised.value.error, RuntimeError)

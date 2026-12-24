@@ -102,9 +102,10 @@ QUEUE_KNOB_DEFAULTS: dict[str, Any] = {
     # consolidation.py.
     "consolidationClaimLeaseSec": 900,
     # Worker-side override of the memory-pool listener's 5s SET LOCAL
-    # statement_timeout, applied as the first statement inside _digest_and_store's own
-    # write transaction only (_apply_worker_statement_timeout); every other
-    # memory-pool transaction keeps the listener's 5s request-path default unchanged.
+    # statement_timeout, applied as the first statement of the worker's write transactions
+    # and of the short sessions that read for an ingest plan
+    # (apply_worker_statement_timeout); every other memory-pool transaction keeps the
+    # listener's 5s request-path default unchanged.
     "consolidationStatementTimeoutMs": 60000,
     "dailyDigestSpendCapUsd": 100.0,  # per-user/day estimated LLM-digest spend cap (soft)
     # Fairness fix: how long a gate-off/budget-lookup-error release defers

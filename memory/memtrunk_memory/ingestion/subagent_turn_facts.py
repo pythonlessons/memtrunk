@@ -63,7 +63,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..repositories import agent_report as report_repository
 from ..repositories import attempt_fence, subagent_turn_fact_run
-from ..repositories.digest_spend import charging_session
 from ..repositories.erase_guard import SourceErasedError, require_sources
 from ..repositories.restatement import require_targets
 from ..repositories.session_memory import fetch_assistant_turns_by_ids, insert_memories
@@ -80,14 +79,14 @@ from ..shared.text_scrub import scrub_secrets_text
 from .agent_report_facts import ORIGIN_CLASS, Claims, digest_claims
 from .attempt_guard import MIN_COST_USD, guarded_attempt
 from .consolidation import (
-    _FACT_BASE_IMPORTANCE,
-    _apply_ingest_plan,
     _apply_worker_statement_timeout,
     _known_facts_for_digest,
+    _plan_hooks,
     _queue_settings,
 )
 from .consolidation_throttle import RateLimiter
-from .ingest_plan import IngestPlan, plan_ingest, plan_outcome, procedure_ingest_kwargs
+from .ingest_apply import apply_ingest_plan
+from .ingest_plan import plan_outcome, plan_tiers
 from .spend_meter import spend_meter_scope
 from .summarizer import (
     _TAG_ALTERNATION,
@@ -356,47 +355,6 @@ async def _run_windows(
     return out
 
 
-async def _plan_tiers(
-    sm: async_sessionmaker[AsyncSession],
-    session: AsyncSession,
-    job: TurnFactsJob,
-    out: Extraction,
-    *,
-    apply: bool,
-) -> list[IngestPlan]:
-    """Plan the fact tier, then the procedural tier. Apply each plan when *apply* is True.
-
-    The second plan runs after the first is applied, so a live run sees the rows of its own fact
-    tier. A hidden run applies nothing and plans both tiers against the same stored rows.
-    """
-    kwargs: dict[str, Any] = {
-        "user_id": job.user_id,
-        "source_ids": [job.report_id],
-        "event_ts": job.ts,
-        "project": job.project,
-        "session": session,
-        "origin_class": ORIGIN_CLASS,
-        "row_extra": ROW_EXTRA,
-    }
-    tiers = [
-        {
-            "facts": out.facts,
-            "tier": "semantic",
-            "role": "fact",
-            "importance": _FACT_BASE_IMPORTANCE,
-        },
-        procedure_ingest_kwargs(out.procedures),
-    ]
-    plans: list[IngestPlan] = []
-    for tier in tiers:
-        if not tier["facts"]:
-            continue
-        plans.append(plan := await plan_ingest(sm, **kwargs, **tier))
-        if apply:
-            await _apply_ingest_plan(sm, plan, session=session)
-    return plans
-
-
 def _ledger_row(
     job: TurnFactsJob, *, mode: str, arm: str, status: str, prompt_hash: str, **counts: Any
 ) -> dict[str, Any]:
@@ -427,26 +385,48 @@ async def _write(
     cost_usd: float,
     shown: list[Mapping[Any, Any]],
 ) -> bool:
-    """Write the claims and the ledger row in one transaction that opens after the paid call.
+    """Plan both tiers with no transaction, then write the claims and the ledger row in one short
+    transaction.
+
+    The plans make the embedding calls and the adjudicator calls. The ``on`` arm applies them, so
+    its procedural plan sees the outcome of its fact plan. A hidden arm applies nothing and plans
+    both tiers against the same stored rows.
 
     The ledger row goes last, with the counts of the plans. A unique-key conflict means another
     run holds the marker, so the transaction rolls back and this returns False. The consent check
-    takes the owner-row lock after the writes and just before the commit, so the lock never spans
-    the embed or the adjudicator call. The planning, with its embed and adjudicator call, runs
-    inside this transaction, as it does in the report facts stage. A withdrawn consent rolls back
-    everything, ledger row included. So does an erased report row or an erased row of *shown*.
+    takes the owner-row lock after the writes and just before the commit. A withdrawn consent
+    rolls back everything, ledger row included. So does an erased report row or an erased row of
+    *shown*.
     """
+    timeout_ms = int(_queue_settings()["consolidationStatementTimeoutMs"])
+    plans = await plan_tiers(
+        sm,
+        facts=out.facts,
+        procedures=out.procedures,
+        chain=arm == "on",
+        user_id=job.user_id,
+        event_ts=job.ts,
+        project=job.project,
+        origin_class=ORIGIN_CLASS,
+        row_extra=ROW_EXTRA,
+        statement_timeout_ms=timeout_ms,
+        hooks=_plan_hooks(),
+    )
+    source_ids = [job.report_id]
     try:
-        async with charging_session(sm) as session, session.begin():
-            await _apply_worker_statement_timeout(
-                session, int(_queue_settings()["consolidationStatementTimeoutMs"])
-            )
-            plans = await _plan_tiers(sm, session, job, out, apply=arm == "on")
+        async with sm() as session, session.begin():
+            await _apply_worker_statement_timeout(session, timeout_ms)
+            if arm == "on":
+                for plan in plans:
+                    await apply_ingest_plan(sm, plan, source_ids=source_ids, session=session)
             outcomes = [plan_outcome(plan) for plan in plans]
             if arm != "on" and (rows := [row for outcome in outcomes for row in outcome.rows]):
                 await insert_memories(
                     session,
-                    [{**row, "isLatest": False, "concepts": []} for row in rows],
+                    [
+                        {**row, "sourceIds": source_ids, "isLatest": False, "concepts": []}
+                        for row in rows
+                    ],
                     current_model=next((plan.model for plan in plans if plan.model), None),
                 )
             if not await subagent_turn_fact_run.insert_run(

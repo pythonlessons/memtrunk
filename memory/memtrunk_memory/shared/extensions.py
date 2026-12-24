@@ -248,11 +248,11 @@ class MemoryExtension:
     # the transaction of the write that the verdicts decided, in a savepoint of that session, and
     # never commits. Core logs an exception from it, rolls the savepoint back and goes on, so a
     # hook can neither change a verdict action nor fail the write. It is not called for a claim
-    # with no model answer or for an ingest that has no shared session. A hook that is off must
-    # return at once, because core builds the batch before it knows. Core sets no timeout, so a
-    # slow hook delays the write. A hook that catches its own database error inside the savepoint
-    # can leave the session aborted. Let such an exception reach core, which rolls the savepoint
-    # back.
+    # with no model answer, or for an ingest that applies its plan with no session. A hook that is
+    # off must return at once, because core builds the batch before it knows. Core sets no
+    # timeout, so a slow hook delays the write. A hook that catches its own database error inside
+    # the savepoint can leave the session aborted. Let such an exception reach core, which rolls
+    # the savepoint back.
     dedup_labels: Callable[[AsyncSession, DedupLabelBatch], Awaitable[None]] | None = None
     capture_excerpts: (
         Callable[[Sequence[CaptureExcerpt]], Awaitable[CaptureExcerptsResult]] | None
