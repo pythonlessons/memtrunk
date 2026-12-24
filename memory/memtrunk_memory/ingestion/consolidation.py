@@ -91,6 +91,7 @@ from .consolidation_memory_gate import (
     load_deep_scope,
     memory_off_verdict,
     require_memory_on,
+    require_memory_still_on,
 )
 from .consolidation_throttle import RateLimiter, limiter_for
 from .contamination import ALGORITHM_VERSION, score_contamination
@@ -106,7 +107,6 @@ from .ingest_plan import (
     plan_ingest,
     plan_tiers,
 )
-from .ingest_plan import apply_worker_statement_timeout as _apply_worker_statement_timeout
 from .ingest_plan import verbatim_match as _verbatim_match
 from .item_progress import (
     _INSTANCE_TAG,
@@ -116,6 +116,7 @@ from .item_progress import (
     _ItemStalled,
 )
 from .spend_meter import SpendMeter, current_spend_meter, spend_meter_scope
+from .statement_timeout import apply_worker_statement_timeout as _apply_worker_statement_timeout
 from .summarizer import (
     ProgressCallback,
     Summarizer,
@@ -1303,6 +1304,7 @@ async def _digest_and_store(
     summaries.sort(key=lambda summary: summary[0])
     rollup_text = ""
     if synthesis_candidates and len(summaries) >= 2:
+        await require_memory_still_on(sm, user_id, project)
         rollup_text = await _synthesize(
             sm,
             synthesis_candidates,
@@ -1312,6 +1314,9 @@ async def _digest_and_store(
             limiter=limiter,
         )
         await _step("synthesis_call")
+    if digest_text or rollup_text:
+        # The user can withdraw during a call. No later call may send stored text then.
+        await require_memory_still_on(sm, user_id, project)
 
     digest_row: dict[str, Any] | None = None
     plans: list[IngestPlan] = []
@@ -2533,7 +2538,10 @@ async def consolidate_episodic_to_semantic(
             if not candidates:
                 continue
             texts = [scrub_for_storage(d["content"]) for d in scope_digests]
+            # Before the extract call and after it, because the user can withdraw during a call.
+            await require_memory_still_on(sm, user_id, project)
             facts = await _run_with_failover(candidates, "facts", lambda s: s.extract_facts(texts))
+            await require_memory_still_on(sm, user_id, project)
             gate_on = fact_quality_gate_enabled()
             facts = [
                 f
@@ -2622,9 +2630,11 @@ async def consolidate_to_procedural(
             if not candidates:
                 continue
             texts = [scrub_for_storage(d["content"]) for d in user_digests]
+            await require_memory_still_on(sm, user_id, project)
             procedures = await _run_with_failover(
                 candidates, "procedures", lambda s: s.extract_procedures(texts)
             )
+            await require_memory_still_on(sm, user_id, project)
             gate_on = fact_quality_gate_enabled()
             procedures = [
                 p

@@ -364,6 +364,7 @@ async def test_the_digest_writes_only_graph_rows_after_the_shared_lock(sql_log, 
     # consent check is stubbed too.
     monkeypatch.setattr(consolidation, "require_sources", nothing_to_check)
     monkeypatch.setattr(consolidation, "require_memory_on", nothing_to_check)
+    monkeypatch.setattr(consolidation, "require_memory_still_on", nothing_to_check)
 
     async def report(phase: str) -> None:
         sql_log.append(f"step {phase}")

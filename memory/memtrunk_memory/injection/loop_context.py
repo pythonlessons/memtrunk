@@ -68,6 +68,8 @@ class LoopReadingContext:
     ``share_authorized_projects`` carries the eager recall's per-owner consent into every
     hop. ``project`` searches the union of those keys, but each row is held to its owner's
     own set; the caller's original scope cannot be widened by a poolmate's links.
+    ``pool_project`` is the project whose pool the eager recall asked. Each hop reads that pool
+    again, and a hop without it shows the rows of the caller only.
 
     ``exclude_session_id`` is the requesting session's attribution id, which capture stores. It
     is threaded so every hop excludes it exactly like the eager recall does: content that session
@@ -112,6 +114,7 @@ class LoopReadingContext:
     # Whether the eager recall admitted agent reports. It only asks: each hop reads the setting
     # and the consent again.
     agent_reports: bool = False
+    pool_project: str | None = None
 
 
 def build_loop_context(
@@ -143,13 +146,16 @@ def build_loop_context(
         suppress_scope=scope.suppress_scope,
         ledger=ledger,
         agent_reports=scope.agent_policy.include,
+        pool_project=scope.effective_project,
     )
 
 
 def loop_to_wire(loop: LoopReadingContext) -> dict[str, Any]:
     """Wire form of *loop*, minus ``ledger.messages``: the caller reattaches its own list.
-    ``agent_reports`` travels only when it is true."""
-    return {
+    ``agent_reports`` travels only when it is true, and ``pool_project`` only when the scope holds
+    more than one user."""
+    pooled = not isinstance(loop.user_id, str) and len(loop.user_id) > 1
+    wire: dict[str, Any] = {
         "user_id": loop.user_id,
         "project": loop.project,
         "now": loop.now,
@@ -178,4 +184,9 @@ def loop_to_wire(loop: LoopReadingContext) -> dict[str, Any]:
             if loop.ledger is not None
             else None
         ),
-    } | ({"agent_reports": True} if loop.agent_reports else {})
+    }
+    if loop.agent_reports:
+        wire["agent_reports"] = True
+    if pooled and loop.pool_project is not None:
+        wire["pool_project"] = loop.pool_project
+    return wire

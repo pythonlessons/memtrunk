@@ -12,10 +12,13 @@ Test gate: targeted (the files below), full suite left to the MR pipeline. CI ha
 - PostgreSQL can remove dead rows while these calls wait.
 - The write transaction reads each stored fact again before it changes it. A change of another writer during the calls is kept.
 - The consent check and the erase check run in the write transaction, after the inserts and before the commit.
+- The digest and the two mining stages also check the consent before each later model call, with no lock.
+- On SQLite, a new row can take the id of an erased row. Such a row now counts as an erased target, and the write is discarded.
 
 ## What a user can notice
 
-- A person can switch memory off for the account or for the project while a model call runs. The digest and the two stages that mine old digests now store nothing in that case. Before, the digest checked the account only, and the two mining stages checked nothing at the write.
+- A person can switch memory off for the account or for the project while a model call runs. No later model call or embedding call follows the digest call, the synthesis call or an extract call. Nothing is stored.
+- Before, the digest checked the account only, after its model calls. The two mining stages checked nothing.
 - A digest that stops at the project switch waits like any session of a project that is off.
 - There is no new setting and no migration. A normal run stores the same rows.
 
@@ -26,6 +29,8 @@ Test gate: targeted (the files below), full suite left to the MR pipeline. CI ha
 | No call inside an open transaction | Met for the four places and for the procedural stage | `test_calls_outside_transactions_pg.py`. It holds each call and reads `pg_stat_activity` |
 | An erase during a call stops the write | Met | `test_calls_outside_transactions.py`, `test_calls_outside_transactions_pg.py`, `test_erase_during_model_call.py`, `test_memory_retention_pg.py` |
 | A withdrawn consent during a call stops the write | Met for the account and for the project | The two new files |
+| No later call follows a withdrawal | Met for the digest call, the synthesis call, both extract calls and both report calls | `test_calls_outside_transactions.py` |
+| A reused id on SQLite does not hide an erased target | Met | `test_reused_target_ids.py` |
 | The planning reads keep the raised statement timeout | Met for the three places that raised it before | `test_calls_outside_transactions_pg.py` |
 | The procedures still see the facts of the same digest | Met | `test_calls_outside_transactions.py`. These tests also pass on the old code |
 | No lost update and no second retirement | Met, see the limit below | Both new files |
@@ -33,14 +38,15 @@ Test gate: targeted (the files below), full suite left to the MR pipeline. CI ha
 
 ## Evidence
 
-- `test_calls_outside_transactions.py`: 91 passed. `test_calls_outside_transactions_pg.py`: 65 passed on PostgreSQL 16 with pgvector.
-- `test_memory_retention_pg.py`, the turn facts files, the statement timeout file and the sweep file for PostgreSQL: 116 passed.
-- The SQLite files that import a changed module pass. Two tests of `test_locomo_benchmark_metrics.py` hit their time limits on a loaded host. One of them takes 184 seconds with this change and 178 seconds without it. The other one was not compared.
+- `test_calls_outside_transactions.py`: 117 passed. `test_reused_target_ids.py`: 4 passed. `test_calls_outside_transactions_pg.py`: 67 passed on PostgreSQL 16 with pgvector.
+- `test_memory_retention_pg.py`, the turn facts files, the statement timeout file, the sweep file and the dense search settings file for PostgreSQL: 140 passed, 1 skipped.
+- 77 SQLite files that use a changed module, in two runs: 4690 passed and 21 skipped, then 1155 passed.
+- `test_public_qa_consolidation.py` and `test_locomo_benchmark_metrics.py`: 142 passed. Two tests of the second file hit their time limits in an earlier run on a loaded host.
 - With the package code from before the change, the tests for idle transactions, consent, folds and closed facts fail.
-- Each guard has a mutant that makes a test fail.
+- Each guard has a mutant that makes a test fail. The review fixes have 15 such mutants.
 - `ruff check` and `mypy` pass.
 
-Left to CI: the full suite, `test_dense_search_gucs_pg.py`, `test_hidden_row_counts_pg.py`, `test_nearest_semantic_facts_pg.py` and 11 files `test_public_qa_*.py`.
+Left to CI: the full suite, `test_hidden_row_counts_pg.py`, `test_nearest_semantic_facts_pg.py` and 11 other files `test_public_qa_*.py`.
 
 ## Known limits
 
@@ -48,12 +54,14 @@ Left to CI: the full suite, `test_dense_search_gucs_pg.py`, `test_hidden_row_cou
 - A claim can still fold into a fact that another writer closed during the call. This is the behavior of before, and a test pins it.
 - Two sessions can state the same new claim during the calls. Both rows then stay until the duplicate sweep joins them.
 - The semantic stage reads with the default statement timeout, as before.
+- A withdrawal during a claim embedding or an adjudicator call stops the write. It does not stop the later calls of that plan. Before, the digest did the same.
+- The roll-up compares an earlier digest by event time, text and session. A new row that matches all three under the same id would pass. This comes from reading the code, and no test covers it.
 - After an erase, the procedural stage does not mine the other digests of that group again. This is the behavior of before.
 - Nobody measured the number of dead rows before and after the change.
 
-Revision cycles: 0
+Revision cycles: 1
 
-Reflection rows written: 0
+Reflection rows written: 1
 
 ## Follow-ups
 
@@ -61,4 +69,5 @@ Reflection rows written: 0
 |---|---|---|---|---|
 | Two writers can lose one confidence step of a fact | bug | LOW | `memory/memtrunk_memory/ingestion/ingest_apply.py` | not filed: no issue writes from this session |
 | The procedural stage does not retry the digests that an erase left | bug | LOW | `memory/memtrunk_memory/ingestion/consolidation.py` | not filed: no issue writes from this session |
+| On SQLite, the tick can stamp a new row that took the id of an erased digest | bug | LOW | `memory/memtrunk_memory/ingestion/consolidation.py` | not filed: no issue writes from this session |
 | The semantic stage reads with the 5 second timeout | debt | LOW | `memory/memtrunk_memory/ingestion/consolidation.py` | not filed: no issue writes from this session |

@@ -8,6 +8,8 @@ layer that owns the folding.
 
 from __future__ import annotations
 
+from typing import Any
+
 from sqlalchemy.exc import IntegrityError
 
 from ..shared.platform.engine import get_memory_sessionmaker
@@ -26,9 +28,6 @@ from ..repositories.memory_project_share import (
 )
 from ..repositories.memory_project_share import (
     is_member as project_share_is_member,
-)
-from ..repositories.memory_project_share import (
-    is_org_compatible as project_share_is_org_compatible,
 )
 from ..repositories.memory_project_share import (
     join as project_share_join,
@@ -81,11 +80,14 @@ async def share(actor: MemoryActor, call: AdminCall) -> AdminResult:
     Membership in the pool is the entire authorization recall trusts to widen a pooled read to another
     member's rows, so this is the one write onto it and it never accepts a subject. Joining is
     refused while the admin switch ``memoryProjectSharingEnabled`` is off and for a caller without an
-    organization, and it re-checks the same-org boundary against every existing member. Leaving is
-    never gated, and it lasts: only another manual join undoes it. A concurrent double join that hits
-    the unique index is the caller's intent satisfied, not an error.
+    organization. The other members decide nothing, so the answer tells nothing about them. Recall
+    pools only members of one organization. Leaving is never gated, and it lasts: only another manual
+    join undoes it. It covers each linked key of the project, and the audit event names them. A
+    concurrent double join that hits the unique index is the caller's intent
+    satisfied, not an error.
     """
     project, state = call.body["project"], call.body["state"]
+    after: dict[str, Any] = {"project": project, "shared": state == "on"}
     if state == "on" and not bool_setting("memoryProjectSharingEnabled"):
         raise MemoryAdminError(400, "Project memory sharing is disabled by your administrator.")
     if state == "on" and not actor.org_id:
@@ -95,12 +97,6 @@ async def share(actor: MemoryActor, call: AdminCall) -> AdminResult:
         was_member = await project_share_is_member(session, project, actor.user_id)
         if state == "on":
             if not was_member:
-                if not await project_share_is_org_compatible(
-                    session, project, actor.user_id, actor.org_id
-                ):
-                    raise MemoryAdminError(
-                        400, "Cannot join a share pool with members outside your organization"
-                    )
                 try:
                     await project_share_join(session, project, actor.user_id)
                 except IntegrityError:
@@ -108,25 +104,26 @@ async def share(actor: MemoryActor, call: AdminCall) -> AdminResult:
                 else:
                     await session.commit()
         else:
-            await project_share_leave(session, project, actor.user_id)
+            left = await project_share_leave(session, project, actor.user_id)
+            if left != [project]:
+                after["leftProjects"] = left
             await session.commit()
-    shared = state == "on"
     audit = AuditEvent(
         "user.projectShare",
         "user",
         actor.user_id,
         before={"project": project, "shared": was_member},
-        after={"project": project, "shared": shared},
+        after=after,
     )
-    return AdminResult({"project": project, "shared": shared}, (audit,))
+    return AdminResult({"project": project, "shared": state == "on"}, (audit,))
 
 
 async def share_fan_out(actor: MemoryActor, call: AdminCall) -> AdminResult:
     """Carry the caller's own pool membership from *oldProject* onto *newProject*, never moving or
-    deleting the old row. Gated on the admin switch and the same org-safety check the manual join
-    applies. A pool that the caller left by hand stays left."""
+    deleting the old row. Gated on the admin switch and the organization of the caller, as the manual
+    join is. A pool that the caller left by hand stays left."""
     old_project, new_project = call.body["oldProject"], call.body["newProject"]
-    if not bool_setting("memoryProjectSharingEnabled"):
+    if not bool_setting("memoryProjectSharingEnabled") or not actor.org_id:
         return AdminResult({"joined": False})
     async with get_memory_sessionmaker()() as session:
         await project_share_lock_membership(session, actor.user_id)
@@ -134,9 +131,6 @@ async def share_fan_out(actor: MemoryActor, call: AdminCall) -> AdminResult:
             await project_share_is_member(session, old_project, actor.user_id)
             and not await project_share_is_member(session, new_project, actor.user_id)
             and not await project_share_has_left(session, new_project, actor.user_id)
-            and await project_share_is_org_compatible(
-                session, new_project, actor.user_id, actor.org_id
-            )
         )
         if joined:
             await project_share_join(session, new_project, actor.user_id)

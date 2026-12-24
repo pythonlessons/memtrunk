@@ -63,6 +63,7 @@ from .hop_render import (
 )
 from .ledger import append_remote_hop_entry
 from .ledger_erase import RowSources, admit_hop, erase_number
+from .share_check import current_hop_pool
 from .principal_gate import request_agent_policy
 from .report_consent import hop_starts
 from .search_tool import memory_search_tool_armed
@@ -581,6 +582,7 @@ async def run_hop(
     agent_scoped_readmit: bool = False,
     agent_reports: bool = False,
     sources: RowSources | None = None,
+    pool_project: str | None = None,
 ) -> str | None:
     """One evidence-loop hop: recall *query*, keep only rows not yet in
     *seen_ids* (grown in place with the new ones), and render them as hop
@@ -590,9 +592,12 @@ async def run_hop(
     pools a memory project-sharing pool's members (requesting caller at index 0), so a
     hop sees exactly the same owners the initial recall did and cannot resurrect a
     teammate's rows the share-scope resolver ruled ineligible.
-    *share_authorized_projects* carries the eager recall's owner-specific key sets,
-    unchanged, so a hop authorizes against the same consent rather than the widened SQL
-    scope. Missing consent never authorizes a foreign row.
+    *share_authorized_projects* carries the eager recall's owner-specific key sets, so a hop
+    authorizes against that consent rather than the widened SQL scope. Missing consent never
+    authorizes a foreign row. *pool_project* is the project whose pool the eager recall asked,
+    as the loop context holds it. The hop reads that pool again before the search and before it
+    shows a row, so it can only show fewer people and keys than the caller names. Without
+    *pool_project*, it shows the rows of the caller only.
     *exclude_scope* is threaded to recall so a hop honors the caller's
     per-project opt-out identically to the initial recall — resolved through the
     ancestor cascade, so a hop cannot resurrect a project disabled only by
@@ -628,15 +633,16 @@ async def run_hop(
         if agent_reports and sources is not None:
             caller = user_id if isinstance(user_id, str) else user_id[0]
             policy = await request_agent_policy(SimpleNamespace(state=SimpleNamespace()), caller)
+        pool = await current_hop_pool(user_id, pool_project, share_authorized_projects)
         rows = await recall(
             sm,
-            user_id=user_id,
+            user_id=pool.users,
             query=query,
             now=now,
             question_type=question_type,
             project=project,
             cross_project=cross_project,
-            share_authorized_projects=share_authorized_projects,
+            share_authorized_projects=pool.authorized,
             exclude_scope=exclude_scope,
             suppress_scope=suppress_scope,
             exclude_session_id=exclude_session_id,
@@ -644,10 +650,10 @@ async def run_hop(
             agent_scoped_readmit=agent_scoped_readmit,
             agent_policy=policy,
         )
-        unseen = [row for row in rows if row["id"] not in seen_ids]
-        if not admit_hop(unseen, user_id, since=since, sources=sources):
+        unseen, shares = await pool.admit(rows, seen_ids)
+        if not admit_hop(unseen, pool.users, since=since, sources=sources, shares=shares):
             return None
-        new_rows = filter_new_rows(rows, seen_ids)
+        new_rows = filter_new_rows(unseen, seen_ids)
         if not new_rows:
             return None
         rendered = render_hop_rows(new_rows) or None
@@ -696,6 +702,7 @@ async def execute_service_hop(req: HopServiceRequest) -> HopServiceResponse:
         agent_scoped_readmit=req.agent_scoped_readmit,
         agent_reports=req.agent_reports,
         sources=sources,
+        pool_project=req.pool_project,
     )
     new_ids = sorted(seen - set(req.seen_ids))
     if rendered and (ledger := req.ledger) is not None:

@@ -196,12 +196,12 @@ LOOP_AND_SHARING_KNOB_DEFAULTS: dict[str, Any] = {
     # ?userId= to the memory read endpoints to view another user's memory. All
     # memory writes and the default self-scope for every caller are unaffected.
     "memoryAdminAccess": True,
-    # Cross-user memory sharing per project (default ON): when True, a recall
+    # Cross-user memory sharing per project (default OFF): when True, a recall
     # for a project the caller shares widens to that project's share pool
     # (memory_project_share). Strictly independent of memoryAdminAccess above — that one
     # SUBSTITUTES another user's scope for an admin's read, this one POOLS consenting
     # peers into a proxy recall; the two never combine.
-    "memoryProjectSharingEnabled": True,
+    "memoryProjectSharingEnabled": False,
 }
 
 GUARDRAIL_KNOB_DEFAULTS: dict[str, Any] = {

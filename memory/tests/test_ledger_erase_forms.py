@@ -348,6 +348,7 @@ async def _hop(*, pin: str, ledger: bool = True) -> HopServiceResponse:
             now=now_iso(),
             cross_project=False,
             share_authorized_projects={READER: [PROJECT], ERASED: [PROJECT]},
+            pool_project=PROJECT,
             ledger=target if ledger else None,
         )
     )

@@ -10,6 +10,18 @@ This page lists the changes that need action when you upgrade.
 
 ## Memory service and database
 
+- **Project sharing is off by default.** `memoryProjectSharingEnabled` was on by default. An
+  install with a stored value of this setting sees no change. To keep sharing on, a master admin
+  stores it with `PUT /v1/admin/settings` and the body
+  `{"updates": {"memoryProjectSharingEnabled": true}}`. Send the service token and an
+  `X-Memory-Actor` header of a `master_admin`, as in the requeue call below. The stored pool rows
+  stay while the setting is off. A memory that a member already received can also stay in the memory
+  of that member. A saved reply can repeat it, and project sharing can pass that copy on. A leave, a
+  consent change or an erase of the first owner does not remove the copy. No migration is necessary.
+- **A hop needs the pool of its request.** A host that forwards the loop fields to `POST /v1/hop`, or
+  that calls `run_hop`, must pass `pool_project` from the loop context. Without it, a hop shows the
+  rows of the caller only. A host loses the shared rows in hops until it passes the field. Nothing
+  else changes. No migration is necessary.
 - **Project sharing needs an organization.** People without an organization no longer share project
   memory with each other. The manual join answers them with status 400, so a program that shows a
   sharing switch must show the error text or hide the switch. See

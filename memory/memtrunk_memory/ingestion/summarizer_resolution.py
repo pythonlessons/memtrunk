@@ -251,6 +251,7 @@ async def resolve_summarizer_for_user(
     user_id: str,
     task: str,
     *,
+    session: AsyncSession | None = None,
     respect_cap: bool = True,
 ) -> list[Summarizer]:
     """Per-user, per-task summarizer CANDIDATE CHAIN resolution, with failover.
@@ -268,9 +269,14 @@ async def resolve_summarizer_for_user(
     The tail may be empty (no summarizer configured at all), so callers must treat an empty chain
     as "skip this item this tick" — the unchanged fail-open semantics from when this returned
     ``None``.
+
+    *session*: when given, the lookup runs on it directly instead of opening a
+    separate one.
     """
     default = get_summarizer()
     try:
+        if session is not None:
+            return await _chain(sm, session, user_id, task, default, respect_cap=respect_cap)
         async with sm() as owned:
             return await _chain(sm, owned, user_id, task, default, respect_cap=respect_cap)
     except Exception as exc:  # noqa: BLE001 — a failed lookup cannot prove entitlement: close

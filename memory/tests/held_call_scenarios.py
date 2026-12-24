@@ -9,9 +9,10 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from sqlalchemy import select
 
 from memtrunk_memory.ingestion import consolidation, consolidation_memory_gate
-from memtrunk_memory.shared.models import SessionMemory
+from memtrunk_memory.shared.models import DigestSpendDaily, SessionMemory
 from tests.erase_race_support import (
     ERASED,
     PROJECT,
@@ -86,6 +87,48 @@ async def withdraw_inside(
     result = await job.run()
 
     assert calls.on == {}, f"the writer made no call {point}"
+    await nothing_written(sm)
+    assert await stored(sm, job.candidate) == before
+    if place == "digest":
+        assert await job_states(sm) == [("pending", _RELEASE[withdrawal])]
+    elif place == "mining":
+        assert await unmined_digests(sm) == 1
+    else:
+        assert result == _REFUSED[place]
+
+
+async def _charged(sm: Sessionmaker) -> list[tuple[float, int]]:
+    """The cost and the count of the paid operations of the day, without the family buckets."""
+    async with sm() as session:
+        statement = select(DigestSpendDaily).where(
+            DigestSpendDaily.userId == USER, DigestSpendDaily.bucketDay.not_like("%#%")
+        )
+        return [(r.costUsd, r.digestCount) for r in await session.scalars(statement)]
+
+
+# The paid operations up to each call. The mining stages charge no extraction call.
+_PAID = {"digest": 1, "synthesis": 2, "single": 1}
+
+
+async def withdraw_early(
+    sm: Sessionmaker, monkeypatch: pytest.MonkeyPatch, place: str, call: str, withdrawal: str
+) -> None:
+    """The consent goes during the first model call. No model call or embedding call follows."""
+    calls = Calls(on={call: lambda: WITHDRAWALS[withdrawal](sm)})
+    job, before = await _held(sm, monkeypatch, place, calls)
+
+    result = await job.run()
+
+    assert calls.on == {}, f"the writer made no call {call}"
+    assert calls.seen[calls.seen.index(call) + 1 :] == []
+    if paid := _PAID.get(call):
+        ((cost, operations),) = await _charged(sm)
+        assert cost > 0 and operations == paid
+    if call == "procedures":
+        # The semantic stage committed before the withdrawal.
+        assert {r.tier for r in await derived(sm)} <= {"semantic", "restated"}
+        assert await unmined_digests(sm) == 1
+        return
     await nothing_written(sm)
     assert await stored(sm, job.candidate) == before
     if place == "digest":

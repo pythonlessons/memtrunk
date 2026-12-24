@@ -15,7 +15,7 @@ import functools
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import AsyncIterator, Callable, Collection, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ParamSpec, TypeVar
 
@@ -51,16 +51,28 @@ _floor = 0  # the highest number among the records that the bound removed
 _erased_at: float | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class ShareRecord:
+    """One row of another person in a block: its owner, the project of the pool that gave it and
+    the project of the row."""
+
+    member: str
+    pool_project: str | None
+    row_project: str | None
+
+
 @dataclass(slots=True)
 class RowSources:
     """Whose rows a block holds, and the erase number from before the first read of those rows.
 
     ``owners`` None means that the owners are unknown. ``since`` None means that the writer took
-    no number. ``agent_starts`` holds the consent start of each agent report in the block."""
+    no number. ``agent_starts`` holds the consent start of each agent report in the block.
+    ``shares`` holds a record for each row of another person."""
 
     owners: Collection[str] | None = None
     since: int | None = None
     agent_starts: Collection[str | None] = ()
+    shares: Collection[ShareRecord] = ()
 
 
 def locked(func: Callable[P, R]) -> Callable[P, R]:
@@ -102,10 +114,36 @@ def read_keys(rows: Sequence[dict[str, Any]]) -> dict[Any, tuple[Any, Any]]:
     return {row.get("id"): (row.get("userId"), row.get("content")) for row in rows}
 
 
+def row_users(row: Mapping[str, Any], scope_user_id: str | list[str]) -> list[str]:
+    """The users that *row* counts for. A row with no owner counts for every user of the recall
+    scope."""
+    return [row["userId"]] if row.get("userId") else _scope_users(scope_user_id)
+
+
 def row_owners(rows: Sequence[dict[str, Any]], scope_user_id: str | list[str]) -> set[str]:
-    """The owners of *rows*. A row with no owner counts for every user of the recall scope."""
-    users = _scope_users(scope_user_id)
-    return {owner for row in rows for owner in ([row["userId"]] if row.get("userId") else users)}
+    """The owners of *rows*, as ``row_users`` counts them."""
+    return {owner for row in rows for owner in row_users(row, scope_user_id)}
+
+
+def block_rows(
+    *,
+    delivered: Sequence[dict[str, Any]],
+    read: Mapping[Any, tuple[Any, Any]],
+    rendered_ids: Collection[Any],
+    scope_user_id: str | list[str],
+) -> Iterator[tuple[dict[str, Any], set[str]]]:
+    """Each row that one recalled block shows, with the users that it counts for.
+
+    A delivered row with no owner, or one that differs from what *read* holds for its id, counts
+    for every user of the recall scope."""
+    for row in delivered:
+        row_id, owner = row.get("id"), row.get("userId")
+        if row_id is not None and row_id not in rendered_ids:
+            continue
+        users = {owner} if owner else set()
+        if not owner or read.get(row_id) != (owner, row.get("content")):
+            users.update(_scope_users(scope_user_id))
+        yield row, users
 
 
 def block_owners(
@@ -115,20 +153,11 @@ def block_owners(
     rendered_ids: Collection[Any],
     scope_user_id: str | list[str],
 ) -> set[str]:
-    """The owners of the rows in one recalled block.
-
-    A delivered row with no owner, or one that differs from what *read* holds for its id, counts
-    for every user of the recall scope."""
-    owners: set[str] = set()
-    for row in delivered:
-        row_id, owner = row.get("id"), row.get("userId")
-        if row_id is not None and row_id not in rendered_ids:
-            continue
-        if owner:
-            owners.add(owner)
-        if not owner or read.get(row_id) != (owner, row.get("content")):
-            owners.update(_scope_users(scope_user_id))
-    return owners
+    """The owners of the rows in one recalled block, as ``block_rows`` counts them."""
+    shown = block_rows(
+        delivered=delivered, read=read, rendered_ids=rendered_ids, scope_user_id=scope_user_id
+    )
+    return {owner for _, users in shown for owner in users}
 
 
 def admit_hop(
@@ -137,6 +166,7 @@ def admit_hop(
     *,
     since: int,
     sources: RowSources | None,
+    shares: Collection[ShareRecord] = (),
 ) -> bool:
     """False when an erase of the caller or of an owner of *rows* ran after *since*. Else fill
     *sources* for the save of the hop."""
@@ -144,7 +174,7 @@ def admit_hop(
     if is_stale(_scope_users(scope_user_id)[0], RowSources(owners, since)):
         return False
     if sources is not None:
-        sources.owners, sources.since = owners, since
+        sources.owners, sources.since, sources.shares = owners, since, shares
     return True
 
 
@@ -275,8 +305,10 @@ __all__ = [
     "LOCK",
     "STORE",
     "RowSources",
+    "ShareRecord",
     "admit_hop",
     "block_owners",
+    "block_rows",
     "clear_erased",
     "clear_on_commit",
     "current",
@@ -289,4 +321,5 @@ __all__ = [
     "read_keys",
     "reset_for_testing",
     "row_owners",
+    "row_users",
 ]

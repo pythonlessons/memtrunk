@@ -95,23 +95,48 @@ MEMORY_SERVICE_AUTH_TOKENS>`. `POST /mcp` and `POST /v1/ingest` also accept a se
 ## Project sharing
 
 With the setting `memoryProjectSharingEnabled` on, the members of a project pool recall each other's
-memory for that project. Two members share only when both belong to the same organization.
+memory for that project. The setting is off by default. Two members share only when both belong to
+the same organization. The members of one project key can belong to several organizations, and each
+organization shares as its own group.
 
 - **A person without an organization shares with nobody.** The manual join (`projects.share`)
   answers with status 400 and the text `Project memory sharing needs an organization. You do not
   belong to one.` The automatic join (`projects.share_fan_out`) answers `joined: false`. A leave
-  always works.
+  always works, also while the setting is off.
+- **A join needs only your own organization.** The other members of the project key decide nothing,
+  so the answer to a join tells nothing about them.
+- **The setting keeps the pools.** While it is off, nobody shares and nobody can join. The stored
+  pool rows stay, and they work again when an admin turns the setting on.
 - **Recall decides for each request.** It compares the organizations in the mirrored principals. A
   pool row that an older version stored for a person without an organization stays in the table and
   has no effect. It works again when that person joins an organization, so the person shares with
   the pool members of that organization.
-- **A manual leave lasts.** The automatic join does not add the person to that pool again. A manual
-  join does. A project delete keeps the leave, and a user purge removes it. A leave that an older
+- **A manual leave covers each linked key.** A path key and a git key can name one project. A leave
+  removes the person from the pool of each key that the link map of the person joins to the project.
+  Without a mirrored principal, it removes the one key. A leave covers the keys that are linked at
+  that time. If you link another key later, leave it again.
+- **A manual leave lasts.** The automatic join does not add the person to those pools again. A manual
+  join does, for the key that the person names. A project delete keeps the leave, and a user purge removes it. A leave that an older
   version ran left no record, so the automatic join can still undo that one.
 - **The member list follows the same rule.** `projectShareMemberIds` in the overview names only
   members of the same organization. A caller with `can_read_all` gets every stored member.
   `sharedProjects` lists each stored membership, also one without an effect, so that the person can
   leave.
+
+A change applies from the next time memory is sent. A memory that a member already received can also
+stay in the memory of that member. A saved reply can repeat it, and project sharing can pass that
+copy on. A leave, a consent change or an erase of the first owner does not remove the copy.
+
+A host that stores recall results can tell its own rows from the rows of other members:
+
+- Each item of `memory_recall` has the boolean field `shared`. It is true when the row is of another
+  member of the pool, and false for a row of the caller. A row without an owner counts as shared when
+  the search has more than one member. No item holds the id or the name of the other member. The
+  `sessionId` of a shared item is `null`. An item of the caller keeps its value.
+- `POST /v1/admin/memories/owned` with `{"ids": [...]}` returns `{"ids": [...]}`: the ids that the
+  actor owns now, lowest first. Send 1 to 200 positive integers. The answer is always for the actor,
+  also for an actor with `can_read_all`. An unknown id, a deleted id, an id of another person and a
+  hidden row are all left out.
 
 ## Saved recall blocks and erases
 
@@ -134,6 +159,29 @@ nothing of these rows.
 
 The clear works in one process only.
 
+### The pool check
+
+A saved block records, for each row of another member, the member, the project of the pool and the
+project of the row. Before such a row goes out again, memory reads the setting, the pool, the
+principals and the project consent of the member. It uses the rule of a new recall. The check needs
+no event, so it also sees a change that another process committed.
+
+- When one record no longer holds, the whole saved block is dropped. The request then runs its own
+  recall. A side request sends no saved block and writes nothing.
+- A recall checks once just before its block goes out. When that check fails, the request gets no
+  block. `memory_recall` then returns no items.
+- A hop reads the pool of the request again before it searches. It can only search fewer members
+  and keys than its caller names. When a row that it found fails the check, it shows the rows of the
+  caller only.
+- The loop context names that pool in `pool_project`. It holds the field only when the search has
+  more than one member. A hop without the field shows the rows of the caller only. A host that
+  forwards the loop fields to the hop route, or that calls `run_hop`, must pass `pool_project`.
+- While `memoryCrossProject` is on, a recall pools nobody. A saved block with shared rows is dropped
+  then.
+- A check that cannot run counts as failed. A block with rows of the caller only needs no check and
+  no extra statement. A hop with `pool_project` whose caller names
+  other members reads that pool in each case.
+
 | How you run memtrunk | Saves blocks | What you do after an erase |
 |---|---|---|
 | One HTTP service process, `MEMORY_ROLE` `all` or `api` | Yes | Nothing, when this process runs the erase. The service refuses more than one worker |
@@ -148,7 +196,9 @@ restart each process that serves recall.
 If your program runs a hop itself, pass a new `RowSources` object for each hop to `run_hop`. Give the
 same object to `append_hop_entry`. Without it, a hop shows no agent report, and a save is refused while
 report recall is on or if an erase ran in the last 10 minutes. A block saved without it is cleared by
-each later erase. For another way to delete rows, call `reset_owner(user_id=...)` after the commit.
+each later erase. With auth on, such a block is not sent again, because nothing can check its pool.
+The next request drops the saved blocks of the session and runs its own recall. For another way to
+delete rows, call `reset_owner(user_id=...)` after the commit.
 
 ## Facts and sessions
 

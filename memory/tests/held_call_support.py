@@ -297,7 +297,9 @@ async def writer(
     }
 
     async def eligible() -> bool:
-        return True
+        async with sm() as session:
+            found = await report_repository.enrollment(session, user_id=USER, project=PROJECT)
+        return found == consent
 
     if place == "report":
         monkeypatch.setattr(facts_stage, "agent_report_facts_enabled", lambda: True)
