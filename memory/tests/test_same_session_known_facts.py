@@ -12,11 +12,11 @@ import re
 from typing import Any
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from memtrunk_memory import api
 from memtrunk_memory.ingestion import consolidation
-from memtrunk_memory.repositories import restatement
+from memtrunk_memory.repositories import restatement, session_memory
 from memtrunk_memory.shared.models import SessionMemory
 from tests.dedup_sweep_support import script, verdict_per_pair
 from tests.erase_race_support import (
@@ -28,6 +28,7 @@ from tests.erase_race_support import (
     Model,
     PromptModel,
     Sessionmaker,
+    during,
     erase,
     install,
     leaks,
@@ -101,6 +102,41 @@ async def test_the_prompt_shows_the_facts_of_its_session_only(sm, monkeypatch, n
     assert await writer.run(model)
 
     assert _shown(model) == {OWN_DIGESTED, OWN_STORED, OWN_PROCEDURE}
+
+
+@pytest.mark.parametrize("name", WRITERS)
+async def test_an_erase_of_the_same_text_in_another_session_keeps_the_rows(
+    sm, monkeypatch, name: str
+) -> None:
+    writer = await Writer(sm, monkeypatch, name).seed()
+    await fact(sm, OWN_STORED, sessionId=KEPT)
+    await fact(sm, OWN_STORED, sessionId=UNSHOWN)
+    model = PromptModel(lambda: erase(sm, "session", session_id=UNSHOWN))
+
+    assert await writer.run(model)
+
+    assert _shown(model) == {OWN_STORED}
+
+
+@pytest.mark.parametrize("name", WRITERS)
+async def test_a_new_row_with_the_id_of_a_ranked_fact_shows_nothing(
+    sm, monkeypatch, name: str
+) -> None:
+    writer = await Writer(sm, monkeypatch, name).seed()
+    fact_id = await fact(sm, OWN_STORED, sessionId=KEPT)
+
+    async def take_the_id() -> None:
+        """As SQLite does after a delete: another row of another session has the id now."""
+        statement = update(SessionMemory).where(SessionMemory.id == fact_id)
+        async with sm() as session, session.begin():
+            await session.execute(statement.values(content="A newer row.", sessionId=UNSHOWN))
+
+    during(monkeypatch, session_memory, "top_known_facts", take_the_id)
+    model = PromptModel()
+
+    assert await writer.run(model)
+
+    assert "known_fact" not in model.prompts[0]
 
 
 async def _known(
