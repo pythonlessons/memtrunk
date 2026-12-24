@@ -341,6 +341,44 @@ async def test_a_cancelled_load_at_shutdown_reports_no_error(
         assert reported == []
 
 
+async def test_a_load_that_ends_late_stores_no_model_for_the_next_test(
+    monkeypatch: pytest.MonkeyPatch, clock: list[float], end_loads: Callable[[], None]
+) -> None:
+    reset, ended = threading.Event(), threading.Event()
+    real_reset, real_get_embedder = models.reset_models_for_testing, models.get_embedder
+
+    def watched_reset() -> None:
+        real_reset()
+        reset.set()
+
+    monkeypatch.setattr(models, "reset_models_for_testing", watched_reset)
+
+    def end_after_an_early_reset() -> models.FakeEmbedder:
+        reset.wait(0.5)
+        return models.FakeEmbedder(get_settings().memory_embedding_dim)
+
+    build = _Build(model=end_after_an_early_reset)
+
+    def watched_load() -> models.Embedder | None:
+        try:
+            return real_get_embedder()
+        finally:
+            ended.set()
+
+    async with _service(monkeypatch, build) as client:
+        monkeypatch.setattr(app_module, "get_embedder", watched_load)
+        clock[0] += 10
+        await client.get("/healthz")
+        await _until(lambda: len(build.threads) == 2)
+        for task in asyncio.all_tasks() - {asyncio.current_task()}:
+            task.cancel()
+
+    end_loads()
+
+    assert ended.wait(_GIVE_UP_SEC)
+    assert not models.is_embedder_loaded()
+
+
 async def test_a_loaded_embedder_starts_no_load(monkeypatch: pytest.MonkeyPatch) -> None:
     build = _Build(failures=0)
     build.release.set()
