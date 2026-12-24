@@ -3,10 +3,15 @@
 With consolidation on, a turn expires only when a digest covers it. No digest covers a turn while
 the switch of its project is closed. So the retention sweep handles these parked turns here.
 
+An installation can hold many parked sessions, and most sweeps expire none of them. So one read
+first finds the parked sessions that hold an old enough turn. The sweep reads the gate only for
+those, one time for each user.
+
 A job keeps the reason ``gate_off`` until its next claim, so a person can open the switch before
-that. The sweep reads the gate again first and wakes each job that is open now. Then each delete
-transaction reads the gate one more time, under a lock of the mirror rows. A failed read means
-that nothing of that user expires in this sweep.
+that. The sweep reads the gate again and wakes each of those jobs that is open now. A job with no
+old turn waits for its next claim. Then each delete transaction reads the gate one more time,
+under a lock of the mirror rows. A failed read means that nothing of that user expires in this
+sweep.
 
 Turns expire only for a switch of the project, or for the default that a project starts with. A
 memory switch of the whole user, of the org or an admin forbid never expires a turn.
@@ -15,11 +20,11 @@ memory switch of the whole user, of the org or an admin forbid never expires a t
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
-from itertools import batched, groupby
-from operator import attrgetter
+from itertools import batched
+from typing import cast
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -44,13 +49,26 @@ class _Expiry:
     limit: int
 
 
+def _due(
+    old: Sequence[parked_turns.OldTurns], cutoff_of: CutoffOf
+) -> dict[str, dict[parked_turns.ParkedJob, set[str | None]]]:
+    """By user and job, the projects of the job with a turn older than the cutoff of its scope."""
+    due: dict[str, dict[parked_turns.ParkedJob, set[str | None]]] = {}
+    for turns in old:
+        cutoff_iso = cutoff_of((turns.job.userId, turns.project))
+        if cutoff_iso is not None and turns.oldest_ts < cutoff_iso:
+            jobs = due.setdefault(turns.job.userId, {})
+            jobs.setdefault(turns.job, set()).add(turns.project)
+    return due
+
+
 async def _wake_open(
     sm: async_sessionmaker[AsyncSession],
     user_id: str,
-    jobs: Sequence[parked_turns.ParkedJob],
+    jobs: Mapping[parked_turns.ParkedJob, set[str | None]],
 ) -> dict[str | None, list[str]]:
     """Wake the jobs whose gate is open now. Return the sessions whose turns may expire, by
-    project."""
+    project. *jobs* maps each job to the projects with an old turn."""
     closed: dict[str | None, list[str]] = defaultdict(list)
     async with sm() as session:
         if (scope := await read_deep_scope(session, user_id)) is None:
@@ -60,7 +78,7 @@ async def _wake_open(
         )
         opened: list[int] = []
         moved: dict[str | None, list[int]] = defaultdict(list)
-        for job in jobs:
+        for job, old_projects in jobs.items():
             if job.sessionId not in projects:
                 continue
             project = projects[job.sessionId]
@@ -69,7 +87,8 @@ async def _wake_open(
                 continue
             if job.project != project:
                 moved[project].append(job.id)
-            if scope.expires(project):
+            # The job waits for this project. A turn of another project in the session stays.
+            if project in old_projects and scope.expires(project):
                 closed[project].append(job.sessionId)
         await parked_turns.wake(session, opened, now=now_iso())
         for project, job_ids in moved.items():
@@ -109,7 +128,6 @@ async def _delete_batch(
 
 
 async def _expire_of_user(
-    sm: async_sessionmaker[AsyncSession],
     user_id: str,
     closed: dict[str | None, list[str]],
     expiry: _Expiry,
@@ -117,19 +135,9 @@ async def _expire_of_user(
 ) -> tuple[int, bool]:
     total = 0
     for project, session_ids in closed.items():
-        if (cutoff_iso := expiry.cutoff_of((user_id, project))) is None:
-            continue
-        async with sm() as session:
-            # Only a session with an expired turn spends a batch of the sweep budget.
-            expired = await parked_turns.sessions_with_expired_turns(
-                session,
-                user_id=user_id,
-                session_ids=session_ids,
-                project=project,
-                cutoff_iso=cutoff_iso,
-                grace_cutoff_iso=expiry.grace_cutoff_iso,
-            )
-        for chunk in batched(expired, parked_turns.SESSIONS_PER_STATEMENT):
+        # A project is here only when a turn of it is older than the cutoff of its scope.
+        cutoff_iso = cast(str, expiry.cutoff_of((user_id, project)))
+        for chunk in batched(session_ids, parked_turns.SESSIONS_PER_STATEMENT):
             deleted, drained = await drain(
                 partial(
                     _delete_batch,
@@ -151,21 +159,31 @@ async def expire_parked_turns(
     *,
     drain: Drain,
     cutoff_of: CutoffOf,
+    latest_cutoff_iso: str | None,
     grace_cutoff_iso: str | None,
     archive: bool,
     limit: int,
 ) -> tuple[int, bool]:
-    """Wake the parked jobs that are open now, then expire the old turns of the rest. Return the
-    rows deleted and whether the work is drained. *limit* is the rows of one batch."""
+    """Expire the old turns of the parked sessions, and wake those of their jobs that are open
+    now. Return the rows deleted and whether the work is drained.
+
+    *latest_cutoff_iso* is the latest cutoff of any scope, or None when nothing can expire.
+    *limit* is the rows of one batch.
+    """
+    if latest_cutoff_iso is None:
+        return 0, True
     expiry = _Expiry(cutoff_of, grace_cutoff_iso, archive, limit)
+    old = await parked_turns.old_parked_turns(
+        sm, cutoff_iso=latest_cutoff_iso, grace_cutoff_iso=grace_cutoff_iso
+    )
     total = 0
-    for user_id, jobs in groupby(await parked_turns.parked_jobs(sm), key=attrgetter("userId")):
+    for user_id, jobs in _due(old, cutoff_of).items():
         try:
-            closed = await _wake_open(sm, user_id, list(jobs))
+            closed = await _wake_open(sm, user_id, jobs)
         except Exception as exc:  # noqa: BLE001 - an unread gate expires nothing
             logger.warn(f"[MemoryEnrichment] parked turns kept, gate unread: {type(exc).__name__}")
             continue
-        deleted, drained = await _expire_of_user(sm, user_id, closed, expiry, drain)
+        deleted, drained = await _expire_of_user(user_id, closed, expiry, drain)
         total += deleted
         if not drained:
             return total, False

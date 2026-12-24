@@ -8,13 +8,19 @@ window is 1 day, so every turn is old enough to expire.
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import pytest
 from sqlalchemy import select, update
 
 from memtrunk_memory import api
-from memtrunk_memory.ingestion import consolidation, consolidation_memory_gate, enrichment
+from memtrunk_memory.ingestion import (
+    consolidation,
+    consolidation_memory_gate,
+    enrichment,
+    parked_expiry,
+)
 from memtrunk_memory.repositories import parked_turns, session_memory
 from memtrunk_memory.shared.models import ConsolidationJob, MemoryPrincipal, SessionMemory
 from tests import parked_expiry_support as parked
@@ -45,6 +51,18 @@ async def _closed_session(sm: Sessionmaker, **fields: Any) -> list[int]:
     job = await _job(sm)
     assert (job.status, job.lastDeferReason, job.project) == ("pending", "gate_off", PROJECT)
     return ids
+
+
+def _after_the_wake_step(monkeypatch, change: Callable[[], Awaitable[None]]) -> None:
+    """Commit *change* between the wake step of the sweep and its delete."""
+    real = parked_expiry._wake_open
+
+    async def then_change(*args: Any) -> Any:
+        closed = await real(*args)
+        await change()
+        return closed
+
+    monkeypatch.setattr(parked_expiry, "_wake_open", then_change)
 
 
 @pytest.mark.parametrize("action", parked.ACTIONS)
@@ -126,14 +144,7 @@ async def test_a_switch_that_opens_after_the_wake_step_stops_the_delete(sm, monk
     """The delete transaction reads the gate again."""
     ids = await _closed_session(sm)
     await parked.settings()
-    real = parked_turns.sessions_with_expired_turns
-
-    async def opened(*args: Any, **kwargs: Any) -> list[str]:
-        found = await real(*args, **kwargs)
-        await parked.switch(sm, on=True)
-        return found
-
-    monkeypatch.setattr(parked_turns, "sessions_with_expired_turns", opened)
+    _after_the_wake_step(monkeypatch, lambda: parked.switch(sm, on=True))
 
     assert await parked.sweep(sm) == 0
 
@@ -145,14 +156,7 @@ async def test_a_job_that_a_worker_claims_before_the_delete_keeps_its_turns(
 ) -> None:
     ids = await _closed_session(sm)
     await parked.settings()
-    real = parked_turns.sessions_with_expired_turns
-
-    async def claimed(*args: Any, **kwargs: Any) -> list[str]:
-        found = await real(*args, **kwargs)
-        await parked.set_job(sm, status="claimed")
-        return found
-
-    monkeypatch.setattr(parked_turns, "sessions_with_expired_turns", claimed)
+    _after_the_wake_step(monkeypatch, lambda: parked.set_job(sm, status="claimed"))
 
     assert await parked.sweep(sm) == 0
 
@@ -352,3 +356,63 @@ async def test_the_release_of_a_closed_gate_stores_the_project(sm) -> None:
     async with sm() as session:
         assert (await session.scalars(select(ConsolidationJob.project))).one() == PROJECT
         assert (await session.scalars(select(SessionMemory.project))).first() == PROJECT
+
+
+@pytest.mark.parametrize("mode", parked.MODES)
+async def test_a_sweep_with_no_old_turn_reads_no_gate(sm, monkeypatch, mode: str) -> None:
+    """The window is 36500 days, so no turn is old enough. The open job waits for its claim."""
+    await _closed_session(sm)
+    await parked.switch(sm, on=True)
+    await parked.newer_day(sm)
+    await api.set_memory_settings({"memoryRetentionDays": 36500, "memoryRetentionMode": mode})
+
+    async def read(*_args: Any) -> Any:
+        raise AssertionError("the sweep read a gate")
+
+    monkeypatch.setattr(consolidation_memory_gate, "load_deep_scope", read)
+
+    assert await parked.sweep(sm) == 0
+
+    assert (await _job(sm)).lastDeferReason == "gate_off"
+
+
+@pytest.mark.parametrize("older_day", [False, True], ids=["newest_day", "older_day_too"])
+async def test_each_scope_applies_its_own_cutoff(sm, monkeypatch, older_day: bool) -> None:
+    """Another scope has a later cutoff. The turns of the newest day of this scope stay, and a
+    session with no older turn reads no gate."""
+    ids = await _closed_session(sm)
+    older = "2019-01-01T00:00:00.000Z"
+    await parked.turn(sm, sessionId="s-older", ts=older)
+    if older_day:
+        ids.append(await parked.turn(sm, ts=older))
+    await parked.turn(sm, sessionId="s-a", project=OTHER_PROJECT, ts="2021-01-01T00:00:00.000Z")
+    await parked.turn(sm, sessionId="s-b", project=OTHER_PROJECT, ts="2021-02-01T00:00:00.000Z")
+    await parked.settings("active-days")
+    real = consolidation_memory_gate.load_deep_scope
+    reads: list[str] = []
+
+    async def read(*args: Any) -> Any:
+        reads.append("read")
+        return await real(*args)
+
+    monkeypatch.setattr(consolidation_memory_gate, "load_deep_scope", read)
+
+    assert await parked.sweep(sm) == int(older_day)
+
+    assert await parked.kept(sm, ids) == ids[:2]
+    assert len(reads) == (2 if older_day else 0)
+
+
+async def test_the_read_of_old_turns_returns_only_what_the_delete_would_take(sm) -> None:
+    """A sweep with nothing to delete reads no row for each parked session."""
+    await _closed_session(sm)
+    await parked.turn(sm, lastAccessedAt="2999-01-01T00:00:00.000Z", ts="2018-01-01T00:00:00.000Z")
+
+    async def old(cutoff_iso: str) -> list[tuple[str | None, str]]:
+        found = await parked_turns.old_parked_turns(
+            sm, cutoff_iso=cutoff_iso, grace_cutoff_iso="2020-01-01T00:00:00.000Z"
+        )
+        return [(turns.project, turns.oldest_ts) for turns in found]
+
+    assert await old(parked.OLD) == []
+    assert await old(parked.NEWER) == [(PROJECT, parked.OLD)]

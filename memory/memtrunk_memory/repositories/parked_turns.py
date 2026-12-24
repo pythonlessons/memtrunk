@@ -30,20 +30,63 @@ class ParkedJob:
     project: str | None
 
 
-async def parked_jobs(sm: async_sessionmaker[AsyncSession]) -> list[ParkedJob]:
-    """Each parked job, the jobs of one user together."""
+@dataclass(frozen=True, slots=True)
+class OldTurns:
+    """The old unread turns of one project in the session of a parked job."""
+
+    job: ParkedJob
+    project: str | None
+    oldest_ts: str
+
+
+def _capture_turn_exists() -> ColumnElement[bool]:
+    return (
+        select(MemoryCaptureTurn.id)
+        .where(MemoryCaptureTurn.id == SessionMemory.sessionContentId)
+        .exists()
+    )
+
+
+async def old_parked_turns(
+    sm: async_sessionmaker[AsyncSession], *, cutoff_iso: str, grace_cutoff_iso: str | None
+) -> list[OldTurns]:
+    """Each parked session that holds a turn which expires before *cutoff_iso*, by project, the
+    jobs of one user together. One statement, so a sweep with nothing old reads no gate.
+
+    *cutoff_iso* is the latest cutoff of any scope. The caller applies the cutoff of each scope to
+    ``oldest_ts``.
+    """
     stmt = (
         select(
             ConsolidationJob.id,
             ConsolidationJob.userId,
             ConsolidationJob.sessionId,
             ConsolidationJob.project,
+            SessionMemory.project,
+            func.min(SessionMemory.ts),
         )
-        .where(_PARKED)
+        .join(
+            SessionMemory,
+            and_(
+                SessionMemory.userId == ConsolidationJob.userId,
+                SessionMemory.sessionId == ConsolidationJob.sessionId,
+            ),
+        )
+        .where(
+            _PARKED,
+            SessionMemory.tier == "working",
+            SessionMemory.consolidatedAt.is_(None),
+            _expiry_clause(cutoff_iso, grace_cutoff_iso),
+            ~_capture_turn_exists(),
+        )
+        .group_by(ConsolidationJob.id, SessionMemory.project)
         .order_by(ConsolidationJob.userId, ConsolidationJob.id)
     )
     async with sm() as session:
-        return [ParkedJob(*row) for row in await session.execute(stmt)]
+        return [
+            OldTurns(ParkedJob(row[0], row[1], row[2], row[3]), row[4], row[5])
+            for row in await session.execute(stmt)
+        ]
 
 
 def _unread_turns(user_id: str, session_ids: Sequence[str]) -> ColumnElement[bool]:
@@ -122,11 +165,6 @@ def _expired(
     A turn whose capture turn still exists stays. Without this, enrichment would make its memory
     row again, and the next sweep would delete it again.
     """
-    capture_turn_exists = (
-        select(MemoryCaptureTurn.id)
-        .where(MemoryCaptureTurn.id == SessionMemory.sessionContentId)
-        .exists()
-    )
     still_parked = (
         select(ConsolidationJob.id)
         .where(
@@ -141,28 +179,8 @@ def _expired(
         _unread_turns(user_id, session_ids),
         SessionMemory.project.is_(None) if project is None else SessionMemory.project == project,
         still_parked,
-        ~capture_turn_exists,
+        ~_capture_turn_exists(),
     )
-
-
-async def sessions_with_expired_turns(
-    session: AsyncSession,
-    *,
-    user_id: str,
-    session_ids: Sequence[str],
-    project: str | None,
-    cutoff_iso: str,
-    grace_cutoff_iso: str | None,
-) -> list[str]:
-    """The sessions of *session_ids* that hold a turn which :func:`delete_parked_turns` removes."""
-    found: list[str] = []
-    for chunk in batched(session_ids, SESSIONS_PER_STATEMENT):
-        clause = _expired(
-            user_id, chunk, project, cutoff_iso=cutoff_iso, grace_cutoff_iso=grace_cutoff_iso
-        )
-        stmt = select(SessionMemory.sessionId).where(clause).distinct()
-        found += [session_id for session_id in await session.scalars(stmt) if session_id]
-    return found
 
 
 async def delete_parked_turns(

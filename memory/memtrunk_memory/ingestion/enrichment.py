@@ -1379,17 +1379,18 @@ async def _sweep_live_memory(sm: async_sessionmaker[AsyncSession]) -> int:
     gated: dict[str, Any] = {**options, "limit": _SWEEP_BATCH, "require_digest": require_digest}
     deleted, drained = 0, True
     cutoff_of: CutoffOf = lambda _scope: grace_iso  # noqa: E731
+    latest_cutoff: str | None = grace_iso
     if mode == "calendar-days":
         batch = partial(delete_old, cutoff_iso=grace_iso, **gated)
         deleted, drained = await _drain_batches(sm, budget, batch)
     else:
-        # active-days (default): per-scope cutoffs that only advance on
-        # days the scope was actually used — dormant projects keep memory. The cutoffs come
-        # from one read, because that read groups every sweepable row. The read has no limit, so
-        # only the statement timeout bounds it.
+        # active-days (default): a cutoff of a scope advances only on days that the scope was used,
+        # so a dormant project keeps its memory. One read gives all cutoffs, because it groups every
+        # sweepable row. It has no limit, so only the statement timeout bounds it.
         async with sm() as session:
             cutoffs = await activity_cutoffs(session, active_days=days)
         cutoff_of = {(user, project): cutoff for user, project, cutoff in cutoffs}.get
+        latest_cutoff = max((cutoff for _user, _project, cutoff in cutoffs), default=None)
         for user_id, project, cutoff_iso in cutoffs:
             scope: dict[str, Any] = {
                 "user_id": user_id,
@@ -1404,7 +1405,12 @@ async def _sweep_live_memory(sm: async_sessionmaker[AsyncSession]) -> int:
     if require_digest and drained:  # No digest covers a turn behind a closed switch.
         drain = partial(_drain_batches, sm, budget)
         parked, drained = await expire_parked_turns(
-            sm, drain=drain, cutoff_of=cutoff_of, limit=_SWEEP_BATCH, **options
+            sm,
+            drain=drain,
+            cutoff_of=cutoff_of,
+            latest_cutoff_iso=latest_cutoff,
+            limit=_SWEEP_BATCH,
+            **options,
         )
         deleted += parked
     if not drained:
