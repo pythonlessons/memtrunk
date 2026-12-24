@@ -1,6 +1,6 @@
 ## Plan: Raise the time limit for the slow benchmark fixtures
 
-Two module fixtures run full benchmark smoke runs. A hook in `memory/tests/conftest.py` gives the tests that use them a 300 second limit. All other tests keep their limit.
+The module fixtures `smoked` and `launched` run full benchmark smoke runs. A hook in `memory/tests/conftest.py` gives the tests that use them a 300 second limit. All other tests keep their limit.
 
 **Issue:** https://github.com/pythonlessons/memtrunk/issues/83
 **Worktree:** `.claude/worktrees/benchmark-fixture-time-limit`
@@ -13,7 +13,7 @@ Two module fixtures run full benchmark smoke runs. A hook in `memory/tests/conft
 - The pytest-timeout limit of one test item includes the setup of a module fixture. So the first test that uses the fixture pays all of it.
 - A fixture failure is cached. So one timeout fails every test that uses the fixture in that worker.
 - The cost is real work, mostly interpreter imports and benchmark stages. The research found no large fixed wait to remove.
-- `launched` in `memory/tests/test_merge_shards_partial.py` has the same shape and the same 120 second limit. It takes longer than `smoked` in a parallel run.
+- `launched` in `memory/tests/test_merge_shards_partial.py` has the same shape and the same 120 second limit. In the research run, its setup took longer than the setup of `smoked`.
 
 **Assumptions**
 - The steward triage allows a cheaper fixture or a higher limit. This plan takes the higher limit.
@@ -47,7 +47,8 @@ Two module fixtures run full benchmark smoke runs. A hook in `memory/tests/conft
 **Risks/Followups**
 - A real hang in these tests now takes 300 seconds to fail.
 - The gate-on and gate-off smoke runs compute the same result, because the smoke path drops the selection option (`benchmarks/_shared/bench_run.py`).
-- Other slow subprocess tests have 3 to 4 times headroom today. This plan does not change them.
+- Other subprocess tests keep their limits. A heavy load can still make one of them pass its limit.
 
 ## Phase outcomes
 - Phase 1: the reviewer returned APPROVED. Files: `memory/tests/conftest.py`, `memory/tests/test_slow_fixture_limits.py`, `CHANGELOG.md`. No open issues.
+- Final review, cycle 1: NEEDS_REVISION for the changelog text and sentences in this plan. A small fix follows.

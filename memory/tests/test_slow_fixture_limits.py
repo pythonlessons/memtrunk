@@ -54,6 +54,12 @@ def test_a_test_with_its_own_limit_keeps_it(module: str, fixture: str) -> None:
     assert limits(Item(module, fixture, marker=pytest.mark.timeout(7))) == [7]
 
 
+def test_the_two_slow_fixtures_keep_their_longer_limit() -> None:
+    assert SLOW_FIXTURES["test_longmemeval_benchmark.py"] == "smoked"
+    assert SLOW_FIXTURES["test_merge_shards_partial.py"] == "launched"
+    assert SLOW_FIXTURE_SECONDS == 300
+
+
 @pytest.mark.parametrize(("module", "fixture"), SLOW_FIXTURES.items())
 def test_each_listed_module_defines_its_slow_fixture(module: str, fixture: str) -> None:
     source = (Path(__file__).parent / module).read_text(encoding="utf-8")
