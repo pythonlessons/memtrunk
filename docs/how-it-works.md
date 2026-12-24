@@ -9,6 +9,7 @@ This page explains how the hooks, the warm service and a recall work, and what l
 - [The warm service](#the-warm-service)
 - [How a recall works](#how-a-recall-works)
 - [Where the data lives](#where-the-data-lives)
+- [Secrets in stored memories](#secrets-in-stored-memories)
 - [Check the state](#check-the-state)
 - [What leaves your machine](#what-leaves-your-machine)
 - [What the hooks cost](#what-the-hooks-cost)
@@ -474,6 +475,68 @@ The hooks use the database `~/.memtrunk/memtrunk.db`. The model cache is `~/.mem
 `MEMORY_LOCAL_EMBEDDER_CACHE_DIR` moves the cache and must be an absolute path.
 When an older version wrote memory to `./data`, the new install does not read it.
 See [Upgrade notes](upgrading.md#upgrade-notes).
+
+## Secrets in stored memories
+
+The scrub covers the text that a model reply gives. Such text passes the scrub before it is
+embedded, compared, shown in a prompt or stored. This applies to digests, roll-ups, facts,
+decisions, procedures, agent reports, and the graph names and concepts of these rows. Stored text
+passes it again when it goes into a prompt. Direct ingest uses the same scrub for the text that you
+send. Graph names and concepts that come from a captured turn do not pass it. The scrub replaces
+each secret with `***redacted***`.
+
+The scrub finds these forms:
+
+- Keys that start with a known prefix such as `sk-` or `Bearer`, and tokens of common code hosts
+  and chat tools such as `ghp_` tokens.
+- JWTs, AWS access key ids, dotted hex keys and PEM private keys.
+- The password in a URL, `X-API-Key` values, `Authorization: Basic` values and token segments of a
+  proxy URL.
+- The value of a secret key name such as `PASSWORD`, `TOKEN`, `API_KEY` or `CLIENT_SECRET`, after
+  `=` or `:` or in quotes.
+
+A value looks random when it holds an upper-case letter, a lower-case letter and a digit, or a
+letter, a digit and a symbol other than `_ - . / : ,`.
+
+- After `=` or in quotes, a value of 8 or more characters that looks random is hidden.
+- After `:` without quotes, a value of 8 to 15 characters is hidden when it looks random and holds
+  at least 2 digits. A name such as `Base64Url` stays.
+- Some longer values are hidden by other rules too.
+
+The scrub works on patterns, so it cannot find every secret. These forms stay visible:
+
+- A value under 8 characters, and a value of letters only.
+- After `=` or in quotes, a value that does not look random. From 16 characters the longer gate of
+  its key, or a run of 20 letters and digits with 4 digits, can still hide it.
+- After `:` without quotes, a value of 8 to 15 characters that does not look random, has fewer than
+  2 digits or is a name such as `Base64Url`.
+- After `:` without quotes, a value of 16 or more characters that fails the longer gate of its key
+  and is no run of 20 letters and digits with 4 digits.
+- An unquoted value that a bracket cuts, such as a call, unless its first part passes the gate of
+  16 characters.
+- A file path: a value that starts with `~/`, `./`, `../` or a common root directory such as
+  `/home/` or `/etc/`, and holds path characters only.
+- A placeholder such as `$NAME`, `${NAME}`, `%NAME%` or `<name>`, when it is quoted or under 16
+  characters.
+- A quoted value with whitespace or a quote of its own kind, over 4096 characters, or inside quotes
+  that are escaped twice.
+- A camelCase key name (`clientSecret=...`), a key name that the list does not hold (`PWD`,
+  `passphrase`), and the `:=` and `=>` separators.
+- Quotes written as XML entities, as a model reply can hold them
+  (`&quot;password&quot;: &quot;...&quot;`).
+- A `KEY=value` that follows an AWS key id with no separator between them.
+- Credentials passed as `curl -u user:pass`.
+- The part of a PEM private key body beyond 4096 characters.
+- A secret that the text states without a key name, when it has no known shape.
+
+The scrub can also hide normal text. For example, it hides the value in
+`next_token=page2&limit=100`.
+
+A captured turn is not a derived memory. Direct ingest scrubs the turns that you send to it. The
+capture seam of a host application stores each turn as the host passes it, so the host must redact
+it. The memory row of such a turn, its embedding, its concepts and its graph names use that text.
+The digest model and the agent report model also read it. The scrub does not change rows that are
+already stored, so recall can still show a secret that an old row holds.
 
 ## Check the state
 

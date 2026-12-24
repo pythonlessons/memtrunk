@@ -1,7 +1,7 @@
 """The consolidation digest body is credential-scrubbed once, at assembly, before it is
 embedded, stored, mined for concepts, or fed to the synthesis reduce pass.
 
-The canary is synthetic: it matches the ``sk-`` credential shape ``scrub_secrets_text``
+The canary is synthetic: it matches the ``sk-`` credential shape that the storage scrub
 redacts and is not a real credential. No provider, network, or embedding model is used:
 the summarizer, embedder, and row insert are stubbed at the ``consolidation`` module seam.
 """
@@ -142,7 +142,7 @@ class TestDigestBodyScrub:
     async def test_scrub_bypassed_lets_the_canary_through(self, harness, monkeypatch):
         """Negative control: with the scrub neutered the same run observes the canary at every
         sink, so the absence assertions above discriminate rather than pass vacuously."""
-        monkeypatch.setattr(consolidation, "scrub_secrets_text", lambda text: text)
+        monkeypatch.setattr(consolidation, "scrub_derived_text", lambda text: text)
         await _digest_and_store(_DIGEST_WITH_CANARY, synthesis_candidates=[object()])
         assert _CANARY_TAIL in harness.rows[0]["content"]
         assert any(_CANARY_TAIL in text for text in harness.embedded)
@@ -161,7 +161,7 @@ class TestDigestBodyScrub:
         def _boom(text):
             raise RuntimeError("scrub failed")
 
-        monkeypatch.setattr(consolidation, "scrub_secrets_text", _boom)
+        monkeypatch.setattr(consolidation, "scrub_derived_text", _boom)
         with pytest.raises(RuntimeError, match="scrub failed"):
             await _digest_and_store(_DIGEST_WITH_CANARY)
         assert harness.rows == []

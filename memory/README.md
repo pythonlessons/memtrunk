@@ -238,6 +238,14 @@ ingest API accepts only `working`, `episodic`, `semantic`, `procedural` and `kno
 list of a project leaves restatements out of its counts. A session that holds only restatements
 stays in the list, so that you can erase it.
 
+### Secrets in derived memories
+
+Each derived row passes `scrub_for_storage` (`shared/text_scrub.py`) before the quality gate, the
+embedding, the duplicate check, a prompt and the insert. A writer of a claim, a digest or a name
+calls `scrub_derived_text`, which returns an empty string when only a redaction remains. The writer
+then drops the record. A new writer of a derived row must call it. The forms and the limits are in
+[Secrets in stored memories](https://github.com/pythonlessons/memtrunk/blob/main/docs/how-it-works.md#secrets-in-stored-memories).
+
 ### Known facts in a prompt
 
 The digest, the facts of an agent report and the subagent turn facts can show stored facts to the
