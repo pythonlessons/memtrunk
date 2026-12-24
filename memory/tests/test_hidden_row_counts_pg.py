@@ -228,7 +228,8 @@ async def test_each_count_reads_the_user_through_an_index_and_the_hidden_rows_th
         assert not [kind for kind, relation in kinds if kind == "Seq Scan"], (name, kinds)
         assert any("Index" in kind or "Bitmap" in kind for kind, _ in kinds), (name, kinds)
     if name != "embedding":
-        total, hidden = (_node_types(plan) for plan in plans)
+        # The third statement counts the restatements, which the count also leaves out.
+        total, hidden, restated = (_node_types(plan) for plan in plans)
         assert "Index Only Scan" in {kind for kind, _ in total}, (name, total)
         assert HIDDEN_INDEX in {relation for _, relation in hidden}, (name, hidden)
-        assert HIDDEN_INDEX not in {relation for _, relation in total}
+        assert HIDDEN_INDEX not in {relation for _, relation in [*total, *restated]}

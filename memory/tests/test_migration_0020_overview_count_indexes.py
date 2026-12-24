@@ -241,8 +241,9 @@ def _squash(text: str) -> str:
 async def _statement_of(read, db_engine, *, statements: int = 1) -> tuple[str, dict]:  # noqa: ANN001
     """The PostgreSQL text and the bound parameters of the first statement that a read runs.
 
-    A count that excludes the hidden rows of the subagent turn-facts stage runs a second statement
-    for the hidden rows. The first statement is the one that the partial index of this revision serves.
+    A count runs a second statement for the hidden rows of the subagent turn-facts stage and a
+    third one for the restatements. The first statement is the one that the partial index of this
+    revision serves.
     """
     seen: list = []
     engine = db_engine.sync_engine
@@ -265,7 +266,7 @@ async def test_the_knowledge_type_count_keeps_the_predicate_of_its_partial_index
         _KNOWLEDGE_TYPE
     ]
 
-    sql, _ = await _statement_of(stats.knowledge_type_counts, db_engine, statements=2)
+    sql, _ = await _statement_of(stats.knowledge_type_counts, db_engine, statements=3)
 
     assert _squash(predicate) in sql
 

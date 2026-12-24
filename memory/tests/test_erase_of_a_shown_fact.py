@@ -1,9 +1,9 @@
 """An erase of a fact that a prompt showed, during the model call, leaves no erased text.
 
-The digest, the report facts and the turn facts show stored facts of the user in their prompts.
-A fact can come from another session, so the check of the own sources does not see its erase.
-The model is fake, but the prompt and the reply parser are real. The PostgreSQL case is in
-test_memory_retention_pg.py.
+The digest, the report facts and the turn facts show stored facts of their own session in their
+prompts. A delete can take such a fact and leave every source of the writer, so the check of the
+own sources does not see it. The model is fake, but the prompt and the reply parser are real. The
+PostgreSQL case is in test_memory_retention_pg.py.
 """
 
 # ruff: noqa: F811 -- the imported fixtures are requested by name
@@ -44,6 +44,7 @@ from tests.erase_race_support import (
     add_row,
     allow_deep,
     count,
+    drop_fact,
     during,
     erase,
     install,
@@ -52,11 +53,13 @@ from tests.erase_race_support import (
     seed_turns,
     stored,
 )
+from tests.restated_support import fact
 from tests.test_erase_during_model_call import db_path, sm  # noqa: F401 (fixtures)
 
 WRITERS = ("digest", "report", "turns")
 UNSHOWN = "s-unshown"
 KEPT_REPORT = "The subagent checked the staging cluster of the billing service in Frankfurt."
+FACT_DIGEST = "A digest of one session."  # the source that seed_fact stores
 DERIVED_ROLES = ("summary", "fact", "procedure")
 
 
@@ -154,7 +157,7 @@ async def _derived(sm: Sessionmaker) -> list[tuple[str, str]]:
         SessionMemory.role.in_(DERIVED_ROLES), SessionMemory.sessionId.is_distinct_from(ERASED)
     )
     async with sm() as session:
-        rows = await session.execute(statement.where(SessionMemory.content != FACT))
+        rows = await session.execute(statement.where(SessionMemory.content.not_in((FACT, FACT_DIGEST, SHORT_FACT, LONG_FACT))))
         return sorted((role, content) for role, content in rows)
 
 
@@ -167,21 +170,22 @@ def _stored_from_the_repeating_reply(writer: str) -> list[tuple[str, str]]:
     )
 
 
-# The kind of erase and the project of the shown fact. The bucket of rows with no project can
-# be deleted alone, so that erase takes the shown fact and leaves every source of the writer.
-ERASE_KINDS = {
-    "session": PROJECT,
-    "no-project-bucket": None,
-    "project": PROJECT,
-    "purge": PROJECT,
-}
+async def _seed_shown_fact(sm: Sessionmaker, content: str = FACT) -> int:
+    """A fact of the session of the writer, so its prompt shows it."""
+    # Its source digest is one of the session of the writer. A synthesis would roll it up.
+    await api.set_memory_settings({"memorySynthesisEnabled": False})
+    return await seed_fact(sm, content, session_id=KEPT)
 
 
-async def _erase(sm: Sessionmaker, kind: str) -> None:
-    if kind == "no-project-bucket":
-        await erase(sm, "project", project="(none)")
+# "fact" takes the shown fact alone. The other kinds take the sources of the writer too.
+ERASE_KINDS = ("fact", "session", "project", "purge")
+
+
+async def _erase(sm: Sessionmaker, kind: str, fact_id: int) -> None:
+    if kind == "fact":
+        await drop_fact(sm, fact_id)
     else:
-        await erase(sm, kind)
+        await erase(sm, kind, session_id=KEPT)
 
 
 @pytest.mark.parametrize("kind", ERASE_KINDS)
@@ -190,8 +194,8 @@ async def test_an_erase_of_a_shown_fact_leaves_no_erased_text(
     sm, monkeypatch, name: str, kind: str
 ) -> None:
     writer = await Writer(sm, monkeypatch, name).seed()
-    await seed_fact(sm, project=ERASE_KINDS[kind])
-    model = PromptModel(lambda: _erase(sm, kind))
+    fact_id = await _seed_shown_fact(sm)
+    model = PromptModel(lambda: _erase(sm, kind, fact_id))
 
     assert not await writer.run(model)
 
@@ -203,7 +207,7 @@ async def test_an_erase_of_a_shown_fact_leaves_no_erased_text(
 @pytest.mark.parametrize("name", WRITERS)
 async def test_without_an_erase_the_writer_stores_its_rows(sm, monkeypatch, name: str) -> None:
     writer = await Writer(sm, monkeypatch, name).seed()
-    await seed_fact(sm)
+    await _seed_shown_fact(sm)
     # A row of another user with the same text must not join the check, or each run discards.
     other = await add_row(sm, userId="other-user", role="fact", tier="semantic", content=FACT)
     model = PromptModel()
@@ -221,7 +225,7 @@ async def test_an_erase_of_a_fact_that_was_not_shown_keeps_the_rows(
     sm, monkeypatch, name: str
 ) -> None:
     writer = await Writer(sm, monkeypatch, name).seed()
-    await seed_fact(sm)
+    await _seed_shown_fact(sm)
     unshown = "The ferry terminal of the harbour office closes at nine."
     await seed_fact(sm, unshown, session_id=UNSHOWN, project=OTHER_PROJECT)
     model = PromptModel(lambda: erase(sm, "session", session_id=UNSHOWN, project=OTHER_PROJECT))
@@ -266,7 +270,7 @@ async def test_a_change_of_a_shown_fact_does_not_discard(
     sm, monkeypatch, name: str, change: Callable[[Any, int], Awaitable[None]]
 ) -> None:
     writer = await Writer(sm, monkeypatch, name).seed()
-    fact_id = await seed_fact(sm)
+    fact_id = await _seed_shown_fact(sm)
 
     async def apply() -> None:
         async with sm() as session, session.begin():
@@ -282,8 +286,8 @@ async def test_a_fact_erased_before_the_second_read_is_not_shown(
     sm, monkeypatch, name: str
 ) -> None:
     writer = await Writer(sm, monkeypatch, name).seed()
-    await seed_fact(sm)
-    during(monkeypatch, session_memory, "top_known_facts", lambda: erase(sm, "session"))
+    fact_id = await _seed_shown_fact(sm)
+    during(monkeypatch, session_memory, "top_known_facts", lambda: drop_fact(sm, fact_id))
     model = PromptModel()
 
     assert await writer.run(model)
@@ -295,7 +299,7 @@ async def test_a_fact_erased_before_the_second_read_is_not_shown(
 @pytest.mark.parametrize("name", WRITERS)
 async def test_a_failed_second_read_shows_no_fact(sm, monkeypatch, name: str) -> None:
     writer = await Writer(sm, monkeypatch, name).seed()
-    await seed_fact(sm)
+    await _seed_shown_fact(sm)
     broken = AsyncMock(side_effect=RuntimeError("database is gone"))
     monkeypatch.setattr(consolidation, "shown_fact_rows", broken)
     model = PromptModel()
@@ -316,8 +320,8 @@ async def test_an_empty_block_never_discards(
 ) -> None:
     await api.set_memory_settings(setting)
     writer = await Writer(sm, monkeypatch, name).seed()
-    await seed_fact(sm)
-    model = PromptModel(lambda: erase(sm, "session"))
+    fact_id = await _seed_shown_fact(sm)
+    model = PromptModel(lambda: drop_fact(sm, fact_id))
 
     assert await writer.run(model)
 
@@ -328,11 +332,11 @@ async def test_an_empty_block_never_discards(
 @pytest.mark.parametrize("name", WRITERS)
 async def test_a_shown_fact_is_found_by_its_stored_text(sm, monkeypatch, name: str) -> None:
     writer = await Writer(sm, monkeypatch, name).seed()
-    fact_id = await seed_fact(sm)
+    fact_id = await _seed_shown_fact(sm)
     async with sm() as session, session.begin():
         statement = update(SessionMemory).where(SessionMemory.id == fact_id)
         await session.execute(statement.values(content=f"  {FACT}\n"))
-    model = PromptModel(lambda: erase(sm, "session"))
+    model = PromptModel(lambda: drop_fact(sm, fact_id))
 
     assert not await writer.run(model)
 
@@ -342,16 +346,16 @@ async def test_a_shown_fact_is_found_by_its_stored_text(sm, monkeypatch, name: s
 
 async def test_an_erase_of_a_shown_fact_discards_a_shadow_run(sm, monkeypatch) -> None:
     writer = await Writer(sm, monkeypatch, "turns", mode="shadow").seed()
-    await seed_fact(sm)
+    fact_id = await _seed_shown_fact(sm)
 
-    assert not await writer.run(PromptModel(lambda: erase(sm, "session")))
+    assert not await writer.run(PromptModel(lambda: drop_fact(sm, fact_id)))
 
     assert await leaks(sm) == []
     assert await _derived(sm) == []
 
 
 async def _seed_subagent_fact(sm: Sessionmaker) -> int:
-    fact_id = await seed_fact(sm)
+    fact_id = await _seed_shown_fact(sm)
     async with sm() as session, session.begin():
         statement = update(SessionMemory).where(SessionMemory.id == fact_id)
         await session.execute(statement.values(originClass="agent", sessionKind="subagent"))
@@ -387,7 +391,8 @@ async def test_an_erase_of_a_decayed_subagent_fact_still_discards(
 
     async def retire_and_erase() -> None:
         await _retire(sm, fact_id)
-        await erase(sm, "session")
+        async with sm() as session, session.begin():
+            await session_memory.delete_subagent_hidden_rows(session, user_id=USER, ids=[fact_id])
 
     assert not await writer.run(PromptModel(retire_and_erase))
 
@@ -399,14 +404,12 @@ SHORT_FACT = "The ferry terminal of the harbour office closes at nine."
 LONG_FACT = "The night bus of the central station departs from the second platform at eleven."
 
 
-async def _seed_two_facts_and_room_for_one(sm: Sessionmaker) -> dict[str, str]:
-    """Two facts of two sessions and a budget that renders one of them, whichever is first."""
-    sessions = {SHORT_FACT: "s-first", LONG_FACT: "s-second"}
-    for content, session_id in sessions.items():
-        await seed_fact(sm, content, session_id=session_id)
+async def _seed_two_facts_and_room_for_one(sm: Sessionmaker) -> dict[str, int]:
+    """Two facts of the session and a budget that renders one of them, whichever is first."""
+    fact_ids = {content: await _seed_shown_fact(sm, content) for content in (SHORT_FACT, LONG_FACT)}
     room = len(f"<known_fact>{LONG_FACT}</known_fact>")
     await api.set_memory_settings({"memoryKnownFactsMaxChars": room})
-    return sessions
+    return fact_ids
 
 
 @pytest.mark.parametrize("name", WRITERS)
@@ -414,18 +417,18 @@ async def test_an_erase_of_a_fact_that_the_budget_cut_keeps_the_rows(
     sm, monkeypatch, name: str
 ) -> None:
     writer = await Writer(sm, monkeypatch, name).seed()
-    sessions = await _seed_two_facts_and_room_for_one(sm)
+    fact_ids = await _seed_two_facts_and_room_for_one(sm)
     model = PromptModel()
 
     async def erase_the_cut_fact() -> None:
-        (cut,) = [content for content in sessions if content not in model.prompts[0]]
-        await erase(sm, "session", session_id=sessions[cut])
+        (cut,) = [content for content in fact_ids if content not in model.prompts[0]]
+        await drop_fact(sm, fact_ids[cut])
 
     model.hook = erase_the_cut_fact
 
     assert await writer.run(model)
 
-    assert await count(sm, SessionMemory, SessionMemory.content.in_(sessions)) == 1
+    assert await count(sm, SessionMemory, SessionMemory.content.in_(fact_ids)) == 1
 
 
 @pytest.mark.parametrize("name", WRITERS)
@@ -433,13 +436,13 @@ async def test_a_cut_fact_does_not_take_the_place_of_an_erased_one(
     sm, monkeypatch, name: str
 ) -> None:
     writer = await Writer(sm, monkeypatch, name).seed()
-    sessions = await _seed_two_facts_and_room_for_one(sm)
+    await _seed_two_facts_and_room_for_one(sm)
     real = session_memory.top_known_facts
 
     async def top(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
         rows = await real(*args, **kwargs)
         assert len(rows) == 2
-        await erase(sm, "session", session_id=sessions[rows[0]["content"]])
+        await drop_fact(sm, rows[0]["id"])
         return rows
 
     monkeypatch.setattr(session_memory, "top_known_facts", top)
@@ -504,10 +507,10 @@ async def _spend(sm: Sessionmaker) -> float:
 
 async def test_a_discarded_digest_runs_one_more_time_without_the_fact(sm, monkeypatch) -> None:
     writer = await Writer(sm, monkeypatch, "digest").seed()
-    await seed_fact(sm)
+    fact_id = await _seed_shown_fact(sm)
     kept_fact = "The release train of the billing service leaves on Monday."
-    await seed_fact(sm, kept_fact, session_id=UNSHOWN)
-    model = PromptModel(lambda: erase(sm, "session"))
+    await _seed_shown_fact(sm, kept_fact)
+    model = PromptModel(lambda: drop_fact(sm, fact_id))
 
     assert not await writer.run(model)
 
@@ -537,8 +540,8 @@ async def test_a_discarded_run_keeps_its_reservation_and_makes_no_second_call(
     sm, monkeypatch, name: str
 ) -> None:
     writer = await Writer(sm, monkeypatch, name).seed()
-    await seed_fact(sm)
-    model = PromptModel(lambda: erase(sm, "session"))
+    fact_id = await _seed_shown_fact(sm)
+    model = PromptModel(lambda: drop_fact(sm, fact_id))
 
     assert not await writer.run(model)
 
@@ -557,9 +560,9 @@ async def test_a_new_row_with_the_id_and_text_of_a_shown_fact_does_not_pass(
     """SQLite gives the freed id to the fact that the same digest inserts. That row then equals
     the erased one in every column that a source turn is compared by."""
     writer = await Writer(sm, monkeypatch, "digest").seed()
-    await seed_fact(sm)
+    fact_id = await _seed_shown_fact(sm)
 
-    assert not await writer.run(Model(lambda: erase(sm, "session")))
+    assert not await writer.run(Model(lambda: drop_fact(sm, fact_id)))
 
     assert await leaks(sm) == []
     assert await _derived(sm) == []
@@ -568,20 +571,14 @@ async def test_a_new_row_with_the_id_and_text_of_a_shown_fact_does_not_pass(
 async def test_a_new_row_with_the_id_of_the_erased_report_does_not_pass(sm, monkeypatch) -> None:
     """A shown fact that takes the freed id of the report is a row of the check too. Its row
     must not answer for the report."""
-    await seed_fact(sm)
+    await seed_fact(sm)  # a row of another session, so the freed id is the one of the report
     writer = await Writer(sm, monkeypatch, "report").seed()
+    await fact(sm, "The harbour office has two doors.", sessionId=KEPT)
     later = "The harbour office opens at seven."
 
     async def replace_the_report() -> None:
         await erase(sm, "session", session_id=KEPT)
-        await consolidation.ingest_facts(
-            sm,
-            user_id=USER,
-            facts=[{"text": later, "type": "fact"}],
-            source_ids=[],
-            event_ts=TS,
-            project=PROJECT,
-        )
+        await fact(sm, later, sessionId=KEPT)
 
     during(monkeypatch, session_memory, "top_known_facts", replace_the_report, before=True)
     model = PromptModel()

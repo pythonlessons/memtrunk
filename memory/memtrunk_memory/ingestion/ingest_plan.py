@@ -163,6 +163,9 @@ class IngestPlan:
     in the database) or a pending row of this plan (no ``id`` yet, so apply merges it in place).
     The same row can appear more than once.
 
+    *verbatim_claims* holds the row of each of those claims, in the same order. *targets* holds
+    each committed row that a claim can fold into, as it was read before the adjudicator call.
+
     *new_rows* are the rows apply may insert, one for each claim that did not fold verbatim.
     *staged* holds the claims among them that have candidates, as ``(new_row, by_ref)``.
     *by_ref* maps the batch-local reference that the prompt showed to the candidate row.
@@ -181,6 +184,8 @@ class IngestPlan:
     source_session_id: str | None
     model: str | None
     verbatim_folds: list[dict[str, Any]]
+    verbatim_claims: list[dict[str, Any]]
+    targets: dict[int, dict[str, Any]]
     new_rows: list[dict[str, Any]]
     staged: list[tuple[dict[str, Any], dict[int, dict[str, Any]]]]
     claim_pairs: list[ClaimPair]
@@ -199,6 +204,7 @@ class PlanOutcome(NamedTuple):
 
 def plan_outcome(plan: IngestPlan) -> PlanOutcome:
     """The rows *plan* would insert, the claims it folds and the retirements it would write.
+    The rows leave out the restatement that a fold into a fact of another session writes.
 
     Walks the verdicts the way `consolidation._apply_ingest_plan` does. A DUPLICATE verdict
     folds its claim, and a REFINEMENT or CORRECTION retires one committed row once.
@@ -249,9 +255,11 @@ async def plan_ingest(
     yet, or this claim's embed failed) contributes no candidates, so it plans a plain insert.
 
     *session*: when given, every read here and the adjudicator's own reads run on it.
-    *row_extra* adds columns to every NEW row. A fold never carries them.
+    *row_extra* adds columns to every NEW row. A fold never adds them to its match. The
+    restatement that a fold can write is a new row and carries them.
     """
     # Per call, so a patched repository function reaches the plan.
+    from ..repositories.restatement import stored_rows  # noqa: PLC0415
     from ..repositories.session_memory import (  # noqa: PLC0415
         get_semantic_facts,
         nearest_semantic_facts,
@@ -280,6 +288,7 @@ async def plan_ingest(
     )
     model = hooks.current_model()
     verbatim_folds: list[dict[str, Any]] = []
+    verbatim_claims: list[dict[str, Any]] = []
     new_rows: list[dict[str, Any]] = []
     # Outcomes of rows the end-of-batch insert has yet to write: true only once that insert
     # commits, so apply records them last.
@@ -303,10 +312,6 @@ async def plan_ingest(
                 min_similarity=floor,
                 session=session,
             )
-        if (match := hooks.verbatim_match(text, vec, candidates, existing, ceiling)) is not None:
-            verbatim_folds.append(match)
-            changed += 1
-            continue
         new_row = {
             "sessionContentId": None,
             "userId": user_id,
@@ -327,6 +332,11 @@ async def plan_ingest(
             "originClass": origin_class,
             **(row_extra or {}),
         }
+        if (match := hooks.verbatim_match(text, vec, candidates, existing, ceiling)) is not None:
+            verbatim_folds.append(match)
+            verbatim_claims.append(new_row)
+            changed += 1
+            continue
         new_rows.append(new_row)
         existing.append(new_row)
         changed += 1
@@ -353,6 +363,16 @@ async def plan_ingest(
         )
         staged.append((new_row, by_ref))
 
+    matched = [*verbatim_folds, *(row for _, by_ref in staged for row in by_ref.values())]
+    texts_read = {row_id: row["content"] for row in matched if (row_id := row.get("id"))}
+    targets: dict[int, dict[str, Any]] = {}
+    if texts_read and session is not None:
+        targets = await stored_rows(session, user_id, texts_read, with_hidden=True)
+    elif texts_read:
+        async with sm() as owned:
+            targets = await stored_rows(owned, user_id, texts_read, with_hidden=True)
+    # SQLite can give the id of a candidate to a new row between its read and this one.
+    targets = {i: row for i, row in targets.items() if row["content"] == texts_read[i]}
     verdicts = await hooks.adjudicate(sm, user_id=user_id, pairs=claim_pairs, session=session)
     return IngestPlan(
         user_id=user_id,
@@ -363,6 +383,8 @@ async def plan_ingest(
         source_session_id=source_session_id,
         model=model,
         verbatim_folds=verbatim_folds,
+        verbatim_claims=verbatim_claims,
+        targets=targets,
         new_rows=new_rows,
         staged=staged,
         claim_pairs=claim_pairs,

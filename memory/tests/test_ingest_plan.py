@@ -175,7 +175,8 @@ async def test_the_plan_outcome_matches_what_the_apply_step_writes(
     assert (len(outcome.rows), outcome.folded, outcome.would_supersede) == (rows, folded, retired)
 
     await _ingest(*incoming, source_ids=[7])
-    after = await _rows()
+    # A fold of a claim of another session also writes a restatement, which the plan does not count.
+    after = [row for row in await _rows() if row.tier != "restated"]
     assert len(after) - len(base) == len(outcome.rows)
     assert sum(row.reinforcements for row in after) - sum(r.reinforcements for r in base) >= (
         outcome.folded
@@ -195,7 +196,10 @@ async def test_ingest_facts_hands_its_own_patchable_seams_to_the_plan(db_engine,
     await _ingest(PRIYA)
 
     assert seen == [PRIYA]
-    assert [row.content for row in await _rows()] == [MARIA]
+    assert [(row.content, row.tier) for row in await _rows()] == [
+        (MARIA, "semantic"),
+        (PRIYA, "restated"),
+    ]
 
 
 async def test_row_extra_reaches_facts_and_procedures_and_never_a_fold(db_engine):
@@ -211,10 +215,12 @@ async def test_row_extra_reaches_facts_and_procedures_and_never_a_fold(db_engine
         row_extra={"sessionKind": "subagent"},
     )
 
-    kinds = {row.content: row.sessionKind for row in await _rows()}
-    assert kinds[MARIA] is None
-    assert kinds[UNRELATED] == "subagent"
-    assert kinds["Run the migration before the deploy"] == "subagent"
+    kinds = {(row.content, row.tier): row.sessionKind for row in await _rows()}
+    assert kinds[(MARIA, "semantic")] is None
+    # The second claim of MARIA comes from an unknown session, so it has a row of its own.
+    assert kinds[(MARIA, "restated")] == "subagent"
+    assert kinds[(UNRELATED, "semantic")] == "subagent"
+    assert kinds[("Run the migration before the deploy", "procedural")] == "subagent"
 
 
 async def test_a_planning_failure_writes_nothing_and_returns_zero(db_engine, monkeypatch):

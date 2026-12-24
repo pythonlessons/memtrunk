@@ -245,10 +245,11 @@ runs and each search uses the vector index. The count only picks the plan. Both 
 filter of the search. The count skips some rows with no project, so an exact scan can read more rows
 than the cap.
 
-The same choice serves the dense search of a recall, the nearest facts of the duplicate check and
-the known facts of a digest. The two fact searches read the latest semantic and procedural rows.
-Above the cap, they use the smaller index `ix_session_memory_facts_hnsw_half`, which holds only
-these rows. The chunk search does not use the cap.
+The same choice serves the dense search of a recall and the nearest facts of the duplicate check.
+The fact search reads the latest semantic and procedural rows. Above the cap, it uses the smaller
+index `ix_session_memory_facts_hnsw_half`, which holds only these rows. The chunk search does not use
+the cap. The [known facts of a digest](../memory/README.md#known-facts-in-a-prompt) do not use it
+either. That lookup compares each fact of one session with the query.
 
 ### Optional settings for the blocks
 

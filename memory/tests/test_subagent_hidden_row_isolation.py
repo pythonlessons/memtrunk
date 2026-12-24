@@ -10,7 +10,7 @@ test_session_memory_reader_census.py.
 from __future__ import annotations
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from memtrunk_memory import hooks_cli
 from memtrunk_memory.clients.embedder_client import (
@@ -131,14 +131,23 @@ async def test_the_final_gate_and_the_fact_reads_skip_the_hidden_row(ids):
         sm, user_id=USER, query_vector=vector, embedding_model=model, limit=10
     )
     assert {row["id"] for row in nearest} == {ids["live"]}
-    top = await repo.top_known_facts(
-        sm, user_id=USER, query_vector=vector, embedding_model=model, limit=10
-    )
-    assert [row["content"] for row in top] == [LIVE_TEXT]
     swept = await repo.unswept_derived_rows(sm, user_id=USER, embedding_model=model)
     assert {row["id"] for row in swept} == {ids["live"]}
     page = await repo.latest_derived_text_page(sm, user_id=USER, after_id=0, limit=10)
     assert {row_id for row_id, _text in page} == {ids["live"]}
+    # The known facts are those of one session, so all rows of the fixture join that session.
+    async with sm() as session, session.begin():
+        await session.execute(update(SessionMemory).values(sessionId="s-iso", sourceIds=[]))
+    top = await repo.top_known_facts(
+        sm,
+        user_id=USER,
+        session_id="s-iso",
+        project=PROJECT,
+        query_vector=vector,
+        embedding_model=model,
+        limit=10,
+    )
+    assert [row["content"] for row in top] == [LIVE_TEXT]
 
 
 async def test_the_overview_counts_and_the_browse_skip_the_hidden_row_and_keep_the_closed_one(ids):

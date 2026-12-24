@@ -183,6 +183,21 @@ CLASSIFIED: dict[str, dict[str, tuple[str, ...]]] = {
     f"{REPOS}label_stat.py": {
         "delete_memory_labels_for_project": _PURGE,
     },
+    f"{REPOS}restatement.py": {
+        "stored_rows": ("id-list-lookup", "explicit ids of targets and sources"),
+        "facts_of_session": _GATED,
+        "_restatement_of": (
+            "other-tier-only",
+            "reads restatements, which a hidden row never is",
+            "MEMORY_RESTATED_TIER",
+        ),
+        "hand_over": (
+            "other-tier-only",
+            "reads restatements, which a hidden row never is",
+            "MEMORY_RESTATED_TIER",
+        ),
+        "_doomed_states": ("archive-or-purge", "rows that the running delete removes, no text"),
+    },
     f"{REPOS}session_erasure.py": {
         "inventory": (
             "archive-or-purge",
@@ -200,7 +215,6 @@ CLASSIFIED: dict[str, dict[str, tuple[str, ...]]] = {
     },
     DENSE: {
         "_build_dense_search_sql": _LEG,
-        "_build_top_known_facts_sql": _GATED,
     },
     BACKLOG: {
         "first_enrichable_turn_id": _ELIGIBLE,

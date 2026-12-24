@@ -5,12 +5,14 @@ switch of test_migration_revisions_pg.py). The module migrates its own scratch d
 so the half-precision index of revision 0011_halfvec_parent_hnsw exists. The SQL-text tests in
 test_dense_search_sql.py cannot show these facts:
 
-* the rows that ``nearest_semantic_facts``, ``dense_search`` and ``top_known_facts`` return equal
-  a brute-force cosine reference, with the full-precision similarity;
+* the rows that ``nearest_semantic_facts`` and ``dense_search`` return equal a brute-force cosine
+  reference, with the full-precision similarity;
+* ``top_known_facts`` ranks the facts of one session only, so a closer fact of another session or
+  with sources of two sessions is not in the known-facts block;
 * the index scan stops at LIMIT instead of running to ``hnsw.max_scan_tuples`` when few rows
   clear the floor, because the floor does not sit in the scan;
 * above the cap of the exact scan, the dense builder plans on
-  ``ix_session_memory_embedding_hnsw_half``, the fact searches plan on the partial index
+  ``ix_session_memory_embedding_hnsw_half``, the fact search plans on the partial index
   ``ix_session_memory_facts_hnsw_half``, and the chunk builder uses neither;
 * revision 0025_facts_hnsw_index goes up and down, replaces an invalid leftover and lets writes
   go on while it builds;
@@ -38,8 +40,9 @@ from typing import Any
 import asyncpg
 import pytest
 import pytest_asyncio
-from sqlalchemy import delete, text
+from sqlalchemy import delete, event, text
 
+from memtrunk_memory.repositories import restatement
 from memtrunk_memory.repositories import session_memory as sm_repo
 from memtrunk_memory.repositories.dense_scope import prefer_exact_scan
 from memtrunk_memory.repositories.lexical_query import lexical_statement
@@ -48,7 +51,6 @@ from memtrunk_memory.repositories.session_memory import (
     _build_dense_search_chunks_sql,
     _build_dense_search_sql,
     _build_nearest_semantic_facts_sql,
-    _build_top_known_facts_sql,
     _pgvector_literal,
     _project_sql_params,
     _tier_list,
@@ -154,7 +156,8 @@ _NO_TIME_LIMIT = text("SET LOCAL statement_timeout = 0")
 
 
 async def _seed(sm, owner: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Insert *rows* (keys: vec, tier, project, latest, model) and return them with ids."""
+    """Insert *rows* (keys: vec, tier, project, latest, model, session, sources) and return them
+    with ids."""
     orm_rows = [
         SessionMemory(
             userId=owner,
@@ -167,6 +170,8 @@ async def _seed(sm, owner: str, rows: list[dict[str, Any]]) -> list[dict[str, An
             embedding=row["vec"],
             embeddingModel=row.get("model", _MODEL),
             isLatest=row.get("latest", True),
+            sessionId=row.get("session"),
+            sourceIds=row.get("sources"),
         )
         for i, row in enumerate(rows)
     ]
@@ -348,23 +353,141 @@ async def test_dense_search_returns_the_reference_rows_with_full_precision_simil
     )
 
 
-async def test_top_known_facts_returns_the_reference_order(pg_sessionmaker, user_id) -> None:
+@pytest.mark.parametrize("project", ["pA", None], ids=["a-project", "no-project"])
+async def test_top_known_facts_returns_the_reference_order_of_one_session(
+    pg_sessionmaker, user_id, project
+) -> None:
     rng = random.Random(20261119)
     query, query_few = _unit(rng), _unit(rng)
-    rows = await _seed(pg_sessionmaker, user_id, _pool(rng, query, query_few))
+    far = {"vec": _unit(rng), "tier": "episodic", "project": project}
+    own_source, other_source, no_session = [
+        row["id"]
+        for row in await _seed(
+            pg_sessionmaker,
+            user_id,
+            [far | {"session": "s1"}, far | {"session": "s2"}, far],
+        )
+    ]
+    pool = [
+        row | {"project": project if row["project"] == "pA" else "pB", "sources": [own_source]}
+        for row in _pool(rng, query, query_few)
+    ]
+    # A fact with no source has no JSON array in the column.
+    stored = {"vec": _at_similarity(query, 0.975, rng), "tier": "semantic", "project": project}
+    own = await _seed(pg_sessionmaker, user_id, [*pool, stored | {"session": "s1"}])
+    closer = {"vec": _at_similarity(query, 0.9999, rng), "tier": "semantic", "project": project}
+    await _seed(
+        pg_sessionmaker,
+        user_id,
+        [
+            closer | {"sources": [other_source]},
+            closer | {"sources": [own_source, other_source]},
+            closer | {"sources": [own_source, 2**31 - 1]},
+            closer | {"sources": [own_source, no_session]},
+            closer | {"sources": [], "session": "s2"},
+            closer | {"session": "s2"},
+            closer,
+        ],
+    )
 
     got = await top_known_facts(
         pg_sessionmaker,
         user_id=user_id,
+        session_id="s1",
+        project=project,
         query_vector=query,
         embedding_model=_MODEL,
-        project="pA",
         limit=5,
     )
 
-    expected = _reference(rows, query, project="pA", tiers=_DEFAULT_TIERS, limit=5, floor=None)
-    content_by_id = {row["id"]: row["content"] for row in rows}
-    assert [row["content"] for row in got] == [content_by_id[row_id] for row_id, _ in expected]
+    expected = _reference(own, query, project=project, tiers=_DEFAULT_TIERS, limit=5, floor=None)
+    assert [row["id"] for row in got] == [row_id for row_id, _ in expected]
+    assert own[-1]["id"] in [row["id"] for row in got]
+
+
+async def test_a_source_that_is_no_integer_is_an_unknown_source(pg_sessionmaker, user_id) -> None:
+    rng = random.Random(20261224)
+    row = {"vec": _unit(rng), "project": "pA", "session": "s1"}
+    (turn,) = await _seed(pg_sessionmaker, user_id, [row | {"tier": "episodic"}])
+    own = turn["id"]
+    bad = [
+        [str(own)],
+        [None],
+        [float(own)],
+        [own + 0.5],
+        [-own],
+        [2**31],
+        [10**30],
+        [True],
+        [[own]],
+        [{"id": own}],
+        [own, "x"],
+        own,
+        "text",
+        {"id": own},
+    ]
+    fact = row | {"tier": "semantic"}
+    # A fact of the session passes the query by its own session. A fact with no session makes the
+    # query read each of its sources.
+    stored = await _seed(
+        pg_sessionmaker,
+        user_id,
+        [fact | {"sources": sources} for sources in [[own], *bad]]
+        + [fact | {"session": None, "sources": sources} for sources in [*bad, [own, "x"]]],
+    )
+
+    async with pg_sessionmaker() as session:
+        found = await restatement.facts_of_session(session, user_id, "pA", "s1")
+
+    assert found == [stored[0]["id"]]
+
+
+def _rows_read(node: dict[str, Any]) -> int:
+    """The rows that *node* and its children handled, over all their loops."""
+    kinds = ("Actual Rows", "Rows Removed by Filter", "Rows Removed by Join Filter")
+    own = sum(node.get(kind, 0) for kind in kinds) * node.get("Actual Loops", 1)
+    return int(own) + sum(_rows_read(child) for child in node.get("Plans", []))
+
+
+async def test_the_session_facts_query_does_not_compare_each_fact_with_each_session_row(
+    pg_sessionmaker, user_id
+) -> None:
+    rng = random.Random(20261224)
+    row = {"vec": _unit(rng), "project": "pA"}
+    turns, facts = 1000, 400
+    rows = await _seed(
+        pg_sessionmaker,
+        user_id,
+        [row | {"tier": "working", "session": "long"} for _ in range(turns)]
+        + [row | {"tier": "episodic", "session": "other"}],
+    )
+    # The newest facts are of another session, so the query must pass each of them.
+    await _seed(
+        pg_sessionmaker,
+        user_id,
+        [row | {"tier": "semantic", "sources": [rows[0]["id"]]}]
+        + [row | {"tier": "semantic", "sources": [rows[-1]["id"]]} for _ in range(facts)],
+    )
+    await _fresh_table(pg_sessionmaker)
+    seen: list[tuple[str, Any]] = []
+
+    def keep(conn: Any, cursor: Any, statement: str, parameters: Any, *_: Any) -> None:
+        seen.append((statement, parameters))
+
+    engine = db_engine.get_memory_engine()
+    event.listen(engine.sync_engine, "before_cursor_execute", keep)
+    async with pg_sessionmaker() as session:
+        found = await restatement.facts_of_session(session, user_id, "pA", "long")
+    event.remove(engine.sync_engine, "before_cursor_execute", keep)
+    ((statement, parameters),) = [item for item in seen if "json_array_elements" in item[0]]
+
+    async with engine.connect() as connection:
+        explain = f"EXPLAIN (ANALYZE, FORMAT JSON) {statement}"
+        doc = (await connection.exec_driver_sql(explain, parameters)).scalar_one()
+    plan = json.loads(doc) if isinstance(doc, str) else doc
+
+    assert len(found) == 1
+    assert _rows_read(plan[0]["Plan"]) < 10 * (turns + facts)
 
 
 def _find_node(node: dict[str, Any], index_name: str) -> dict[str, Any] | None:
@@ -434,7 +557,7 @@ async def _explain(sm, sql: str, params: dict[str, Any]) -> dict[str, Any]:
     return plan[0]["Plan"]
 
 
-@pytest.mark.parametrize("builder", ["dense", "nearest", "top_known", "chunks"])
+@pytest.mark.parametrize("builder", ["dense", "nearest", "chunks"])
 async def test_each_builder_plans_on_its_half_precision_index_and_the_chunk_builder_does_not(
     pg_sessionmaker, user_id, builder
 ) -> None:
@@ -443,7 +566,7 @@ async def test_each_builder_plans_on_its_half_precision_index_and_the_chunk_buil
     await _seed(
         pg_sessionmaker,
         user_id,
-        # Most rows are not facts, so the fact index is clearly the cheaper one for the known facts.
+        # Most rows are not facts, so the fact index is clearly the cheaper one for the fact search.
         [
             {"vec": _unit(rng), "tier": tier, "project": "pA"}
             for tier in ("semantic", "working", "working", "working")
@@ -462,10 +585,6 @@ async def test_each_builder_plans_on_its_half_precision_index_and_the_chunk_buil
             _build_nearest_semantic_facts_sql(VECTOR_DIM, None, "pA", user_id=user_id),
             {**scope, "limit": 5, "min_similarity": _FLOOR, **project},
         ),
-        "top_known": (
-            _build_top_known_facts_sql(VECTOR_DIM, "pA", user_id=user_id),
-            {**scope, "limit": 5, **project},
-        ),
         "chunks": (
             _build_dense_search_chunks_sql(VECTOR_DIM, "pA", user_id=user_id),
             {**scope, "fanout": 50, "limit": 5, **project},
@@ -475,24 +594,23 @@ async def test_each_builder_plans_on_its_half_precision_index_and_the_chunk_buil
     plan = await _explain(pg_sessionmaker, sql, params)
 
     used = [name for name in (_HNSW_INDEX, _FACT_INDEX) if _find_node(plan, name) is not None]
-    expected = {"dense": [_HNSW_INDEX], "nearest": [_HNSW_INDEX], "top_known": [_FACT_INDEX]}
+    expected = {"dense": [_HNSW_INDEX], "nearest": [_HNSW_INDEX]}
     assert used == expected.get(builder, [])
 
 
 @pytest.mark.parametrize(
-    ("builder", "tiers", "index"),
+    ("tiers", "index"),
     [
-        ("nearest", _DEFAULT_TIERS, _FACT_INDEX),
-        ("nearest", ("semantic",), _FACT_INDEX),
-        ("nearest", ("procedural",), _FACT_INDEX),
-        ("nearest", ("semantic", "episodic"), _HNSW_INDEX),
-        ("nearest", None, _HNSW_INDEX),
-        ("top_known", _DEFAULT_TIERS, _FACT_INDEX),
+        (_DEFAULT_TIERS, _FACT_INDEX),
+        (("semantic",), _FACT_INDEX),
+        (("procedural",), _FACT_INDEX),
+        (("semantic", "episodic"), _HNSW_INDEX),
+        (None, _HNSW_INDEX),
     ],
-    ids=["default", "semantic", "procedural", "with-episodic", "no-tier", "known-facts"],
+    ids=["default", "semantic", "procedural", "with-episodic", "no-tier"],
 )
 async def test_a_fact_search_above_the_cap_plans_on_the_index_that_its_tiers_allow(
-    pg_sessionmaker, user_id, monkeypatch, builder, tiers, index
+    pg_sessionmaker, user_id, monkeypatch, tiers, index
 ) -> None:
     rng = random.Random(20261223)
     query = _unit(rng)
@@ -521,13 +639,10 @@ async def test_a_fact_search_above_the_cap_plans_on_the_index_that_its_tiers_all
         exact = await prefer_exact_scan(
             session, user_id=user_id, project="pA", tier_filter=tier_filter
         )
-    if builder == "nearest":
-        sql = _build_nearest_semantic_facts_sql(
-            VECTOR_DIM, tier_filter, "pA", user_id=user_id, exact=exact
-        )
-        params["min_similarity"] = _FLOOR
-    else:
-        sql = _build_top_known_facts_sql(VECTOR_DIM, "pA", user_id=user_id, exact=exact)
+    sql = _build_nearest_semantic_facts_sql(
+        VECTOR_DIM, tier_filter, "pA", user_id=user_id, exact=exact
+    )
+    params["min_similarity"] = _FLOOR
     plan = await _explain(pg_sessionmaker, sql, params)
 
     assert exact is False

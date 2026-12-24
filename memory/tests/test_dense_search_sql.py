@@ -35,7 +35,6 @@ from memtrunk_memory.repositories.session_memory import (
     _build_dense_search_chunks_sql,
     _build_dense_search_sql,
     _build_nearest_semantic_facts_sql,
-    _build_top_known_facts_sql,
     _iterative_scan_mode,
     _pgvector_at_least,
     dense_search,
@@ -291,7 +290,6 @@ _VECTOR_BUILDERS = {
     _build_dense_search_sql: lambda build, p: build(_DIM, ["semantic"], p, user_id="u1"),
     _build_dense_search_chunks_sql: lambda build, p: build(_DIM, p, user_id="u1"),
     _build_nearest_semantic_facts_sql: lambda build, p: build(_DIM, ["semantic"], p, user_id="u1"),
-    _build_top_known_facts_sql: lambda build, p: build(_DIM, p, user_id="u1"),
 }
 
 
@@ -321,7 +319,6 @@ _HALF_BUILDERS = {
     "nearest": lambda dim, project: _build_nearest_semantic_facts_sql(
         dim, ["semantic"], project, user_id="u1"
     ),
-    "top_known": lambda dim, project: _build_top_known_facts_sql(dim, project, user_id="u1"),
 }
 _CHUNK_SQL_UNSCOPED = (
     "SELECT memory_id, best, chunk_text FROM (SELECT DISTINCT ON (memory_id) memory_id, "
@@ -385,51 +382,6 @@ def test_builders_use_the_schema_vector_dim(name):
     assert set(widths) == {"7"}
     assert "AS vector(7))" in sql and "(embedding::halfvec(7))" in sql and "AS halfvec(7))" in sql
     assert "384" not in sql
-
-
-# --- _build_top_known_facts_sql (the <known_facts> digest query) ----
-
-
-def test_top_known_facts_selects_only_the_three_prompt_fields():
-    sql = _build_top_known_facts_sql(_DIM, None, user_id="u1")
-    ann, outer = _split_ann_cte(sql)
-    assert ann.startswith('SELECT content, tier, "knowledgeType", embedding FROM session_memory ')
-    assert outer.startswith(' SELECT content, tier, "knowledgeType" FROM ann ')
-    assert "similarity" not in sql
-    assert "SELECT id" not in sql
-
-
-def test_top_known_facts_hardcodes_both_semantic_and_procedural_tiers():
-    sql = _build_top_known_facts_sql(_DIM, None, user_id="u1")
-    assert " AND tier IN ('semantic','procedural')" in sql
-
-
-def test_top_known_facts_filters_model_via_bound_param():
-    sql = _build_top_known_facts_sql(_DIM, None, user_id="u1")
-    assert '"embeddingModel" = :emb_model' in sql
-    assert "embedding IS NOT NULL" in sql
-
-
-def test_top_known_facts_keeps_ownership_bound_param():
-    sql = _build_top_known_facts_sql(_DIM, None, user_id="u1")
-    assert '"userId" = :user_id' in sql
-
-
-def test_top_known_facts_limit_is_a_bound_param():
-    sql = _build_top_known_facts_sql(_DIM, None, user_id="u1")
-    ann, _ = _split_ann_cte(sql)
-    assert ann.endswith(f"{_HALF_SCAN} ASC LIMIT :limit")
-    assert sql.count("LIMIT") == 1
-
-
-def test_top_known_facts_project_filter_chains():
-    sql = _build_top_known_facts_sql(_DIM, "proj-a", user_id="u1")
-    assert _OWN_PROJECT_OR_DURABLE_NULL in sql
-
-
-def test_top_known_facts_omits_project_filter_when_absent():
-    sql = _build_top_known_facts_sql(_DIM, None, user_id="u1")
-    assert "project" not in sql
 
 
 # --- per-transaction HNSW scan GUCs --------------------------------------

@@ -95,8 +95,8 @@ def check_switches(
         exempt: frozenset[str] = frozenset()
     elif values["memoryKnownFactsEnabled"] is True and values["memoryKnownFactsK"] > 0:
         raise ConsolidationError(
-            f"--consolidation-lookahead {lookahead} has no effect while known facts are on: each "
-            "digest then waits for the sessions before it. Set MEMORY_KNOWN_FACTS_ENABLED=false "
+            f"--consolidation-lookahead {lookahead} has no effect while known facts are on: the "
+            "run then works as with a value of 1. Set MEMORY_KNOWN_FACTS_ENABLED=false "
             "(or MEMORY_KNOWN_FACTS_K=0), or drop the option"
         )
     else:

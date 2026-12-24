@@ -317,7 +317,8 @@ async def test_a_duplicate_verdict_at_ingest_reaches_the_hook_as_a_folded_claim(
     assert claim.judge_model
     assert [c.memory_id for c in claim.candidates] == [1]
     assert await _label_count() == 1
-    assert len(await rows(USER)) == 1
+    # The claim comes from another session than the stored fact, so it keeps a restatement.
+    assert [row.tier for row in await rows(USER)] == ["semantic", "restated"]
 
 
 async def test_a_distinct_verdict_stores_the_claim_and_the_hook_sees_its_new_row_id(

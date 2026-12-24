@@ -14,6 +14,18 @@ This page lists the changes that need action when you upgrade.
   memory with each other. The manual join answers them with status 400, so a program that shows a
   sharing switch must show the error text or hide the switch. See
   [Project sharing](../memory/README.md#project-sharing). No migration is necessary.
+- **A restated fact of another session is a row of its own.** The row has the new tier `restated`.
+  No migration is necessary, and rows that exist do not change. See
+  [Facts and sessions](../memory/README.md#facts-and-sessions).
+  - The `sourceIds` of a fact gets no source of another session from a new fold or sweep.
+  - An export can hold closed rows with the tier `restated`. A program that imports an export must
+    not send that tier, because the ingest API refuses it.
+  - An erase of a session can make a closed row of another session the latest fact.
+  - Fewer erases refuse. A fact that already has sources of two sessions still refuses.
+- **The digest prompts show facts of the same session only.** The settings of the known facts keep
+  their names, defaults and bounds. The first digest of a session shows none. A correction across
+  sessions now depends on the duplicate check. See
+  [Known facts in a prompt](../memory/README.md#known-facts-in-a-prompt).
 - **The memory database has seven new migrations since 0.8.0.** The new head is `0025_facts_hnsw_index`.
   They add tables and indexes, drop one duplicate index and change no stored row.
   - On PostgreSQL, the memory service does not migrate when it starts. Run

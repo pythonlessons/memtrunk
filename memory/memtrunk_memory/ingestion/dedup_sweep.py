@@ -13,7 +13,8 @@ It is the most destructive path in the memory pipeline — it retires rows nobod
 writing — so every property below is a safety property, not a feature:
 
 - **Soft close-out only.** A loser gets ``isLatest=false`` + ``supersededBy`` +
-  ``tvalidEnd`` through `supersede_memory`. Nothing here DELETEs, ever.
+  ``tvalidEnd`` through `supersede_memory`. Nothing here DELETEs, ever. A loser of another
+  session than the survivor also gets the tier ``restated``.
 - **Default ON, dry-run first.** ``memoryDedupSweepEnabled`` (env default True) is a hard
   no-op gate, and the route defaults ``dryRun=true``: the preview is the common case, the
   inverse of the user purge's confirm-first posture, because there is nothing to confirm
@@ -322,16 +323,20 @@ async def _apply_merge(
     *write_labels* hands the cluster's labels to the registered hook in a savepoint of that
     transaction, so a hook failure leaves the fold and the stamp intact.
 
-    The survivor absorbs the union of every member's lineage, the SUM of their reinforcement
-    counts (each loser's corroborations are real observations of the same knowledge — a bare
-    +1 would drop them all) and the max of their importances. Each loser is SOFT closed out,
-    pointing at the survivor.
+    The survivor absorbs the SUM of every member's reinforcement counts (each loser's
+    corroborations are real observations of the same knowledge — a bare +1 would drop them
+    all) and the max of their importances. Each loser is SOFT closed out, pointing at the
+    survivor. The survivor takes the sources of the losers of its own session only. A loser of
+    another session keeps its sources and becomes a restatement of the survivor
+    (repositories/restatement.py), so an erase of one session keeps what the other one states.
+    The restatements of every loser move to the survivor.
 
     ``tvalidEnd`` is the sweep's wall clock, NOT the survivor's validity start as on the
     ingest path: a retro sweep routinely elects an OLDER row as survivor, and the ingest
     convention would then stamp an end BEFORE the loser's own `ts` — an inverted interval. A
     folded duplicate did not become false, it became redundant, and that happened now.
     """
+    from ..repositories.restatement import adopt, demote, sharing_session  # noqa: PLC0415
     from ..repositories.session_memory import (  # noqa: PLC0415
         reinforce_fact,
         stamp_dedup_checked,
@@ -339,9 +344,14 @@ async def _apply_merge(
     )
 
     members = [survivor, *losers]
-    lineage = sorted({int(sid) for row in members for sid in (row.get("sourceIds") or [])})
+    loser_ids = [row["id"] for row in losers]
     async with sm() as session:
         await require_sources(session, user_id, members)
+        merged = await sharing_session(session, user_id, survivor["id"], loser_ids)
+        owners = [survivor, *(row for row in losers if row["id"] in merged)]
+        lineage = sorted({int(sid) for row in owners for sid in (row.get("sourceIds") or [])})
+        # Restatements first, then facts. See the lock order in repositories/restatement.py.
+        await adopt(session, user_id, survivor["id"], loser_ids)
         await reinforce_fact(
             session,
             fact_id=survivor["id"],
@@ -358,6 +368,7 @@ async def _apply_merge(
                 new_id=survivor["id"],
                 tvalid_end=checked_iso,
             )
+        await demote(session, user_id, set(loser_ids) - merged)
         await stamp_dedup_checked(
             session, memory_ids=stamp_ids, user_id=user_id, checked_iso=checked_iso
         )

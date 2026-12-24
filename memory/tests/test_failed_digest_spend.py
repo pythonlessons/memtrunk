@@ -52,7 +52,7 @@ from tests.erase_race_support import (
     add_row,
     allow_deep,
     configure,
-    erase,
+    drop_fact,
     seed_fact,
     seed_turns,
 )
@@ -452,12 +452,14 @@ async def test_a_digest_discarded_for_an_erased_shown_fact_charges_each_call_onc
     sm, monkeypatch
 ) -> None:
     async def erase_then_answer() -> httpx.Response:
-        await erase(sm, "session", session_id=ERASED)
+        await drop_fact(sm, shown)
         return await digest()()
 
     server = Server(digest=[erase_then_answer, digest()], adjudicator=[VERDICT_REPLY])
     install(monkeypatch, server, "digest", "adjudicator")
-    await seed_fact(sm, session_id=ERASED)
+    # The shown fact is of the session of the writer, and a synthesis would roll up its source.
+    await api.set_memory_settings({"memorySynthesisEnabled": False})
+    shown = await seed_fact(sm, session_id=KEPT)
     await seed(sm, KEPT)
     await stored_candidate(sm, monkeypatch)
 

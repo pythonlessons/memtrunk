@@ -1,14 +1,14 @@
 """Add a partial HNSW index over the latest semantic and procedural rows.
 
-The two fact searches, ``nearest_semantic_facts`` and ``top_known_facts``, read only latest
-semantic and procedural rows. ``ix_session_memory_embedding_hnsw_half`` covers every row, so a
-fact search walks many rows that it then drops. ``ix_session_memory_facts_hnsw_half`` holds the
+The fact search ``nearest_semantic_facts`` reads only latest semantic and procedural rows.
+``ix_session_memory_embedding_hnsw_half`` covers every row, so a fact search walks many rows that
+it then drops. ``ix_session_memory_facts_hnsw_half`` holds the
 same expression, ``embedding::halfvec(384)`` with ``halfvec_cosine_ops``, for the fact rows only.
 
 The index is partial. It covers ``"isLatest" IS TRUE AND tier IN ('semantic', 'procedural')``. A
 partial index serves a read only when the SQL text of the read implies the predicate. The planner
-does not take ``"isLatest" = true`` for ``"isLatest" IS TRUE``, so the builders in
-``memtrunk_memory/repositories/dense_query.py`` write the predicate of the index. A test pins the
+does not take ``"isLatest" = true`` for ``"isLatest" IS TRUE``, so the builder in
+``memtrunk_memory/repositories/dense_query.py`` writes the predicate of the index. A test pins the
 two together. The width 384 is the schema invariant ``VECTOR_DIM``. A revision is a frozen
 snapshot, so it writes the literal. The index sets no ``m`` or ``ef_construction``, so the build
 uses the server settings.
