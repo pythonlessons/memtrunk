@@ -35,6 +35,10 @@ class MemoryBase(DeclarativeBase):
 # 'working'; consolidation promotes/derives the rest; 'knowledge' is authored docs.
 MEMORY_TIERS = ("working", "episodic", "semantic", "procedural", "knowledge", "agent_reported")
 
+# The tier of a restatement: what another session said about a stored fact, closed behind it. It
+# is not in MEMORY_TIERS, so no search, sweep or decay reads it. See repositories/restatement.py.
+MEMORY_RESTATED_TIER: Final = "restated"
+
 # Stand-in agent id for an imported transcript line marked `isSidechain: true`. The
 # transcript records no agent id, but classify_origin only asks WHETHER one exists, so any
 # non-empty value reproduces the live ("agent", "subagent") class that withholds the turn

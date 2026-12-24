@@ -13,7 +13,7 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
-from sqlalchemy import func, select, text
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from memtrunk_memory.admin import projects as admin_projects
@@ -27,6 +27,7 @@ from memtrunk_memory.repositories import attempt_fence, purge, session_erasure, 
 from memtrunk_memory.repositories.session_memory import AgentRunKey
 from memtrunk_memory.shared.models import (
     MemoryBase,
+    MemoryConcept,
     MemoryPrincipalProject,
     SessionMemory,
 )
@@ -299,6 +300,15 @@ async def seed_fact(
     async with sm() as session:
         statement = select(SessionMemory.id).where(SessionMemory.content == content)
         return (await session.scalars(statement)).one()
+
+
+async def drop_fact(sm: Sessionmaker, fact_id: int) -> None:
+    """Delete a seeded fact and its source digest, and leave every source of the writer. A purge
+    that stops between two batches can leave this state."""
+    async with sm() as session, session.begin():
+        doomed = [fact_id, *(await session.get(SessionMemory, fact_id)).sourceIds]
+        await session.execute(delete(MemoryConcept).where(MemoryConcept.memoryId.in_(doomed)))
+        await session.execute(delete(SessionMemory).where(SessionMemory.id.in_(doomed)))
 
 
 async def allow_deep(sm: Sessionmaker, user: str = USER, project: str = PROJECT) -> None:

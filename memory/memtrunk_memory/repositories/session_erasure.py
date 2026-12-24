@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..shared import extensions
 from ..shared.models import (
+    MEMORY_RESTATED_TIER,
     ConsolidationJob,
     ConsolidationJobProgress,
     MemoryCaptureTurn,
@@ -24,7 +25,7 @@ from ..shared.models import (
     SessionMemoryChunk,
     UsefulnessToolExcerpt,
 )
-from . import agent_report, memory_injection_query, subagent_turn_fact_run
+from . import agent_report, memory_injection_query, restatement, subagent_turn_fact_run
 from .erase_guard import lock_for_erase
 from .graph import delete_mentions, delete_relations, reconcile_entities
 from .label_stat import MEMORY_SCOPE_KINDS
@@ -48,11 +49,14 @@ class SessionErasureConflict(Exception):
 
 async def inventory(session: AsyncSession, *, user_id: str, project: str | None) -> dict[str, Any]:
     scope = (SessionMemory.userId == user_id, SessionMemory.project == project)
+    # No count includes a restatement. A session with only restatements stays in the list, so the
+    # owner can erase it.
+    original = SessionMemory.tier != MEMORY_RESTATED_TIER
     totals = (
         await session.execute(
             select(
                 SessionMemory.sessionId,
-                func.count(),
+                func.count().filter(original),
                 func.min(SessionMemory.ts),
                 func.max(SessionMemory.ts),
             )
@@ -83,7 +87,7 @@ async def inventory(session: AsyncSession, *, user_id: str, project: str | None)
         rows = (
             await session.execute(
                 select(SessionMemory.sessionId, column, func.count())
-                .where(*scope, SessionMemory.sessionId.in_(by_id))
+                .where(*scope, SessionMemory.sessionId.in_(by_id), original)
                 .group_by(SessionMemory.sessionId, column)
             )
         ).all()
@@ -94,7 +98,7 @@ async def inventory(session: AsyncSession, *, user_id: str, project: str | None)
         await session.scalar(
             select(func.count())
             .select_from(SessionMemory)
-            .where(*scope, SessionMemory.sessionId.is_(None))
+            .where(*scope, SessionMemory.sessionId.is_(None), original)
         )
         or 0
     )
@@ -311,6 +315,10 @@ async def remove(
     doomed, relations = await _closure(
         session, user_id=user_id, project=project, session_ids=session_ids
     )
+    doomed_rows = select(SessionMemory.id).where(
+        SessionMemory.userId == user_id, SessionMemory.id.in_(sorted(doomed))
+    )
+    await restatement.hand_over(session, user_id, doomed_rows)
     models = (MemoryConcept, MemoryEntityMention, SessionMemoryChunk)
     counts = dict.fromkeys(
         (

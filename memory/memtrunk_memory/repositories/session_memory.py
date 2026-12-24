@@ -54,6 +54,7 @@ from ..shared.models import (
     IMPORTED_SIDECHAIN_AGENT_ID,
     MEMORY_NON_PROMOTABLE_ORIGIN_CLASSES,
     MEMORY_NON_PROMOTABLE_SESSION_KINDS,
+    MEMORY_RESTATED_TIER,
     MEMORY_ROLES,
     MEMORY_TIERS,
     MemoryCaptureTurn,
@@ -71,7 +72,6 @@ from ..shared.zstd_codec import compress_text
 from .dense_query import (
     _build_dense_search_sql,
     _build_nearest_semantic_facts_sql,
-    _build_top_known_facts_sql,
 )
 from .dense_query import _half_precision_scan_exprs as _half_precision_scan_exprs
 from .dense_scope import prefer_exact_scan
@@ -444,8 +444,10 @@ async def _term_stats(
     """The stats of each term of *fts_query*, counted over the rows of the owners in *user_id*.
 
     The counts leave out the hidden rows of the subagent turn-facts stage. A hidden row would
-    otherwise change the weight of a term and so change which live rows a search keeps. Only the
-    SQLite full-text path has term statistics. PostgreSQL ranks with ``ts_rank_cd``, which has none.
+    otherwise change the weight of a term and so change which live rows a search keeps. They leave
+    out the restatements too, because many copies of one fact would make its words look common.
+    Only the SQLite full-text path has term statistics. PostgreSQL ranks with ``ts_rank_cd``,
+    which has none.
 
     A file with no row of another owner counts through the full-text index alone. Otherwise each
     count joins the table with the ownership clause of the search, so a user never learns the
@@ -454,11 +456,12 @@ async def _term_stats(
     """
     owned = _ownership_clause(user_id)
     params: dict[str, Any] = _ownership_clause_params(user_id)
+    original = f"tier != '{MEMORY_RESTATED_TIER}'"
     rows, everyone = (
         await session.execute(
             text(
                 "SELECT (SELECT count(*) FROM session_memory "
-                f"WHERE {owned} AND {_not_hidden_sql()}), "
+                f"WHERE {owned} AND {_not_hidden_sql()} AND {original}), "
                 "(SELECT count(*) FROM session_memory)"
             ),
             params,
@@ -467,11 +470,13 @@ async def _term_stats(
     if rows == everyone:
         count = "(SELECT count(*) FROM session_memory_fts WHERE session_memory_fts MATCH :t{i})"
     else:
+        # CROSS JOIN keeps the full-text index as the outer loop. SQLite can otherwise drive from
+        # the rows of the owner and probe the index once for each of them.
         count = (
-            "(SELECT count(*) FROM session_memory_fts JOIN session_memory sm "
+            "(SELECT count(*) FROM session_memory_fts CROSS JOIN session_memory sm "
             "ON sm.id = session_memory_fts.rowid "
             f"WHERE session_memory_fts MATCH :t{{i}} AND {_ownership_clause(user_id, alias='sm.')} "
-            f"AND {_not_hidden_sql('sm.')})"
+            f"AND {_not_hidden_sql('sm.')} AND sm.{original})"
         )
     document_counts: list[int] = []
     for batch in batched(fts_query.phrases, _TERM_COUNTS_PER_STATEMENT):
@@ -1017,6 +1022,7 @@ async def fetch_chunk_stale(
 
     A hidden row of the subagent turn-facts stage never gets chunks. The chunk leg of recall has
     no marker column to test, so a row without chunks is how that leg stays free of hidden rows.
+    A restatement gets chunks only after it takes the place of its fact.
 
     Oldest-first unconditionally (drain-ordering convention): unlike
     ``fetch_embedding_stale`` this has no newest-first mode — chunk backfill is
@@ -1039,6 +1045,7 @@ async def fetch_chunk_stale(
             SessionMemory.embedding.is_not(None),
             ~has_current_chunk,
             _not_hidden_marker_orm(),
+            SessionMemory.tier != MEMORY_RESTATED_TIER,
         )
         .order_by(SessionMemory.id.asc())
         .limit(limit)
@@ -2050,80 +2057,34 @@ async def top_known_facts(
     sm: async_sessionmaker[AsyncSession],
     *,
     user_id: str,
+    session_id: str,
+    project: str | None,
     query_vector: list[float],
     embedding_model: str,
-    project: str | list[str] | None = None,
     limit: int = 20,
 ) -> list[dict[str, Any]]:
-    """The user's *limit* most-similar durable-knowledge rows (semantic +
-    procedural, LATEST only) to *query_vector*, most-similar first — the query
-    behind the digest prompt's `<known_facts>` block: the adjudicator is shown what the user
-    already knows so it can judge a new claim as a duplicate, an update, or genuinely
-    new, without the prompt ever seeing another user's rows, a raw embedding, or
-    an internal id — each row carries only `content`, `tier`, and `knowledgeType`.
-
-    Same userId/project/embeddingModel scoping as `nearest_semantic_facts`, but
-    no `min_similarity` floor: a digest wants its best *limit* facts regardless
-    of absolute distance, not a dedup-grade floor, and "no rows yet" falls out
-    of the same `ORDER BY ... LIMIT` as every other count, no special-casing.
+    """The *limit* facts and procedures of one session that are most similar to *query_vector*,
+    most similar first, as ``id`` and ``content``. They are the digest prompt's `<known_facts>`
+    block. ``facts_of_session`` says which rows belong to the session. It runs before the ranking,
+    so a fact of another session takes no place. The set is small, so the scan is exact and uses no
+    vector index.
     """
+    # Circular import: restatement imports this module.
+    from .restatement import facts_of_session  # noqa: PLC0415
+
     async with sm() as session:
-        dialect = session.get_bind().dialect.name
-        if dialect == "postgresql":
-            if not (
-                exact := await prefer_exact_scan(
-                    session,
-                    user_id=user_id,
-                    project=project,
-                    tier_filter=list(_SEMANTIC_PROCEDURAL_TIERS),
-                )
-            ):
-                await _apply_hnsw_scan_gucs(session)
-            stmt = text(
-                _build_top_known_facts_sql(VECTOR_DIM, project, user_id=user_id, exact=exact)
-            )
-            params: dict[str, Any] = {
-                "qvec": _pgvector_literal(query_vector),
-                "user_id": user_id,
-                "emb_model": embedding_model,
-                "limit": limit,
-            }
-            params.update(_project_sql_params(project))
-            rows = (await session.execute(stmt, params)).all()
-            return [
-                {"content": row.content, "tier": row.tier, "knowledgeType": row.knowledgeType}
-                for row in rows
-            ]
-        orm_stmt = select(SessionMemory.id, _stored_vector(SessionMemory.embedding)).where(
+        if not (ids := await facts_of_session(session, user_id, project, session_id)):
+            return []
+        statement = select(
+            SessionMemory.id, _stored_vector(SessionMemory.embedding), SessionMemory.content
+        ).where(
             _ownership_orm(user_id),
-            SessionMemory.tier.in_(list(_SEMANTIC_PROCEDURAL_TIERS)),
+            SessionMemory.id.in_(ids),
             SessionMemory.isLatest.is_(True),
-            SessionMemory.embedding.is_not(None),
             SessionMemory.embeddingModel == embedding_model,
         )
-        if (proj := _project_orm(project)) is not None:
-            orm_stmt = orm_stmt.where(proj)
-        hits = await scan_top_k(await session.stream(orm_stmt), query_vector, limit)
-        facts = (
-            {
-                row.id: row
-                for row in await session.execute(
-                    select(
-                        SessionMemory.id,
-                        SessionMemory.content,
-                        SessionMemory.tier,
-                        SessionMemory.knowledgeType,
-                    ).where(SessionMemory.id.in_([memory_id for memory_id, _, _ in hits]))
-                )
-            }
-            if hits
-            else {}
-        )
-    return [
-        {"content": row.content, "tier": row.tier, "knowledgeType": row.knowledgeType}
-        for memory_id, _, _ in hits
-        if (row := facts.get(memory_id)) is not None
-    ]
+        hits = await scan_top_k(await session.stream(statement), query_vector, limit)
+    return [{"id": memory_id, "content": content} for memory_id, _, (content,) in hits]
 
 
 async def reinforce_fact(
@@ -2131,7 +2092,7 @@ async def reinforce_fact(
     *,
     fact_id: int,
     importance: float,
-    source_ids: list[int],
+    source_ids: list[int] | None,
     touch_iso: str,
     confidence: float | None = None,
     reinforcements: int | None = None,
@@ -2146,6 +2107,8 @@ async def reinforce_fact(
     a merely-touched stale fact look freshly observed to the recall temporal window,
     the recency prior, and injection's chronological ordering.
 
+    *source_ids* None keeps the lineage, for a claim that another row holds.
+
     *reinforcements* replaces the default ``+ 1`` increment with an ABSOLUTE count,
     for the one caller that folds several already-stored rows into one survivor (the
     retro dedup sweep): each loser carries its own corroboration count, and a bare
@@ -2153,7 +2116,6 @@ async def reinforce_fact(
     """
     values: dict[str, Any] = {
         "importance": importance,
-        "sourceIds": source_ids,
         "reinforcements": (
             SessionMemory.reinforcements + 1 if reinforcements is None else reinforcements
         ),
@@ -2161,6 +2123,8 @@ async def reinforce_fact(
     }
     if confidence is not None:
         values["confidence"] = confidence
+    if source_ids is not None:
+        values["sourceIds"] = source_ids
     await session.execute(update(SessionMemory).where(SessionMemory.id == fact_id).values(**values))
 
 
@@ -2773,9 +2737,14 @@ async def delete_by_project(session: AsyncSession, *, user_id: str, project: str
     delete runs after the parent delete. A sweep batch that deleted a memory but has not committed
     holds its row lock, and the archive row it inserted is invisible here. The parent delete waits
     for that commit, and the archive delete that follows sees the committed archive row.
+    A restatement in another project takes the place of its deleted fact.
     """
+    # Circular import: restatement imports erase_guard, which imports this module.
+    from .restatement import hand_over  # noqa: PLC0415
+
     clause = and_(SessionMemory.userId == user_id, SessionMemory.project == project)
     doomed_ids = select(SessionMemory.id).where(clause)
+    await hand_over(session, user_id, doomed_ids)
     await delete_runs_of_reports(session, user_id, doomed_ids)
     touched = await delete_memory_mentions(session, doomed_ids)
     await session.execute(delete(MemoryConcept).where(MemoryConcept.memoryId.in_(doomed_ids)))
@@ -2800,8 +2769,12 @@ async def delete_null_project(session: AsyncSession, *, user_id: str) -> int:
     (SQLite external-content DELETE trigger / Postgres stored tsvector), mirroring
     delete_by_project.
     """
+    # Circular import: restatement imports erase_guard, which imports this module.
+    from .restatement import hand_over  # noqa: PLC0415
+
     clause = and_(SessionMemory.userId == user_id, SessionMemory.project.is_(None))
     doomed_ids = select(SessionMemory.id).where(clause)
+    await hand_over(session, user_id, doomed_ids)
     await delete_runs_of_reports(session, user_id, doomed_ids)
     touched = await delete_memory_mentions(session, doomed_ids)
     await session.execute(delete(MemoryConcept).where(MemoryConcept.memoryId.in_(doomed_ids)))

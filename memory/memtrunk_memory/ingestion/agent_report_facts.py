@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from ..repositories import agent_report as report_repository
 from ..repositories.digest_spend import charging_session
 from ..repositories.erase_guard import SourceErasedError, require_sources
+from ..repositories.restatement import require_targets
 from ..shared.models import MEMORY_NON_PROMOTABLE_ORIGIN_CLASSES
 from ..shared.platform.logs import logger
 from ..shared.runtime_config import agent_report_facts_enabled
@@ -143,7 +144,7 @@ async def extract_report_facts(
         return "ineligible"
     turn = {"ts": job.ts, "role": "assistant", "content": job.content}
     known_facts, shown = await _known_facts_for_digest(
-        sm, user_id=job.user_id, turns=[turn], project=job.project
+        sm, user_id=job.user_id, turns=[turn], project=job.project, session_id=job.session_id
     )
     prompt = _digest_user_prompt(_render_turn(turn), _observation_date([turn]), known_facts)
     system = digest_system_prompt()
@@ -252,4 +253,5 @@ async def _store(
             "sessionId": job.session_id,
         }
         await require_sources(session, job.user_id, [report], shown=shown)
+        await require_targets(session, job.user_id)
         return changed

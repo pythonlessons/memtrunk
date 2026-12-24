@@ -392,7 +392,7 @@ async def test_the_exact_plan_returns_the_brute_force_rows(
 
 
 @pytest.mark.parametrize("name", ["narrow-project-of-a-large-user", "null-only", "linked-projects"])
-async def test_the_exact_fact_searches_return_the_brute_force_rows(
+async def test_the_exact_fact_search_returns_the_brute_force_rows(
     scope_sm, scope_bed, choices, name
 ) -> None:
     case = _CASES[name]
@@ -401,14 +401,11 @@ async def test_the_exact_fact_searches_return_the_brute_force_rows(
     nearest = await sm_repo.nearest_semantic_facts(
         scope_sm, embedding_model=_MODEL, limit=_LIMIT, **scope
     )
-    known = await sm_repo.top_known_facts(scope_sm, embedding_model=_MODEL, limit=_LIMIT, **scope)
 
     expected = _brute_force(scope_bed[1], **case, tiers=_FACT_TIERS, latest_only=True)
-    content = {row["id"]: row["content"] for row in scope_bed[1]}
-    assert choices == [True, True]
+    assert choices == [True]
     assert expected
     assert [row["id"] for row in nearest] == [row_id for row_id, _ in expected]
-    assert [row["content"] for row in known] == [content[row_id] for row_id, _ in expected]
 
 
 def _plan_nodes(node: dict[str, Any]) -> list[dict[str, Any]]:
@@ -421,7 +418,7 @@ async def _plan_of(session: Any, explain: str, sql: str, params: dict[str, Any])
     return _plan_nodes(plan[0]["Plan"])
 
 
-@pytest.mark.parametrize("builder", ["dense", "nearest", "top_known"])
+@pytest.mark.parametrize("builder", ["dense", "nearest"])
 async def test_the_exact_statement_uses_no_vector_index(scope_sm, builder) -> None:
     sql = {
         "dense": lambda: sm_repo._build_dense_search_sql(
@@ -429,9 +426,6 @@ async def test_the_exact_statement_uses_no_vector_index(scope_sm, builder) -> No
         ),
         "nearest": lambda: sm_repo._build_nearest_semantic_facts_sql(
             VECTOR_DIM, list(_FACT_TIERS), "narrow", user_id="big", exact=True
-        ),
-        "top_known": lambda: sm_repo._build_top_known_facts_sql(
-            VECTOR_DIM, "narrow", user_id="big", exact=True
         ),
     }[builder]()
     params = {

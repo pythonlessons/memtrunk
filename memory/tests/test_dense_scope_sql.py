@@ -2,7 +2,7 @@
 
 ``test_dense_search_gucs_pg.py`` shows on PostgreSQL that the exact plan returns the true nearest
 rows. This module pins the statement texts: both plans keep every filter, the setting 0 keeps the
-former recall statement, the fact searches imply the predicate of their partial index, and the
+former recall statement, the fact search implies the predicate of its partial index, and the
 count statement has one capped count for each part of a scope.
 """
 
@@ -25,7 +25,6 @@ from memtrunk_memory.repositories import session_memory as sm_repo
 from memtrunk_memory.repositories.dense_query import (
     _build_dense_search_sql,
     _build_nearest_semantic_facts_sql,
-    _build_top_known_facts_sql,
 )
 from memtrunk_memory.repositories.dense_scope import _build_scope_count_sql, prefer_exact_scan
 from memtrunk_memory.shared import dense_scan, knob_store
@@ -150,13 +149,12 @@ async def test_a_wide_scope_uses_the_former_statement_with_the_scan_settings(no_
 
 
 @pytest.mark.parametrize("fits", [True, False], ids=["narrow", "wide"])
-@pytest.mark.parametrize("search", ["nearest_semantic_facts", "top_known_facts"])
-async def test_each_fact_search_counts_the_fact_tiers_and_follows_the_count(
-    no_gucs, search: str, fits: bool
+async def test_the_fact_search_counts_the_fact_tiers_and_follows_the_count(
+    no_gucs, fits: bool
 ) -> None:
     session = _ScopeSession(fits)
 
-    await getattr(sm_repo, search)(
+    await sm_repo.nearest_semantic_facts(
         _fake_sm(session),
         user_id="u1",
         query_vector=[0.0] * 384,
@@ -294,7 +292,6 @@ _BUILDERS = {
     "nearest": lambda exact: _build_nearest_semantic_facts_sql(
         384, ["semantic"], "proj-a", user_id="u1", exact=exact
     ),
-    "top_known": lambda exact: _build_top_known_facts_sql(384, "proj-a", user_id="u1", exact=exact),
 }
 _COMMON_FILTERS = ('"embeddingModel" = :emb_model', "embedding IS NOT NULL", "project = :project")
 _FILTERS = {
@@ -308,8 +305,6 @@ _FILTERS = {
         *_COMMON_FILTERS,
     ),
     "nearest": ('"userId" = :user_id', "tier IN ('semantic')", '"isLatest" IS TRUE')
-    + _COMMON_FILTERS,
-    "top_known": ('"userId" = :user_id', "tier IN ('semantic','procedural')", '"isLatest" IS TRUE')
     + _COMMON_FILTERS,
 }
 
@@ -337,16 +332,9 @@ def _fact_index_predicate() -> tuple[str, set[str]]:
 
 
 @pytest.mark.parametrize("tiers", [["semantic", "procedural"], ["semantic"], ["procedural"]])
-@pytest.mark.parametrize("name", ["nearest", "top_known"])
-def test_a_fact_statement_implies_the_predicate_of_the_fact_index(
-    name: str, tiers: list[str]
-) -> None:
+def test_a_fact_statement_implies_the_predicate_of_the_fact_index(tiers: list[str]) -> None:
     latest, indexed_tiers = _fact_index_predicate()
-    sql = (
-        _build_nearest_semantic_facts_sql(384, tiers, "proj-a", user_id="u1")
-        if name == "nearest"
-        else _build_top_known_facts_sql(384, "proj-a", user_id="u1")
-    )
+    sql = _build_nearest_semantic_facts_sql(384, tiers, "proj-a", user_id="u1")
     scan = sql.split(" ORDER BY ")[0]
 
     assert latest == '"isLatest" IS TRUE'

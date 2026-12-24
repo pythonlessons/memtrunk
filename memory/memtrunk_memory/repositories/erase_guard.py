@@ -20,7 +20,7 @@ repositories/graph.py.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from itertools import batched
 from typing import Any, Final
 
@@ -127,20 +127,22 @@ async def surviving(
 
 
 async def shown_fact_rows(
-    session: AsyncSession, user_id: str, contents: Collection[str]
+    session: AsyncSession, user_id: str, contents: Mapping[int, str]
 ) -> list[Mapping[Any, Any]]:
-    """The latest facts and procedures of *user_id* with one of *contents*, as the *shown* rows
-    of ``require_sources``. A prompt that shows these texts passes them, so an erase of one
-    discards the result."""
+    """The latest facts and procedures of *user_id* that a prompt shows, as the *shown* rows of
+    ``require_sources``, so an erase of one discards the result. *contents* maps the id of each to
+    the text that was read. SQLite gives a deleted id to a new row, so a row with another text is
+    left out."""
     columns = [getattr(SessionMemory, name) for name in _IDENTITY]
     statement = select(SessionMemory.id, *columns).where(
         SessionMemory.userId == user_id,
         SessionMemory.tier.in_(("semantic", "procedural")),
         SessionMemory.isLatest.is_(True),
-        SessionMemory.content.in_(contents),
+        SessionMemory.id.in_(list(contents)),
         not_subagent_hidden(user_id),
     )
-    return list((await session.execute(statement)).mappings())
+    rows = (await session.execute(statement)).mappings()
+    return [row for row in rows if row["content"] == contents[row["id"]]]
 
 
 async def require_sources(

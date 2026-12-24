@@ -37,6 +37,7 @@ import pytest
 import pytest_asyncio
 from sqlalchemy import event, func, select, text, update
 
+from memtrunk_memory import api
 from memtrunk_memory.ingestion import backlog_cursor, consolidation, enrichment
 from memtrunk_memory.repositories import graph, purge, session_erasure
 from memtrunk_memory.retrieval import access_write
@@ -499,8 +500,10 @@ async def test_a_digest_discards_after_an_erase_of_a_shown_fact_on_postgresql(
     erase_bed, monkeypatch
 ) -> None:
     await race.seed(erase_bed, "digest", session_id=race.KEPT, text=race.KEPT_TEXT)
-    await race.seed_fact(erase_bed)
-    model = race.PromptModel(lambda: race.erase(erase_bed, "session"))
+    # The shown fact is of the session of the writer, and a synthesis would roll up its source.
+    await api.set_memory_settings({"memorySynthesisEnabled": False})
+    fact_id = await race.seed_fact(erase_bed, session_id=race.KEPT)
+    model = race.PromptModel(lambda: race.drop_fact(erase_bed, fact_id))
     race.install(monkeypatch, model, "digest")
 
     assert await consolidation.consolidate_working_to_episodic(erase_bed) == 0

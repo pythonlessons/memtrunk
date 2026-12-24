@@ -65,6 +65,7 @@ from ..repositories import agent_report as report_repository
 from ..repositories import attempt_fence, subagent_turn_fact_run
 from ..repositories.digest_spend import charging_session
 from ..repositories.erase_guard import SourceErasedError, require_sources
+from ..repositories.restatement import require_targets
 from ..repositories.session_memory import fetch_assistant_turns_by_ids, insert_memories
 from ..shared.models import MEMORY_NON_PROMOTABLE_ORIGIN_CLASSES
 from ..shared.platform.logs import logger
@@ -480,6 +481,7 @@ async def _write(
                 "sessionId": job.session_id,
             }
             await require_sources(session, job.user_id, [report], shown=shown)
+            await require_targets(session, job.user_id)
     except _MarkerTaken:
         return False
     return True
@@ -534,7 +536,7 @@ async def run_subagent_turn_facts(
         return "no_turns"
     windows = make_windows(turns)[:MAX_WINDOWS]
     known_facts, shown = await _known_facts_for_digest(
-        sm, user_id=job.user_id, turns=windows[0], project=job.project
+        sm, user_id=job.user_id, turns=windows[0], project=job.project, session_id=job.session_id
     )
     prompts = [
         _digest_user_prompt(
