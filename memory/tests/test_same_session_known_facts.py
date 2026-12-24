@@ -118,6 +118,37 @@ async def test_a_session_holds_its_own_latest_facts_only(sm) -> None:
     assert found == {OWN_DIGESTED, OWN_STORED, OWN_PROCEDURE, old_vector}
 
 
+MALFORMED = {
+    "text-of-the-id": lambda own: [str(own)],
+    "null": lambda own: [None],
+    "float-of-the-id": lambda own: [float(own)],
+    "fraction": lambda own: [own + 0.5],
+    "negative": lambda own: [-own],
+    "above-32-bits": lambda own: [2**31],
+    "above-64-bits": lambda own: [10**30],
+    "boolean": lambda own: [True],
+    "nested-list": lambda own: [[own]],
+    "object-in-the-list": lambda own: [{"id": own}],
+    "a-good-and-a-bad-one": lambda own: [own, "x"],
+    "no-list": lambda own: own,
+    "text": lambda own: "text",
+    "object": lambda own: {"id": own},
+}
+
+
+@pytest.mark.parametrize("case", MALFORMED)
+async def test_a_malformed_source_is_an_unknown_source(sm, case: str) -> None:
+    # The first row of the file has the id 1, which True equals.
+    own = await digest(sm, KEPT, "kept")
+    good = await fact(sm, OWN_DIGESTED, sourceIds=[own])
+    # One fact of the session and one with no session, which the query finds by its sources.
+    await fact(sm, OWN_STORED, sessionId=KEPT, sourceIds=MALFORMED[case](own))
+    await fact(sm, OWN_PROCEDURE, sourceIds=MALFORMED[case](own))
+
+    async with sm() as session:
+        assert await restatement.facts_of_session(session, USER, PROJECT, KEPT) == [good]
+
+
 @pytest.mark.parametrize("name", WRITERS)
 async def test_an_erase_of_the_same_text_in_another_session_keeps_the_rows(
     sm, monkeypatch, name: str

@@ -40,8 +40,9 @@ from typing import Any
 import asyncpg
 import pytest
 import pytest_asyncio
-from sqlalchemy import delete, text
+from sqlalchemy import delete, event, text
 
+from memtrunk_memory.repositories import restatement
 from memtrunk_memory.repositories import session_memory as sm_repo
 from memtrunk_memory.repositories.dense_scope import prefer_exact_scan
 from memtrunk_memory.repositories.lexical_query import lexical_statement
@@ -402,6 +403,91 @@ async def test_top_known_facts_returns_the_reference_order_of_one_session(
     expected = _reference(own, query, project=project, tiers=_DEFAULT_TIERS, limit=5, floor=None)
     assert [row["id"] for row in got] == [row_id for row_id, _ in expected]
     assert own[-1]["id"] in [row["id"] for row in got]
+
+
+async def test_a_source_that_is_no_integer_is_an_unknown_source(pg_sessionmaker, user_id) -> None:
+    rng = random.Random(20261224)
+    row = {"vec": _unit(rng), "project": "pA", "session": "s1"}
+    (turn,) = await _seed(pg_sessionmaker, user_id, [row | {"tier": "episodic"}])
+    own = turn["id"]
+    bad = [
+        [str(own)],
+        [None],
+        [float(own)],
+        [own + 0.5],
+        [-own],
+        [2**31],
+        [10**30],
+        [True],
+        [[own]],
+        [{"id": own}],
+        [own, "x"],
+        own,
+        "text",
+        {"id": own},
+    ]
+    fact = row | {"tier": "semantic"}
+    # A fact of the session passes the query by its own session. A fact with no session makes the
+    # query read each of its sources.
+    stored = await _seed(
+        pg_sessionmaker,
+        user_id,
+        [fact | {"sources": sources} for sources in [[own], *bad]]
+        + [fact | {"session": None, "sources": sources} for sources in [*bad, [own, "x"]]],
+    )
+
+    async with pg_sessionmaker() as session:
+        found = await restatement.facts_of_session(session, user_id, "pA", "s1")
+
+    assert found == [stored[0]["id"]]
+
+
+def _rows_read(node: dict[str, Any]) -> int:
+    """The rows that *node* and its children handled, over all their loops."""
+    kinds = ("Actual Rows", "Rows Removed by Filter", "Rows Removed by Join Filter")
+    own = sum(node.get(kind, 0) for kind in kinds) * node.get("Actual Loops", 1)
+    return int(own) + sum(_rows_read(child) for child in node.get("Plans", []))
+
+
+async def test_the_session_facts_query_does_not_compare_each_fact_with_each_session_row(
+    pg_sessionmaker, user_id
+) -> None:
+    rng = random.Random(20261224)
+    row = {"vec": _unit(rng), "project": "pA"}
+    turns, facts = 1000, 400
+    rows = await _seed(
+        pg_sessionmaker,
+        user_id,
+        [row | {"tier": "working", "session": "long"} for _ in range(turns)]
+        + [row | {"tier": "episodic", "session": "other"}],
+    )
+    # The newest facts are of another session, so the query must pass each of them.
+    await _seed(
+        pg_sessionmaker,
+        user_id,
+        [row | {"tier": "semantic", "sources": [rows[0]["id"]]}]
+        + [row | {"tier": "semantic", "sources": [rows[-1]["id"]]} for _ in range(facts)],
+    )
+    await _fresh_table(pg_sessionmaker)
+    seen: list[tuple[str, Any]] = []
+
+    def keep(conn: Any, cursor: Any, statement: str, parameters: Any, *_: Any) -> None:
+        seen.append((statement, parameters))
+
+    engine = db_engine.get_memory_engine()
+    event.listen(engine.sync_engine, "before_cursor_execute", keep)
+    async with pg_sessionmaker() as session:
+        found = await restatement.facts_of_session(session, user_id, "pA", "long")
+    event.remove(engine.sync_engine, "before_cursor_execute", keep)
+    ((statement, parameters),) = [item for item in seen if "json_array_elements" in item[0]]
+
+    async with engine.connect() as connection:
+        explain = f"EXPLAIN (ANALYZE, FORMAT JSON) {statement}"
+        doc = (await connection.exec_driver_sql(explain, parameters)).scalar_one()
+    plan = json.loads(doc) if isinstance(doc, str) else doc
+
+    assert len(found) == 1
+    assert _rows_read(plan[0]["Plan"]) < 10 * (turns + facts)
 
 
 def _find_node(node: dict[str, Any], index_name: str) -> dict[str, Any] | None:

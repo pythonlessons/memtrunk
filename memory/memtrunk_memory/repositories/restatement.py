@@ -25,6 +25,7 @@ from typing import Any, Final
 
 from sqlalchemy import (
     JSON,
+    BigInteger,
     Select,
     String,
     case,
@@ -56,6 +57,7 @@ from .session_memory import (
 
 _TARGETS: Final = "fold_targets"
 _ID_CHUNK: Final = 500  # asyncpg limits the bind parameters of one statement
+_ID_END: Final = 2**31  # the id column holds 32 bits
 _SESSION_FACTS: Final = 500  # the newest facts of one session that a prompt can choose from
 
 Unit = tuple[str | None, str]
@@ -79,6 +81,17 @@ async def stored_rows(
     return found
 
 
+def _source_ids(row: Mapping[str, Any]) -> list[int | None]:
+    """The sources of *row*. None stands for a value that cannot name a row."""
+    match row["sourceIds"]:
+        case None:
+            return []
+        case list(values):
+            return [v if type(v) is int and 0 < v < _ID_END else None for v in values]
+        case _:
+            return [None]
+
+
 def _unit(row: Mapping[str, Any] | None) -> Unit | None:
     return (row["project"], row["sessionId"]) if row and row["sessionId"] else None
 
@@ -88,11 +101,11 @@ async def _units(
 ) -> list[Unit | None]:
     """The one session that each of *rows* comes from. None when a row has no known session or
     more than one. A source that is missing, or that has no session, is an unknown one."""
-    wanted = {source for row in rows for source in row["sourceIds"] or ()}
+    wanted = {source for row in rows for source in _source_ids(row) if source is not None}
     sources = await stored_rows(session, user_id, wanted)
     units = []
     for row in rows:
-        found = {_unit(sources.get(source)) for source in row["sourceIds"] or ()}
+        found = {None if i is None else _unit(sources.get(i)) for i in _source_ids(row)}
         if row["sessionId"]:
             found.add(_unit(row))
         units.append(found.pop() if len(found) == 1 else None)
@@ -106,16 +119,23 @@ async def facts_of_session(
     (*project*, *session_id*) alone. Each source of such a fact is in that session. A fact with no
     source counts by its own session."""
     member = aliased(SessionMemory)
-    members = select(cast(member.id, String)).where(
-        member.userId == user_id, member.sessionId == session_id
-    )
+    of_session = (member.userId == user_id, member.sessionId == session_id)
     sources: Any = SessionMemory.sourceIds
     if session.get_bind().dialect.name == "postgresql":
         array = case((func.json_typeof(sources) == "array", sources), else_=cast([], JSON))
         elements = func.json_array_elements(array).table_valued("value")
+        written = cast(elements.c.value, String)
+        # Integers are compared, so the primary key stays in the plan. A cast of member.id to text
+        # costs one comparison for each fact and each row of the session. Any other value of the
+        # array becomes NULL, so the cast cannot fail.
+        number = case((written.regexp_match("^[0-9]{1,10}$"), cast(written, BigInteger)))
+        cited = number.in_(select(member.id).where(*of_session))
     else:
+        # SQLite reads the list one time into an index of its own.
         elements = func.json_each(sources).table_valued("value")
-    cited = cast(elements.c.value, String).in_(members)
+        cited = cast(elements.c.value, String).in_(
+            select(cast(member.id, String)).where(*of_session)
+        )
     # A wider set than the answer: a row here can have a source of another session too.
     statement = (
         select(
@@ -292,8 +312,9 @@ async def hand_over(session: AsyncSession, user_id: str, doomed: Select[tuple[in
         first, *others = sorted(group, key=lambda row: (row.ts, row.id))
         fact = states[fact_id]
         # A closed fact stays closed, with its successor. The decay clock starts now, and the
-        # retro sweep has not judged this wording. Each other restatement is one more session
-        # that states the fact.
+        # retro sweep has not judged this wording. Each other restatement counts as one more
+        # repetition. It is not always one more session, because a sweep can leave two rows of
+        # one session, and a row can have no known session.
         promoted.append(
             {
                 "id": first.id,
