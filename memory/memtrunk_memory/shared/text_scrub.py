@@ -124,6 +124,27 @@ _PLACEHOLDER = re.compile(
 )
 # A written escape such as \n, or a final backslash that escapes the quote behind the value.
 _ESCAPE = re.compile(r"\\(?:[nrt]|\Z)")
+# A file path is no secret. It starts at the home, at the working directory or at a common root, and
+# it holds path characters only. Punctuation and a written escape can follow it. Base64 that starts
+# with "/" starts with none of these roots.
+_FILE_PATH = re.compile(
+    r"(?:~|\.\.?|/(?:home|Users|etc|var|opt|root|run|usr|tmp|mnt|app))"
+    r"/[\w.\-/~@+]*+[;,:&)\]}]*+(?:\\[nrt])*+\\?"
+)
+# The length at which an unquoted or header pattern ends, and the characters that such a value holds
+# behind that length.
+_MAX_UNQUOTED_LEN = 256
+_TAILS = {
+    "kv_val": re.compile(r"[^\s\x22'`]*+"),
+    "kvi_val": re.compile(r"[^\s\x22'`()\[\]{}<>]*+"),
+    "hdr_val": re.compile(r"[^\s\x22'`]*+"),
+}
+# The name of a further assignment, up to its separator. The second number is how far the
+# separator can sit behind the end of a value.
+_NEXT_KEY = re.compile(
+    rf"(?<![A-Za-z0-9])(?i:{_KV_KEY_NAMES}|X-API-KEY)(?:\\?[\x22'`])?\s{{0,8}}[=:]"
+)
+_NEXT_KEY_REACH = 16
 # A redaction that punctuation follows. A later pass keeps it, so it keeps the text behind it too.
 _REDACTED_HEAD = re.compile(re.escape(REDACTED) + r"(?:\Z|[.,;&\\])")
 
@@ -168,10 +189,19 @@ def _alnum_secret_length(value: str) -> int:
     return len(run) if sum(map(str.isdigit, run)) >= 4 and not run.isdigit() else 0
 
 
+def is_only_redaction(text: str) -> bool:
+    """True when *text* holds a redaction mark, and no letter or digit outside of the marks."""
+    return REDACTED in text and not any(map(str.isalnum, text.replace(REDACTED, "")))
+
+
+def _is_file_path(value: str) -> bool:
+    return _FILE_PATH.fullmatch(value) is not None
+
+
 def _unquoted_secret_length(m: re.Match[str], key_form: str) -> int:
     """The gate of a KEY=value match. key_form is ``kv`` (upper-case key) or ``kvi``."""
     value = m[f"{key_form}_val"]
-    if _REDACTED_HEAD.match(value):
+    if _REDACTED_HEAD.match(value) or _is_file_path(value):
         return 0
     if len(value) >= _MIN_GATED_LEN and (
         _character_class_count(value) >= 3 if key_form == "kv" else _has_upper_lower_digit(value)
@@ -183,16 +213,23 @@ def _unquoted_secret_length(m: re.Match[str], key_form: str) -> int:
         return length
     # A short value ends at an escape, so the escape and the text behind it stay.
     core = _ESCAPE.split(value, maxsplit=1)[0]
-    short = "=" in m[f"{key_form}_sep"] and _MIN_SHORT_LEN <= len(core) < _MIN_GATED_LEN
-    return len(core) if short and _looks_random(core) and not _PLACEHOLDER.fullmatch(core) else 0
+    if "=" not in m[f"{key_form}_sep"] or len(core) < _MIN_SHORT_LEN:
+        return 0
+    if _PLACEHOLDER.fullmatch(core) or _is_file_path(core):
+        return 0
+    # A redaction mark of an earlier pass does not count for the gate.
+    return len(core) if _looks_random(core.replace(REDACTED, "")) else 0
 
 
 def _is_quoted_secret(key: str, value: str) -> bool:
-    """The gate of a quoted value. From 16 characters it is the gate of the unquoted twin."""
-    if _PLACEHOLDER.fullmatch(value):
+    """The gate of a quoted value. A value that looks random passes at every length from 8. From
+    16 characters the gate of the unquoted twin passes it too."""
+    if _PLACEHOLDER.fullmatch(value) or _is_file_path(value):
         return False
+    if _looks_random(value):
+        return True
     if len(value) < _MIN_GATED_LEN:
-        return _looks_random(value)
+        return False
     if _alnum_secret_length(value) == len(value):
         return True
     if key.upper() == "X-API-KEY":
@@ -206,11 +243,13 @@ _GATED_VALUE_GROUPS = ("kv_val", "kvi_val", "q_val", "hdr_val", "basic_val", "pr
 def _secret_length(m: re.Match[str], group: str) -> int:
     """How many characters of a gated value to hide, from its start. 0 keeps the value.
 
-    KEY=value secrets need 16 characters and three character classes (upper-case key) or an
-    upper-case letter, a lower-case letter and a digit (any other case). A run of 20 or more letters
-    and digits with 4 digits and a letter also passes. After ``=`` or inside quotes, 8 to 15
-    characters pass when they look random. A header value needs a letter and a digit, a Basic value
-    must decode to printable ``user:password`` text and a proxy token needs three character classes.
+    After ``=`` or inside quotes, a value of 8 or more characters passes when it looks random. It
+    then holds an upper-case letter, a lower-case letter and a digit, or a letter, a digit and a
+    strong symbol. A KEY=value secret of 16 characters also passes with three character classes
+    (upper-case key) or with an upper-case letter, a lower-case letter and a digit (any other case).
+    A run of 20 or more letters and digits with 4 digits and a letter also passes. A file path does
+    not pass. A header value needs a letter and a digit, a Basic value must decode to printable
+    ``user:password`` text and a proxy token needs three character classes.
     """
     value = m[group]
     match group:
@@ -219,12 +258,22 @@ def _secret_length(m: re.Match[str], group: str) -> int:
         case "q_val":
             secret = _is_quoted_secret(m["q_key"], value)
         case "hdr_val":
-            secret = _has_letter_and_digit(value)
+            secret = _has_letter_and_digit(value) and not _is_file_path(value)
         case "basic_val":
             secret = _decodes_to_user_and_password(value)
         case _:
             secret = _character_class_count(value) >= 3
     return len(value) if secret else 0
+
+
+def _before_next_key(m: re.Match[str], start: int, length: int) -> int:
+    """*length*, or less when the hidden part ends in the name of the next assignment. A value
+    with no space before that name would take the name with it, and its value would stay."""
+    end = start + length
+    for found in _NEXT_KEY.finditer(m.string, start, end + _NEXT_KEY_REACH):
+        if found.start() < end <= found.end():
+            return found.start() - start
+    return length
 
 
 def _redact_shape_match(m: re.Match[str]) -> tuple[str, int]:
@@ -239,7 +288,17 @@ def _redact_shape_match(m: re.Match[str]) -> tuple[str, int]:
             start = m.start(group)
             kept = m.string[m.start() : start]
             length = _secret_length(m, group)
-            return (kept + REDACTED, start + length) if length else (kept, start)
+            if length and group in _TAILS:
+                length = _before_next_key(m, start, length)
+            if not length:
+                return kept, start
+            end = start + length
+            # A value at the upper bound of its pattern can go on. Hide the rest of it too, so
+            # that a later pass finds no tail behind the mark.
+            tail = _TAILS.get(group) if length == _MAX_UNQUOTED_LEN else None
+            if tail and (rest := tail.match(m.string, end)):
+                end = rest.end()
+            return kept + REDACTED, end
     if m["url_pass"] is not None:
         return f"{m['url_scheme']}{m['url_user']}:{REDACTED}@", m.end()
     return REDACTED, m.end()
@@ -271,12 +330,14 @@ def scrub_secret_shapes(text: str) -> str:
     as written.
 
     - A value under 8 characters, and a value of letters only.
-    - An unquoted value of 8 to 15 characters after ``:``.
-    - A value of 8 to 15 characters without upper, lower and digit, or letter, digit and a symbol
-      other than ``_ - . / : ,``.
-    - A longer value that fails its gate and is not a run of 20 letters and digits with 4 digits.
+    - A value that does not look random (upper, lower and digit, or letter, digit and a symbol
+      other than ``_ - . / : ,``), unless it passes the longer gate of its key from 16 characters or
+      is a run of 20 letters and digits with 4 digits.
+    - An unquoted value after ``:`` that fails that longer gate and is no such run.
     - An unquoted value that a bracket cuts, unless its first part passes the gate of 16
       characters.
+    - A file path: a value that starts with ``~/``, ``./``, ``../`` or a common root directory
+      such as ``/home/`` or ``/etc/``, and holds path characters only.
     - A placeholder such as ``$NAME``, ``${NAME}``, ``%NAME%`` or ``<name>``, when it is quoted or
       under 16 characters.
     - A quoted value with whitespace or a quote of its own kind, over 4096 characters, or inside
@@ -284,8 +345,7 @@ def scrub_secret_shapes(text: str) -> str:
     - A camelCase key name (``clientSecret=...``), a key name that the list does not hold
       (``PWD``, ``passphrase``), and the ``:=`` and ``=>`` separators.
     - Credentials passed as ``curl -u user:pass``.
-    - The part of an unquoted value beyond 256 characters, and of a PEM private key body beyond
-      4096 characters.
+    - The part of a PEM private key body beyond 4096 characters.
     """
     if not text:
         return text
@@ -293,8 +353,15 @@ def scrub_secret_shapes(text: str) -> str:
 
 
 def scrub_for_storage(text: str) -> str:
-    """Prefix pass then shape pass: the scrub for text stored verbatim (tool excerpts, queries).
+    """Prefix pass then shape pass: the scrub for text that memory stores, verbatim or derived.
 
     Callers must drop the record, never store the raw text, when this raises.
     """
     return scrub_secret_shapes(scrub_secrets_text(text))
+
+
+def scrub_derived_text(text: str) -> str:
+    """``scrub_for_storage`` for a claim, a digest or a name that memory derives. It trims the text.
+    It returns "" when only a redaction remains, so that the caller drops the record."""
+    clean = scrub_for_storage(text).strip()
+    return "" if is_only_redaction(clean) else clean

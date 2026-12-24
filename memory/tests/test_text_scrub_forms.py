@@ -12,6 +12,7 @@ import pytest
 
 from memtrunk_memory.shared.text_scrub import (
     REDACTED,
+    scrub_derived_text,
     scrub_for_storage,
     scrub_secret_shapes,
 )
@@ -111,14 +112,16 @@ def test_a_short_value_starts_at_8_characters(template: str, length: int, hidden
     assert hidden or scrub_secret_shapes(text) == text
 
 
-@pytest.mark.parametrize("template", ['password="{}"', "password={}"])
-@pytest.mark.parametrize(("length", "hidden"), [(15, True), (16, False)])
-def test_from_16_characters_a_lower_case_key_needs_upper_lower_and_digit(
-    template: str, length: int, hidden: bool
-) -> None:
-    text = template.format(LOWER_SYMBOL[:length])
-    assert (scrub_secret_shapes(text) == template.format(REDACTED)) is hidden
-    assert hidden or scrub_secret_shapes(text) == text
+@pytest.mark.parametrize("template", ['password="{}"', "password={}", "token='{}'"])
+@pytest.mark.parametrize("length", [8, 15, 16, 17, 64, 200])
+def test_a_value_that_looks_random_is_hidden_at_every_length(template: str, length: int) -> None:
+    value = (LOWER_SYMBOL[:4] + "def2" + "ghijk34x" * 30)[:length]
+    _assert_hidden(template.format(value), template.format(REDACTED))
+
+
+@pytest.mark.parametrize("length", [15, 16])
+def test_after_a_colon_a_lower_case_key_needs_upper_lower_and_digit(length: int) -> None:
+    _assert_kept(f"password: {LOWER_SYMBOL[:length]}")
 
 
 @pytest.mark.parametrize("symbol", list("!@#$%^&*+=~?|;"))
@@ -281,7 +284,7 @@ def test_a_shape_inside_a_declined_quoted_value_is_still_found(template: str, se
 NORMAL_TEXT = [
     "MODE=fast",
     "PYTHON_VERSION=3.14.1",
-    "upgraded from 12.4.0.1 to 12.5.0",
+    "upgraded from 12.4.0-rc.1 to 12.5.0",
     "token=secrets.token_urlsafe(32)",
     "password: Optional[str]",
     "PASSWORD=required",
@@ -346,3 +349,119 @@ def test_a_second_pass_changes_no_redacted_text(text: str) -> None:
     once = scrub_for_storage(text)
     assert scrub_for_storage(once) == once
     assert scrub_secret_shapes(once) == once
+
+
+# Built from parts: the rule check of the repository refuses this root as one text.
+MAC_HOME = "/".join(("", "Users", "sam"))
+PATHS = [
+    "~/.ssh/id_ed25519",
+    "./secrets/Key-1.pem",
+    "../etc/Key2+v@1.pem",
+    f"{MAC_HOME}/.ssh/id_Ed25519",
+    *(
+        f"/{root}/svc1/Private-Key_2.pem"
+        for root in ("home", "etc", "var", "opt", "root", "run", "usr", "tmp", "mnt", "app")
+    ),
+]
+
+
+@pytest.mark.parametrize("path", PATHS)
+@pytest.mark.parametrize(
+    "template",
+    [
+        "PRIVATE_KEY={}",
+        "private_key={}",
+        "export TOKEN={};",
+        "SECRET={}, then",
+        'password="{}"',
+        '"api_key": "{}"',
+        "x-api-key: {}",
+        "PRIVATE_KEY={}\\n",
+    ],
+)
+def test_a_file_path_stays_visible(template: str, path: str) -> None:
+    _assert_kept(template.format(path))
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "/" + "aB3dE5fG7h" * 3 + "+k=",
+        "/" + "aB3+" * 3,
+        "/homeAb1!" + "x" * 8,
+        "/etc/Ab1!" + "x" * 8,
+        "~Ab1!" + "x" * 8,
+    ],
+    ids=["base64", "short-base64", "root-prefix-only", "symbol-in-path", "tilde-without-slash"],
+)
+@pytest.mark.parametrize("template", ["PRIVATE_KEY={}", 'secret="{}"'])
+def test_a_value_that_only_starts_like_a_path_is_hidden(template: str, value: str) -> None:
+    _assert_hidden(template.format(value), template.format(REDACTED))
+
+
+def test_a_secret_inside_a_value_that_is_a_path_is_still_found() -> None:
+    _assert_hidden(f"PRIVATE_KEY=/tmp/{ASIA_ID}", f"PRIVATE_KEY=/tmp/{REDACTED}")
+
+
+def test_a_path_that_a_written_escape_joins_to_more_text_is_judged_as_one_value() -> None:
+    _assert_hidden(f"PRIVATE_KEY=~/k\\nTOKEN={MIXED8}", f"PRIVATE_KEY={REDACTED}")
+    _assert_kept("token=/tmp/Ab1x\\nfoo")
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["x-api-key:", "password:", "PASSWORD:", "api_key =", "Secret ="],
+)
+@pytest.mark.parametrize("key", ["token=", "TOKEN="])
+def test_a_value_does_not_take_the_name_of_the_next_assignment(key: str, name: str) -> None:
+    first, second = "Ab3!" + MIXED8, SYMBOLIC
+    _assert_hidden(f"{key}{first};{name} {second}", f"{key}{REDACTED}{name} {REDACTED}")
+
+
+def test_a_value_that_is_only_the_next_key_name_stays() -> None:
+    _assert_hidden(f"token=Password: {SYMBOLIC}", f"token=Password: {REDACTED}")
+
+
+@pytest.mark.parametrize("key", ["API_KEY=", "token=", "x-api-key: "])
+@pytest.mark.parametrize("length", [255, 256, 257, 700])
+def test_a_long_value_leaves_no_tail_and_a_second_pass_changes_nothing(
+    key: str, length: int
+) -> None:
+    value = ("aB3dE5fG7h" * 70)[:length]
+    _assert_hidden(f"{key}{value} end", f"{key}{REDACTED} end")
+
+
+@pytest.mark.parametrize("tail", ["page2", "a1!b2c3d4"])
+def test_the_mark_of_an_earlier_pass_does_not_count_for_the_gate(tail: str) -> None:
+    once = scrub_for_storage(f"token={REDACTED}{tail}")
+    assert scrub_for_storage(once) == once
+    assert (once == f"token={REDACTED}{tail}") is (tail == "page2")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "MODE=fast",
+        "version 2.14.3-rc.1 of the service",
+        "max_tokens=2048",
+        "PRIVATE_KEY=~/.ssh/id_ed25519",
+        "PASSWORD=required and TOKEN=abc",
+    ],
+)
+def test_normal_derived_text_does_not_change(text: str) -> None:
+    assert scrub_derived_text(f"  {text}  ") == text
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (ASIA_ID, ""),
+        (f"  ({ASIA_ID}). ", ""),
+        (f"{ASIA_ID} {ASIA_ID}", ""),
+        ("***", "***"),
+        (f"key {ASIA_ID}", f"key {REDACTED}"),
+        (f"{ASIA_ID} 7", f"{REDACTED} 7"),
+    ],
+)
+def test_a_derived_text_that_is_only_a_redaction_is_empty(text: str, expected: str) -> None:
+    assert scrub_derived_text(text) == expected
