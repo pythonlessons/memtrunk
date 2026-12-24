@@ -79,6 +79,7 @@ before its UPDATE so the UPDATE takes a fresh write snapshot (no stale-snapshot 
 
 from __future__ import annotations
 
+from enum import Enum, auto
 from typing import Any, Final, Literal, cast
 
 from sqlalchemy import (
@@ -109,6 +110,13 @@ PAID_DEFER_REASONS: Final = ("stalled", "connection_lost", "statement_timeout", 
 # excluded — a progress report always replaces the prior one (mirrors
 # embedder_health.upsert_by_url's full-overwrite shape, never UsageStat's additive one).
 _PROGRESS_UPSERT_COLS = ("claimedBy", "heartbeatAt", "phase", "units", "updatedAt")
+
+
+class _Stored(Enum):
+    """``release`` keeps the stored project of the job."""
+
+    KEEP = auto()
+
 
 # release()'s non-failure-skip reasons. "cancelled" (graceful worker
 # shutdown mid-item) is the one NEUTRAL reason — release() leaves every deferral
@@ -422,7 +430,7 @@ async def release(
     reason: DeferReason,
     defer_sec: float | None = None,
     error_type: str | None = None,
-    project: str | None = None,
+    project: str | None | Literal[_Stored.KEEP] = _Stored.KEEP,
 ) -> None:
     """Return a claimed job to the pending pool WITHOUT counting an attempt.
 
@@ -435,7 +443,8 @@ async def release(
     tick without ever advancing toward the dead-letter threshold.
 
     The reasons of ``PAID_DEFER_REASONS`` count as one reason for the streak. A ``gate_off``
-    release stores *project*, the project whose switch is closed.
+    release stores *project*, the project whose switch is closed. Without *project*, the stored
+    project stays. ``cancelled`` with *defer_sec* also serves a run that waits for its window.
 
     *reason* is REQUIRED and must be a :data:`DeferReason` — the
     caller (consolidation.py) already knows which of the eight skip points it hit;
@@ -481,7 +490,7 @@ async def release(
         "updatedAt": clock.now_iso(),
         "nextAttemptAt": clock.iso_after_seconds(defer_sec) if defer_sec is not None else None,
     }
-    if reason == "gate_off":
+    if reason == "gate_off" and project is not _Stored.KEEP:
         values["project"] = project
     if reason != "cancelled":
         values["lastDeferReason"] = reason

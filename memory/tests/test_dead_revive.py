@@ -306,6 +306,21 @@ async def test_the_releases_after_a_paid_call_share_one_streak(
     assert (await _job(sm)).deferrals == (4 if streak else 1)
 
 
+@pytest.mark.parametrize(("named", "stored"), [
+    ({}, "/p/stored"),
+    ({"project": "/p/other"}, "/p/other"),
+    ({"project": None}, None),
+], ids=["not_named", "named", "none"])  # fmt: skip
+async def test_a_gate_release_changes_the_project_only_when_the_caller_names_one(
+    sm, named: dict[str, str | None], stored: str | None
+) -> None:
+    job_id = await _row(sm, status="claimed", project="/p/stored")
+
+    await consolidation_jobs.release(sm, job_id, reason="gate_off", **named)
+
+    assert (await _job(sm)).project == stored
+
+
 def test_an_older_sqlite_file_gains_the_columns_with_a_count_of_0(
     tmp_path: Path, monkeypatch
 ) -> None:
