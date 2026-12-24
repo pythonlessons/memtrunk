@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 
 from memtrunk_memory import api
 from memtrunk_memory.ingestion import consolidation, project_run
@@ -233,6 +233,24 @@ async def test_a_turn_with_no_project_follows_the_project_before_it(
 
     assert sorted(n for call in model.calls for n in call) == digested
     assert await coverage._unread(sm, ids) == [n for n in ids if n not in digested]
+
+
+async def test_a_subagent_turn_places_no_turn_with_no_project(sm, monkeypatch) -> None:
+    """The session is in the closed project, and a subagent ran in the open one."""
+    ids = await _turns(sm, B, A, None)
+    await _switches(sm, b=False)
+    async with sm() as session, session.begin():
+        subagent = update(SessionMemory).where(SessionMemory.id == ids[2])
+        await session.execute(subagent.values(sessionKind="subagent"))
+    model = _record(monkeypatch)
+
+    for _ in range(3):
+        await _tick(sm)
+
+    assert model.calls == []
+    unread = select(SessionMemory.id).where(SessionMemory.consolidatedAt.is_(None))
+    async with sm() as session:
+        assert set(await session.scalars(unread)) == {ids[1], ids[3]}
 
 
 async def test_a_turn_with_no_project_behind_two_open_projects_is_read_one_time(

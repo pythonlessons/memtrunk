@@ -2,8 +2,9 @@
 
 A turn belongs to its own project. A turn with no project is unattributed, and no Deep memory
 switch names it. It belongs to the project of the nearest earlier turn of its session that has one.
-So a turn that follows the text of one project never goes into the digest of another. A turn with no
-project and no earlier turn with a project belongs to none, so no digest reads it.
+So a turn that follows the text of one project does not go into the digest of another. A turn of a
+subagent places no other turn, because it can run in another project than the session. A turn with
+no project and no such earlier turn belongs to none, so no digest reads it.
 
 A digest run takes the turns of one project (``ingestion/project_run.py``), and the retention
 sweep expires the turns of one project (``ingestion/parked_expiry.py``). Nothing here returns the
@@ -22,7 +23,7 @@ from sqlalchemy import ColumnElement, Subquery, and_, case, exists, func, or_, s
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from ..shared.models import SessionMemory
+from ..shared.models import MEMORY_NON_PROMOTABLE_SESSION_KINDS, SessionMemory
 
 SESSIONS_PER_STATEMENT: Final = 500
 IDS_PER_STATEMENT: Final = 10_000
@@ -66,7 +67,8 @@ def placed_turns(user_id: str, session_ids: Sequence[str]) -> Subquery:
     row = aliased(SessionMemory)
     order = (row.ts, row.id)
     unread = and_(row.tier == "working", row.consolidatedAt.is_(None))
-    places = and_(row.project.is_not(None), row.role.in_(_PLACING_ROLES))
+    subagent = func.coalesce(row.sessionKind, "").in_(MEMORY_NON_PROMOTABLE_SESSION_KINDS)
+    places = and_(row.project.is_not(None), row.role.in_(_PLACING_ROLES), ~subagent)
     turn = and_(places, row.role != "summary")
     digest = and_(places, row.role == "summary")
     counted = (

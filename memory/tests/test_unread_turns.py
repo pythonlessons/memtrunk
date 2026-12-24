@@ -38,6 +38,7 @@ def _random_rows(seed: int, sessions: int) -> list[SessionMemory]:
             project=rng.choice((None, None, None, A, B)),
             role=rng.choice(("user", "user", "assistant", "summary", "fact", "agent_reported")),
             tier=rng.choice(("working", "working", "episodic")),
+            sessionKind=rng.choice((None, None, "interactive", "subagent")),
             ts=_ts(rng.randint(0, 5)),
             content="x" * rng.randint(1, 9),
             consolidatedAt=rng.choice((None, None, None, _ts(9))),
@@ -62,6 +63,7 @@ def _project_of(row: SessionMemory, rows: list[SessionMemory]) -> str | None:
         if other.sessionId == row.sessionId
         and other.project is not None
         and other.role in ("user", "assistant", "summary")
+        and other.sessionKind != "subagent"
         and (other.ts, other.id) < (row.ts, row.id)
     ]
     return max(earlier)[3] if earlier else None

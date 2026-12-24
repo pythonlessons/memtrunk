@@ -315,11 +315,14 @@ repository, such as a folder and its subfolder, count as two projects here.
 
 **A turn with no project belongs to the project before it.** Such a turn is unattributed, and no
 switch names it. It belongs to the project of the nearest earlier turn of its session that has one,
-and it goes with the runs of that project. So a turn that follows the text of one project never goes
-into the digest of another. A turn with no project and no such earlier turn belongs to none. No
-digest reads it, for example each turn of a session with no project at all. The worker finds the
-earlier turn among the stored turns and digests. So an erase of a project can move a later turn with
-no project to the project before it.
+and it goes with the runs of that project. So a turn that follows the text of one project does not
+go into the digest of another. A turn of a subagent places no other turn, because it can run in
+another project. A turn with no project and no such earlier turn belongs to none. No digest reads
+it, for example each turn of a session with no project at all.
+
+The worker finds the earlier turn among the stored turns and digests. So a turn with no project can
+move to the project before it when the rows of its project are gone. An erase of that project does
+this, and so does the expiry of read turns that gave no digest.
 
 **A dead job gets later chances.** A job is dead after `consolidationDeadLetterThreshold` failures.
 It becomes claimable again when its delay is over. The delay is
@@ -353,7 +356,8 @@ project links. Capture and recall have their own switches, and this rule does no
 covers it. A turn of a project with Deep memory off never gets a digest. It now expires by
 `memoryRetentionDays`, `memoryRetentionMode` and `memoryRetentionAction`, like any other turn. A
 turn with no project expires with the project that it belongs to, and one that belongs to none
-expires too. In a session of several projects, one sweep expires the turns of the oldest closed one.
+expires too. In a session of several projects, one sweep expires the turns of the oldest closed one,
+and the later ones wait until that one has nothing left.
 These turns stay:
 
 - A turn whose job waits for another reason, such as no summarizer, a spend cap or a fault.
