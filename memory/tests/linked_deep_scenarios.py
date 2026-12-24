@@ -96,11 +96,13 @@ async def linked_switch_inside(
 
 
 async def linked_off_before_the_run(
-    sm: Sessionmaker, monkeypatch: pytest.MonkeyPatch, place: str
+    sm: Sessionmaker, monkeypatch: pytest.MonkeyPatch, place: str, *, auth: str = "true"
 ) -> None:
     """The linked key is off before the writer starts. No model call is made."""
     calls = Calls()
     job, before = await _held(sm, monkeypatch, place, calls)
+    monkeypatch.setenv("AUTH_ENABLED", auth)
+    reset_settings_caches()
     for change in (inherit_from_the_parent, link, switch_git_off):
         await change(sm)
 
@@ -132,17 +134,22 @@ async def own_setting_wins(sm: Sessionmaker, monkeypatch: pytest.MonkeyPatch, pl
 
 
 async def subfolder_digest(
-    sm: Sessionmaker, monkeypatch: pytest.MonkeyPatch, switched_off: bool
+    sm: Sessionmaker,
+    monkeypatch: pytest.MonkeyPatch,
+    switched_off: bool,
+    *,
+    project: str = SUBFOLDER,
+    auth: str = "true",
 ) -> None:
-    """A session below a linked directory inherits Deep memory from the folder above it."""
-    monkeypatch.setenv("AUTH_ENABLED", "true")
+    """A session at or below a linked directory inherits Deep memory from the folder above it."""
+    monkeypatch.setenv("AUTH_ENABLED", auth)
     reset_settings_caches()
     await add_principal(sm)
     await inherit_from_the_parent(sm)
     await link(sm)
     if switched_off:
         await switch_git_off(sm)
-    await seed_turns(sm, project=SUBFOLDER)
+    await seed_turns(sm, project=project)
     model = Model()
     install(monkeypatch, model, "digest")
 

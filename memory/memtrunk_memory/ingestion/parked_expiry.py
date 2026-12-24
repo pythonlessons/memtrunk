@@ -8,13 +8,19 @@ first finds the parked sessions that hold an old enough turn. The sweep reads th
 those, one time for each user.
 
 A job keeps the reason ``gate_off`` until its next claim, so a person can open the switch before
-that. The sweep reads the gate again and wakes each of those jobs that is open now. A job with no
-old turn waits for its next claim. Then each delete transaction reads the gate one more time,
-under a lock of the mirror rows. A failed read means that nothing of that user expires in this
-sweep.
+that. The sweep reads the gate again and wakes each of those jobs that can run a project now. A job
+with no old turn waits for its next claim. Then each delete transaction reads the gate one more
+time, under a lock of the mirror rows. A failed read means that nothing of that user expires in
+this sweep.
+
+A session can hold turns of several projects. One sweep expires the turns of the oldest closed one.
+A turn with no project expires with the project that it belongs to
+(``repositories/unread_turns.py``). One that belongs to none is closed, because no digest can read
+it.
 
 Turns expire only for a switch of the project, or for the default that a project starts with. A
-memory switch of the whole user, of the org or an admin forbid never expires a turn.
+memory switch of the whole user, of the org or an admin forbid never expires a turn. With auth on,
+a user with no mirror row keeps each turn.
 """
 
 from __future__ import annotations
@@ -29,9 +35,10 @@ from typing import cast
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..repositories import parked_turns
+from ..repositories.unread_turns import unread_projects
 from ..shared.platform.clock import now_iso
 from ..shared.platform.logs import logger
-from .consolidation_memory_gate import read_deep_scope
+from .consolidation_memory_gate import read_expiry_scope
 
 DeleteBatch = Callable[[AsyncSession], Awaitable[int]]
 # Runs a batch statement in committed transactions while the budget of the sweep lasts. It
@@ -67,29 +74,29 @@ async def _wake_open(
     user_id: str,
     jobs: Mapping[parked_turns.ParkedJob, set[str | None]],
 ) -> dict[str | None, list[str]]:
-    """Wake the jobs whose gate is open now. Return the sessions whose turns may expire, by
+    """Wake the jobs that can run a project now. Return the sessions whose turns may expire, by
     project. *jobs* maps each job to the projects with an old turn."""
     closed: dict[str | None, list[str]] = defaultdict(list)
     async with sm() as session:
-        if (scope := await read_deep_scope(session, user_id)) is None:
+        if (scope := await read_expiry_scope(session, user_id)) is None:
             return closed
-        projects = await parked_turns.parked_projects(
+        unread = await unread_projects(
             session, user_id=user_id, session_ids=[job.sessionId for job in jobs]
         )
         opened: list[int] = []
         moved: dict[str | None, list[int]] = defaultdict(list)
         for job, old_projects in jobs.items():
-            if job.sessionId not in projects:
+            if not (projects := [group.project for group in unread.get(job.sessionId, ())]):
                 continue
-            project = projects[job.sessionId]
-            if scope.allows(project):
+            runnable = [project for project in projects if scope.allows(project)]
+            blocked = [project for project in projects if project not in runnable]
+            if not runnable and job.project != projects[0]:
+                moved[projects[0]].append(job.id)
+            # A job stays parked while the sweep expires turns of it.
+            if blocked and blocked[0] in old_projects and scope.expires(blocked[0]):
+                closed[blocked[0]].append(job.sessionId)
+            elif runnable:
                 opened.append(job.id)
-                continue
-            if job.project != project:
-                moved[project].append(job.id)
-            # The job waits for this project. A turn of another project in the session stays.
-            if project in old_projects and scope.expires(project):
-                closed[project].append(job.sessionId)
         await parked_turns.wake(session, opened, now=now_iso())
         for project, job_ids in moved.items():
             await parked_turns.store_project(session, job_ids, project=project)
@@ -108,7 +115,7 @@ async def _delete_batch(
 ) -> int:
     """One delete batch in the transaction of *session*, after a locked read of the gate."""
     try:
-        scope = await read_deep_scope(session, user_id)
+        scope = await read_expiry_scope(session, user_id)
     except Exception as exc:  # noqa: BLE001 - an unread gate expires nothing
         logger.warn(f"[MemoryEnrichment] parked turns kept, gate unread: {type(exc).__name__}")
         await session.rollback()

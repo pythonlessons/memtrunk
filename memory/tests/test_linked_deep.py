@@ -10,6 +10,8 @@ from memtrunk_memory import api
 from memtrunk_memory.ingestion.consolidation_memory_gate import DeepScope
 from memtrunk_memory.shared.linked_deep import deep_state_with_links
 from tests import linked_deep_scenarios as scenarios
+from tests import parked_expiry_support as parked
+from tests.held_call_support import add_principal
 from tests.test_erase_during_model_call import db_path, sm  # noqa: F401 (fixtures)
 
 WORK, CLONE, OTHER, GIT = "/w/r", "/x/r", "/w/other", "git:example.test/o/r"
@@ -107,11 +109,26 @@ async def test_no_embedding_follows_a_linked_switch_during_a_digest_without_a_ro
     await scenarios.linked_switch_inside(sm, monkeypatch, "digest", "digest", "switch")
 
 
+@pytest.mark.parametrize("auth", ["true", "false"], ids=["auth_on", "auth_off"])
 @pytest.mark.parametrize("place", ["digest", "mining"])
 async def test_a_linked_key_that_is_off_stops_the_worker_before_a_call(
-    sm, monkeypatch, place: str
+    sm, monkeypatch, place: str, auth: str
 ) -> None:
-    await scenarios.linked_off_before_the_run(sm, monkeypatch, place)
+    await scenarios.linked_off_before_the_run(sm, monkeypatch, place, auth=auth)
+
+
+async def test_with_auth_off_the_sweep_expires_the_turns_of_a_linked_project(sm) -> None:
+    """The mining of the semantic and procedural tiers and the sweep read the same scope."""
+    await add_principal(sm)
+    for change in (scenarios.inherit_from_the_parent, scenarios.link, scenarios.switch_git_off):
+        await change(sm)
+    ids = [await parked.turn(sm)]
+    await parked.park(sm)
+    await parked.settings()
+
+    assert await parked.sweep(sm) == 1
+
+    assert await parked.kept(sm, ids) == []
 
 
 @pytest.mark.parametrize("place", PLACES)

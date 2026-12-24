@@ -10,15 +10,15 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from itertools import batched
-from typing import Final
 
 from sqlalchemy import ColumnElement, and_, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.orm import aliased
 
 from ..shared.models import ConsolidationJob, MemoryCaptureTurn, SessionMemory
 from .session_memory import _delete_doomed_batch, _expiry_clause
+from .unread_turns import SESSIONS_PER_STATEMENT, turn_project, unread_turns
 
-SESSIONS_PER_STATEMENT: Final = 500
 _PARKED = and_(ConsolidationJob.status == "pending", ConsolidationJob.lastDeferReason == "gate_off")
 
 
@@ -56,14 +56,14 @@ async def old_parked_turns(
     *cutoff_iso* is the latest cutoff of any scope. The caller applies the cutoff of each scope to
     ``oldest_ts``.
     """
-    stmt = (
+    turns = (
         select(
             ConsolidationJob.id,
             ConsolidationJob.userId,
             ConsolidationJob.sessionId,
-            ConsolidationJob.project,
-            SessionMemory.project,
-            func.min(SessionMemory.ts),
+            ConsolidationJob.project.label("job_project"),
+            turn_project().label("project"),
+            SessionMemory.ts,
         )
         .join(
             SessionMemory,
@@ -79,49 +79,27 @@ async def old_parked_turns(
             _expiry_clause(cutoff_iso, grace_cutoff_iso),
             ~_capture_turn_exists(),
         )
-        .group_by(ConsolidationJob.id, SessionMemory.project)
-        .order_by(ConsolidationJob.userId, ConsolidationJob.id)
+        .subquery()
+    )
+    stmt = (
+        select(
+            turns.c.id,
+            turns.c.userId,
+            turns.c.sessionId,
+            turns.c.job_project,
+            turns.c.project,
+            func.min(turns.c.ts),
+        )
+        .group_by(
+            turns.c.id, turns.c.userId, turns.c.sessionId, turns.c.job_project, turns.c.project
+        )
+        .order_by(turns.c.userId, turns.c.id)
     )
     async with sm() as session:
         return [
             OldTurns(ParkedJob(row[0], row[1], row[2], row[3]), row[4], row[5])
             for row in await session.execute(stmt)
         ]
-
-
-def _unread_turns(user_id: str, session_ids: Sequence[str]) -> ColumnElement[bool]:
-    return and_(
-        SessionMemory.userId == user_id,
-        SessionMemory.sessionId.in_(session_ids),
-        SessionMemory.tier == "working",
-        SessionMemory.consolidatedAt.is_(None),
-    )
-
-
-async def parked_projects(
-    session: AsyncSession, *, user_id: str, session_ids: Sequence[str]
-) -> dict[str, str | None]:
-    """The project of the oldest unread turn of each session, the one that the queue gates on. A
-    session with no unread turn is absent."""
-    projects: dict[str, str | None] = {}
-    for chunk in batched(session_ids, SESSIONS_PER_STATEMENT):
-        ranked = (
-            select(
-                SessionMemory.sessionId.label("session_id"),
-                SessionMemory.project.label("project"),
-                func.row_number()
-                .over(
-                    partition_by=SessionMemory.sessionId,
-                    order_by=(SessionMemory.ts, SessionMemory.id),
-                )
-                .label("rn"),
-            )
-            .where(_unread_turns(user_id, chunk))
-            .subquery()
-        )
-        stmt = select(ranked.c.session_id, ranked.c.project).where(ranked.c.rn == 1)
-        projects |= {row.session_id: row.project for row in await session.execute(stmt)}
-    return projects
 
 
 async def wake(session: AsyncSession, job_ids: Sequence[int], *, now: str) -> None:
@@ -152,6 +130,26 @@ async def store_project(
         )
 
 
+def _unread_unattributed(user_id: str, project: str) -> ColumnElement[bool]:
+    """Whether the session of the row holds an unread turn with no project that belongs to
+    *project*."""
+    other = aliased(SessionMemory)
+    owner = turn_project(other)
+    return (
+        select(other.id)
+        .where(
+            other.userId == user_id,
+            other.sessionId == SessionMemory.sessionId,
+            other.tier == "working",
+            other.consolidatedAt.is_(None),
+            other.project.is_(None),
+            owner == project,
+        )
+        .correlate(SessionMemory)
+        .exists()
+    )
+
+
 def _expired(
     user_id: str,
     session_ids: Sequence[str],
@@ -176,8 +174,8 @@ def _expired(
     )
     return and_(
         _expiry_clause(cutoff_iso, grace_cutoff_iso),
-        _unread_turns(user_id, session_ids),
-        SessionMemory.project.is_(None) if project is None else SessionMemory.project == project,
+        unread_turns(user_id, session_ids),
+        turn_project().is_(None) if project is None else turn_project() == project,
         still_parked,
         ~_capture_turn_exists(),
     )
@@ -196,8 +194,19 @@ async def delete_parked_turns(
 ) -> int:
     """Delete at most *limit* expired turns of at most ``SESSIONS_PER_STATEMENT`` parked sessions.
     With *archive* each one first goes to the archive. Returns the rows deleted. The caller
-    commits."""
+    commits.
+
+    The turns with no project go first. A turn of *project* stays while such a turn of its session
+    still belongs to the project through it. Else that turn would pass to an earlier project.
+    """
     clause = _expired(
         user_id, session_ids, project, cutoff_iso=cutoff_iso, grace_cutoff_iso=grace_cutoff_iso
     )
-    return await _delete_doomed_batch(session, clause, limit, archive=archive)
+    if project is None:
+        return await _delete_doomed_batch(session, clause, limit, archive=archive)
+    loose = and_(clause, SessionMemory.project.is_(None))
+    deleted = await _delete_doomed_batch(session, loose, limit, archive=archive)
+    if deleted >= limit:
+        return deleted
+    own = and_(clause, SessionMemory.project == project, ~_unread_unattributed(user_id, project))
+    return deleted + await _delete_doomed_batch(session, own, limit - deleted, archive=archive)

@@ -93,27 +93,29 @@ DeepGateCache = dict[str, tuple[Any, ...]]
 
 
 async def load_deep_scope(session: AsyncSession, user_id: str) -> DeepScope:
-    """The user's explicit Deep sets plus their user-level Deep verdict, in one session.
+    """The user's explicit Deep sets, their links and their user-level Deep verdict, in one session.
 
-    The verdict is read only in multi-tenant mode and only for a user with a mirror row (the
-    evaluation harness mints ids with none), so local mode and no-row ids see exactly the
-    explicit sets. Only an admin FORBID is carried as ``forbidden``: a platform hard off (org off,
-    admin memory off, ...) is ``memory_off_verdict``'s, released before the project gate runs.
+    The links hold in both modes. The verdict is read only in multi-tenant mode and only for a user
+    with a mirror row (the evaluation harness mints ids with none), so local mode and no-row ids
+    see the explicit sets and the links. Only an admin FORBID is carried as ``forbidden``: a
+    platform hard off (org off, admin memory off, ...) is ``memory_off_verdict``'s, released before
+    the project gate runs.
     """
     enabled = await principals.get_deep_memory_enabled_projects(session, user_id)
     disabled = await principals.get_deep_memory_disabled_projects(session, user_id)
+    links = await principals.get_links(session, user_id)
     if (
         not get_settings().auth_enabled
         or (gate := (await principals.get_gate_inputs(session, [user_id])).get(user_id)) is None
     ):
-        return DeepScope(enabled, disabled)
+        return DeepScope(enabled, disabled, links=links)
     state = deep_state(gate)
     return DeepScope(
         enabled,
         disabled,
         deep_root_default(state),
         state.reason == "forbidden",
-        await principals.get_links(session, user_id),
+        links,
         state.reason == "user_off"
         and admin_value("deep", gate["user"]["memoryGrants"], gate["org_defaults"]).state == "on",
     )
@@ -160,6 +162,17 @@ async def read_deep_scope(
         return None
     scope = await load_deep_scope(session, user_id)
     return None if scope.forbidden else scope
+
+
+async def read_expiry_scope(session: AsyncSession, user_id: str) -> DeepScope | None:
+    """``read_deep_scope`` for a delete of turns that wait.
+
+    With auth on, a user with no mirror row has no switch that a lock can hold. So the answer is
+    None, and nothing of that user expires."""
+    scope = await read_deep_scope(session, user_id)
+    if scope is None or not get_settings().auth_enabled:
+        return scope
+    return scope if await principals.get_gate_inputs(session, [user_id]) else None
 
 
 async def require_memory_on(

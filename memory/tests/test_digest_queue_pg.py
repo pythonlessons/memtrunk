@@ -19,6 +19,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from memtrunk_memory.repositories import consolidation_jobs, consolidation_revive
 from memtrunk_memory.shared.models import ConsolidationJob, MemoryBase
 from memtrunk_memory.shared.platform import clock
+from tests import parked_queue_scenarios as queue_scenarios
+from tests.erase_race_support import configure
 from tests.test_migration_revisions_pg import (  # noqa: F401 (fixtures)
     _execute,
     _fetch,
@@ -144,6 +146,14 @@ async def test_a_partial_run_returns_the_job_and_a_death_sets_the_next_chance(qu
         job = await session.get(ConsolidationJob, job_id)
     assert job.deadAt and job.reviveNotBefore > job.deadAt
     assert not await consolidation_revive.has_revivable(queue, now=clock.now_iso(), revive_max=5)
+
+
+async def test_many_waiting_jobs_run_one_project_each_when_a_switch_opens(
+    queue, monkeypatch
+) -> None:
+    configure(monkeypatch)
+
+    await queue_scenarios.many_waiting_jobs(queue, monkeypatch)
 
 
 def _columns(url: str) -> list[tuple]:

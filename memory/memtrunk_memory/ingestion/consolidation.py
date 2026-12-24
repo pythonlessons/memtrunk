@@ -98,10 +98,9 @@ from .dead_revive import (
     effective_revive_max,
     revive_due_jobs,
 )
-from .digest_batch import max_chunks_per_run, plan_run, run_row_limit
+from .digest_batch import max_chunks_per_run
 from .digest_coverage import covered_turns
 from .digest_input import (
-    _digestible,
     _observe_contamination,
     _record_contamination_error,
     _split_promotable,
@@ -125,6 +124,7 @@ from .item_progress import (
     _ItemProgress,
     _ItemStalled,
 )
+from .project_run import RunTriggers, Wait, plan_job_run
 from .spend_meter import SpendMeter, current_spend_meter, spend_meter_scope
 from .statement_timeout import apply_worker_statement_timeout as _apply_worker_statement_timeout
 from .summarizer import (
@@ -1136,7 +1136,9 @@ async def _digest_and_store(
     # The synthesis reduce step, resolved BEFORE the transaction opens for the same reason the
     # digest call above is (never hold a pooled connection idle across an LLM call).
     prior = (
-        await get_standing_session_digests(sm, user_id=user_id, session_id=session_id)
+        await get_standing_session_digests(
+            sm, user_id=user_id, session_id=session_id, project=project
+        )
         if synthesis_candidates
         else []
     )
@@ -1434,12 +1436,11 @@ async def _admit_claimed_jobs(
     *,
     cfg: dict[str, Any],
     bucket_day: str,
-    cutoff_iso: str,
+    triggers: RunTriggers,
     synthesis_on: bool,
 ) -> tuple[list[_Runnable], dict[str, dict[str, Any]]]:
     """Admission pass (serial): gate, budget, and summarizer admission for each claimed job."""
     from ..repositories import consolidation_jobs, digest_spend  # noqa: PLC0415
-    from ..repositories.session_memory import get_working_turns  # noqa: PLC0415
 
     spend_cap = float(cfg["dailyDigestSpendCapUsd"])
     gate_defer_sec = float(cfg["consolidationGateDeferSec"])
@@ -1463,7 +1464,7 @@ async def _admit_claimed_jobs(
     memory_off, memory_off_error = await memory_off_verdict(sm, {j["userId"] for j in claimed})
     runnable: list[_Runnable] = []
     for job in claimed:
-        job_id, user_id, session_id = job["id"], job["userId"], job["sessionId"]
+        job_id, user_id = job["id"], job["userId"]
         if memory_off_error is not None or user_id in memory_off:
             await _release_memory_gate_job(
                 sm,
@@ -1476,11 +1477,8 @@ async def _admit_claimed_jobs(
             )
             continue
         try:
-            turns = await get_working_turns(
-                sm,
-                user_id=user_id,
-                session_id=session_id,
-                limit=run_row_limit(max_chunks, job["attempts"]),
+            planned = await plan_job_run(
+                sm, job, max_chunks=max_chunks, gate_cache=gate_cache, triggers=triggers
             )
         except Exception as exc:  # noqa: BLE001 — transient read error: leave for retry, no attempt
             logger.warn(
@@ -1497,14 +1495,10 @@ async def _admit_claimed_jobs(
                 fault_alerts=fault_alerts,
             )
             continue
-        if not turns:
+        if planned is None:
             await consolidation_jobs.complete(sm, job_id)
             continue
-        turns, remainder = plan_run(
-            turns, max_chunks=max_chunks, failures=job["attempts"], digestible=_digestible
-        )
-        project = turns[0].get("project")
-        if not await deep_memory_enabled_for(sm, user_id, project, gate_cache):
+        if isinstance(planned, Wait):
             if deep_forbidden(gate_cache, user_id):
                 await _release_memory_gate_job(
                     sm,
@@ -1516,9 +1510,10 @@ async def _admit_claimed_jobs(
                 )
                 continue
             await consolidation_jobs.release(
-                sm, job_id, reason="gate_off", defer_sec=gate_defer_sec, project=project
+                sm, job_id, reason=planned.reason, defer_sec=gate_defer_sec, project=planned.project
             )
             continue
+        project, turns, bounded, remainder = planned
         if user_id not in daily_cost:
             try:
                 daily_cost[user_id] = await digest_spend.get_daily_cost(
@@ -1574,8 +1569,8 @@ async def _admit_claimed_jobs(
         if has_llm:
             reserved[user_id] = reserved.get(user_id, 0.0) + est
         synthesis: list[Summarizer] | None = None
-        # The roll-up belongs to the run that ends the session.
-        if synthesis_on and not remainder and turns[-1]["ts"] < cutoff_iso:
+        # The roll-up belongs to the run that ends the project in this session.
+        if synthesis_on and not bounded and turns[-1]["ts"] < triggers.idle_cutoff_iso:
             synthesis = await resolve_summarizer_for_user(sm, user_id, "synthesis") or None
         runnable.append(
             _Runnable(job, turns, project, candidates, has_llm, est, synthesis, remainder)
@@ -2081,7 +2076,7 @@ async def consolidate_working_to_episodic(sm: async_sessionmaker[AsyncSession]) 
         claimed,
         cfg=cfg,
         bucket_day=bucket_day,
-        cutoff_iso=cutoff_iso,
+        triggers=RunTriggers(cutoff_iso, chunk_turns, window_chars),
         synthesis_on=synthesis_on,
     )
     if fault_alerts:

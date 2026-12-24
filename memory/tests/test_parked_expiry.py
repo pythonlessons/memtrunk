@@ -12,7 +12,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 
 from memtrunk_memory import api
 from memtrunk_memory.ingestion import (
@@ -21,7 +21,7 @@ from memtrunk_memory.ingestion import (
     enrichment,
     parked_expiry,
 )
-from memtrunk_memory.repositories import parked_turns, session_memory
+from memtrunk_memory.repositories import parked_turns, session_memory, unread_turns
 from memtrunk_memory.shared.models import ConsolidationJob, MemoryPrincipal, SessionMemory
 from tests import parked_expiry_support as parked
 from tests import test_digest_chunk_coverage as coverage
@@ -253,8 +253,172 @@ async def test_a_project_that_the_job_does_not_name_is_read_from_the_turns(sm) -
     assert (await _job(sm)).project == PROJECT
 
 
+DAY_2, DAY_3 = "2020-01-02T00:00:00.000Z", "2999-01-01T00:00:00.000Z"
+
+
+async def _two_projects(sm: Sessionmaker, *, older_is_open: bool) -> None:
+    """PROJECT holds the older turns of the session and OTHER_PROJECT the newer ones."""
+    await parked.switch(sm, on=older_is_open)
+    await parked.switch(sm, on=not older_is_open, project=OTHER_PROJECT)
+
+
+async def test_the_closed_turns_expire_after_the_open_project_was_digested(
+    sm, monkeypatch
+) -> None:
+    await _two_projects(sm, older_is_open=True)
+    read = await parked.turn(sm)
+    waits = await parked.turn(sm, project=OTHER_PROJECT, ts=DAY_2)
+    install(monkeypatch, Model(), "digest")
+    assert await consolidation.consolidate_working_to_episodic(sm) == 1
+    assert await consolidation.consolidate_working_to_episodic(sm) == 0
+    job = await _job(sm)
+    assert (job.status, job.lastDeferReason, job.project) == ("pending", "gate_off", OTHER_PROJECT)
+    await parked.settings()
+
+    # The digested turn expires by the normal rule, and the waiting one by the parked rule.
+    assert await parked.sweep(sm) == 2
+
+    assert await parked.kept(sm, [read, waits]) == []
+
+
+@pytest.mark.parametrize("old", [True, False], ids=["old", "not_old"])
+async def test_a_closed_project_expires_behind_an_older_open_one(sm, old: bool) -> None:
+    """A job stays parked while the sweep expires turns of it, and else the sweep wakes it."""
+    await _two_projects(sm, older_is_open=True)
+    waits = await parked.turn(sm)
+    closed = await parked.turn(sm, project=OTHER_PROJECT, ts=DAY_2 if old else DAY_3)
+    await parked.park(sm, project=OTHER_PROJECT)
+    await parked.settings()
+
+    assert await parked.sweep(sm) == (1 if old else 0)
+
+    assert await parked.kept(sm, [waits, closed]) == ([waits] if old else [waits, closed])
+    assert (await _job(sm)).lastDeferReason == ("gate_off" if old else None)
+
+
+@pytest.mark.parametrize("after", [True, False], ids=["after_an_open_turn", "before_it"])
+async def test_a_turn_with_no_project_expires_only_when_no_project_can_read_it(
+    sm, after: bool
+) -> None:
+    await parked.switch(sm, on=True)
+    loose = await parked.turn(sm, project=None, ts=DAY_2 if after else parked.OLD)
+    named = await parked.turn(sm, ts=parked.OLD if after else DAY_2)
+    await parked.park(sm, project=None)
+    await parked.settings()
+
+    assert await parked.sweep(sm) == (0 if after else 1)
+
+    assert await parked.kept(sm, [loose, named]) == sorted([loose, named] if after else [named])
+
+
+async def test_the_expiry_of_unattributed_turns_leaves_those_of_a_project(sm) -> None:
+    await parked.switch(sm, on=True)
+    ids = [
+        await parked.turn(sm, project=None),
+        await parked.turn(sm, ts=DAY_2),
+        await parked.turn(sm, project=None, ts=DAY_2),
+    ]
+    await parked.park(sm, project=None)
+    await parked.settings()
+
+    assert await parked.sweep(sm) == 1
+
+    assert await parked.kept(sm, ids) == ids[1:]
+
+
+async def test_a_turn_with_no_project_expires_when_it_alone_is_old_and_unread(sm) -> None:
+    """The turn of the closed PROJECT before it was read, so only the later turn waits."""
+    await parked.switch(sm, on=False)
+    read = await parked.turn(sm, tier="episodic", consolidatedAt=parked.OLD)
+    loose = await parked.turn(sm, project=None, ts=DAY_2)
+    await parked.park(sm)
+    await parked.settings()
+
+    assert await parked.sweep(sm) == 1
+
+    assert await parked.kept(sm, [read, loose]) == [read]
+
+
+async def test_a_turn_with_no_project_expires_with_the_project_before_it(sm) -> None:
+    """OTHER_PROJECT is open and older. PROJECT is off, and a turn with no project follows it."""
+    await _two_projects(sm, older_is_open=False)
+    older = await parked.turn(sm, project=OTHER_PROJECT)
+    closed = await parked.turn(sm, ts=DAY_2)
+    loose = await parked.turn(sm, project=None, ts=DAY_2)
+    await parked.park(sm)
+    await parked.settings()
+
+    assert await parked.sweep(sm) == 2
+
+    assert await parked.kept(sm, [older, closed, loose]) == [older]
+
+
+@pytest.mark.parametrize("batch", [1, 500])
+async def test_a_turn_stays_while_a_newer_turn_with_no_project_needs_it(
+    sm, monkeypatch, batch: int
+) -> None:
+    """With the turn of PROJECT gone, the turn after it would belong to OTHER_PROJECT."""
+    monkeypatch.setattr(enrichment, "_SWEEP_BATCH", batch)
+    await _two_projects(sm, older_is_open=False)
+    ids = [
+        await parked.turn(sm, project=OTHER_PROJECT),
+        await parked.turn(sm, ts=DAY_2),
+        await parked.turn(sm, project=None, ts=DAY_3),
+    ]
+    await parked.park(sm)
+    await parked.settings()
+
+    assert await parked.sweep(sm) == 0
+
+    assert await parked.kept(sm, ids) == ids
+
+
+async def test_a_later_project_waits_while_the_oldest_closed_one_has_no_cutoff(sm) -> None:
+    """PROJECT has one active day, so nothing of it expires. OTHER_PROJECT has two."""
+    await parked.switch(sm, on=False)
+    await parked.switch(sm, on=False, project=OTHER_PROJECT)
+    ids = [
+        await parked.turn(sm, ts="2019-12-31T00:00:00.000Z"),
+        await parked.turn(sm, project=OTHER_PROJECT),
+    ]
+    await parked.newer_day(sm, OTHER_PROJECT)
+    await parked.park(sm)
+    await parked.settings("active-days")
+
+    assert await parked.sweep(sm) == 0
+
+    assert await parked.kept(sm, ids) == ids
+
+
+async def _drop_mirror(sm: Sessionmaker) -> None:
+    async with sm() as session, session.begin():
+        await session.execute(delete(MemoryPrincipal))
+
+
+@pytest.mark.parametrize("gone", ["before_the_sweep", "after_the_wake_step", "never"])
+async def test_with_auth_on_a_user_with_no_mirror_row_keeps_each_turn(
+    sm, monkeypatch, gone: str
+) -> None:
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    reset_settings_caches()
+    await add_principal(sm)
+    await parked.switch(sm, on=False)
+    ids = [await parked.turn(sm)]
+    await parked.park(sm)
+    await parked.settings()
+    if gone == "before_the_sweep":
+        await _drop_mirror(sm)
+    elif gone == "after_the_wake_step":
+        _after_the_wake_step(monkeypatch, lambda: _drop_mirror(sm))
+
+    assert await parked.sweep(sm) == (1 if gone == "never" else 0)
+
+    assert await parked.kept(sm, ids) == ([] if gone == "never" else ids)
+
+
 async def test_many_parked_sessions_expire_in_batches(sm, monkeypatch) -> None:
     monkeypatch.setattr(parked_turns, "SESSIONS_PER_STATEMENT", 2)
+    monkeypatch.setattr(unread_turns, "SESSIONS_PER_STATEMENT", 2)
     monkeypatch.setattr(enrichment, "_SWEEP_BATCH", 2)
     await parked.switch(sm, on=False)
     ids = []

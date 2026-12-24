@@ -300,10 +300,14 @@ CLASSIFIED: dict[str, dict[str, tuple[str, ...]]] = {
         "unreconstructable_pending_ids": _PENDING,
         "count_pending_agent_turns": _PENDING,
     },
+    f"{REPOS}unread_turns.py": {
+        "turn_project": _VECTORS,
+        "unread_projects": _VECTORS,
+    },
     f"{REPOS}parked_turns.py": {
-        "parked_projects": _VECTORS,
         "old_parked_turns": _VECTORS,
         "_capture_turn_exists": _VECTORS,
+        "_unread_unattributed": _VECTORS,
         "_expired": _PURGE,
     },
     f"{REPOS}session_scan.py": {

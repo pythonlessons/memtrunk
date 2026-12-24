@@ -47,3 +47,12 @@ async def test_an_agent_report_is_not_stored_for_a_linked_project_that_is_off(
     bed, monkeypatch, commit: str | None
 ) -> None:
     await scenarios.report_persist(bed, monkeypatch, commit)
+
+
+@pytest.mark.parametrize("auth", ["true", "false"], ids=["auth_on", "auth_off"])
+@pytest.mark.parametrize("project", [scenarios.LINKED_DIRECTORY, scenarios.SUBFOLDER])
+@pytest.mark.parametrize("switched_off", [True, False], ids=["git_off", "control"])
+async def test_the_worker_holds_a_linked_switch_for_a_session_under_the_linked_path(
+    bed, monkeypatch, switched_off: bool, project: str, auth: str
+) -> None:
+    await scenarios.subfolder_digest(bed, monkeypatch, switched_off, project=project, auth=auth)

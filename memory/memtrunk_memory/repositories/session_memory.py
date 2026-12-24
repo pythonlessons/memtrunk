@@ -1585,13 +1585,12 @@ async def record_access(
 
 
 async def get_working_turns(
-    sm: async_sessionmaker[AsyncSession], *, user_id: str, session_id: str, limit: int | None = None
-) -> list[dict[str, Any]]:
-    """One session's unconsolidated working turns, oldest-first (digest input), at most *limit*.
+    sm: async_sessionmaker[AsyncSession], *, user_id: str, session_id: str, limit: int | None = None,
+    only: ColumnElement[bool] | None = None,
+) -> list[dict[str, Any]]:  # fmt: skip
+    """Unconsolidated working turns of a session that match *only*, oldest first, at most *limit*.
 
-    Carries each turn's capture-time provenance pair (originClass/sessionKind) so the
-    caller can apply the promotion precondition (``ingestion/digest_input.py``) before
-    spending a digest on it. Neither key reaches the summarizer's prompt.
+    The provenance of a turn (originClass/sessionKind) does not reach the summarizer prompt.
     """
     stmt = (
         select(SessionMemory)
@@ -1600,6 +1599,7 @@ async def get_working_turns(
             SessionMemory.sessionId == session_id,
             SessionMemory.tier == "working",
             SessionMemory.consolidatedAt.is_(None),
+            *(() if only is None else (only,)),
         )
         .order_by(SessionMemory.ts.asc(), SessionMemory.id.asc())
         .limit(limit)
@@ -1670,22 +1670,22 @@ async def stamp_consolidated(
 
 
 async def get_standing_session_digests(
-    sm: async_sessionmaker[AsyncSession], *, user_id: str, session_id: str
+    sm: async_sessionmaker[AsyncSession], *, user_id: str, session_id: str, project: str | None = None
 ) -> list[dict[str, Any]]:
-    """One session's still-recall-visible episodic digests, oldest first.
+    """The still-recall-visible episodic digests of *project* in a session, oldest first.
 
     ``isLatest`` is the whole point of the filter, not boilerplate: a roll-up supersedes the
     windows it consumed, so a second synthesis pass over the same session must see the
     roll-up and NOT the windows behind it — otherwise it would re-read (and re-charge for)
     material that no longer surfaces anywhere. It is exactly the predicate recall's own
-    ``fetch_memories`` applies, which is what makes "what synthesis reads" and "what recall
-    can return" the same set by construction.
+    ``fetch_memories`` applies. So synthesis reads what recall can return, and no other project.
     """
     stmt = (
         select(SessionMemory)
         .where(
             SessionMemory.userId == user_id,
             SessionMemory.sessionId == session_id,
+            *(() if project is None else (SessionMemory.project == project,)),
             SessionMemory.tier == "episodic",
             SessionMemory.role == "summary",
             SessionMemory.isLatest.is_(True),

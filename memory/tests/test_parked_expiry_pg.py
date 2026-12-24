@@ -13,12 +13,27 @@ from typing import Any
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import update
+from sqlalchemy import select, update
 
-from memtrunk_memory.repositories import parked_turns
-from memtrunk_memory.shared.models import MemoryBase, MemoryPrincipal
+from memtrunk_memory.ingestion import consolidation
+from memtrunk_memory.repositories import parked_turns, unread_turns
+from memtrunk_memory.shared.models import (
+    ConsolidationJob,
+    MemoryBase,
+    MemoryPrincipal,
+    SessionMemory,
+)
 from memtrunk_memory.shared.settings import get_memory_settings
 from tests import parked_expiry_support as parked
+from tests.erase_race_support import (
+    ERASED,
+    OTHER_PROJECT,
+    PROJECT,
+    USER,
+    Model,
+    configure,
+    install,
+)
 from tests.held_call_support import add_principal
 from tests.settings_support import reset_settings_caches
 from tests.test_nearest_semantic_facts_pg import (  # noqa: F401 (fixtures)
@@ -110,3 +125,40 @@ async def test_a_switch_waits_for_the_delete_that_read_the_gate(bed, monkeypatch
     assert await asyncio.wait_for(swept, timeout=30) == 2
     await asyncio.wait_for(writing, timeout=30)
     assert await parked.kept(bed, ids) == []
+
+
+@pytest.mark.parametrize("auth", ["true", "false"], ids=["auth_on", "auth_off"])
+async def test_a_session_of_two_projects_is_read_and_expired_by_project(
+    bed, monkeypatch, auth: str
+) -> None:
+    """PROJECT is open and OTHER_PROJECT is off. Each has a turn with no project behind it."""
+    monkeypatch.setenv("AUTH_ENABLED", auth)
+    configure(monkeypatch)
+    await add_principal(bed)
+    await parked.switch(bed, on=False, project=OTHER_PROJECT)
+    owners = (PROJECT, None, OTHER_PROJECT, None, PROJECT)
+    ids = [
+        await parked.turn(bed, project=owner, ts=f"2020-01-0{day}T00:00:00.000Z")
+        for day, owner in enumerate(owners, 1)
+    ]
+    async with bed() as session:
+        unread = await unread_turns.unread_projects(session, user_id=USER, session_ids=[ERASED])
+    assert [(group.project, group.turns) for group in unread[ERASED]] == [
+        (PROJECT, 3),
+        (OTHER_PROJECT, 2),
+    ]
+    assert unread[ERASED][0].newest_ts == "2020-01-05T00:00:00.000Z"
+    assert unread[ERASED][0].chars > 0
+    install(monkeypatch, Model(), "digest")
+
+    assert await consolidation.consolidate_working_to_episodic(bed) == 1
+    assert await consolidation.consolidate_working_to_episodic(bed) == 0
+
+    async with bed() as session:
+        digest = await session.scalar(select(SessionMemory).where(SessionMemory.role == "summary"))
+        job = await session.scalar(select(ConsolidationJob))
+    assert (digest.project, digest.sourceIds) == (PROJECT, [ids[0], ids[1], ids[4]])
+    assert (job.status, job.lastDeferReason, job.project) == ("pending", "gate_off", OTHER_PROJECT)
+    await parked.settings()
+    await parked.sweep(bed)
+    assert await parked.kept(bed, ids[2:4]) == []

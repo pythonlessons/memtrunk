@@ -7,6 +7,7 @@ Each test runs the real worker on its own SQLite file with a scripted LLM summar
 from __future__ import annotations
 
 import asyncio
+from functools import partial
 from typing import Any
 
 import pytest
@@ -319,3 +320,50 @@ async def test_get_working_turns_reads_at_most_the_limit(sm) -> None:
     turns = await session_memory.get_working_turns(sm, user_id=USER, session_id=ERASED, limit=3)
 
     assert [turn["id"] for turn in turns] == list(ids.values())[:3]
+
+
+def _two_turn_chunks(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(summarizer, "digest_chunk_settings", lambda: (2, 60))
+    monkeypatch.setattr(digest_batch, "digest_chunk_settings", lambda: (2, 60))
+
+
+def test_a_load_that_ends_before_the_window_of_the_run_asks_for_more(monkeypatch) -> None:
+    """2 turns that the digest does not read take 2 of the rows of the limit."""
+    _two_turn_chunks(monkeypatch)
+    turns = [{"id": n, "content": f"turn{n}"} for n in range(8)]
+    plan = partial(
+        digest_batch.plan_run, max_chunks=1, failures=2, digestible=lambda t: t["id"] not in (2, 3)
+    )
+    limit = digest_batch.run_row_limit(1, 2)
+
+    assert plan(turns[:limit]) is None
+
+    run = plan(turns[: 2 * limit], limit=2 * limit)
+    assert [turn["id"] for turn in run.turns] == [4, 5]
+
+
+async def test_turns_that_the_digest_does_not_read_cannot_pin_the_window(sm, monkeypatch) -> None:
+    """A chunk limit of 1 with turns 2 and 3 withheld. The chunk of turns 0 and 1 always fails."""
+    _two_turn_chunks(monkeypatch)
+    await allow_deep(sm)
+    ids = {
+        n: await add_row(
+            sm,
+            role="user",
+            tier="working",
+            ts=f"2020-01-01T00:{n:02d}:00.000Z",
+            content=f"The user wrote turn{n} about the billing service.",
+            sessionKind="subagent" if n in (2, 3) else None,
+        )
+        for n in range(8)
+    }
+    await api.set_memory_settings({"consolidationMaxChunksPerRun": 1})
+    model = ChunkModel(0)
+    install(monkeypatch, model, "digest")
+
+    for _ in range(6):
+        await _tick(sm)
+        if await _digests(sm):
+            break
+
+    assert [digest.sourceIds for digest in await _digests(sm)] == [[ids[4], ids[5]]]
