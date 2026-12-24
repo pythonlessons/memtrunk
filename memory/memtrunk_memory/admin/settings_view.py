@@ -240,8 +240,7 @@ RESIDUAL_SETTING_KEYS = (
     "memoryLowConfidenceAlertThrottleHours",
     "memoryLowConfidenceAlertMinRecalls",
     "memoryLowConfidenceAlertRate",
-    # Durable consolidation queue: batch/concurrency/backoff/deadline knobs,
-    # dead-letter threshold + gate defer, and digest chunking/spend-cap/truncation-retry.
+    # The consolidation queue knobs, with the digest chunking, spend-cap and retry knobs.
     "consolidationBatchSize",
     "consolidationMaxChunksPerRun",
     "consolidationPromoteChunkSize",
@@ -266,14 +265,12 @@ RESIDUAL_SETTING_KEYS = (
     "digestTruncationRetryEnabled",
 )
 
-# The keys the settings GET, the PUT response, the overview gates AND the audit
-# changed_keys filter all read. Half derived: a registry row carries its key
-# here for free, so promoting a knob can no longer half-land with a key that resolves at
-# the read site but is invisible to every admin surface.
+# The keys that the settings GET, the PUT response, the overview gates and the audit filter read.
+# Half derived: a registry row carries its key here for free, so a promoted knob cannot resolve at
+# the read site and stay invisible to an admin surface.
 MEMORY_SETTING_KEYS = (*RESIDUAL_SETTING_KEYS, *KNOB_KEYS)
-# memoryEmbedderAuthToken is deliberately NOT in the readable key set: it is
-# write-only through the API — reads (settings GET + overview gates) expose
-# only the boolean below.
+# memoryEmbedderAuthToken is deliberately NOT a readable key: it is write-only through the API,
+# and the reads (settings GET and overview gates) expose only the boolean below.
 
 
 def memory_setting_keys() -> tuple[str, ...]:
