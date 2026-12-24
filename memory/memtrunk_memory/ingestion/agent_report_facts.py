@@ -144,7 +144,7 @@ async def extract_report_facts(
         return "ineligible"
     turn = {"ts": job.ts, "role": "assistant", "content": job.content}
     known_facts, shown = await _known_facts_for_digest(
-        sm, user_id=job.user_id, turns=[turn], project=job.project
+        sm, user_id=job.user_id, turns=[turn], project=job.project, session_id=job.session_id
     )
     prompt = _digest_user_prompt(_render_turn(turn), _observation_date([turn]), known_facts)
     system = digest_system_prompt()

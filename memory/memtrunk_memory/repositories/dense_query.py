@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from .sql_filters import (
-    _SEMANTIC_PROCEDURAL_TIERS,
     _age_exclusion_sql,
     _and_not_hidden_sql,
     _ownership_clause,
@@ -141,31 +140,4 @@ def _build_nearest_semantic_facts_sql(
         f"nearest AS MATERIALIZED (SELECT {cols}, embedding <=> {qvec_cast} AS distance FROM ann) "
         f"SELECT {cols}, 1 - distance AS similarity FROM nearest "
         f"WHERE 1 - distance >= :min_similarity ORDER BY distance ASC"
-    )
-
-
-def _build_top_known_facts_sql(
-    dim: int, project: str | list[str] | None, *, user_id: str, exact: bool = False
-) -> str:
-    """`_build_nearest_semantic_facts_sql` narrowed to the exact 3 columns the
-    digest prompt's `<known_facts>` block needs — no id, no similarity, no embedding:
-    nothing beyond what the adjudicator is meant to see leaves this query.
-
-    The ordered scan runs in a MATERIALIZED ``ann`` CTE over the half-precision
-    expression ``embedding::halfvec(dim)``, served by the expression HNSW index
-    ``ix_session_memory_embedding_hnsw_half`` (migration ``0011_halfvec_parent_hnsw``). The
-    statement implies the predicate of the partial index ``ix_session_memory_facts_hnsw_half``
-    (migration ``0025_facts_hnsw_index``), which is smaller. *exact* orders the scan by the
-    full-precision distance (``_scan_order_exprs``). The
-    outer query orders the candidates by the full-precision distance.
-    """
-    qvec_cast, order_expr = _scan_order_exprs(dim, exact)
-    return (
-        f'WITH ann AS MATERIALIZED (SELECT content, tier, "knowledgeType", embedding '
-        f"FROM session_memory WHERE {_ownership_clause(user_id)} AND embedding IS NOT NULL "
-        f'AND "embeddingModel" = :emb_model AND "isLatest" IS TRUE'
-        f"{_tier_sql(list(_SEMANTIC_PROCEDURAL_TIERS))}{_project_sql(project)} "
-        f"ORDER BY {order_expr} ASC LIMIT :limit) "
-        f'SELECT content, tier, "knowledgeType" FROM ann '
-        f"ORDER BY embedding <=> {qvec_cast} ASC"
     )

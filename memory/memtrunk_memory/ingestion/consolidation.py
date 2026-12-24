@@ -45,7 +45,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession, a
 from ..clients.embedder_client import current_embedder_model, embed_documents_off_loop, get_embedder
 from ..repositories.erase_guard import SourceErasedError, require_sources, shown_fact_rows
 from ..repositories.events import emit_memory_event
-from ..repositories.restatement import keep_targets
+from ..repositories.restatement import facts_of_session, keep_targets
 from ..repositories.session_memory import is_statement_timeout
 from ..shared import extensions
 from ..shared.access_mode import access_grace_cutoffs
@@ -777,9 +777,10 @@ def _digest_known_facts_k() -> int:
 
 
 def digest_input_is_session_local() -> bool:
-    """True when the digest prompt holds nothing that an earlier session wrote, so the digest
-    call is a pure function of its own session's turns. ``_known_facts_for_digest`` reads the
-    same count, so this answer and the prompt cannot drift apart."""
+    """True when the digest prompt holds no stored fact, so the digest call depends on its own
+    turns alone. The known facts come from what earlier digests of the same session stored.
+    ``_known_facts_for_digest`` reads the same count, so this answer and the prompt cannot drift
+    apart."""
     return _digest_known_facts_k() <= 0
 
 
@@ -789,32 +790,38 @@ async def _known_facts_for_digest(
     user_id: str,
     turns: list[dict[str, Any]],
     project: str | None,
+    session_id: str | None,
 ) -> tuple[list[str], list[Mapping[Any, Any]]]:
-    """This user's stored durable claims closest to *turns*, for the digest prompt's
-    ``<known_facts>`` block: the texts and the rows behind them.
+    """The stored facts of the session (*project*, *session_id*) closest to *turns*, for the
+    digest prompt's ``<known_facts>`` block: the texts and the rows behind them.
 
-    A fact can come from another session, so the writer passes the rows as ``shown`` to
-    ``require_sources`` in its write transaction. A fact that the character budget cuts, or whose
-    row is gone at this read, is not returned.
+    No fact of another session is shown, so no prompt can carry its text into this session. An
+    erase can take a shown fact and leave the sources of the writer. So the writer passes the rows
+    as ``shown`` to ``require_sources`` in its write transaction. A fact that the character budget
+    cuts, or whose row is gone at this read, is not returned.
 
     Cross-CALL restatement is structurally invisible to any prompt rule: a chunked session
     is digested in several independent calls, so neither sees the other's output. Showing
     the model what is already stored is the only place that duplicate class can be refused
     before it is written.
 
-    FAIL-OPEN in every degraded case — gate off, k of 0, no embedder model yet, a failed
-    embed, a query error, no rows — returns two empty lists, and the digest then runs with no
-    block at all. The texts are secret-scrubbed on the way out: they
+    FAIL-OPEN in every degraded case — gate off, k of 0, no session, no embedder model yet, a
+    failed embed, a query error, no rows — returns two empty lists, and the digest then runs with
+    no block at all. The texts are secret-scrubbed on the way out: they
     are attacker-influenced (a stored fact can carry markup planted in the session that
     produced it) and the summarizer prompt is a new place for them to surface.
     """
-    if (k := _digest_known_facts_k()) <= 0:
+    if (k := _digest_known_facts_k()) <= 0 or not session_id:
         return [], []
     from ..repositories.session_memory import top_known_facts  # noqa: PLC0415
 
     if (model := current_embedder_model()) is None:
         return [], []
     try:
+        # Before the embedding call: a session with no fact of its own needs none.
+        async with sm() as session:
+            if not await facts_of_session(session, user_id, project, session_id):
+                return [], []
         query = " ".join(str(t.get("content") or "") for t in turns)[:_KNOWN_FACTS_QUERY_CHARS]
         vecs = await embed_documents_off_loop(
             get_embedder(), [query], log_prefix="consolidation:known_facts"
@@ -824,30 +831,32 @@ async def _known_facts_for_digest(
         rows = await top_known_facts(
             sm,
             user_id=user_id,
+            session_id=session_id,
+            project=project,
             query_vector=vecs[0],
             embedding_model=model,
-            project=project,
             limit=k,
         )
         facts = [
-            (content, text)
+            (row["id"], row["content"], text)
             for row in rows
-            if (text := scrub_secrets_text(content := str(row.get("content") or "")).strip())
+            if (text := scrub_secrets_text(row["content"]).strip())
         ]
         # The character budget can cut the list, and an erase of a cut fact must not discard.
         # The neutralizer escapes a closing tag inside a fact, so each tag ends one rendered fact.
-        rendered = _known_facts_block([text for _, text in facts]).count("</known_fact>")
+        rendered = _known_facts_block([text for _, _, text in facts]).count("</known_fact>")
         if not (facts := facts[:rendered]):
             return [], []
         async with sm() as session:
-            shown = await shown_fact_rows(session, user_id, [content for content, _ in facts])
+            contents = {fact_id: content for fact_id, content, _ in facts}
+            shown = await shown_fact_rows(session, user_id, contents)
     except Exception as exc:  # noqa: BLE001 — fail open: no block, digest unchanged
         logger.warn(
             f"[MemoryConsolidation] known-facts lookup failed: {scrub_secrets_text(str(exc))}"
         )
         return [], []
-    present = {row["content"] for row in shown}
-    return [text for content, text in facts if content in present], shown
+    present = {row["id"] for row in shown}
+    return [text for fact_id, _, text in facts if fact_id in present], shown
 
 
 async def _apply_worker_statement_timeout(session: AsyncSession, timeout_ms: int) -> None:
@@ -1267,7 +1276,7 @@ async def _digest_and_store(
     if promotable:
         if prefetched is None:
             known_facts, shown = await _known_facts_for_digest(
-                sm, user_id=user_id, turns=promotable, project=project
+                sm, user_id=user_id, turns=promotable, project=project, session_id=session_id
             )
 
             async def _digest_call(s: Summarizer) -> dict[str, Any]:

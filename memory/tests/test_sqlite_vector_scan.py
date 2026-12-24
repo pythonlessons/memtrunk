@@ -302,6 +302,7 @@ async def test_the_semantic_fact_lookups_rank_like_the_cosine(db_session, scorer
     for position, vector in enumerate(vectors):
         overrides = {"tier": "semantic" if position % 3 else "procedural"}
         overrides["isLatest"] = position % 5 != 0
+        overrides["sessionId"] = "s-ranked"
         (memory_id,) = await store(db_session, [vector], start=position + 1, **overrides)
         ids.append(memory_id)
     latest = {i: v for i, v, p in zip(ids, vectors, range(30), strict=True) if p % 5 != 0}
@@ -327,11 +328,17 @@ async def test_the_semantic_fact_lookups_rank_like_the_cosine(db_session, scorer
     assert [f["id"] for f in floored] == [i for i, _ in expected[:4]]
 
     known = await top_known_facts(
-        sm, user_id="alice", query_vector=query, embedding_model=MODEL, limit=5
+        sm,
+        user_id="alice",
+        session_id="s-ranked",
+        project=None,
+        query_vector=query,
+        embedding_model=MODEL,
+        limit=5,
     )
+    assert [k["id"] for k in known] == [i for i, _ in expected[:5]]
     by_content = {f"memory {n}": i for n, i in enumerate(ids, 1)}
-    assert [by_content[k["content"]] for k in known] == [i for i, _ in expected[:5]]
-    assert {"content", "tier", "knowledgeType"} == known[0].keys()
+    assert [by_content[k["content"]] for k in known] == [k["id"] for k in known]
     assert (
         await nearest_semantic_facts(
             sm, user_id="alice", query_vector=query, embedding_model=MODEL, min_similarity=2.0

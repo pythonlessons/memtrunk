@@ -72,7 +72,6 @@ from ..shared.zstd_codec import compress_text
 from .dense_query import (
     _build_dense_search_sql,
     _build_nearest_semantic_facts_sql,
-    _build_top_known_facts_sql,
 )
 from .dense_query import _half_precision_scan_exprs as _half_precision_scan_exprs
 from .dense_scope import prefer_exact_scan
@@ -2058,80 +2057,34 @@ async def top_known_facts(
     sm: async_sessionmaker[AsyncSession],
     *,
     user_id: str,
+    session_id: str,
+    project: str | None,
     query_vector: list[float],
     embedding_model: str,
-    project: str | list[str] | None = None,
     limit: int = 20,
 ) -> list[dict[str, Any]]:
-    """The user's *limit* most-similar durable-knowledge rows (semantic +
-    procedural, LATEST only) to *query_vector*, most-similar first — the query
-    behind the digest prompt's `<known_facts>` block: the adjudicator is shown what the user
-    already knows so it can judge a new claim as a duplicate, an update, or genuinely
-    new, without the prompt ever seeing another user's rows, a raw embedding, or
-    an internal id — each row carries only `content`, `tier`, and `knowledgeType`.
-
-    Same userId/project/embeddingModel scoping as `nearest_semantic_facts`, but
-    no `min_similarity` floor: a digest wants its best *limit* facts regardless
-    of absolute distance, not a dedup-grade floor, and "no rows yet" falls out
-    of the same `ORDER BY ... LIMIT` as every other count, no special-casing.
+    """The *limit* facts and procedures of one session that are most similar to *query_vector*,
+    most similar first, as ``id`` and ``content``. They are the digest prompt's `<known_facts>`
+    block. ``facts_of_session`` says which rows belong to the session. It runs before the ranking,
+    so a fact of another session takes no place. The set is small, so the scan is exact and uses no
+    vector index.
     """
+    # Circular import: restatement imports this module.
+    from .restatement import facts_of_session  # noqa: PLC0415
+
     async with sm() as session:
-        dialect = session.get_bind().dialect.name
-        if dialect == "postgresql":
-            if not (
-                exact := await prefer_exact_scan(
-                    session,
-                    user_id=user_id,
-                    project=project,
-                    tier_filter=list(_SEMANTIC_PROCEDURAL_TIERS),
-                )
-            ):
-                await _apply_hnsw_scan_gucs(session)
-            stmt = text(
-                _build_top_known_facts_sql(VECTOR_DIM, project, user_id=user_id, exact=exact)
-            )
-            params: dict[str, Any] = {
-                "qvec": _pgvector_literal(query_vector),
-                "user_id": user_id,
-                "emb_model": embedding_model,
-                "limit": limit,
-            }
-            params.update(_project_sql_params(project))
-            rows = (await session.execute(stmt, params)).all()
-            return [
-                {"content": row.content, "tier": row.tier, "knowledgeType": row.knowledgeType}
-                for row in rows
-            ]
-        orm_stmt = select(SessionMemory.id, _stored_vector(SessionMemory.embedding)).where(
+        if not (ids := await facts_of_session(session, user_id, project, session_id)):
+            return []
+        statement = select(
+            SessionMemory.id, _stored_vector(SessionMemory.embedding), SessionMemory.content
+        ).where(
             _ownership_orm(user_id),
-            SessionMemory.tier.in_(list(_SEMANTIC_PROCEDURAL_TIERS)),
+            SessionMemory.id.in_(ids),
             SessionMemory.isLatest.is_(True),
-            SessionMemory.embedding.is_not(None),
             SessionMemory.embeddingModel == embedding_model,
         )
-        if (proj := _project_orm(project)) is not None:
-            orm_stmt = orm_stmt.where(proj)
-        hits = await scan_top_k(await session.stream(orm_stmt), query_vector, limit)
-        facts = (
-            {
-                row.id: row
-                for row in await session.execute(
-                    select(
-                        SessionMemory.id,
-                        SessionMemory.content,
-                        SessionMemory.tier,
-                        SessionMemory.knowledgeType,
-                    ).where(SessionMemory.id.in_([memory_id for memory_id, _, _ in hits]))
-                )
-            }
-            if hits
-            else {}
-        )
-    return [
-        {"content": row.content, "tier": row.tier, "knowledgeType": row.knowledgeType}
-        for memory_id, _, _ in hits
-        if (row := facts.get(memory_id)) is not None
-    ]
+        hits = await scan_top_k(await session.stream(statement), query_vector, limit)
+    return [{"id": memory_id, "content": content} for memory_id, _, (content,) in hits]
 
 
 async def reinforce_fact(

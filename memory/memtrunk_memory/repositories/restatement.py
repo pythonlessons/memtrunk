@@ -17,17 +17,35 @@ from contextlib import asynccontextmanager
 from itertools import batched
 from typing import Any, Final, Literal
 
-from sqlalchemy import ColumnElement, Select, delete, select, update
+from sqlalchemy import (
+    JSON,
+    ColumnElement,
+    Select,
+    String,
+    case,
+    cast,
+    delete,
+    func,
+    or_,
+    select,
+    update,
+)
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-from sqlalchemy.orm import defer
+from sqlalchemy.orm import aliased, defer
 
 from ..shared.models import MEMORY_RESTATED_TIER, MemoryConcept, SessionMemory
 from ..shared.platform.clock import now_iso
 from .erase_guard import _IDENTITY, require_no_erase, surviving
-from .session_memory import insert_memories, not_subagent_hidden, reinforce_fact
+from .session_memory import (
+    _project_exact,
+    insert_memories,
+    not_subagent_hidden,
+    reinforce_fact,
+)
 
 _WRITTEN: Final = "restatements"
 _ID_CHUNK: Final = 500  # asyncpg limits the bind parameters of one statement
+_SESSION_FACTS: Final = 500  # the newest facts of one session that a prompt can choose from
 
 Unit = tuple[str | None, str]
 Placement = Literal["joins", "restated", "gone"]
@@ -67,6 +85,50 @@ async def _units(
             found.add(_unit(row))
         units.append(found.pop() if len(found) == 1 else None)
     return units
+
+
+async def facts_of_session(
+    session: AsyncSession, user_id: str, project: str | None, session_id: str
+) -> list[int]:
+    """The ids of the latest facts and procedures of *user_id* that come from the session
+    (*project*, *session_id*) alone. Each source of such a fact is in that session. A fact with no
+    source counts by its own session."""
+    member = aliased(SessionMemory)
+    members = select(cast(member.id, String)).where(
+        member.userId == user_id, member.sessionId == session_id
+    )
+    sources: Any = SessionMemory.sourceIds
+    if session.get_bind().dialect.name == "postgresql":
+        array = case((func.json_typeof(sources) == "array", sources), else_=cast([], JSON))
+        elements = func.json_array_elements(array).table_valued("value")
+    else:
+        elements = func.json_each(sources).table_valued("value")
+    cited = cast(elements.c.value, String).in_(members)
+    # A wider set than the answer: a row here can have a source of another session too.
+    statement = (
+        select(
+            SessionMemory.id,
+            SessionMemory.project,
+            SessionMemory.sessionId,
+            SessionMemory.sourceIds,
+        )
+        .where(
+            SessionMemory.userId == user_id,
+            _project_exact(project),
+            SessionMemory.tier.in_(("semantic", "procedural")),
+            SessionMemory.isLatest.is_(True),
+            or_(
+                SessionMemory.sessionId == session_id,
+                select(1).select_from(elements).where(cited).exists(),
+            ),
+        )
+        .order_by(SessionMemory.id.desc())
+        .limit(_SESSION_FACTS)
+    )
+    rows = [dict(row._mapping) for row in await session.execute(statement)]
+    units = await _units(session, user_id, rows)
+    unit = (project, session_id)
+    return [row["id"] for row, found in zip(rows, units, strict=True) if found == unit]
 
 
 @asynccontextmanager

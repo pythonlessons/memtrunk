@@ -536,7 +536,7 @@ async def run_subagent_turn_facts(
         return "no_turns"
     windows = make_windows(turns)[:MAX_WINDOWS]
     known_facts, shown = await _known_facts_for_digest(
-        sm, user_id=job.user_id, turns=windows[0], project=job.project
+        sm, user_id=job.user_id, turns=windows[0], project=job.project, session_id=job.session_id
     )
     prompts = [
         _digest_user_prompt(
