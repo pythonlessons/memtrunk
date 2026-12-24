@@ -88,6 +88,12 @@ from .consolidation_memory_gate import (
     require_memory_on,
 )
 from .consolidation_throttle import RateLimiter, limiter_for
+from .dead_revive import (
+    dead_letter_notice,
+    effective_revive_backoff_sec,
+    effective_revive_max,
+    revive_due_jobs,
+)
 from .digest_batch import max_chunks_per_run, plan_run, run_row_limit
 from .digest_coverage import covered_turns
 from .digest_input import (
@@ -253,6 +259,9 @@ _QUEUE_DEFAULTS: dict[str, Any] = {
     # longer than that needs a higher stored value.
     "consolidationItemDeadlineMaxSec": 2400.0,
     "consolidationDeadLetterThreshold": 5,
+    # Later chances of a dead job. See dead_revive.py.
+    "consolidationDeadReviveMax": 5,
+    "consolidationDeadReviveBackoffSec": 3600.0,
     # The reaper's LEGACY no-heartbeat lease (see effective_claim_lease_sec).
     # 900s. The heartbeat leg (2 * consolidationStallTimeoutSec) judges a claim that has
     # a heartbeat, so this leg only has to cover a worker that never wrote one.
@@ -1366,6 +1375,8 @@ async def _reap_and_enqueue_sessions(
             exc_info=True,
         )
 
+    await revive_due_jobs(sm, cfg, now=now)
+
     try:
         idle = await get_idle_working_sessions(
             sm, idle_cutoff_iso=cutoff_iso, limit=_ENQUEUE_SCAN_LIMIT
@@ -1653,6 +1664,7 @@ async def _counted_consolidation_fail(
         backoff_max=float(cfg["consolidationBackoffMaxSec"]),
         dead_threshold=int(cfg["consolidationDeadLetterThreshold"]),
         project=project,
+        revive_backoff_sec=effective_revive_backoff_sec(cfg),
     )
     logger.warn(
         f"[MemoryConsolidation] session digest failed "
@@ -1660,6 +1672,9 @@ async def _counted_consolidation_fail(
     )
     if not dead:
         return
+    if (notice := dead_letter_notice(job, revive_max=effective_revive_max(cfg))) is None:
+        return
+    dedupe_key, outlook = notice
     try:
         await emit_memory_event(
             sm,
@@ -1671,7 +1686,7 @@ async def _counted_consolidation_fail(
             message=(
                 f"Session {job['sessionId']} (project {project or 'none'}) "
                 f"failed after {job['attempts'] + 1} attempts and was moved "
-                "to the dead-letter queue."
+                f"to the dead-letter queue. {outlook}"
             ),
             link="#/settings/global/memory?section=dead-letter",
             metadata={
@@ -1679,7 +1694,7 @@ async def _counted_consolidation_fail(
                 "sessionId": job["sessionId"],
                 "lastError": error_type,
             },
-            dedupe_key=f"consolidation_dead_letter:{job['sessionId']}",
+            dedupe_key=dedupe_key,
         )
     except Exception as notify_exc:  # noqa: BLE001 — best-effort, never break the worker
         logger.warn(
@@ -2590,10 +2605,11 @@ async def run_memory_consolidation_tick(sm: async_sessionmaker[AsyncSession]) ->
 
 
 async def consolidation_work_due(sm: async_sessionmaker[AsyncSession]) -> bool:
-    """True when a tick would find work: a job that a claim can take, a stale claim, a session that
-    went idle, or a live session with a full window of turns. It reads four small queries and loads
-    nothing, so a caller can skip the model and the rest of the tick when it is False."""
-    from ..repositories import consolidation_jobs  # noqa: PLC0415
+    """True when a tick would find work: a job that a claim can take, a dead job that is due for a
+    revive, a stale claim, a session that went idle, or a live session with a full window of turns.
+    It reads five small queries and loads nothing, so a caller can skip the model and the rest of
+    the tick when it is False."""
+    from ..repositories import consolidation_jobs, consolidation_revive  # noqa: PLC0415
     from ..repositories.session_memory import (  # noqa: PLC0415
         get_idle_working_sessions,
         get_material_working_sessions,
@@ -2613,6 +2629,9 @@ async def consolidation_work_due(sm: async_sessionmaker[AsyncSession]) -> bool:
     cfg = _queue_settings()
     return bool(
         await consolidation_jobs.has_claimable(sm, now=now_iso())
+        or await consolidation_revive.has_revivable(
+            sm, now=now_iso(), revive_max=effective_revive_max(cfg)
+        )
         # A claim that a stopped process left. Only the reaper of a tick returns it to the queue.
         or await consolidation_jobs.list_stale_claimed(
             sm,

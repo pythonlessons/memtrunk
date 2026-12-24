@@ -1556,6 +1556,11 @@ class ConsolidationJob(MemoryBase):
     )  # exception TYPE name only
     deferrals: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
 
+    # The later chances of a dead job (ingestion/dead_revive.py). attempts stays at a revive.
+    reviveCount: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    deadAt: Mapped[str | None] = mapped_column(String, nullable=True)  # ISO, last death
+    reviveNotBefore: Mapped[str | None] = mapped_column(String, nullable=True)  # ISO, next chance
+
 
 class ConsolidationJobProgress(MemoryBase):
     """Cross-process liveness channel for ONE in-flight consolidation claim.

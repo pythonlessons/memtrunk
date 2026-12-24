@@ -94,6 +94,10 @@ QUEUE_KNOB_DEFAULTS: dict[str, Any] = {
     # paired with the watchdog window — consolidationStallTimeoutSec above is.
     "consolidationItemDeadlineMaxSec": 2400,
     "consolidationDeadLetterThreshold": 5,  # attempts before a job parks as dead
+    # Later chances of a dead job, 0 to 50 (0 turns them off), and the base delay in seconds,
+    # 60 to 86400. The delay doubles with each revive, at most one day. See dead_revive.py.
+    "consolidationDeadReviveMax": 5,
+    "consolidationDeadReviveBackoffSec": 3600,
     # Legacy leg — orphaned-claim reaper lease for a claim with NO progress
     # heartbeat (a worker that crashed before its first unit of work, or an older
     # blue-green colour). Progress-based liveness removed the

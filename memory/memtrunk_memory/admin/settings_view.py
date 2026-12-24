@@ -253,6 +253,8 @@ RESIDUAL_SETTING_KEYS = (
     "consolidationStallTimeoutSec",
     "consolidationItemDeadlineMaxSec",
     "consolidationDeadLetterThreshold",
+    "consolidationDeadReviveMax",
+    "consolidationDeadReviveBackoffSec",
     "consolidationGateDeferSec",
     "consolidationGateDeferMaxSec",
     "consolidationFaultDeferAlertThreshold",

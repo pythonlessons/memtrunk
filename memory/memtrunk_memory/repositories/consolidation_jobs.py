@@ -79,7 +79,7 @@ before its UPDATE so the UPDATE takes a fresh write snapshot (no stale-snapshot 
 
 from __future__ import annotations
 
-from typing import Any, Literal, cast
+from typing import Any, Final, Literal, cast
 
 from sqlalchemy import (
     ColumnElement,
@@ -99,6 +99,10 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from ..shared.platform import clock
 from ..shared.models import ConsolidationJob, ConsolidationJobProgress
 from .consolidation_views import DEFER_KIND, consolidation_gate_health, list_dead, status_counts
+
+# The releases that follow a paid model call. They share one streak, so a job that changes
+# between them reaches the cap of its free defers.
+PAID_DEFER_REASONS: Final = ("stalled", "connection_lost", "statement_timeout", "summarizer_unavailable")  # fmt: skip
 
 # Heartbeat UPSERT: every column except the jobId PK is overwritten from
 # excluded — a progress report always replaces the prior one (mirrors
@@ -171,7 +175,8 @@ _CLAIM_SQL_PG = f"""
         WHERE id IN ({_CANDIDATE_CTE})
         FOR UPDATE SKIP LOCKED
     )
-    RETURNING id, "userId", "sessionId", project, attempts, deferrals, "lastDeferReason"
+    RETURNING id, "userId", "sessionId", project, attempts, deferrals, "lastDeferReason",
+        "reviveCount"
 """
 
 # SQLite (test engine): no SKIP LOCKED. The single atomic UPDATE + the status re-check
@@ -181,8 +186,14 @@ _CLAIM_SQL_SQLITE = f"""
     UPDATE consolidation_job
     SET status = 'claimed', "claimedAt" = :now, "claimedBy" = :claimed_by, "updatedAt" = :now
     WHERE id IN ({_CANDIDATE_CTE})
-    RETURNING id, "userId", "sessionId", project, attempts, deferrals, "lastDeferReason"
+    RETURNING id, "userId", "sessionId", project, attempts, deferrals, "lastDeferReason",
+        "reviveCount"
 """
+
+
+# A success, a requeue and new turns give the job all its later chances again.
+_NO_REVIVES: Final[dict[str, Any]] = {"reviveCount": 0, "deadAt": None, "reviveNotBefore": None}
+_MAX_REVIVE_DELAY_SEC: Final = 86_400
 
 
 async def has_claimable(sm: async_sessionmaker[AsyncSession], *, now: str) -> bool:
@@ -235,6 +246,7 @@ async def enqueue_idle_sessions(
                     "attempts": 0,
                     "nextAttemptAt": now,
                     "updatedAt": now,
+                    **_NO_REVIVES,
                 },
                 where=ConsolidationJob.status == "done",
             )
@@ -253,7 +265,8 @@ async def claim_batch(
     """Atomically claim up to *limit* claimable jobs (round-robin fair across users).
 
     Returns the claimed jobs as dicts (id, userId, sessionId, project, attempts,
-    deferrals, lastDeferReason). The last two travel together on purpose:
+    deferrals, lastDeferReason, reviveCount). ``deferrals`` and ``lastDeferReason`` travel
+    together on purpose:
     ``deferrals`` is a per-reason CONSECUTIVE streak, so it only means anything paired
     with the reason it was counted for — a caller deriving fault backoff must compare
     ``lastDeferReason`` against the reason it is about to defer on, and treat a
@@ -303,6 +316,7 @@ async def complete(
         "lastDeferAt": None,
         "lastDeferError": None,
         "deferrals": 0,
+        **_NO_REVIVES,
     }
     if project is not None:
         values["project"] = project
@@ -332,13 +346,15 @@ async def fail(
     backoff_max: float,
     dead_threshold: int,
     project: str | None = None,
+    revive_backoff_sec: float = 3600.0,
 ) -> bool:
     """Record a processing failure: attempts++, then either dead-letter or schedule a retry.
 
-    At ``attempts >= dead_threshold`` the job parks as ``dead`` (nextAttemptAt cleared —
-    it waits for admin requeue); otherwise it becomes ``failed`` with
-    ``nextAttemptAt = now + min(backoff_base * 2**attempts, backoff_max)`` (exponential
-    backoff). ``lastError`` stores *error_type* — the exception TYPE name only, never a
+    At ``attempts >= dead_threshold``, or at once for a revived job, the job parks as ``dead``
+    (nextAttemptAt cleared). ``reviveNotBefore`` then holds the time of its next chance, which is
+    *revive_backoff_sec* times 2 to the power of the earlier revives, at most one day. Otherwise
+    it becomes ``failed`` with ``nextAttemptAt = now + min(backoff_base * 2**attempts,
+    backoff_max)`` (exponential backoff). ``lastError`` stores *error_type* — the exception TYPE name only, never a
     raw message (no credential surface). Only the worker holding the claim calls this, so
     the count is stable; the read and the write use SEPARATE short transactions (never a
     read snapshot held across the write) so the write is a fresh single UPDATE — robust
@@ -352,13 +368,18 @@ async def fail(
     dead-letter notify.
     """
     async with sm() as read_session:
-        current = await read_session.scalar(
-            select(ConsolidationJob.attempts).where(ConsolidationJob.id == job_id)
-        )
+        current = (
+            await read_session.execute(
+                select(ConsolidationJob.attempts, ConsolidationJob.reviveCount).where(
+                    ConsolidationJob.id == job_id
+                )
+            )
+        ).first()
     if current is None:
         return False
-    attempts = current + 1
-    dead = attempts >= dead_threshold
+    attempts = current.attempts + 1
+    # A revived job has one attempt, also after an admin raised the threshold.
+    dead = attempts >= dead_threshold or current.reviveCount > 0
     values: dict[str, Any] = {
         "attempts": attempts,
         "lastError": error_type,
@@ -373,8 +394,11 @@ async def fail(
         "deferrals": 0,
     }
     if dead:
+        delay = min(revive_backoff_sec * 2**current.reviveCount, _MAX_REVIVE_DELAY_SEC)
         values["status"] = "dead"
         values["nextAttemptAt"] = None
+        values["deadAt"] = values["updatedAt"]
+        values["reviveNotBefore"] = clock.iso_after_seconds(delay)
     else:
         values["status"] = "failed"
         values["nextAttemptAt"] = clock.iso_after_seconds(
@@ -409,6 +433,8 @@ async def release(
     gateway-class summarizer failure, a mid-operation DB connection loss, or a
     graceful worker-shutdown cancellation) so the session is retried on a later
     tick without ever advancing toward the dead-letter threshold.
+
+    The reasons of ``PAID_DEFER_REASONS`` count as one reason for the streak.
 
     *reason* is REQUIRED and must be a :data:`DeferReason` — the
     caller (consolidation.py) already knows which of the eight skip points it hit;
@@ -458,8 +484,10 @@ async def release(
         values["lastDeferReason"] = reason
         values["lastDeferAt"] = clock.now_iso()
         values["lastDeferError"] = error_type
+        same_streak = PAID_DEFER_REASONS if reason in PAID_DEFER_REASONS else (reason,)
         values["deferrals"] = case(
-            (ConsolidationJob.lastDeferReason == reason, ConsolidationJob.deferrals + 1), else_=1
+            (ConsolidationJob.lastDeferReason.in_(same_streak), ConsolidationJob.deferrals + 1),
+            else_=1,
         )
     async with sm() as session:
         await session.execute(
@@ -746,6 +774,7 @@ async def requeue(sm: async_sessionmaker[AsyncSession], job_id: int) -> bool:
                 claimedAt=None,
                 claimedBy=None,
                 updatedAt=clock.now_iso(),
+                **_NO_REVIVES,
             )
         )
         await session.commit()

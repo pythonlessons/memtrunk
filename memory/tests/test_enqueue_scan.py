@@ -162,7 +162,7 @@ async def test_a_requeued_dead_job_digests_the_turns_that_arrived_meanwhile(
 @pytest.mark.parametrize(
     ("job", "due"),
     [
-        ({"status": "dead", "nextAttemptAt": None}, False),
+        ({"status": "dead", "nextAttemptAt": None, "reviveCount": 5}, False),
         ({"status": "failed", "nextAttemptAt": LATER}, False),
         ({"status": "pending", "nextAttemptAt": LATER}, False),
         ({"status": "claimed"}, False),

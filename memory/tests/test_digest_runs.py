@@ -14,9 +14,8 @@ from sqlalchemy import select
 
 from memtrunk_memory import api
 from memtrunk_memory.ingestion import consolidation, digest_batch, summarizer
-from memtrunk_memory.ingestion.summarizer import SummarizerTransientError
-from memtrunk_memory.repositories import digest_spend, session_memory
-from memtrunk_memory.shared.models import ConsolidationJob, MemoryPrincipalProject, SessionMemory
+from memtrunk_memory.repositories import session_memory
+from memtrunk_memory.shared.models import MemoryPrincipalProject, SessionMemory
 from tests import test_digest_chunk_coverage as coverage
 from tests.erase_race_support import ERASED, KEPT, PROJECT, USER, add_row, allow_deep, erase
 from tests.erase_race_support import Sessionmaker, install

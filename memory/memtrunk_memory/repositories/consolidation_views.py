@@ -36,13 +36,22 @@ DEFER_KIND: Final[dict[str, str]] = {
 }
 
 
+def _next_revive_at(job: ConsolidationJob, revive_max: int | None) -> str | None:
+    """The time of the next automatic chance of a dead job, or None when no chance is left. A job
+    that died before the column existed is due since its last update."""
+    if revive_max is not None and job.reviveCount >= revive_max:
+        return None
+    return job.reviveNotBefore or job.updatedAt
+
+
 async def list_dead(
-    sm: async_sessionmaker[AsyncSession], *, limit: int = 100
+    sm: async_sessionmaker[AsyncSession], *, limit: int = 100, revive_max: int | None = None
 ) -> list[dict[str, Any]]:
     """Dead-lettered jobs, newest-updated first (admin dead-letter view).
 
     Returns only routing metadata (never content): id, userId, sessionId, project,
-    attempts, lastError (exception TYPE name), and the claim/timestamp fields.
+    attempts, lastError (exception TYPE name), reviveCount, nextReviveAt, and the claim/timestamp
+    fields.
     """
     stmt = (
         select(ConsolidationJob)
@@ -60,6 +69,8 @@ async def list_dead(
             "project": r.project,
             "attempts": r.attempts,
             "lastError": r.lastError,
+            "reviveCount": r.reviveCount,
+            "nextReviveAt": _next_revive_at(r, revive_max),
             "claimedBy": r.claimedBy,
             "createdAt": r.createdAt,
             "updatedAt": r.updatedAt,

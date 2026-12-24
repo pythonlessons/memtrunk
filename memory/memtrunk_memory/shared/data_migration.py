@@ -105,6 +105,9 @@ TARGET_ONLY_COLUMNS = frozenset(
         ("memory_usefulness_label", "duplicateOfMemoryId"),
         ("memory_usefulness_judgement", "blockEffect"),
         ("session_memory", "agentId"),
+        ("consolidation_job", "reviveCount"),
+        ("consolidation_job", "deadAt"),
+        ("consolidation_job", "reviveNotBefore"),
     }
 )
 

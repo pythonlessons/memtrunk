@@ -8,6 +8,7 @@ from typing import Any
 import asyncpg.exceptions
 import sqlalchemy.exc
 
+from ..repositories.consolidation_jobs import PAID_DEFER_REASONS
 from .summarizer import SummarizerUnavailableError
 
 
@@ -45,14 +46,16 @@ def _unavailable_defer_sec(
 
 
 def _defer_streak(job: dict[str, Any], reason: str) -> int:
-    """The job's pre-release consecutive-deferral count FOR *reason*.
+    """The job's pre-release consecutive-deferral count FOR *reason*. The reasons of
+    ``PAID_DEFER_REASONS`` share one count, as ``release()`` stores it.
 
     ``deferrals`` is a per-reason streak that ``release()`` resets to 1 whenever the
     reason changes, so it is only meaningful paired with the ``lastDeferReason`` it was
     counted for: a job parked on 9 ``gate_off`` deferrals is at streak 0 for its first
     fault, not 9 — otherwise that first fault would jump straight to the backoff clamp
     and trip the recurring-fault alert on a single occurrence."""
-    return job["deferrals"] if job["lastDeferReason"] == reason else 0
+    same_streak = PAID_DEFER_REASONS if reason in PAID_DEFER_REASONS else (reason,)
+    return job["deferrals"] if job["lastDeferReason"] in same_streak else 0
 
 
 def _is_connection_lost(exc: Exception) -> bool:
