@@ -1,7 +1,7 @@
 """The duplicate sweep never puts a source of another session on the survivor of a merge.
 
 A loser of another session keeps its sources and becomes a restatement, so an erase of either
-session succeeds. The tests run on SQLite, and test_restated_facts_pg.py runs them again.
+session succeeds. The tests run on SQLite, and test_dedup_sweep_reads_pg.py runs cases again.
 """
 
 # ruff: noqa: F811 -- the imported fixtures are requested by name
@@ -26,6 +26,7 @@ from tests.restated_support import (
     S3,
     TEXTS,
     TWO,
+    chunk,
     derived,
     forget,
     restated,
@@ -53,6 +54,7 @@ async def _sweep(sm, monkeypatch) -> dict[str, Any]:
 async def test_a_sweep_restates_the_loser_of_another_session(sm, monkeypatch) -> None:
     survivor, loser = await _two_facts(sm, monkeypatch)
     before = {r.id: r.sourceIds for r in await derived(sm)}
+    await chunk(sm)
 
     assert (await _sweep(sm, monkeypatch))["retired"] == 1
 
@@ -61,7 +63,7 @@ async def test_a_sweep_restates_the_loser_of_another_session(sm, monkeypatch) ->
     assert (await row(sm, ONE)).reinforcements == 1
     assert (await row(sm, TWO)).tvalidEnd is not None
     found = await search(sm, loser, None)
-    assert found == dict.fromkeys(("lexical", "dense", "concept", "chunk"), False)
+    assert found == dict.fromkeys(("lexical", "dense", "concept", "chunk", "chunk search"), False)
 
 
 @pytest.mark.parametrize("erased", [S1, S2])

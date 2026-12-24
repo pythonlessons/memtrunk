@@ -91,7 +91,9 @@ async def grouped_counts_without_hidden(
     total = {tuple(row[:-1]): row[-1] for row in (await session.execute(stmt)).all()}
     for left_out in (subagent_hidden_clause(user_id), SessionMemory.tier == MEMORY_RESTATED_TIER):
         for row in (await session.execute(stmt.where(left_out))).all():
-            total[tuple(row[:-1])] -= row[-1]
+            # A row that commits between the statements has a key that the total can lack.
+            if (key := tuple(row[:-1])) in total:
+                total[key] -= row[-1]
     return {key: count for key, count in total.items() if count > 0}
 
 

@@ -32,6 +32,7 @@ from tests.erase_race_support import (
     Model,
     Sessionmaker,
     add_row,
+    allow_deep,
     install,
     leaks,
     seed_turns,
@@ -158,6 +159,23 @@ def restated(target: str) -> Shape:
     return ("restated", False, target)
 
 
+async def chunk(sm: Sessionmaker) -> None:
+    """One run of the chunk backfill, with one chunk for each row that it selects."""
+    model = current_embedder_model()
+    stale = await session_memory.fetch_chunk_stale(sm, embedding_model=model, min_content_chars=10)
+    async with sm() as session, session.begin():
+        for found in stale:
+            content = found["content"]
+            await session_memory.replace_chunks(
+                session,
+                memory_id=found["id"],
+                chunks=[(0, content, get_embedder().embed_query(content))],
+                embedding_model=model,
+                user_id=found["userId"],
+                project=found["project"],
+            )
+
+
 async def search(sm: Sessionmaker, target: int, tiers: list[str] | None) -> dict[str, bool]:
     """Which search returns the row *target* that holds the text of the second session."""
     seed = await fact(sm, "seed row of the search", project=PROJECT)
@@ -183,15 +201,24 @@ async def search(sm: Sessionmaker, target: int, tiers: list[str] | None) -> dict
         sm, embedding_model=current_embedder_model(), min_content_chars=10
     )
     found["chunk"] = target in [r["id"] for r in stale]
+    await chunk(sm)
+    hits = await session_memory.dense_search_chunks(
+        sm,
+        user_id=USER,
+        project=PROJECT,
+        query_vector=get_embedder().embed_query(TWO),
+        embedding_model=current_embedder_model(),
+    )
+    found["chunk search"] = target in [memory_id for memory_id, _, _ in hits]
     async with sm() as session, session.begin():
         await session.delete(await session.get(SessionMemory, seed))
     return found
 
 
-def adjudicate_with(monkeypatch, hook: Hook) -> list[str]:
-    """Run *hook* one time inside the next adjudicator call, then answer DUPLICATE."""
+def adjudicate_with(monkeypatch, hook: Hook, decision: str = "DUPLICATE") -> list[str]:
+    """Run *hook* one time inside the next adjudicator call, then answer *decision*."""
     ran: list[str] = []
-    reply = verdict_per_pair("DUPLICATE")
+    reply = verdict_per_pair(decision)
 
     async def complete(_self: Any, _system: str, prompt: str, *, max_tokens: int) -> str:
         assert stored_refs(prompt)
@@ -204,32 +231,42 @@ def adjudicate_with(monkeypatch, hook: Hook) -> list[str]:
     return ran
 
 
-REPLY = (
-    f'<digest><title>t</title><summary>s</summary><fact type="architecture">{TWO}</fact></digest>'
-)
-
-
 class Claims(Model):
-    """A summarizer whose extraction states the fact in the words of the second session."""
+    """A summarizer whose extraction states *texts*, by default the fact in the words of the
+    second session."""
+
+    def __init__(self, *texts: str) -> None:
+        super().__init__()
+        self.texts = list(texts) or [TWO]
 
     async def extract_facts(self, texts: list[str]) -> list[str]:
-        return [TWO]
+        return self.texts
 
     async def complete_single_attempt(
         self, system: str, prompt: str, *, max_tokens: int, no_persist: bool = False
     ) -> str:
-        return REPLY
+        facts = "".join(f'<fact type="architecture">{text}</fact>' for text in self.texts)
+        return f"<digest><title>t</title><summary>s</summary>{facts}</digest>"
 
     async def digest_session(self, turns: Any, *, known_facts: Any = None, progress: Any = None):
-        return {"title": "t", "summary": "s", "facts": [{"text": TWO, "type": "fact"}]}
+        facts = [{"text": text, "type": "fact"} for text in self.texts]
+        return {"title": "t", "summary": "s", "facts": facts}
 
 
-async def legacy_writer(sm: Sessionmaker, monkeypatch) -> None:
+async def ready_digest(sm: Sessionmaker, monkeypatch, *texts: str) -> None:
+    """Working turns of the second session, whose digest states *texts*."""
+    await seed_turns(sm, session_id=S2, text=TWO)
+    await allow_deep(sm, USER, PROJECT)
+    install(monkeypatch, Claims(*texts), "digest")
+
+
+async def legacy_writer(sm: Sessionmaker, monkeypatch, *texts: str) -> str:
     await digest(sm, S2, TWO)
     await clear_consolidated(sm, S2)
-    install(monkeypatch, Claims(), "facts")
+    install(monkeypatch, Claims(*texts), "facts")
     digests = await session_memory.get_unconsumed_digests(sm)
-    assert await consolidation.consolidate_episodic_to_semantic(sm, digests) == 1
+    changed = await consolidation.consolidate_episodic_to_semantic(sm, digests)
+    return "written" if changed else "discarded"
 
 
 async def clear_consolidated(sm: Sessionmaker, session_id: str) -> None:
@@ -259,7 +296,7 @@ async def _always() -> bool:
     return True
 
 
-async def report_writer(sm: Sessionmaker, monkeypatch) -> None:
+async def report_writer(sm: Sessionmaker, monkeypatch, *texts: str) -> str:
     report_id = await _report_row(sm)
     monkeypatch.setattr(facts_stage, "agent_report_facts_enabled", lambda: True)
     monkeypatch.setattr(
@@ -278,13 +315,12 @@ async def report_writer(sm: Sessionmaker, monkeypatch) -> None:
         cap=100.0,
         source_origins=frozenset({"agent"}),
     )
-    status = await facts_stage.extract_report_facts(
-        sm, job, summarizer=Claims(), eligible=_always, limiter=RateLimiter()
+    return await facts_stage.extract_report_facts(
+        sm, job, summarizer=Claims(*texts), eligible=_always, limiter=RateLimiter()
     )
-    assert status == "written", status
 
 
-async def turns_writer(sm: Sessionmaker, monkeypatch, *, mode: str = "on") -> None:
+async def turns_writer(sm: Sessionmaker, monkeypatch, *texts: str, mode: str = "on") -> str:
     ids = await seed_turns(sm, session_id=S2, role="assistant", text="Work of the second one.")
     report_id = await _report_row(sm)
     for name, value in (
@@ -311,22 +347,21 @@ async def turns_writer(sm: Sessionmaker, monkeypatch, *, mode: str = "on") -> No
         cap=100.0,
         source_origins=frozenset({"agent"}),
     )
-    status = await turns_stage.run_subagent_turn_facts(
-        sm, job, summarizer=Claims(), eligible=_always, limiter=RateLimiter()
+    return await turns_stage.run_subagent_turn_facts(
+        sm, job, summarizer=Claims(*texts), eligible=_always, limiter=RateLimiter()
     )
-    assert status == "written", status
 
 
 WRITERS = {"legacy": legacy_writer, "report": report_writer, "turns": turns_writer}
+# What each writer answers when it stores nothing.
+DISCARDED = {"legacy": "discarded", "report": "ineligible", "turns": "ineligible"}
 
 
 async def nothing() -> None:
     return None
 
 
-async def claim_is_latest_and_alone(sm: Sessionmaker) -> None:
-    """The claim of the second session is the only fact, and no text of the first one stays."""
+async def nothing_is_stored(sm: Sessionmaker) -> None:
+    """No fact and no claim stays, and no text of the first session."""
     assert await leaks(sm, MARKS[S1]) == []
-    assert [(r.content, r.tier, r.isLatest, r.supersededBy) for r in await derived(sm)] == [
-        (TWO, "semantic", True, None)
-    ]
+    assert await derived(sm) == []

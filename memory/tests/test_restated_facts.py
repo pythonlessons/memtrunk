@@ -3,7 +3,7 @@
 A claim of another session that restates a fact becomes a closed row of the tier ``restated``. A
 delete of the fact puts the oldest restatement in its place. Each session states the fact in its
 own words, so a marker word shows which text stays after an erase. The tests run on SQLite. The
-sweep cases are in test_restated_sweep.py and the PostgreSQL cases in test_restated_facts_pg.py.
+sweep cases are in test_restated_sweep.py. test_dedup_sweep_reads_pg.py runs cases on PostgreSQL.
 """
 
 # ruff: noqa: F811 -- the imported fixtures are requested by name
@@ -15,14 +15,23 @@ import itertools
 from typing import Any
 
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import event, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from memtrunk_memory import hooks_cli
 from memtrunk_memory.admin import projects as admin_projects
 from memtrunk_memory.admin.envelope import AdminCall, MemoryActor, MemoryAdminError
 from memtrunk_memory.ingestion import consolidation
-from memtrunk_memory.repositories import export, purge, session_erasure, session_memory, stats
+from memtrunk_memory.repositories import (
+    export,
+    purge,
+    restatement,
+    session_erasure,
+    session_memory,
+    stats,
+)
 from memtrunk_memory.shared.models import MemoryConcept, MemoryProjectShare, SessionMemory
+from memtrunk_memory.shared.platform.engine import get_memory_engine
 from tests.dedup_sweep_support import script, verdict_per_pair
 from tests.erase_race_support import (
     OTHER_PROJECT,
@@ -30,6 +39,7 @@ from tests.erase_race_support import (
     TS,
     USER,
     Sessionmaker,
+    allow_deep,
     count,
     during,
     erase,
@@ -39,6 +49,7 @@ from tests.erase_race_support import (
 from tests.restated_support import (
     BASE,
     CHANGED,
+    DISCARDED,
     LATEST,
     MARKS,
     ONE,
@@ -54,13 +65,14 @@ from tests.restated_support import (
     Claims,
     Shape,
     adjudicate_with,
-    claim_is_latest_and_alone,
     clear_consolidated,
     derived,
     digest,
     fact,
     forget,
+    legacy_writer,
     nothing,
+    nothing_is_stored,
     restated,
     row,
     say,
@@ -210,6 +222,51 @@ async def test_an_erase_of_two_sessions_hands_the_fact_to_the_third(sm, monkeypa
 
     assert await shapes(sm) == {THREE: LATEST}
     assert await leaks(sm, MARKS[S1]) == await leaks(sm, MARKS[S2]) == []
+
+
+async def test_a_promoted_fact_counts_the_sessions_that_still_state_it(sm, monkeypatch) -> None:
+    for session_id in (S1, S2, S3):
+        await say(sm, monkeypatch, session_id)
+
+    await erase(sm, "session", session_id=S1)
+
+    assert (await row(sm, TWO)).reinforcements == 1
+    async with sm() as session, session.begin():
+        await session.execute(
+            update(SessionMemory)
+            .where(SessionMemory.content == TWO)
+            .values(confidence=0.1, lastDecayedAt=TS)
+        )
+    assert await consolidation.decay_derived_memories(sm) == 1
+    assert (await row(sm, TWO)).isLatest
+
+
+async def test_a_fact_with_more_sources_than_one_statement_reads_is_one_session(
+    sm, monkeypatch
+) -> None:
+    async with sm() as session, session.begin():
+        digests = [
+            SessionMemory(
+                userId=USER,
+                sessionId=S1,
+                project=PROJECT,
+                ts=TS,
+                role="summary",
+                tier="episodic",
+                content=f"Digest {n}.",
+                enrichedAt=TS,
+            )
+            for n in range(501)
+        ]
+        session.add_all(digests)
+        await session.flush()
+        sources = [found.id for found in digests]
+    await fact(sm, ONE, sourceIds=sources)
+
+    claim = await say(sm, monkeypatch, S1, TWO)
+
+    assert await shapes(sm) == {ONE: LATEST}
+    assert (await row(sm, ONE)).sourceIds == sources + claim
 
 
 async def test_a_session_that_states_a_fact_again_folds_into_it(sm, monkeypatch) -> None:
@@ -496,7 +553,7 @@ async def test_no_search_finds_a_restatement(sm, monkeypatch, tiers) -> None:
 
     found = await search(sm, (await row(sm, TWO)).id, tiers)
 
-    assert found == dict.fromkeys(("lexical", "dense", "concept", "chunk"), False)
+    assert found == dict.fromkeys(SEARCHES, False)
 
 
 async def test_each_search_finds_the_promoted_row(sm, monkeypatch) -> None:
@@ -507,7 +564,7 @@ async def test_each_search_finds_the_promoted_row(sm, monkeypatch) -> None:
     await erase(sm, "session", session_id=S1)
 
     found = await search(sm, target, None)
-    assert found == dict.fromkeys(("lexical", "dense", "concept", "chunk"), True)
+    assert found == dict.fromkeys(SEARCHES, True)
     concepts = select(MemoryConcept.concept).where(MemoryConcept.memoryId == target)
     async with sm() as session:
         assert sorted(await session.scalars(concepts)) == sorted((await row(sm, TWO)).concepts)
@@ -527,6 +584,37 @@ async def test_restatements_do_not_change_what_a_lexical_search_returns(sm) -> N
 
     after = await session_memory.lexical_search(sm, user_id=USER, query=query, project=PROJECT)
     assert [memory_id for memory_id, _ in after] == [head]
+
+
+async def test_a_restatement_that_commits_between_the_counts_is_left_out(sm, monkeypatch) -> None:
+    await say(sm, monkeypatch, S1)
+
+    async def restate() -> None:
+        await fact(sm, TWO, tier="restated", isLatest=False, supersededBy=1)
+
+    during(monkeypatch, AsyncSession, "execute", restate)
+
+    assert await stats.tier_counts(sm, user_id=USER) == {"episodic": 1, "semantic": 1}
+
+
+async def test_the_session_inventory_counts_no_restatement(sm, monkeypatch) -> None:
+    await say(sm, monkeypatch, S1)
+    head = (await row(sm, ONE)).id
+    closed = {"tier": "restated", "isLatest": False, "supersededBy": head, "originClass": "owner"}
+    await fact(sm, TWO, sessionId=S1, **closed)
+    await fact(sm, THREE, sessionId=S3, **closed)
+
+    async with sm() as session:
+        inventory = await session_erasure.inventory(session, user_id=USER, project=PROJECT)
+
+    found = {entry["sessionId"]: entry for entry in inventory["sessions"]}
+    assert (found[S1]["rowCount"], found[S1]["tierCounts"]) == (1, {"episodic": 1})
+    assert (found[S3]["rowCount"], found[S3]["tierCounts"]) == (0, {})
+    for counts in ("originClassCounts", "sessionKindCounts"):
+        assert sum(found[S1][counts].values()) == 1
+        assert sum(found[S3][counts].values()) == 0
+    await erase(sm, "session", session_id=S3)
+    assert await leaks(sm, MARKS[S3]) == []
 
 
 async def test_lists_and_counts_leave_restatements_out(sm, monkeypatch) -> None:
@@ -563,38 +651,31 @@ async def test_a_writer_restates_a_fact_of_another_session(sm, monkeypatch, writ
     await say(sm, monkeypatch, S1)
     adjudicate_with(monkeypatch, nothing)
 
-    await WRITERS[writer](sm, monkeypatch)
+    assert await WRITERS[writer](sm, monkeypatch) == "written"
 
     assert await shapes(sm) == {ONE: LATEST, TWO: restated(ONE)}
 
 
-def no_known_facts(monkeypatch) -> None:
-    """A prompt that shows the erased fact makes the writer discard its result, which the tests
-    of the shown facts cover. These tests are about the fold."""
-    monkeypatch.setattr(consolidation, "known_facts_enabled", lambda: False)
-
-
 @pytest.mark.parametrize("writer", WRITERS)
-async def test_an_erase_inside_the_adjudicator_call_keeps_the_claim(
+async def test_a_writer_stores_nothing_after_an_erase_inside_the_adjudicator_call(
     sm, monkeypatch, writer: str
 ) -> None:
-    no_known_facts(monkeypatch)
     await say(sm, monkeypatch, S1)
     ran = adjudicate_with(monkeypatch, lambda: erase(sm, "session", session_id=S1))
 
-    await WRITERS[writer](sm, monkeypatch)
+    assert await WRITERS[writer](sm, monkeypatch) == DISCARDED[writer]
 
     assert ran == ["hook"]
-    await claim_is_latest_and_alone(sm)
+    await nothing_is_stored(sm)
 
 
 @pytest.mark.parametrize("writer", WRITERS)
-async def test_an_erase_after_the_target_read_keeps_the_claim(sm, monkeypatch, writer: str) -> None:
+async def test_a_writer_stores_nothing_after_an_erase_after_the_target_read(
+    sm, monkeypatch, writer: str
+) -> None:
     """The erase commits after the fold read the target and before the restatement is written, so
     only the check before the commit can see it."""
-    from memtrunk_memory.repositories import restatement
 
-    no_known_facts(monkeypatch)
     await say(sm, monkeypatch, S1)
     adjudicate_with(monkeypatch, nothing)
     during(
@@ -605,19 +686,141 @@ async def test_an_erase_after_the_target_read_keeps_the_claim(sm, monkeypatch, w
         before=True,
     )
 
-    await WRITERS[writer](sm, monkeypatch)
+    assert await WRITERS[writer](sm, monkeypatch) == DISCARDED[writer]
 
-    await claim_is_latest_and_alone(sm)
+    await nothing_is_stored(sm)
 
 
-async def test_a_restatement_that_an_erase_moved_stays_a_restatement(sm, monkeypatch) -> None:
+FIRST_REGION = "The staging cluster region for billing services is Frankfurt zebrafirst"
+SECOND_REGION = "The staging cluster region for billing services is Dublin yaksecond"
+
+
+@pytest.mark.parametrize("writer", WRITERS)
+async def test_a_writer_stores_nothing_after_an_erase_of_two_targets(
+    sm, monkeypatch, writer: str
+) -> None:
+    await say(sm, monkeypatch, S1)
+    await say(sm, monkeypatch, S1, FIRST_REGION, verdict="DISTINCT")
+    ran = adjudicate_with(monkeypatch, lambda: erase(sm, "session", session_id=S1))
+
+    status = await WRITERS[writer](sm, monkeypatch, TWO, SECOND_REGION)
+
+    assert (status, ran) == (DISCARDED[writer], ["hook"])
+    await nothing_is_stored(sm)
+
+
+@pytest.mark.parametrize("writer", WRITERS)
+async def test_a_writer_stores_no_correction_of_an_erased_fact(
+    sm, monkeypatch, writer: str
+) -> None:
+    await say(sm, monkeypatch, S1)
+    ran = adjudicate_with(
+        monkeypatch, lambda: erase(sm, "session", session_id=S1), decision="CORRECTION"
+    )
+
+    assert await WRITERS[writer](sm, monkeypatch, CHANGED) == DISCARDED[writer]
+
+    assert ran == ["hook"]
+    await nothing_is_stored(sm)
+
+
+async def test_a_correction_without_a_shared_transaction_is_not_stored_either(
+    sm, monkeypatch
+) -> None:
+    await say(sm, monkeypatch, S1)
+    source = await digest(sm, S2, CHANGED)
+    adjudicate_with(monkeypatch, lambda: erase(sm, "session", session_id=S1), decision="CORRECTION")
+
+    await consolidation.ingest_facts(
+        sm,
+        user_id=USER,
+        facts=[{"text": CHANGED, "type": "fact"}],
+        source_ids=[source],
+        event_ts=TS,
+        project=PROJECT,
+    )
+
+    await nothing_is_stored(sm)
+
+
+@pytest.mark.parametrize("writer", WRITERS)
+async def test_a_correction_that_commits_before_the_erase_stays_the_only_fact(
+    sm, monkeypatch, writer: str
+) -> None:
+    await say(sm, monkeypatch, S1)
+
+    async def correct_then_erase() -> None:
+        await say(sm, monkeypatch, S3, CHANGED, verdict="CORRECTION")
+        await erase(sm, "session", session_id=S1)
+
+    adjudicate_with(monkeypatch, correct_then_erase)
+
+    assert await WRITERS[writer](sm, monkeypatch) == DISCARDED[writer]
+
+    assert await shapes(sm) == {CHANGED: LATEST}
+    assert await leaks(sm, MARKS[S1]) == []
+
+
+@pytest.mark.parametrize("writer", WRITERS)
+async def test_a_target_that_a_correction_closed_meanwhile_is_not_gone(
+    sm, monkeypatch, writer: str
+) -> None:
+    await say(sm, monkeypatch, S1)
+    adjudicate_with(monkeypatch, lambda: say(sm, monkeypatch, S3, CHANGED, verdict="CORRECTION"))
+
+    assert await WRITERS[writer](sm, monkeypatch) == "written"
+
+    closed = ("semantic", False, CHANGED)
+    assert await shapes(sm) == {ONE: closed, TWO: restated(ONE), CHANGED: LATEST}
+
+
+async def test_a_target_that_a_retirement_hid_is_not_gone(sm, monkeypatch) -> None:
+
+    first = await say(sm, monkeypatch, S1)
+
+    async def retire() -> None:
+        async with sm() as session, session.begin():
+            await session.execute(
+                update(SessionMemory)
+                .where(SessionMemory.content == ONE)
+                .values(isLatest=False, originClass="agent", sessionKind="subagent")
+            )
+
+    during(monkeypatch, restatement, "stored_rows", retire, before=True)
+
+    second = await say(sm, monkeypatch, S1, TWO)
+
+    assert (await row(sm, ONE)).sourceIds == first + second
+
+
+async def test_the_legacy_stage_mines_a_discarded_digest_again(sm, monkeypatch) -> None:
+    await say(sm, monkeypatch, S1)
+    await digest(sm, S2, TWO)
+    await clear_consolidated(sm, S2)
+    await allow_deep(sm, USER, PROJECT)
+    install(monkeypatch, Claims(), "facts", "procedures")
+    adjudicate_with(monkeypatch, lambda: erase(sm, "session", session_id=S1))
+
+    await consolidation._consolidate_and_mine(sm)
+
+    await nothing_is_stored(sm)
+    assert len(await session_memory.get_unconsumed_digests(sm)) == 1
+
+    await consolidation._consolidate_and_mine(sm)
+
+    assert await session_memory.get_unconsumed_digests(sm) == []
+    stored = await shapes(sm)
+    assert stored.pop(TWO) == LATEST
+    assert list(stored.values()) == [("procedural", True, None)]
+
+
+async def test_a_discarded_fold_leaves_the_moved_restatement_as_it_was(sm, monkeypatch) -> None:
     """The writer folds into the restatement of its session, and the erase commits after that
-    read. The oldest restatement takes the place of the fact, and the folded one follows it."""
-    from memtrunk_memory.repositories import restatement
+    read. The oldest restatement takes the place of the fact, and the other one follows it."""
 
     await say(sm, monkeypatch, S1)
     await say(sm, monkeypatch, S3)
-    await say(sm, monkeypatch, S2)
+    second = await say(sm, monkeypatch, S2)
     # The third session states the older restatement, so it takes over.
     async with sm() as session, session.begin():
         await session.execute(
@@ -631,46 +834,21 @@ async def test_a_restatement_that_an_erase_moved_stays_a_restatement(sm, monkeyp
         lambda: erase(sm, "session", session_id=S1),
         before=True,
     )
-    await digest(sm, S2, TWO)
-    await clear_consolidated(sm, S2)
-    install(monkeypatch, Claims(), "facts")
-    digests = [d for d in await session_memory.get_unconsumed_digests(sm) if d["content"] != "x"]
 
-    await consolidation.consolidate_episodic_to_semantic(sm, digests)
+    assert await legacy_writer(sm, monkeypatch) == "discarded"
 
     assert await shapes(sm) == {THREE: LATEST, TWO: restated(THREE)}
+    assert (await row(sm, TWO)).sourceIds == second
 
 
-async def test_a_row_that_took_the_id_of_the_target_stays_untouched(sm, monkeypatch) -> None:
-    await digest(sm, S2, TWO)
-    await clear_consolidated(sm, S2)
-    await say(sm, monkeypatch, S1)
-    target = (await row(sm, ONE)).id
-    newcomers: list[int] = []
-
-    async def erase_and_reuse() -> None:
-        await erase(sm, "session", session_id=S1)
-        while target not in newcomers:
-            # The same words, so only the identity of the earlier read tells the rows apart.
-            newcomers.append(await fact(sm, ONE, sessionId=S3, project=PROJECT))
-
-    adjudicate_with(monkeypatch, erase_and_reuse)
-    install(monkeypatch, Claims(), "facts")
-    digests = await session_memory.get_unconsumed_digests(sm)
-
-    await consolidation.consolidate_episodic_to_semantic(sm, digests)
-
-    for unrelated in await derived(sm):
-        if unrelated.content != TWO:
-            assert (unrelated.reinforcements, unrelated.sourceIds) == (0, None)
-    assert (await shapes(sm))[TWO] == LATEST
-
-
-async def test_a_row_that_took_the_id_after_the_candidate_read_is_not_a_target(
-    sm, monkeypatch
+@pytest.mark.parametrize("read", ["candidates", "snapshot"])
+async def test_a_row_that_took_the_id_of_the_target_stays_untouched(
+    sm, monkeypatch, read: str
 ) -> None:
-    from memtrunk_memory.repositories import restatement
+    """The id is taken again after the target snapshot, with the same words, or before it, with
+    other words."""
 
+    # The digest of the claim comes first, so the fact has the highest id and SQLite gives it again.
     await digest(sm, S2, TWO)
     await clear_consolidated(sm, S2)
     await say(sm, monkeypatch, S1)
@@ -680,47 +858,23 @@ async def test_a_row_that_took_the_id_after_the_candidate_read_is_not_a_target(
     async def erase_and_reuse() -> None:
         await erase(sm, "session", session_id=S1)
         while target not in newcomers:
-            text = f"unrelated row {len(newcomers)}"
+            text = ONE if read == "snapshot" else f"unrelated row {len(newcomers)}"
             newcomers.append(await fact(sm, text, sessionId=S3, project=PROJECT))
 
-    adjudicate_with(monkeypatch, nothing)
-    during(monkeypatch, restatement, "stored_rows", erase_and_reuse, before=True)
+    if read == "snapshot":
+        adjudicate_with(monkeypatch, erase_and_reuse)
+    else:
+        adjudicate_with(monkeypatch, nothing)
+        during(monkeypatch, restatement, "stored_rows", erase_and_reuse, before=True)
     install(monkeypatch, Claims(), "facts")
     digests = await session_memory.get_unconsumed_digests(sm)
 
-    await consolidation.consolidate_episodic_to_semantic(sm, digests)
+    assert await consolidation.consolidate_episodic_to_semantic(sm, digests) == 0
 
+    assert target in newcomers
     for unrelated in await derived(sm):
-        if unrelated.content != TWO:
-            assert (unrelated.reinforcements, unrelated.sourceIds) == (0, None)
-    assert (await shapes(sm))[TWO] == LATEST
-
-
-async def test_a_claim_of_a_gone_fact_joins_no_restatement_of_that_id(sm, monkeypatch) -> None:
-    await digest(sm, S2, TWO)
-    await clear_consolidated(sm, S2)
-    await say(sm, monkeypatch, S1)
-    target = (await row(sm, ONE)).id
-    newcomers: list[int] = []
-
-    async def erase_and_reuse() -> None:
-        await erase(sm, "session", session_id=S1)
-        while target not in newcomers:
-            text = f"unrelated row {len(newcomers)}"
-            newcomers.append(await fact(sm, text, sessionId=S3, project=PROJECT))
-        # The new row has a restatement of the second session, the session of the claim.
-        await _link(sm, "a restatement of the new row", S2, target)
-
-    adjudicate_with(monkeypatch, erase_and_reuse)
-    install(monkeypatch, Claims(), "facts")
-    digests = await session_memory.get_unconsumed_digests(sm)
-
-    await consolidation.consolidate_episodic_to_semantic(sm, digests)
-
-    found = await shapes(sm)
-    assert found[TWO] == LATEST
-    assert found["a restatement of the new row"][:2] == ("restated", False)
-    assert (await row(sm, "a restatement of the new row")).reinforcements == 0
+        assert (unrelated.reinforcements, unrelated.sourceIds) == (0, None)
+        assert unrelated.tier == "semantic"
 
 
 async def test_a_hidden_arm_stores_no_restatement(sm, monkeypatch) -> None:
@@ -728,7 +882,7 @@ async def test_a_hidden_arm_stores_no_restatement(sm, monkeypatch) -> None:
     before = (await row(sm, ONE)).reinforcements
     adjudicate_with(monkeypatch, nothing)
 
-    await turns_writer(sm, monkeypatch, mode="shadow")
+    assert await turns_writer(sm, monkeypatch, mode="shadow") == "written"
 
     assert await shapes(sm) == {ONE: LATEST}
     assert (await row(sm, ONE)).reinforcements == before
@@ -791,3 +945,82 @@ async def test_an_erase_ends_at_a_cycle_of_restatements(sm) -> None:
     await asyncio.wait_for(forget(sm, S2), timeout=30)
 
     assert [r.content for r in await derived(sm)] == ["tail"]
+
+
+SEARCHES = ("lexical", "dense", "concept", "chunk", "chunk search")
+
+
+async def _many_facts(sm: Sessionmaker, user: str, size: int) -> list[int]:
+    """*size* facts of the first session, each with a restatement of the second one. Each
+    restatement has one old concept row, as a loser of the sweep does."""
+
+    def of(session_id: str | None, content: str, **fields: Any) -> SessionMemory:
+        values = {"userId": user, "project": PROJECT, "ts": TS, "enrichedAt": TS}
+        return SessionMemory(sessionId=session_id, content=content, **(values | fields))
+
+    async with sm() as session, session.begin():
+        digests = [of(s, f"digest {s}", role="summary", tier="episodic") for s in (S1, S2)]
+        session.add_all(digests)
+        await session.flush()
+        facts = [
+            of(None, f"fact {n}", role="fact", tier="semantic", sourceIds=[digests[0].id])
+            for n in range(size)
+        ]
+        session.add_all(facts)
+        await session.flush()
+        others = [
+            of(
+                None,
+                f"other words {n}",
+                role="fact",
+                tier="restated",
+                isLatest=False,
+                supersededBy=found.id,
+                sourceIds=[digests[1].id],
+                concepts=[f"first {n}", f"second {n}"],
+            )
+            for n, found in enumerate(facts)
+        ]
+        session.add_all(others)
+        await session.flush()
+        session.add_all(
+            MemoryConcept(memoryId=other.id, userId=user, concept="stale") for other in others
+        )
+        return [found.id for found in facts]
+
+
+async def test_a_handover_sends_no_statement_for_each_fact(sm) -> None:
+    sent: list[str] = []
+
+    def note(_conn, _cursor, statement: str, *_args: Any) -> None:
+        sent.append(statement)
+
+    counts = []
+    for size in (3, 300):
+        user = f"user-of-{size}"
+        ids = await _many_facts(sm, user, size)
+        doomed = select(SessionMemory.id).where(SessionMemory.id.in_(ids))
+        engine = get_memory_engine().sync_engine
+        async with sm() as session, session.begin():
+            event.listen(engine, "before_cursor_execute", note)
+            try:
+                await restatement.hand_over(session, user, doomed)
+            finally:
+                event.remove(engine, "before_cursor_execute", note)
+        counts.append(len(sent))
+        sent.clear()
+        assert await count(sm, SessionMemory, SessionMemory.userId == user) == 2 * size + 2
+
+    assert counts[0] == counts[1], counts
+
+
+async def test_a_handover_of_more_facts_than_one_statement_reads(sm) -> None:
+    await _many_facts(sm, USER, 501)
+
+    await forget(sm, S1)
+
+    rows = await derived(sm)
+    assert len(rows) == 501
+    assert {(r.tier, r.isLatest, r.supersededBy) for r in rows} == {LATEST}
+    assert await count(sm, MemoryConcept, MemoryConcept.concept == "stale") == 0
+    assert await count(sm, MemoryConcept, MemoryConcept.userId == USER) == 1002

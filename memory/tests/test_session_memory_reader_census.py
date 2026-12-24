@@ -191,12 +191,12 @@ CLASSIFIED: dict[str, dict[str, tuple[str, ...]]] = {
             "reads restatements, which a hidden row never is",
             "MEMORY_RESTATED_TIER",
         ),
-        "_restated": (
+        "hand_over": (
             "other-tier-only",
             "reads restatements, which a hidden row never is",
             "MEMORY_RESTATED_TIER",
         ),
-        "_doomed_row": ("archive-or-purge", "a row that the running delete removes"),
+        "_doomed_states": ("archive-or-purge", "rows that the running delete removes, no text"),
     },
     f"{REPOS}session_erasure.py": {
         "inventory": (

@@ -336,7 +336,7 @@ async def _apply_merge(
     convention would then stamp an end BEFORE the loser's own `ts` — an inverted interval. A
     folded duplicate did not become false, it became redundant, and that happened now.
     """
-    from ..repositories.restatement import adopt, sharing_session  # noqa: PLC0415
+    from ..repositories.restatement import adopt, demote, sharing_session  # noqa: PLC0415
     from ..repositories.session_memory import (  # noqa: PLC0415
         reinforce_fact,
         stamp_dedup_checked,
@@ -350,6 +350,8 @@ async def _apply_merge(
         merged = await sharing_session(session, user_id, survivor["id"], loser_ids)
         owners = [survivor, *(row for row in losers if row["id"] in merged)]
         lineage = sorted({int(sid) for row in owners for sid in (row.get("sourceIds") or [])})
+        # Restatements first, then facts. See the lock order in repositories/restatement.py.
+        await adopt(session, user_id, survivor["id"], loser_ids)
         await reinforce_fact(
             session,
             fact_id=survivor["id"],
@@ -366,7 +368,7 @@ async def _apply_merge(
                 new_id=survivor["id"],
                 tvalid_end=checked_iso,
             )
-        await adopt(session, user_id, survivor["id"], loser_ids, merged=merged)
+        await demote(session, user_id, set(loser_ids) - merged)
         await stamp_dedup_checked(
             session, memory_ids=stamp_ids, user_id=user_id, checked_iso=checked_iso
         )

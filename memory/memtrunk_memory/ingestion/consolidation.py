@@ -45,7 +45,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession, a
 from ..clients.embedder_client import current_embedder_model, embed_documents_off_loop, get_embedder
 from ..repositories.erase_guard import SourceErasedError, require_sources, shown_fact_rows
 from ..repositories.events import emit_memory_event
-from ..repositories.restatement import facts_of_session, keep_targets
+from ..repositories.restatement import expect_target, facts_of_session, require_targets
 from ..repositories.session_memory import is_statement_timeout
 from ..shared import extensions
 from ..shared.access_mode import access_grace_cutoffs
@@ -1432,7 +1432,7 @@ async def _digest_and_store(
         await require_sources(
             session, user_id, [{**r, "sessionId": session_id} for r in sources], shown=shown
         )
-        await keep_targets(session, user_id)
+        await require_targets(session, user_id)
         # Promote the source turns even for an empty digest (nothing worth summarizing is
         # still a closed episode).
         await promote_and_stamp(
@@ -2259,7 +2259,7 @@ async def _fold_into_match(
     merged: list[int] | None = sorted(set(match.get("sourceIds") or []) | set(claim["sourceIds"]))
     if (fact_id := match.get("id")) is not None:
         async with fold_session(sm, session, plan.user_id) as writer:
-            placement = await place_claim(
+            joins = await place_claim(
                 writer,
                 fact_id=fact_id,
                 seen=plan.targets.get(fact_id),
@@ -2267,16 +2267,15 @@ async def _fold_into_match(
                 current_model=plan.model,
                 strengthen=_strengthened,
             )
-            if placement != "joins":
+            if not joins:
                 merged = match.get("sourceIds")
-            if placement != "gone":
-                await reinforce_fact(
-                    writer,
-                    fact_id=fact_id,
-                    source_ids=merged if placement == "joins" else None,
-                    touch_iso=now_iso(),
-                    **values,
-                )
+            await reinforce_fact(
+                writer,
+                fact_id=fact_id,
+                source_ids=merged if joins else None,
+                touch_iso=now_iso(),
+                **values,
+            )
     match.update(values, sourceIds=merged)
 
 
@@ -2381,6 +2380,7 @@ async def _apply_ingest_plan(
             # COALESCE(tvalid, ts), and nothing writes tvalid, so event_ts (every new
             # row's ts) is exactly that.
             for stale_row, successor in supersede_intents:
+                expect_target(s, stale_row["id"], plan.targets.get(stale_row["id"]))
                 await supersede_memory(
                     s,
                     memory_id=stale_row["id"],
@@ -2394,6 +2394,7 @@ async def _apply_ingest_plan(
         else:
             async with sm() as owned:
                 await _write_new_rows(owned)
+                await require_targets(owned, user_id)
                 await owned.commit()
     if session is not None:
         await emit_ingest_labels(
@@ -2491,6 +2492,8 @@ async def ingest_facts(
     adjudicator's own spend-cap/resolver calls, is part of the one shared transaction. The
     exception is the charge on a session from `digest_spend.charging_session`, which is written
     after that session closes, so a rollback keeps it.
+    A caller that passes *session* calls ``restatement.require_targets`` before it commits, so
+    nothing is stored when a row that a claim folded into or retired is gone.
     When *session* is omitted (default), unchanged: every write commits on its own, and a
     failure is logged and swallowed (fail-open per user batch). A failure while planning
     writes nothing and returns 0. A failure while applying returns the planned count.
@@ -2746,7 +2749,10 @@ async def decay_derived_memories(sm: async_sessionmaker[AsyncSession]) -> int:
 
 
 async def consolidate_episodic_to_semantic(
-    sm: async_sessionmaker[AsyncSession], digests: list[dict[str, Any]]
+    sm: async_sessionmaker[AsyncSession],
+    digests: list[dict[str, Any]],
+    *,
+    retry: set[int] | None = None,
 ) -> int:
     """Extract semantic facts from *digests* (grouped per user AND project); return facts
     inserted + reinforced. Does NOT stamp the digests — the tick does, once, after
@@ -2763,6 +2769,9 @@ async def consolidate_episodic_to_semantic(
     group — so a mid-group failure (any fold, or the final bulk write) rolls back that
     group's writes atomically while leaving sibling groups' already-committed work intact.
     The existing per-group `try/except` still isolates one group's failure from the rest.
+
+    A group whose digests or fold targets changed during a model call stores nothing. Its digest
+    ids go to *retry*, so the caller leaves them for a later run.
     """
     if not digests:
         return 0
@@ -2801,9 +2810,13 @@ async def consolidate_episodic_to_semantic(
                     session=session,
                 )
                 await require_sources(session, user_id, scope_digests)
-                await keep_targets(session, user_id)
+                await require_targets(session, user_id)
                 await session.commit()
             changed += group_changed
+        except SourceErasedError:
+            logger.info("[MemoryConsolidation] semantic stage discarded, a row changed")
+            if retry is not None:
+                retry.update(d["id"] for d in scope_digests)
         except Exception as exc:  # noqa: BLE001
             logger.warn(
                 f"[MemoryConsolidation] semantic stage failed for one user: {type(exc).__name__}"
@@ -3027,7 +3040,10 @@ async def _consolidate_and_mine(sm: async_sessionmaker[AsyncSession]) -> int:
         return consolidated
     digests = enabled_digests
 
-    await consolidate_episodic_to_semantic(sm, digests)
+    retry: set[int] = set()
+    await consolidate_episodic_to_semantic(sm, digests, retry=retry)
+    # Neither stage consumes a digest of a discarded group, so a later run mines it again.
+    digests = [digest for digest in digests if digest["id"] not in retry]
     await consolidate_to_procedural(sm, digests)
 
     try:

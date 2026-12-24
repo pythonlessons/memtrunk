@@ -49,11 +49,14 @@ class SessionErasureConflict(Exception):
 
 async def inventory(session: AsyncSession, *, user_id: str, project: str | None) -> dict[str, Any]:
     scope = (SessionMemory.userId == user_id, SessionMemory.project == project)
+    # No count includes a restatement. A session with only restatements stays in the list, so the
+    # owner can erase it.
+    original = SessionMemory.tier != MEMORY_RESTATED_TIER
     totals = (
         await session.execute(
             select(
                 SessionMemory.sessionId,
-                func.count(),
+                func.count().filter(original),
                 func.min(SessionMemory.ts),
                 func.max(SessionMemory.ts),
             )
@@ -84,7 +87,7 @@ async def inventory(session: AsyncSession, *, user_id: str, project: str | None)
         rows = (
             await session.execute(
                 select(SessionMemory.sessionId, column, func.count())
-                .where(*scope, SessionMemory.sessionId.in_(by_id))
+                .where(*scope, SessionMemory.sessionId.in_(by_id), original)
                 .group_by(SessionMemory.sessionId, column)
             )
         ).all()
@@ -95,11 +98,7 @@ async def inventory(session: AsyncSession, *, user_id: str, project: str | None)
         await session.scalar(
             select(func.count())
             .select_from(SessionMemory)
-            .where(
-                *scope,
-                SessionMemory.sessionId.is_(None),
-                SessionMemory.tier != MEMORY_RESTATED_TIER,
-            )
+            .where(*scope, SessionMemory.sessionId.is_(None), original)
         )
         or 0
     )

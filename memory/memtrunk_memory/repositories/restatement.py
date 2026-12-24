@@ -7,7 +7,13 @@ decay reads that tier.
 
 Each delete of a fact calls ``hand_over`` first, in the same transaction, so a restatement takes
 the place of the fact. SQLite gives a deleted id to a new row, and an erase can commit during a
-model call. So a writer checks the identity of each target before it commits (``keep_targets``).
+model call. So a writer checks the identity of each row that it folded into or retired before it
+commits (``require_targets``). It stores nothing when one is gone.
+
+Lock order: a transaction that writes restatements and facts writes the restatements first. A fold
+writes its restatement before its fact, and a sweep moves the restatements of its losers before it
+writes a fact. A batch with several folds takes its pairs one by one, so two pairs can still meet
+in the other order, as two folds of two facts can.
 """
 
 from __future__ import annotations
@@ -15,27 +21,32 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Callable, Collection, Mapping, Sequence
 from contextlib import asynccontextmanager
 from itertools import batched
-from typing import Any, Final, Literal
+from typing import Any, Final
 
 from sqlalchemy import (
     JSON,
-    ColumnElement,
     Select,
     String,
     case,
     cast,
     delete,
     func,
+    insert,
     or_,
     select,
     update,
 )
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-from sqlalchemy.orm import aliased, defer
+from sqlalchemy.orm import aliased
 
-from ..shared.models import MEMORY_RESTATED_TIER, MemoryConcept, SessionMemory
+from ..shared.models import (
+    MEMORY_RESTATED_TIER,
+    MemoryConcept,
+    SessionMemory,
+    SessionMemoryChunk,
+)
 from ..shared.platform.clock import now_iso
-from .erase_guard import _IDENTITY, require_no_erase, surviving
+from .erase_guard import _IDENTITY, SourceErasedError, require_sources
 from .session_memory import (
     _project_exact,
     insert_memories,
@@ -43,26 +54,27 @@ from .session_memory import (
     reinforce_fact,
 )
 
-_WRITTEN: Final = "restatements"
+_TARGETS: Final = "fold_targets"
 _ID_CHUNK: Final = 500  # asyncpg limits the bind parameters of one statement
 _SESSION_FACTS: Final = 500  # the newest facts of one session that a prompt can choose from
 
 Unit = tuple[str | None, str]
-Placement = Literal["joins", "restated", "gone"]
 
 
 async def stored_rows(
-    session: AsyncSession, user_id: str, ids: Collection[int]
+    session: AsyncSession, user_id: str, ids: Collection[int], *, with_hidden: bool = False
 ) -> dict[int, dict[str, Any]]:
-    """The identity and the sources of each row of *ids* that *user_id* owns, by id."""
+    """The identity and the sources of each row of *ids* that *user_id* owns, by id. A row with
+    the hidden subagent marker is left out unless *with_hidden*. A retirement can give a fact
+    that marker, and that does not remove it."""
     columns = [getattr(SessionMemory, name) for name in (*_IDENTITY, "sourceIds")]
     found: dict[int, dict[str, Any]] = {}
     for chunk in batched(ids, _ID_CHUNK):
         statement = select(SessionMemory.id, *columns).where(
-            SessionMemory.userId == user_id,
-            SessionMemory.id.in_(chunk),
-            not_subagent_hidden(user_id),
+            SessionMemory.userId == user_id, SessionMemory.id.in_(chunk)
         )
+        if not with_hidden:
+            statement = statement.where(not_subagent_hidden(user_id))
         found.update({row.id: dict(row._mapping) for row in await session.execute(statement)})
     return found
 
@@ -135,15 +147,21 @@ async def facts_of_session(
 async def fold_session(
     sm: async_sessionmaker[AsyncSession], session: AsyncSession | None, user_id: str
 ) -> AsyncIterator[AsyncSession]:
-    """*session*, whose owner commits and calls ``keep_targets``, or else a transaction of its
+    """*session*, whose owner commits and calls ``require_targets``, or else a transaction of its
     own for one fold."""
     if session is not None:
         yield session
         return
     async with sm() as owned:
         yield owned
-        await keep_targets(owned, user_id)
+        await require_targets(owned, user_id)
         await owned.commit()
+
+
+def expect_target(session: AsyncSession, row_id: int, seen: Mapping[str, Any] | None) -> None:
+    """Note that this transaction writes to the row *row_id*. *seen* is that row as read before
+    the adjudicator call, or None when it was gone or had other text at that read."""
+    session.info.setdefault(_TARGETS, {})[row_id] = seen
 
 
 async def place_claim(
@@ -154,29 +172,25 @@ async def place_claim(
     claim: Mapping[str, Any],
     current_model: str | None,
     strengthen: Callable[[Mapping[str, Any]], dict[str, Any]],
-) -> Placement:
-    """Decide where *claim* goes when it restates the fact *fact_id*.
+) -> bool:
+    """Decide where *claim* goes when it restates the fact *fact_id*, read as *seen*.
 
-    ``joins``: the fact and the claim come from one session, so the claim joins the sources of
-    the fact and nothing is written here. ``restated``: the claim is stored as the restatement of
-    its session, or folds into the one that the session has. ``gone``: the same, but the row
-    *fact_id* is no longer the row that was read (*seen*), so the caller must not write to it.
+    True when the fact and the claim come from one session. The claim then joins the sources of
+    the fact and nothing is written here. Otherwise the claim is stored as the restatement of its
+    session, or folds into the one that the session has, and the result is False.
     """
+    expect_target(session, fact_id, seen)
     user_id = claim["userId"]
-    current = (await stored_rows(session, user_id, [fact_id])).get(fact_id)
-    if current and not (seen and all(current[name] == seen[name] for name in _IDENTITY)):
-        current = None
+    current = (await stored_rows(session, user_id, [fact_id], with_hidden=True)).get(fact_id)
     claim_unit, *fact_units = await _units(
         session, user_id, [claim, *([current] if current else [])]
     )
     if claim_unit and fact_units == [claim_unit]:
-        return "joins"
-    # A row that took the id of the fact can have restatements, so a gone fact has none here.
-    if current and (own := await _restatement_of(session, user_id, fact_id, claim_unit)):
-        own_id = own.id
+        return True
+    if own := await _restatement_of(session, user_id, fact_id, claim_unit):
         await reinforce_fact(
             session,
-            fact_id=own_id,
+            fact_id=own.id,
             source_ids=sorted(set(own.sourceIds or ()) | set(claim["sourceIds"])),
             touch_iso=now_iso(),
             **strengthen({"confidence": own.confidence, "importance": own.importance}),
@@ -189,9 +203,8 @@ async def place_claim(
             "tvalidEnd": claim["ts"],
             "tier": MEMORY_RESTATED_TIER,
         }
-        (own_id,) = await insert_memories(session, [row], current_model=current_model)
-    session.info.setdefault(_WRITTEN, {})[own_id] = (fact_id, seen)
-    return "restated" if current else "gone"
+        await insert_memories(session, [row], current_model=current_model)
+    return False
 
 
 async def _restatement_of(
@@ -221,113 +234,116 @@ async def _restatement_of(
     return next((row for row, found in zip(rows, units, strict=True) if found == unit), None)
 
 
-async def keep_targets(session: AsyncSession, user_id: str) -> None:
-    """Make each restatement that this transaction wrote a fact of its own when its target is
-    gone. Call it before the commit. Raises ``SourceErasedError`` while an erase runs."""
-    if not (written := session.info.pop(_WRITTEN, None)):
+async def require_targets(session: AsyncSession, user_id: str) -> None:
+    """Raise ``SourceErasedError`` when a row that this transaction folded a claim into, or
+    retired, is gone or is not the row that the adjudicator saw. Call it before the commit. A row
+    that a correction or a sweep closed meanwhile still exists."""
+    if not (targets := session.info.pop(_TARGETS, None)):
         return
-    await require_no_erase(session, user_id)
-    seen = [row for _, row in written.values() if row]
-    alive = await surviving(session, user_id, seen, with_hidden=True)
-    lost = {own_id: target for own_id, (target, _) in written.items() if target not in alive}
-    groups: dict[tuple[int, str | None], list[SessionMemory]] = {}
-    for row in await _restated(
-        session, SessionMemory.userId == user_id, SessionMemory.id.in_(lost)
-    ):
-        # An erase that committed in between can have handed this row over already.
-        if row.supersededBy == lost[row.id]:
-            groups.setdefault((lost[row.id], row.project), []).append(row)
-    for group in groups.values():
-        await _succeed(session, group, None)
-    await session.flush()
+    if None in targets.values():
+        raise SourceErasedError
+    await require_sources(session, user_id, [], shown=list(targets.values()))
 
 
 async def hand_over(session: AsyncSession, user_id: str, doomed: Select[tuple[int]]) -> None:
     """Put a restatement in the place of each fact of *doomed*, the ids of the rows of *user_id*
     that this transaction deletes next. The oldest restatement of each project takes the place,
-    so no row changes its project. The restatements of a doomed restatement move to its target."""
-    heirs = await _restated(
-        session,
+    so no row changes its project. The restatements of a doomed restatement move to its target.
+
+    The rows are read and written in bulk, so the number of statements grows with the number of
+    chunks of ids, not with the number of facts.
+    """
+    columns = (
+        SessionMemory.id,
+        SessionMemory.project,
+        SessionMemory.ts,
+        SessionMemory.role,
+        SessionMemory.concepts,
+        SessionMemory.supersededBy,
+        SessionMemory.reinforcements,
+    )
+    statement = select(*columns).where(
         SessionMemory.userId == user_id,
+        SessionMemory.tier == MEMORY_RESTATED_TIER,
         SessionMemory.supersededBy.in_(doomed),
         SessionMemory.id.not_in(doomed),
     )
-    states: dict[int, Any] = {}  # many restatements share a target, so each is read once
-    facts: dict[int, Any] = {}
-    groups: dict[tuple[int, str | None], list[SessionMemory]] = {}
+    if not (heirs := (await session.execute(statement)).all()):
+        return
+    states = await _doomed_states(session, {heir.supersededBy for heir in heirs}, doomed)
+    moved: list[dict[str, Any]] = []
+    groups: dict[tuple[int, str | None], list[Any]] = {}
     for heir in heirs:
-        if fact := await _place_of(session, heir, doomed, states):
-            facts[fact.id] = fact
+        fact = states[heir.supersededBy]
+        seen: set[int] = set()
+        # A doomed restatement leads on to its own target. A cycle ends the walk.
+        while fact.tier == MEMORY_RESTATED_TIER and fact.id not in seen:
+            seen.add(fact.id)
+            if (further := states.get(fact.supersededBy)) is None:
+                moved.append({"id": heir.id, "supersededBy": fact.supersededBy})
+                break
+            fact = further
+        else:
             groups.setdefault((fact.id, heir.project), []).append(heir)
+    stamp = now_iso()
+    promoted: list[dict[str, Any]] = []
+    concepts: list[dict[str, Any]] = []
     for (fact_id, _), group in groups.items():
-        await _succeed(session, group, facts[fact_id])
+        first, *others = sorted(group, key=lambda row: (row.ts, row.id))
+        fact = states[fact_id]
+        # A closed fact stays closed, with its successor. The decay clock starts now, and the
+        # retro sweep has not judged this wording. Each other restatement is one more session
+        # that states the fact.
+        promoted.append(
+            {
+                "id": first.id,
+                "isLatest": fact.isLatest,
+                "supersededBy": fact.supersededBy,
+                "tvalidEnd": fact.tvalidEnd,
+                "tier": "procedural" if first.role == "procedure" else "semantic",
+                "lastDecayedAt": stamp,
+                "dedupCheckedAt": None,
+                "reinforcements": first.reinforcements + len(others),
+            }
+        )
+        moved += [{"id": other.id, "supersededBy": first.id} for other in others]
+        concepts += [
+            {"memoryId": first.id, "userId": user_id, "concept": concept}
+            for concept in first.concepts or ()
+        ]
+    for rows in (moved, promoted):
+        if rows:
+            await session.execute(update(SessionMemory), rows)
+    # A loser of the sweep still has the concept rows of the time before it was restated.
+    for chunk in batched([row["id"] for row in promoted], _ID_CHUNK):
+        await session.execute(delete(MemoryConcept).where(MemoryConcept.memoryId.in_(chunk)))
+    # A bulk insert. The unit of work sends one statement for each row on SQLite.
+    if concepts:
+        await session.execute(insert(MemoryConcept), concepts)
     await session.flush()
 
 
-async def _place_of(
-    session: AsyncSession,
-    heir: SessionMemory,
-    doomed: Select[tuple[int]],
-    states: dict[int, Any],
-) -> Any:
-    """The doomed fact whose place *heir* must take. A doomed restatement leads on to its own
-    target. When that target stays, *heir* points to it and the result is None."""
-    fact = await _doomed_row(session, heir.supersededBy, doomed, states)
-    seen: set[int] = set()
-    while fact.tier == MEMORY_RESTATED_TIER and fact.id not in seen:
-        seen.add(fact.id)
-        if (further := await _doomed_row(session, fact.supersededBy, doomed, states)) is None:
-            heir.supersededBy = fact.supersededBy
-            return None
-        fact = further
-    return fact
-
-
-async def _doomed_row(
-    session: AsyncSession, row_id: Any, doomed: Select[tuple[int]], states: dict[int, Any]
-) -> Any:
-    """The state of the row *row_id* when the running delete removes it, or None."""
-    if row_id in states:
-        return states[row_id]
-    statement = select(
-        SessionMemory.id,
-        SessionMemory.tier,
-        SessionMemory.isLatest,
-        SessionMemory.supersededBy,
-        SessionMemory.tvalidEnd,
-    ).where(SessionMemory.id == row_id, SessionMemory.id.in_(doomed))
-    state = states[row_id] = (await session.execute(statement)).first()
-    return state
-
-
-async def _restated(session: AsyncSession, *predicates: ColumnElement[bool]) -> list[SessionMemory]:
-    statement = (
-        select(SessionMemory)
-        .options(defer(SessionMemory.embedding))
-        .where(SessionMemory.tier == MEMORY_RESTATED_TIER, *predicates)
-    )
-    return list(await session.scalars(statement))
-
-
-async def _succeed(session: AsyncSession, heirs: Sequence[SessionMemory], fact: Any) -> None:
-    """The oldest of *heirs* takes the place of *fact*, or becomes a latest fact when *fact* is
-    None. The other heirs point to it. A closed fact stays closed, with its successor."""
-    first, *others = sorted(heirs, key=lambda row: (row.ts, row.id))
-    first.isLatest = fact is None or fact.isLatest
-    first.supersededBy = None if fact is None else fact.supersededBy
-    first.tvalidEnd = None if fact is None else fact.tvalidEnd
-    first.tier = "procedural" if first.role == "procedure" else "semantic"
-    # The decay clock starts now, and the retro sweep has not judged this wording.
-    first.lastDecayedAt = now_iso()
-    first.dedupCheckedAt = None
-    for other in others:
-        other.supersededBy = first.id
-    # A loser of the sweep still has the concept rows of the time before it was restated.
-    await session.execute(delete(MemoryConcept).where(MemoryConcept.memoryId == first.id))
-    session.add_all(
-        MemoryConcept(memoryId=first.id, userId=first.userId, concept=concept)
-        for concept in first.concepts or ()
-    )
+async def _doomed_states(
+    session: AsyncSession, ids: set[int], doomed: Select[tuple[int]]
+) -> dict[int, Any]:
+    """The state of each row that the running delete removes and that a chain from *ids*
+    reaches, by id."""
+    states: dict[int, Any] = {}
+    asked: set[int] = set()
+    while ids:
+        asked |= ids
+        for chunk in batched(ids, _ID_CHUNK):
+            statement = select(
+                SessionMemory.id,
+                SessionMemory.tier,
+                SessionMemory.isLatest,
+                SessionMemory.supersededBy,
+                SessionMemory.tvalidEnd,
+            ).where(SessionMemory.id.in_(chunk), SessionMemory.id.in_(doomed))
+            states.update({row.id: row for row in await session.execute(statement)})
+        ids = {row.supersededBy for row in states.values() if row.tier == MEMORY_RESTATED_TIER}
+        ids -= asked
+    return states
 
 
 async def sharing_session(
@@ -342,28 +358,32 @@ async def sharing_session(
 
 
 async def adopt(
-    session: AsyncSession,
-    user_id: str,
-    survivor_id: int,
-    loser_ids: Sequence[int],
-    *,
-    merged: set[int],
+    session: AsyncSession, user_id: str, survivor_id: int, loser_ids: Sequence[int]
 ) -> None:
-    """Point the restatements of the losers of a sweep merge to the survivor. Each loser outside
-    *merged* comes from another session and becomes a restatement itself."""
-    owned = SessionMemory.userId == user_id
+    """Point the restatements of the losers of a sweep merge to the survivor. Call it before the
+    merge writes a fact, because a writer locks a restatement before its fact."""
     await session.execute(
         update(SessionMemory)
         .where(
-            owned,
+            SessionMemory.userId == user_id,
             SessionMemory.tier == MEMORY_RESTATED_TIER,
             SessionMemory.supersededBy.in_(loser_ids),
         )
         .values(supersededBy=survivor_id)
     )
-    if foreign := set(loser_ids) - merged:
-        await session.execute(
-            update(SessionMemory)
-            .where(owned, SessionMemory.id.in_(foreign))
-            .values(tier=MEMORY_RESTATED_TIER)
+
+
+async def demote(session: AsyncSession, user_id: str, foreign: Collection[int]) -> None:
+    """Make each of *foreign*, the losers of a sweep merge from another session, a restatement.
+    Their chunks go, so no chunk search finds them. The backfill makes new ones after a
+    handover."""
+    await session.execute(
+        update(SessionMemory)
+        .where(SessionMemory.userId == user_id, SessionMemory.id.in_(foreign))
+        .values(tier=MEMORY_RESTATED_TIER)
+    )
+    await session.execute(
+        delete(SessionMemoryChunk).where(
+            SessionMemoryChunk.userId == user_id, SessionMemoryChunk.memoryId.in_(foreign)
         )
+    )

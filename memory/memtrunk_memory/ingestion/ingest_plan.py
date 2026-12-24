@@ -367,10 +367,10 @@ async def plan_ingest(
     texts_read = {row_id: row["content"] for row in matched if (row_id := row.get("id"))}
     targets: dict[int, dict[str, Any]] = {}
     if texts_read and session is not None:
-        targets = await stored_rows(session, user_id, texts_read)
+        targets = await stored_rows(session, user_id, texts_read, with_hidden=True)
     elif texts_read:
         async with sm() as owned:
-            targets = await stored_rows(owned, user_id, texts_read)
+            targets = await stored_rows(owned, user_id, texts_read, with_hidden=True)
     # SQLite can give the id of a candidate to a new row between its read and this one.
     targets = {i: row for i, row in targets.items() if row["content"] == texts_read[i]}
     verdicts = await hooks.adjudicate(sm, user_id=user_id, pairs=claim_pairs, session=session)
