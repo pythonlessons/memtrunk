@@ -48,13 +48,13 @@ def shares_of(
 
 
 def item_sharing(
-    row: Mapping[str, Any], scope_user_id: str | list[str], caller: str
+    row: Mapping[str, Any], scope_user_id: str | list[str], caller: str, project: str | None
 ) -> dict[str, Any]:
     """The ``shared`` field of one ``memory_recall`` item. A shared item names no session, because
-    that session is of another person."""
+    that session is of another person. Its project is *project*, the one of the request."""
     if row_users(row, scope_user_id) == [caller]:
         return {"shared": False}
-    return {"shared": True, "sessionId": None}
+    return {"shared": True, "sessionId": None, "project": project}
 
 
 async def _pooling_on() -> bool:
