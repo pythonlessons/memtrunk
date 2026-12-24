@@ -1883,8 +1883,8 @@ async def execute_mcp_recall(
     the reason ``tiers``.
 
     Each item has ``shared``: whether the row is of another member of the pool. No item names that
-    member, and ``sessionId`` of a shared item is None. A row without an owner counts as shared when
-    the scope holds more than one user.
+    member. A shared item has ``sessionId`` None and the ``project`` of the request. A row without
+    an owner counts as shared when the scope holds more than one user.
 
     *max_chars* is a further ceiling for the rendered block. It applies to the gate and to the
     original path alike, and it can only lower the product budget. When it is set, ``items`` hold
@@ -1959,7 +1959,7 @@ async def execute_mcp_recall(
     result = empty | {
         "items": [
             {field: row.get(field) for field in _MCP_ITEM_FIELDS}
-            | item_sharing(row, scope.scoped_user_id, user_id)
+            | item_sharing(row, scope.scoped_user_id, user_id, project)
             for row in rows
         ],
         "formatted": rendered.text or "",
