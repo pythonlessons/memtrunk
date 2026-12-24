@@ -28,7 +28,13 @@ pytestmark = pytest.mark.skipif(
 @pytest.mark.parametrize("commit", scenarios.COMMITS)
 @pytest.mark.parametrize(
     ("place", "point"),
-    [("digest", "digest"), ("mining", "facts"), ("report", "single"), ("turns", "single")],
+    [
+        ("digest", "digest"),
+        ("digest", "synthesis"),
+        ("mining", "facts"),
+        ("report", "single"),
+        ("turns", "single"),
+    ],
 )
 async def test_a_linked_switch_that_commits_during_a_call_stores_nothing(
     bed, monkeypatch, place: str, point: str, commit: str

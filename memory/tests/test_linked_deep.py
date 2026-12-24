@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import pytest
 
+from memtrunk_memory import api
 from memtrunk_memory.ingestion.consolidation_memory_gate import DeepScope
 from memtrunk_memory.shared.linked_deep import deep_state_with_links
 from tests import linked_deep_scenarios as scenarios
@@ -85,6 +86,7 @@ def test_no_project_and_an_admin_forbid_stay_off(project: str | None, forbidden:
     ("place", "point"),
     [
         ("digest", "digest"),
+        ("digest", "synthesis"),
         ("mining", "facts"),
         ("report", "single"),
         ("turns", "single"),
@@ -95,6 +97,14 @@ async def test_a_linked_switch_that_commits_during_a_call_stores_nothing(
     sm, monkeypatch, place: str, point: str, commit: str
 ) -> None:
     await scenarios.linked_switch_inside(sm, monkeypatch, place, point, commit)
+
+
+async def test_no_embedding_follows_a_linked_switch_during_a_digest_without_a_roll_up(
+    sm, monkeypatch
+) -> None:
+    await api.set_memory_settings({"memorySynthesisEnabled": False})
+
+    await scenarios.linked_switch_inside(sm, monkeypatch, "digest", "digest", "switch")
 
 
 @pytest.mark.parametrize("place", ["digest", "mining"])

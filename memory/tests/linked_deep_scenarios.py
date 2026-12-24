@@ -73,7 +73,8 @@ COMMITS: dict[str, tuple[Callable[[Sessionmaker], Awaitable[None]], ...]] = {
 async def linked_switch_inside(
     sm: Sessionmaker, monkeypatch: pytest.MonkeyPatch, place: str, point: str, commit: str
 ) -> None:
-    """The linked key goes off while the writer waits for a model call. Nothing is stored."""
+    """The linked key goes off while the writer waits for a model call. No model call or embedding
+    call follows, and nothing is stored."""
     earlier, inside = COMMITS[commit]
     calls = Calls(on={point: lambda: inside(sm)})
     job, before = await _held(sm, monkeypatch, place, calls)
@@ -83,6 +84,7 @@ async def linked_switch_inside(
     result = await job.run()
 
     assert calls.on == {}, f"the writer made no call {point}"
+    assert calls.seen[calls.seen.index(point) + 1 :] == []
     await nothing_written(sm)
     assert await stored(sm, job.candidate) == before
     if place == "digest":
