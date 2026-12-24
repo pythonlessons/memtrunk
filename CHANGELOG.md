@@ -8,6 +8,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- Project sharing is off by default. `memoryProjectSharingEnabled` was on by default. A stored value keeps its effect, on or off. See the [upgrade notes](docs/upgrading.md#upgrade-notes).
+- Memory applies the pool rule each time it sends shared memory. A check that fails drops the block. See [Saved recall blocks and erases](memory/README.md#saved-recall-blocks-and-erases).
+  - A host that forwards the loop fields to the hop route, or that calls `run_hop`, must pass `pool_project`. Without it, a hop shows the rows of the caller only. See the [upgrade notes](docs/upgrading.md#upgrade-notes).
+  - While `memoryCrossProject` is on, a saved block with shared rows is not sent.
+  - With auth on, a block that `append_hop_entry` saved without `sources` is not sent again. The next request of the session runs its own recall.
+  - A host that passes the `sources` object of `run_hop` to `append_hop_entry` needs no change for the save.
+- A leave of a project pool covers each key that the link map of the person joins to the project. With more than one key, the audit event of the leave names them in `leftProjects`.
+- A join of a project pool needs only the organization of the caller, also the automatic join. The members of one project key can belong to several organizations, and each organization shares as its own group. `project_share_is_org_compatible` is gone from `memtrunk_memory.api`.
 - The prompts of the digest, the report facts and the subagent turn facts now show stored facts of the same session only. Before, they showed the closest facts of all sessions of the user. The first digest of a session shows no known facts and needs no embedding for the lookup. `memoryKnownFactsEnabled`, `memoryKnownFactsK` and `memoryKnownFactsMaxChars` keep their names, defaults and bounds.
   - The model no longer sees a claim of another session. So a correction across sessions depends on the duplicate check. With the check off, both claims stay latest.
 - A claim that restates a fact of another session now becomes its own closed row with the tier `restated`. Before, the stored fact took the source of that session, and the wording of the claim was lost. The duplicate sweep follows the same rule. See [Facts and sessions](memory/README.md#facts-and-sessions).
@@ -17,7 +25,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - On PostgreSQL, the dense search now uses an exact scan for a narrow scope. This is on by default, and the results of narrow scopes get better. A capped count of the rows picks the plan, and a scope above the cap uses the vector index as before. The same choice serves recall and the nearest facts of the duplicate check. See [The plan of a dense search](docs/how-it-works.md#the-plan-of-a-dense-search).
 - Project sharing needs an organization. Two people share project memory only when both belong to the same organization, and a person without one shares with nobody. See [Project sharing](memory/README.md#project-sharing).
   - The manual join answers a person without an organization with status 400 and the text `Project memory sharing needs an organization. You do not belong to one.` The automatic join does not add that person. A leave always works.
-  - Recall ignores a stored pool row of a person without an organization. Such a row no longer refuses the join of other people.
+  - Recall ignores a stored pool row of a person without an organization.
   - The member list of the overview follows the sharing rule. `projectShareMemberIds` names only members of the same organization, and a caller with `can_read_all` still gets every stored member.
   - A principal push that takes a user out of their organization clears the saved recall blocks that hold rows of that user.
 - The chunk backfill now honors `memoryEnrichmentThrottleMs`. It waits after each memory that it splits. The admin default of this setting is 200 ms, and chunk vectors are on by default, so a default install now waits 200 ms for each of these memories. The pause is off when the admin key and `MEMORY_ENRICHMENT_THROTTLE_MS` are both 0.
@@ -25,6 +33,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Each item of `memory_recall` has the boolean field `shared`. It is true for a row of another member of the project pool. No item names that member, and `sessionId` of such an item is `null`. A client that does not know the field can ignore it.
+- `POST /v1/admin/memories/owned` takes 1 to 200 memory ids and returns those that the actor owns now. See [Project sharing](memory/README.md#project-sharing).
 - The setting `memoryDenseExactMaxRows` (env `MEMORY_DENSE_EXACT_MAX_ROWS`, default 8000, from 0 to 100000) is the cap of the exact scan. The value 0 restores the former recall search. The search for the nearest facts can still use the new index.
 - Revision `0025_facts_hnsw_index` adds `ix_session_memory_facts_hnsw_half`, a partial vector index over the latest semantic and procedural rows. The search for the nearest facts can use it for a scope above the cap. It builds with `CONCURRENTLY`. See the [upgrade notes](docs/upgrading.md#upgrade-notes).
 - `memoryAccessWriteDaily` (env `MEMORY_ACCESS_WRITE_DAILY`, default `false`) writes `accessCount` and `lastAccessedAt` of a memory at most once for each UTC day. A recall then writes less, which matters on a table with many indexes. `accessCount` then counts the days with an access, also in the archive, the export and the candidate features of an injection event. While the setting is on, the grace cutoffs of decay and retention move back to the start of their UTC day, so a row can stay up to one day longer. The setting has no effect while `memoryAccessWeight` is above 0 or a candidate scorer is active. [Writes of the access fields](docs/how-it-works.md#writes-of-the-access-fields) describes it.

@@ -43,9 +43,10 @@ async def _share_members(
     degrades to the caller alone.
 
     Four narrowings, in order. Every principal is read from the memory-owned mirror, and a
-    principal that is MISSING is excluded, never assumed eligible:
+    principal that is MISSING is excluded, never assumed eligible. The read takes only the members
+    of the organization of *user_id*:
 
-    * *user_id* must itself hold an active row for *project* AND have a principal — sharing is
+    * *user_id* must itself hold an active row for *project* AND have an enabled principal — sharing is
       symmetric, so a non-member neither gives nor receives.
     * A candidate must be in the caller's OWN org (``same_organization``). A person without an
       org is pooled with nobody, in either direction. The join checks the same rule, but a pool
@@ -62,18 +63,15 @@ async def _share_members(
     from ..repositories import memory_project_share  # noqa: PLC0415
 
     async with get_memory_sessionmaker()() as db:
-        members = await memory_project_share.list_members(db, project)
-        if user_id not in members:
-            return user_id
-        mirrored = await principals.get_principals_by_ids(db, members)
-        if (caller := mirrored.get(user_id)) is None:
+        rows = await memory_project_share.org_members(db, project, user_id)
+        mirrored = {member.userId: member for member in rows}
+        if (caller := mirrored.get(user_id)) is None or not caller.enabled:
             return user_id
         _, org_defaults = await principals.get_org_gate(db, caller.orgId)
         candidates = [
             member_id
-            for member_id in members
+            for member_id, member in mirrored.items()
             if member_id != user_id
-            and (member := mirrored.get(member_id)) is not None
             and same_organization(member.orgId, caller.orgId)
             and member.enabled
         ]

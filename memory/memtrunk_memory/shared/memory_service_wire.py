@@ -105,6 +105,7 @@ _LOOP = _shape(
         "share_authorized_projects": _opt(_is_str_list_map),
         "ledger": _opt(_LEDGER_REF),
         "agent_reports": _BOOL,
+        "pool_project": _OPT_STR,
     },
 )
 
@@ -210,7 +211,8 @@ class RecallServiceResponse(WireModel):
     ``{user_id, project, now, seen_ids, max_hops, question_type, cross_project,
     exclude_session_id, requester_agent_id, agent_scoped_readmit, agent_reports (only when true),
     exclude_scope: {explicit_on, explicit_off}, suppress_scope: None | {suppressed},
-    share_authorized_projects, ledger: None | {user_id, pin_key, turn_index}}``.
+    share_authorized_projects, pool_project (only for more than one user),
+    ledger: None | {user_id, pin_key, turn_index}}``.
     ``inject_scope`` is the caller's resolved
     ``{explicit_on, explicit_off}``. A following live-sessions call can send it back, where it
     only narrows what the stored switches allow.
@@ -273,7 +275,9 @@ class HopServiceRequest(WireModel):
     ``{user_id, pin_key, turn_index, turn_hash, anchor_hash, messages_len}`` — the caller's
     pre-hashed view of its own messages, so the service can freeze the hop's evidence as a
     new ledger entry without ever receiving the conversation. ``agent_reports`` asks for agent
-    reports. The service still reads the setting and the consent itself."""
+    reports. The service still reads the setting and the consent itself. ``pool_project`` is the
+    project whose pool the recall of this request asked. Without it, the hop shows the rows of
+    the caller only."""
 
     user_id: str | list[str]
     query: str
@@ -290,12 +294,17 @@ class HopServiceRequest(WireModel):
     agent_scoped_readmit: bool = False
     ledger: dict[str, Any] | None = None
     agent_reports: bool = False
+    pool_project: str | None = None
 
     def to_wire_dict(self) -> dict[str, Any]:
-        """``agent_reports`` travels only when it is true."""
+        """``agent_reports`` travels only when it is true, and ``pool_project`` only when the
+        scope holds more than one user."""
         data = WireModel.to_wire_dict(self)
         if not self.agent_reports:
             del data["agent_reports"]
+        pooled = not isinstance(self.user_id, str) and len(self.user_id) > 1
+        if not pooled or self.pool_project is None:
+            del data["pool_project"]
         return data
 
     _CHECKS: ClassVar[Mapping[str, _Check]] = {
@@ -314,6 +323,7 @@ class HopServiceRequest(WireModel):
         "agent_scoped_readmit": _BOOL,
         "ledger": _opt(_LEDGER_TARGET),
         "agent_reports": _BOOL,
+        "pool_project": _OPT_STR,
     }
 
 
