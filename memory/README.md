@@ -166,19 +166,26 @@ session. The limits below give the exceptions.
   session that restates a fact adds one row.
 - The duplicate sweep follows the same rule. The fact that stays keeps its own sources. A duplicate
   of another session becomes a restatement.
+- An erase or another change can commit while a writer waits for a model call. When a stored row that
+  a claim repeats or corrects is then gone, the writer stores nothing. A digest runs again and sees
+  the new state, and the stage that mines old digests keeps them for a later run. A report or a
+  subagent run allows one paid attempt, so it stores no facts. A row that a correction or the sweep
+  closed is not gone.
 
 An erase of a session then works as follows.
 
 - When you erase the session of the fact, the oldest restatement takes its place. The other
-  restatements then point to it. A closed fact stays closed, so an erase does not undo a
-  correction.
+  restatements then point to it, and the new fact counts each of them as a repetition. A closed
+  fact stays closed, so an erase does not undo a correction.
 - When you erase a session that restated the fact, only its own row goes. The stored fact stays.
 - A project delete and a delete of the rows with no project hand facts over in the same way. A
   restatement takes over in its own project only.
 
 No search shows a restatement, and lists and counts hide it. `GET /v1/admin/memories?tier=restated`
 shows it, and `GET /v1/admin/export` holds it. An importer must not send `restated` as a tier. The
-ingest API accepts only `working`, `episodic`, `semantic`, `procedural` and `knowledge`.
+ingest API accepts only `working`, `episodic`, `semantic`, `procedural` and `knowledge`. The session
+list of a project leaves restatements out of its counts. A session that holds only restatements
+stays in the list, so that you can erase it.
 
 ### Known facts in a prompt
 

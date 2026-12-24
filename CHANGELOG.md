@@ -13,6 +13,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A claim that restates a fact of another session now becomes its own closed row with the tier `restated`. Before, the stored fact took the source of that session, and the wording of the claim was lost. The duplicate sweep follows the same rule. See [Facts and sessions](memory/README.md#facts-and-sessions).
   - A new fold or a new sweep adds no source of another session to the `sourceIds` of a fact.
   - No search shows the tier `restated`, and lists and counts hide it. `tier=restated` in the memory list shows it, and the export holds it. An importer must not send it as a tier.
+  - The session list of a project leaves restatements out of its counts. A session that holds only restatements stays in the list, so that you can erase it.
 - On PostgreSQL, the dense search now uses an exact scan for a narrow scope. This is on by default, and the results of narrow scopes get better. A capped count of the rows picks the plan, and a scope above the cap uses the vector index as before. The same choice serves recall and the nearest facts of the duplicate check. See [The plan of a dense search](docs/how-it-works.md#the-plan-of-a-dense-search).
 - Project sharing needs an organization. Two people share project memory only when both belong to the same organization, and a person without one shares with nobody. See [Project sharing](memory/README.md#project-sharing).
   - The manual join answers a person without an organization with status 400 and the text `Project memory sharing needs an organization. You do not belong to one.` The automatic join does not add that person. A leave always works.
@@ -45,6 +46,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - An erase of a session no longer refuses because another session restated one of its facts. The oldest restatement takes the place of the fact, with the wording of its own session. Rows from before the upgrade do not change, so a fact that already has sources of two sessions still refuses. A graph relation that two sessions share still refuses too ([issue 122](https://github.com/pythonlessons/memtrunk/issues/122)).
+- A claim that folds into a stored fact is no longer lost when an erase removes that fact during the model call. When a row that a claim folds into or retires is gone at the check before the commit, the writer stores nothing. A discarded digest runs again, and the stage that mines old digests keeps them for a later run. A discarded report or subagent run stores no facts.
 - The enrichment worker checks the recall switches of the selected turns again before it enriches them. A turn of a switched-off project that arrives during the selection is left out. This adds one small query to a tick that selects turns.
 - A manual leave of a project pool lasts. The automatic join no longer adds the person to that pool again. A new manual join does. `project_share_leave` of `memtrunk_memory.api` stores this mark too.
 - Info lines use at most half of the size limit of the warm service log. Before, many info lines could push out a later warning.

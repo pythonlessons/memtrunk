@@ -27,7 +27,7 @@ The stage works in these steps:
 
 1. It cuts the turns into windows and sends one request for each window to the digest summarizer.
 2. It parses each reply with the digest parser. It drops claims that fail the quality gate. The gate is on unless an admin turns off `memoryFactQualityGateEnabled`. It also drops claims that a grammar tag in the transcript text delimited, because a forged tag can fake a claim.
-3. It checks each claim against the rows that the user already has. The stage folds a claim that repeats a stored row. A claim that repeats a fact of another session becomes a [restatement](../memory/README.md#a-restated-fact).
+3. It checks each claim against the rows that the user already has. The stage folds a claim that repeats a stored row. A claim that repeats a fact of another session becomes a [restatement](../memory/README.md#a-restated-fact). If an erase removes a stored row that a claim repeats or corrects during the run, the run stores no facts, because it allows one paid attempt.
 4. It writes the new claims as `semantic` rows (facts) and `procedural` rows (procedures).
 
 Nothing in the stage can fail, retry or remove the report. The stage logs a failure and the report stays.
