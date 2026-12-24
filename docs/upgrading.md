@@ -68,12 +68,16 @@ This page lists the changes that need action when you upgrade.
     command fails. End the long transaction and run the command again. The new run removes the
     invalid index that a failed build left.
   - `0026_consolidation_job_revive` adds three columns to `consolidation_job`. It rewrites no table
-    and builds no index. It takes an `ACCESS EXCLUSIVE` lock on `consolidation_job`. With 300,000
-    synthetic jobs on a busy test host, the whole upgrade command took 0.6 seconds. With no other
-    work, the lock was held for 4 to 6 ms. While the claim of the old version repeated, the `ALTER`
-    waited about 100 to 130 ms for it, and then held the lock for 5 to 32 ms. If it cannot get the
-    lock in 3 seconds, the command fails and changes nothing. Run it again. The old version works on
-    the new schema.
+    and builds no index. It takes an `ACCESS EXCLUSIVE` lock on `consolidation_job`. If it cannot get
+    the lock in 3 seconds, the command fails and changes nothing. Run it again. The times below are
+    from a busy test host with 300,000 synthetic jobs:
+
+    | Upgrade of `consolidation_job`, 300,000 rows | Wait for the lock | Lock held |
+    | --- | --- | --- |
+    | No other work | 1 to 3 ms | 4 to 6 ms |
+    | The claim of the old version repeats | 100 to 130 ms | 5 to 32 ms |
+
+    The whole upgrade command took 0.6 seconds while the claim repeated.
   - On SQLite, these migrations do not run. The hooks, `memtrunk mcp` and `memtrunk db upgrade`
     create the two new tables. An existing table gets none of the new indexes. For the HTTP service,
     copy the file, run `memtrunk-memory db upgrade`, then start it. That command is also one-way.
@@ -90,6 +94,22 @@ This page lists the changes that need action when you upgrade.
     `MEMTRUNK_CONFIG_DIR=~/.memtrunk memtrunk db upgrade`.
   - A file that you do not convert keeps working. The scan stays as slow as before for each
     unconverted row.
+- **The way back from `0026_consolidation_job_revive`.** A build whose head is
+  `0025_facts_hnsw_index` works on the new schema. Its service starts, and its jobs run.
+  - Its `db current` and `db upgrade` stop with
+    `Can't locate revision identified by '0026_consolidation_job_revive'`. The Docker Compose stack
+    runs `db upgrade` before the service, so the old stack does not start.
+  - To go back to such a build, stop the new service. Then run this command with the new version,
+    against the same database:
+
+    ```bash
+    python -c "from alembic import command; from memtrunk_memory.shared.platform.migrations import make_memory_alembic_config as config; command.downgrade(config(), '0025_facts_hnsw_index')"
+    ```
+
+  - The downgrade drops the three columns, so the revive counts are lost. It takes the same lock.
+    With 300,000 jobs it took 0.3 seconds. The lock was held for 3 to 15 ms, also while a claim
+    repeated.
+  - SQLite needs no step. The old build works on a file that the new build changed.
 - **Turns of a switched-off project now expire. This deletes text.** With consolidation on, a turn
   of a project with Deep memory off stayed for ever, because no digest covered it. The retention
   sweep now deletes it when it is older than `memoryRetentionDays`. This includes turns that wait
