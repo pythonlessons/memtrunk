@@ -32,7 +32,7 @@ The tests that use the module fixtures `smoked` and `launched` now have a 300 se
 - Full memory suite on the merged tree, 4 workers: 15648 passed, 431 skipped, exit 0.
 - `ruff check` and `mypy` passed.
 - Protected-path check: exit 0.
-- The full memory suite ran on this host. The embedder suite did not run here, because no embedder file changed. CI runs it.
+- The full memory suite ran on this host. The embedder suite did not run here before the first push, because no embedder file changed. Its CI job then rejected an internal directory name in this report. The run removed that line.
 
 Test gate: full (fallback: uncovered file `memory/tests/conftest.py`)
 
@@ -50,5 +50,3 @@ Test gate: full (fallback: uncovered file `memory/tests/conftest.py`)
 
 **Lessons and skills**
 - The unattended run skipped lessons capture and skill creation. It found no durable candidate.
-
-**`.project/` updates:** none. The project has no `.project/` folder.
