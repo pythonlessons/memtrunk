@@ -1,9 +1,9 @@
 """The run time of the text scans grows in proportion to the input, and their matches stay fixed.
 
 Each run time case compares the CPU time of one public function at two input sizes. The large
-input is eight times the small one. A linear scan costs about eight times more there, and a scan
-that grows with the square of the input costs about sixty times more. No case has an absolute
-time limit.
+input is 16 times the small one. A linear scan costs about 16 times more there, and up to about 36
+times when the large input leaves the CPU cache. A scan that grows with the square of the input
+costs about 250 times more. The limit lies between the two. No case has an absolute time limit.
 """
 
 from __future__ import annotations
@@ -26,8 +26,8 @@ from memtrunk_memory.shared.entities import extract_entity_mentions
 from memtrunk_memory.shared import pricing_catalog
 from memtrunk_memory.shared.pricing_catalog import get_effective_pricing
 
-_GROWTH = 8
-_RATIO_LIMIT = 24
+_GROWTH = 16
+_RATIO_LIMIT = 80
 _SAMPLE_SECONDS = 0.005
 _REPLY = "I checked the notes and there is nothing more to add here."
 _MEMORY = "the memory content that is long enough to compare"
@@ -137,7 +137,7 @@ def test_run_time_grows_in_proportion_to_the_input(name: str):
     gc.disable()
     try:
         limit = _best(small, 5) * _RATIO_LIMIT
-        measured = _best(large, 3, enough=limit)
+        measured = _best(large, 5, enough=limit)
     finally:
         if enabled:
             gc.enable()
