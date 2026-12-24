@@ -409,8 +409,8 @@ def test_a_shape_inside_a_declined_proxy_token_segment_is_still_found() -> None:
 
 @pytest.mark.parametrize(("length", "redacted"), [(15, False), (16, True)])
 def test_a_lower_case_key_value_needs_at_least_16_chars(length: int, redacted: bool) -> None:
-    text = f"token={('aB3' * 6)[:length]}"
-    assert (scrub_secret_shapes(text) == f"token={REDACTED}") is redacted
+    text = f"token: {('aB3' * 6)[:length]}"
+    assert (scrub_secret_shapes(text) == f"token: {REDACTED}") is redacted
     assert redacted or scrub_secret_shapes(text) == text
 
 
@@ -539,12 +539,10 @@ def test_widened_patterns_leave_benign_near_misses_unchanged(text: str) -> None:
 
 
 def test_the_documented_gaps_stay_gaps() -> None:
-    quoted = 'password="Zz9!Zz9!Zz9!Zz9!Zz9!"'
-    json_form = '{"password": "Zz9!Zz9!Zz9!Zz9!Zz9!"}'
-    for text in (quoted, json_form):
+    for text in ("password=abc123", "clientSecret=Zz9!Zz9!Zz9!Zz9!", "password := Zz9!Zz9!Zz9!"):
         assert scrub_secret_shapes(text) == text
     docstring = scrub_secret_shapes.__doc__ or ""
-    for gap in ("quoted values", "camelCase", "curl -u"):
+    for gap in ("under 8 characters", "letters only", "camelCase", "curl -u"):
         assert gap in docstring
 
 
@@ -663,6 +661,19 @@ WIDENED_CASES = [
         3000,
         id="mixed-gated-keys",
     ),
+    pytest.param(lambda n: 'token="' + "a" * n, 100_000, id="quoted-unclosed"),
+    pytest.param(lambda n: ('token="' + "a" * 4000 + " ") * n, 26, id="quoted-long-near-miss"),
+    pytest.param(lambda n: ('token="$' + "A" * 4000 + '!" ') * n, 26, id="quoted-near-placeholder"),
+    pytest.param(lambda n: 'token="' * n, 15_000, id="quoted-opener-repeated"),
+    pytest.param(lambda n: '"password": "' * n, 8000, id="json-opener-repeated"),
+    pytest.param(lambda n: 'token=\\"' * n, 13_000, id="escaped-opener-repeated"),
+    pytest.param(lambda n: "token=\"token='token=`" * n, 5000, id="quoted-overlapping-kinds"),
+    pytest.param(lambda n: 'token=\\"' + "\\" * n, 100_000, id="quoted-backslash-run"),
+    pytest.param(lambda n: 'password="aaaaaaaa" ' * n, 5000, id="quoted-declined-chain"),
+    pytest.param(lambda n: "password=Ab1!efgh " * n, 6000, id="short-value-chain"),
+    pytest.param(lambda n: "password=abcdefgh " * n, 6000, id="short-declined-chain"),
+    pytest.param(lambda n: ("token=" + "a1" * 9 + "a ") * n, 4000, id="hex-19-near-miss"),
+    pytest.param(lambda n: "token=" + "1" * n, 100_000, id="hex-digits-only"),
 ]
 
 
@@ -695,6 +706,11 @@ ADVERSARIAL = [
     pytest.param(lambda n: "ghp_" * n, 25_000, id="vendor-prefix-repeated"),
     pytest.param(lambda n: "ghp_" + "a" * n, 100_000, id="vendor-long-body"),
     pytest.param(lambda n: "sk-" * n, 33_000, id="prefix-pass-repeated"),
+    pytest.param(lambda n: "ASIA" * n, 25_000, id="asia-repeated"),
+    pytest.param(lambda n: ("ASIA" + "Q" * 15 + " ") * n, 3000, id="asia-near-miss"),
+    pytest.param(lambda n: "PRIVATE_KEY=" * n, 9000, id="private-key-repeated"),
+    pytest.param(lambda n: "access_key:" * n, 10_000, id="access-key-repeated"),
+    pytest.param(lambda n: "passwd=" * n, 15_000, id="passwd-repeated"),
 ]
 
 
