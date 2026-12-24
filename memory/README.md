@@ -133,7 +133,9 @@ A host that stores recall results can tell its own rows from the rows of other m
 - Each item of `memory_recall` has the boolean field `shared`. It is true when the row is of another
   member of the pool, and false for a row of the caller. A row without an owner counts as shared when
   the search has more than one member. No item holds the id or the name of the other member. The
-  `sessionId` of a shared item is `null`. An item of the caller keeps its value.
+  `sessionId` of a shared item is `null`, and its `project` is the project of the request. A
+  `knowledgeType` of a shared item that is not a known type is `null`. A recalled block and a hop
+  then show the role on that line. An item of the caller keeps its values.
 - `POST /v1/admin/memories/owned` with `{"ids": [...]}` returns `{"ids": [...]}`: the ids that the
   actor owns now, lowest first. Send 1 to 200 positive integers. The answer is always for the actor,
   also for an actor with `can_read_all`. An unknown id, a deleted id, an id of another person and a

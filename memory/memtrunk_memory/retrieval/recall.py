@@ -94,6 +94,7 @@ from .fusion import reciprocal_rank_fusion
 from .mmr import mmr_select
 from .query_construction import is_multi_hop_shaped
 from .rerank import effective_rerank_chunk_aware, rerank_rows
+from .shared_rows import pooled_rows
 from .temporal import parse_time_window
 from .time_aware import apply_time_aware
 
@@ -1194,22 +1195,6 @@ async def _session_vote_join(
     return out
 
 
-def _share_authorized_rows(
-    rows: list[dict[str, Any]], *, caller: str, allowed: Mapping[str, Collection[str]]
-) -> list[dict[str, Any]]:
-    """Filter every pooled row by its own owner's keys, preserving caller-only NULL amnesty."""
-    caller_keys = allowed.get(caller)
-    return [
-        row
-        for row in rows
-        if (
-            (row.get("project") is None or caller_keys is None or row.get("project") in caller_keys)
-            if row.get("userId") == caller
-            else row.get("project") in allowed.get(row.get("userId", ""), ())
-        )
-    ]
-
-
 @recall_places.limited_search
 async def recall(
     sm: async_sessionmaker[AsyncSession],
@@ -1251,7 +1236,8 @@ async def recall(
     the caller is held to her own pre-pool scope, with her NULL-project amnesty retained.
     A missing owner map or entry authorizes no foreign rows. Without a map, the caller
     retains only the single-owner reach searched by SQL. Filtering runs after both
-    append-only joins.
+    append-only joins (``shared_rows``, which also limits ``knowledgeType`` of a row of another
+    user).
     *cross_project* decides what a None *project* means, the one thing a bare
     None could not express: True (the default, and what the admin `memoryCrossProject`
     toggle selects) searches every project of the scoped owner(s); False means the
@@ -1543,10 +1529,9 @@ async def recall(
                 final = kept
             # SQL searches the union, never consent. Filter after both append-only joins
             # so they cannot re-admit foreign NULL buckets or another owner's unshared keys.
-            if project is not None and isinstance(user_id, list) and user_id:
-                final = _share_authorized_rows(
-                    final, caller=user_id[0], allowed=share_authorized_projects or {}
-                )
+            final = pooled_rows(
+                final, user_id=user_id, project=project, authorized=share_authorized_projects
+            )
             if agents is not None:
                 final = await label_agent_rows(sm, final, owner=agents.owner)
             timings.rows = len(final)

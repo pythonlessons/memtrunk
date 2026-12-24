@@ -57,6 +57,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - A principal push that takes a user out of their organization clears the saved recall blocks that hold rows of that user.
 - The chunk backfill now honors `memoryEnrichmentThrottleMs`. It waits after each memory that it splits. The admin default of this setting is 200 ms, and chunk vectors are on by default, so a default install now waits 200 ms for each of these memories. The pause is off when the admin key and `MEMORY_ENRICHMENT_THROTTLE_MS` are both 0.
 - On PostgreSQL, a dense search with a full connection pool now fails after one wait. Before, it could wait a second time and then answer. That recall then returns no memories.
+- With project sharing, a shared item of `memory_recall` names the project of the request. A `knowledgeType` of a shared row that is not a known type is left out. See [Project sharing](memory/README.md#project-sharing).
 
 ### Added
 
@@ -111,6 +112,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A log call on a worker thread now hands the entry to the event loop of each `/logs/stream` reader with a thread-safe call. A closed loop or a full queue does not break the log call.
 - A digest that fails or waits for a retry now adds the spend of its model calls to the daily spend caps. This covers a stall, the time limit of a session, a cancel, a refused reply and a server error. Before, these calls did not count, so a user could pass a cap. If the cost of a call is unknown, the charge is at least the estimate of the digest, not the sum of all calls. A call that never got a connection to the server counts as zero.
 - A write that rolls back now keeps the spend of its duplicate check call. This covers a digest, the facts of an agent report, the turn facts of a subagent and the fact mining of digests. Before, the rollback could remove this spend.
+- The tests that use two slow benchmark smoke fixtures (`smoked` and `launched`) now have a time limit of 300 seconds. Before, the setup could pass the limit of 120 seconds and fail all their users.
 
 ## [0.9.1] - 2026-12-23
 
