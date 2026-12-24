@@ -8,6 +8,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- Derived memories now pass the storage scrub `scrub_for_storage`. Before, they passed only the check for credential prefixes, so an AWS access key, a JWT or a `KEY=value` secret in a model reply was stored. See [Secrets in stored memories](docs/how-it-works.md#secrets-in-stored-memories).
+  - The scrub covers digests, roll-ups, facts, decisions, procedures, the two stages that mine old digests, agent reports, report facts, turn facts, graph entity names and types, relation types and concepts. It runs before the quality gate, the embedding, the duplicate check and the insert. A claim or a name that is only a redaction is dropped.
+  - Stored text that goes into a prompt again passes the scrub too. This covers known facts, earlier digests, the old digests that are mined and the candidates of the duplicate check. The turn facts prompt uses the same scrub for the turn text, before it cuts a long turn.
+  - The scrub also hides temporary AWS key ids, values in quotes and short values of a secret key name. After `=` or in quotes, a value of 8 or more characters that looks random is hidden. It looks random when it holds an upper-case letter, a lower-case letter and a digit, or a letter, a digit and a strong symbol.
+  - A file path stays visible, for example `PRIVATE_KEY=~/.ssh/id_ed25519`.
+  - A value longer than 256 characters is now hidden to its end. Before, the rest stayed visible, and a second pass could change the text again.
+  - A value no longer takes the name of the next assignment with it, as in `token=<value>;password: <value>`. Before, the second value could stay visible.
+  - These stay visible: a value under 8 characters, a value of letters only and a value that does not look random under 16 characters. So does a value under a key name that the list does not hold. The docstring of `scrub_secret_shapes` lists all forms.
+  - Captured turns do not pass this change. A turn from the capture seam of a host application is stored, embedded and tagged as the host passes it. The digest and agent report models read captured turns as before.
+  - Rows that are already stored do not change.
 - The prompts of the digest, the report facts and the subagent turn facts now show stored facts of the same session only. Before, they showed the closest facts of all sessions of the user. The first digest of a session shows no known facts and needs no embedding for the lookup. `memoryKnownFactsEnabled`, `memoryKnownFactsK` and `memoryKnownFactsMaxChars` keep their names, defaults and bounds.
   - The model no longer sees a claim of another session. So a correction across sessions depends on the duplicate check. With the check off, both claims stay latest.
 - A claim that restates a fact of another session now becomes its own closed row with the tier `restated`. Before, the stored fact took the source of that session, and the wording of the claim was lost. The duplicate sweep follows the same rule. See [Facts and sessions](memory/README.md#facts-and-sessions).

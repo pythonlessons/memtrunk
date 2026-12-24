@@ -75,7 +75,7 @@ from ..shared.runtime_config import (
     subagent_turn_facts_spend_share_pct,
     subagent_turn_facts_user_ids,
 )
-from ..shared.text_scrub import scrub_secrets_text
+from ..shared.text_scrub import scrub_for_storage
 from .agent_report_facts import ORIGIN_CLASS, Claims, digest_claims
 from .attempt_guard import MIN_COST_USD, guarded_attempt
 from .consolidation import (
@@ -174,7 +174,8 @@ def assistant_text_turns(rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]
     """The assistant rows with non-blank text, in order, with the credentials scrubbed from the text.
 
     A turn keeps its first ``MAX_TURN_CHARS`` characters, because a stored turn can hold a megabyte
-    and the cost of a window grows with its characters. A row that then holds more than
+    and the cost of a window grows with its characters. The storage scrub runs before this cut, so
+    the cut leaves no part of a secret visible. A row that then holds more than
     ``MAX_TURN_GRAMMAR_TAGS`` opening grammar tags is dropped. It is either an attack on the parser
     or text that no digest can use. Each kept turn carries its count of opening grammar tags in
     ``grammarTags``, which ``make_windows`` reads.
@@ -183,7 +184,7 @@ def assistant_text_turns(rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]
     for row in rows:
         if row.get("role") != "assistant" or not str(row.get("content") or "").strip():
             continue
-        content = scrub_secrets_text(str(row["content"])[:MAX_TURN_CHARS])
+        content = scrub_for_storage(str(row["content"]))[:MAX_TURN_CHARS]
         if (tags := len(_GRAMMAR_OPEN_RE.findall(content))) > MAX_TURN_GRAMMAR_TAGS:
             logger.debug(f"[{_LABEL}] turn dropped: {tags} opening grammar tags")
             continue

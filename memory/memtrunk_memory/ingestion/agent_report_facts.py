@@ -22,7 +22,7 @@ from ..repositories.restatement import require_targets
 from ..shared.models import MEMORY_NON_PROMOTABLE_ORIGIN_CLASSES
 from ..shared.platform.logs import logger
 from ..shared.runtime_config import agent_report_facts_enabled
-from ..shared.text_scrub import scrub_secrets_text
+from ..shared.text_scrub import scrub_derived_text
 from .attempt_guard import MIN_COST_USD, guarded_attempt
 from .consolidation import (
     _DECISION_CONFIDENCE,
@@ -98,12 +98,13 @@ def digest_claims(digest: dict[str, Any]) -> Claims:
             ]
             + list(digest.get("facts") or [])
         )
-        if _keep_claim(text := scrub_secrets_text(str(fact.get("text") or "")), gate_on=gate_on)
+        if (text := scrub_derived_text(str(fact.get("text") or "")))
+        and _keep_claim(text, gate_on=gate_on)
     ]
     procedures = [
         text
         for procedure in digest.get("procedures") or []
-        if _keep_claim(text := scrub_secrets_text(str(procedure or "")), gate_on=gate_on)
+        if (text := scrub_derived_text(str(procedure or ""))) and _keep_claim(text, gate_on=gate_on)
     ]
     return facts, procedures
 

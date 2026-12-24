@@ -82,7 +82,9 @@ This page lists the changes that need action when you upgrade.
 - **`POST /v1/recall` excludes `attribution_session_id`, not `session_id`.** Send there the id that
   you capture with. A request with no `session_id` no longer gets its own turns back. If all matches
   are its own, it gets only those older than 30 minutes. A `<memory_search>` hop keeps the same scope.
-- **The secret scrub covers more text.** New facts, procedures and roll-ups can show `***redacted***`.
+- **The secret scrub covers more text.** New digests, facts, procedures, roll-ups, agent reports and
+  graph names can show `***redacted***`. Rows that are already stored do not change. See
+  [Secrets in stored memories](how-it-works.md#secrets-in-stored-memories).
 
 ## Local engine and hooks
 

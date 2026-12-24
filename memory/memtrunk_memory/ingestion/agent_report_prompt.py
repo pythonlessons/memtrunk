@@ -4,6 +4,8 @@ from collections.abc import Sequence
 from xml.etree import ElementTree
 from xml.sax.saxutils import escape
 
+from ..shared.text_scrub import scrub_derived_text
+
 AGENT_REPORT_VERSION = "agent-report-v1"
 SELECTION_VERSION = "complete-run-v1"
 MAX_TOKENS = 512
@@ -79,4 +81,5 @@ def parse_reply(text: str) -> str | None:
     content = f"{title_text}\n{summary_text}"
     if len(decisions):
         content += "\nDecisions: " + "; ".join(" ".join((c.text or "").split()) for c in decisions)
-    return content if len(content) <= 4_000 else None
+    content = scrub_derived_text(content)
+    return content if content and len(content) <= 4_000 else None

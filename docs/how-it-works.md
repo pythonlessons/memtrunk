@@ -9,6 +9,7 @@ This page explains how the hooks, the warm service and a recall work, and what l
 - [The warm service](#the-warm-service)
 - [How a recall works](#how-a-recall-works)
 - [Where the data lives](#where-the-data-lives)
+- [Secrets in stored memories](#secrets-in-stored-memories)
 - [Check the state](#check-the-state)
 - [What leaves your machine](#what-leaves-your-machine)
 - [What the hooks cost](#what-the-hooks-cost)
@@ -474,6 +475,42 @@ The hooks use the database `~/.memtrunk/memtrunk.db`. The model cache is `~/.mem
 `MEMORY_LOCAL_EMBEDDER_CACHE_DIR` moves the cache and must be an absolute path.
 When an older version wrote memory to `./data`, the new install does not read it.
 See [Upgrade notes](upgrading.md#upgrade-notes).
+
+## Secrets in stored memories
+
+Every memory that the service derives passes a secret scrub before it is embedded, compared, shown
+in a prompt or stored. A derived memory is a digest, a roll-up, a fact, a decision, a procedure, an
+agent report, a graph name or a concept. Direct ingest uses the same scrub for the text that you
+send. The scrub replaces each secret with `***redacted***`.
+
+The scrub finds these forms:
+
+- Keys that start with a known prefix such as `sk-` or `Bearer`, and tokens of common code hosts
+  and chat tools such as `ghp_` tokens.
+- JWTs, AWS access key ids, dotted hex keys and PEM private keys.
+- The password in a URL, `X-API-Key` values, `Authorization: Basic` values and token segments of a
+  proxy URL.
+- The value of a secret key name such as `PASSWORD`, `TOKEN`, `API_KEY` or `CLIENT_SECRET`, after
+  `=` or `:` or in quotes.
+
+After `=` or in quotes, a value of 8 or more characters that looks random is hidden. It looks random
+when it holds an upper-case letter, a lower-case letter and a digit, or a letter, a digit and a
+symbol other than `_ - . / : ,`. Some longer values are hidden by other rules too.
+
+A file path stays visible. A path starts with `~/`, `./`, `../` or a common root directory such as
+`/home/` or `/etc/`, and it holds path characters only.
+
+The scrub works on patterns, so it cannot find every secret. It does not find these:
+
+- A value under 8 characters, or a value of letters only.
+- A secret that the text states without a key name, when it has no known shape.
+- A value under a key name that the list does not hold, such as `passphrase` or `clientSecret`.
+
+A captured turn is not a derived memory. Direct ingest scrubs the turns that you send to it. The
+capture seam of a host application stores each turn as the host passes it, so the host must redact
+it. The memory row of such a turn, its embedding, its concepts and its graph names use that text.
+The digest model and the agent report model also read it. The scrub does not change rows that are
+already stored, so recall can still show a secret that an old row holds.
 
 ## Check the state
 

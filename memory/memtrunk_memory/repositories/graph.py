@@ -43,6 +43,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..shared.models import MemoryEntity, MemoryEntityMention, MemoryRelation
 from ..shared.entities import normalize_entity
+from ..shared.text_scrub import is_only_redaction
 
 _ID_CHUNK = 500  # asyncpg limits the bind parameters of one statement
 # One key for all users, so no key order exists. A capture session key always holds a colon.
@@ -88,7 +89,8 @@ async def upsert_entities(
     wanted: dict[str, str] = {}
     for name in names:
         key = normalize_entity(name)[:200]
-        if key:
+        # A name that is only a redaction would join unrelated rows in one node.
+        if key and not is_only_redaction(key):
             wanted.setdefault(key, name.strip())
     if not wanted:
         return {}

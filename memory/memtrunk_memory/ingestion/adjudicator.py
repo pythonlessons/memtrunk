@@ -46,6 +46,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from ..shared.platform.logs import logger
 from ..shared.pricing_catalog import estimate_cost_with_registry
 from ..shared.runtime_config import bool_setting, get_settings, optional_float_setting
+from ..shared.text_scrub import scrub_for_storage
 from .spend_meter import spend_meter_scope
 from .summarizer import _neutralize_digest_tags, _xml_blocks, adjudication_capable
 from .summarizer_resolution import (
@@ -238,6 +239,9 @@ def _distinct_batch(pairs: list[ClaimPair], outcome: str) -> list[Verdict]:
 def _render_pairs(pairs: list[ClaimPair]) -> str:
     """The user half of the adjudication prompt.
 
+    Every claim text gets the storage scrub here, because a row from before a change of the scrub
+    can hold a secret.
+
     Every interpolated string is neutralized HERE, at the interpolation site: both the new
     claim (distilled from a transcript) and each stored claim (a row whose text may carry
     markup planted in the session that produced it) are attacker-influenced, and a live
@@ -249,12 +253,12 @@ def _render_pairs(pairs: list[ClaimPair]) -> str:
         lines = [
             f'<pair index="{index}">',
             f'<new_claim type="{_attr(pair.knowledge_type)}">'
-            f"{_neutralize_digest_tags(pair.text)}</new_claim>",
+            f"{_neutralize_digest_tags(scrub_for_storage(pair.text))}</new_claim>",
         ]
         lines += [
             f'<stored id="{claim.ref}" type="{_attr(claim.knowledge_type)}"'
             f' tier="{_attr(claim.tier)}" similarity="{claim.similarity:.3f}">'
-            f"{_neutralize_digest_tags(claim.content)}</stored>"
+            f"{_neutralize_digest_tags(scrub_for_storage(claim.content))}</stored>"
             for claim in pair.stored
         ]
         blocks.append("\n".join([*lines, "</pair>"]))
