@@ -1,7 +1,7 @@
 # Completion report: background processing that recovers and respects each switch
 
 **Plan:** `20261224-150000-digest-queue-recovery-plan.md`
-**Branch:** feat/digest-queue-recovery. It is stacked on `fix/scrub-derived-rows`.
+**Branch:** feat/digest-queue-recovery
 
 Test gate: targeted (the files below), full suite left to the CI of the pull request. CI had no result when this report was written.
 
@@ -18,7 +18,7 @@ Test gate: targeted (the files below), full suite left to the CI of the pull req
 
 - The admission reads the unread turns of the session grouped by project, with no text. The run belongs to the first open project that is due, else to the open project with the oldest turn. It loads the turns of that project only.
 - One pass over the session places the turns with no project. The run takes its turns by their ids. One placing statement reads at most 100 sessions.
-- A turn with no project belongs to the project of the nearest earlier turn of its session that has one. It goes with the runs of that project. One with no such turn is never digested. The earlier turn can be read already, and a digest row counts too. So the retention of read turns keeps the place.
+- A turn with no project belongs to the project of the nearest earlier turn of its session that has one. It goes with the runs of that project. One with no such turn is never digested. The earlier turn can be read already, and a digest row counts too. A turn of a subagent places no other turn, because it can run in another project.
 - The parked sweep deletes such turns before the turns that place them. A turn stays while a newer turn with no project belongs to its project through it.
 - A session with unread turns outside the run is digested only when the turns of the run are idle or fill a window. This rule reads the unread turns and not the defer reason. So a session of one project behaves as before, also right after a switch opens.
 - With no closed switch in the session, a run that waits is deferred with the neutral reason `cancelled`. So the gate health view does not count an open project as `gate_off`.
@@ -39,7 +39,7 @@ PostgreSQL 16 and SQLite on a busy host, with sessions of 20,000 unread turns. O
 | Mixed projects and no project | 0.13 to 0.17 s | 0.12 to 0.19 s | 0.30 s | 0.44 s |
 | Each turn has a project | 0.13 to 0.26 s | 0.18 to 0.23 s | 0.37 s | 0.48 s |
 
-The PostgreSQL ranges cover fresh and old table statistics. With old statistics, a join of the placing pass to the table hit the 5-second statement timeout. So each read passes a list of ids.
+The PostgreSQL ranges cover fresh and old table statistics. One session of 60,000 turns took 0.3 s for the grouped read and 1.0 s for the load of a run.
 
 | Parked sweep on PostgreSQL | Time | Result |
 |---|---|---|
@@ -52,7 +52,7 @@ The PostgreSQL ranges cover fresh and old table statistics. With old statistics,
 
 The one-job cases take 3.2 s on SQLite. The sweeps of this table ran with no time limit. A real sweep also stops at its time budget of 60 seconds. The host load was 20 to 35.
 
-For 500 sessions of 1,000 turns each, one statement over all of them took 4.3 s. The statement timeout is 5 s. So a placing statement takes at most 100 sessions. The same data then takes 6 s over 5 statements. From these numbers, 100 sessions of about 4,000 turns each would reach the timeout. Nobody measured that case.
+One statement places the turns of at most 100 sessions. The statement timeout is 5 s. By calculation, 100 parked sessions of about 4,000 turns each would reach it. Nobody measured that case.
 
 ## Settings
 
@@ -109,10 +109,9 @@ No new argument is required, and each moved function still imports from its old 
 
 ## Evidence
 
-- 109 SQLite test files that use a changed module or reach the worker: 8003 passed, 22 skipped. This run was before the bound of 100 sessions.
-- On the final code, 5 SQLite files that cover the bound: 3643 passed, 21 skipped.
-- 8 PostgreSQL files: 241 passed. This run had a bound of 50 sessions, and no test there depends on the bound.
-- The old and the new placing gave the same result on random sessions: 100 seeds on SQLite and 40 seeds on PostgreSQL.
+- 123 SQLite test files that use a changed module or reach the worker: 7570 passed, 21 skipped.
+- 8 PostgreSQL files: 241 passed. Three more files, for the turn facts and the duplicate sweep, passed on the commit before the last code change.
+- A test compares each read with the rule in plain code, on random sessions.
 - The PostgreSQL files run one project for each run and the linked rule through the queue, with auth on and off. They also run many waiting jobs when a switch opens.
 - Each rule has a mutant that makes a test fail. One mutant survived on purpose: the status check of the revive, which only a database without row locks needs.
 - `ruff check` and `mypy` pass.
@@ -125,10 +124,14 @@ Left to CI: the full suite.
 - With the free retries of a stall or a lost connection, one chance can cost 3 to 6 calls.
 - The local engine runs no retention sweep, so parked turns do not expire there.
 - Two keys of one repository, such as a folder and its subfolder, count as two projects for a run.
-- The place of a turn with no project comes from the stored turns and digests. An erase of a project removes both, so a later turn with no project then moves to the project before it. A turn that enrichment stores late can also change the place.
+- The place of a turn with no project comes from the stored turns and digests. An erase of a project removes both, so a later turn with no project then moves to the project before it. The expiry of read turns that gave no digest does the same. A turn that enrichment stores late can also change the place.
 - A run with `consolidationMaxChunksPerRun` at 0 loads each turn of its project. For 20,000 turns this took up to 1.4 s on PostgreSQL.
 - No PostgreSQL test guards the plan with old statistics. The growth test counts steps on SQLite.
-- While the oldest closed project of a session has no retention cutoff, a later closed project of that session does not expire. This can happen with `active-days`.
+- In a session of several closed projects, the later ones expire only after the oldest one has nothing left. With `active-days`, the oldest one can have no retention cutoff, and the later ones then stay.
+- In a session of several open projects, a project whose digest always fails holds the others back until an admin requeues the job or the failure ends. No turn is lost.
+- The gate health view can count a job as `gate_off` when only a turn with no project waits.
+- A statement timeout in the read of the parked sessions stops the expiry of parked turns for that sweep.
+- `consolidate --wait` digests nothing for a live session with turns outside the run, until the session is idle.
 - During a deploy with two versions, an old worker that fails a revived job stores no time for the next chance. A new worker then revives it at once. The upgrade notes name this.
 - A data copy between databases starts dead jobs at count 0.
 - The backlog view of the admin pages still uses the old project rule. It can count a session that the worker now skips.
@@ -144,6 +147,9 @@ Reflection rows written: 1
 | The recall switch does not hold for linked projects | decision | MEDIUM | `memory/memtrunk_memory/injection/recall_injection.py`, `share_scope.py` | not filed: no issue writes from this session |
 | The backlog view uses the old project rule | bug | LOW | `memory/memtrunk_memory/admin/reads.py` | not filed: no issue writes from this session |
 | An erase of one project can move a later turn with no project to the project before it | bug | MEDIUM | `memory/memtrunk_memory/repositories/unread_turns.py` (`placed_turns`) | not filed: no issue writes from this session |
+| The oldest closed project of a session holds back the expiry of the later ones | bug | LOW | `memory/memtrunk_memory/ingestion/parked_expiry.py` | not filed: no issue writes from this session |
+| A project whose digest always fails holds back the other projects of its session | bug | LOW | `memory/memtrunk_memory/ingestion/project_run.py` | not filed: no issue writes from this session |
+| One slow read stops the expiry of parked turns for all users | bug | LOW | `memory/memtrunk_memory/ingestion/parked_expiry.py` | not filed: no issue writes from this session |
 | A retention window below the capture window can make a deleted row again | bug | MEDIUM | `memory/memtrunk_memory/repositories/session_memory.py` (`get_unenriched`) | not filed: no issue writes from this session |
 | A private key header with no footer hides the text behind it | bug | LOW | `memory/memtrunk_memory/shared/text_scrub.py` | not filed: no issue writes from this session |
 | Markdown forms such as `**Password:** value` stay visible | bug | LOW | `memory/memtrunk_memory/shared/text_scrub.py` | not filed: no issue writes from this session |
