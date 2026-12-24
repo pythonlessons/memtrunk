@@ -57,6 +57,7 @@ from tests.erase_race_support import (
     seed_turns,
 )
 from tests.erase_race_support import FACT as SHOWN_FACT
+from tests.held_call_support import hold_after_the_commit
 from tests.settings_support import reset_settings_caches
 
 GATEWAY = "http://gateway.test"
@@ -274,15 +275,15 @@ async def digest_transaction(
     *,
     server: Server | None = None,
 ) -> Server:
-    """One digest with an adjudicator call inside its write transaction."""
+    """One digest with an adjudicator call. *outcome* can stop its write transaction."""
     server = server or Server(digest=[digest()], adjudicator=[VERDICT_REPLY])
     install(monkeypatch, server, "digest", "adjudicator")
     await seed(sm)
     await stored_candidate(sm, monkeypatch)
     if outcome == "rollback":
-        _fail_with(monkeypatch, "_ingest_procedures", RuntimeError("store failed"))
+        _fail_with(monkeypatch, "require_sources", RuntimeError("store failed"))
     elif outcome == "erased":
-        _fail_with(monkeypatch, "_ingest_procedures", SourceErasedError("erased"))
+        _fail_with(monkeypatch, "require_sources", SourceErasedError("erased"))
     await tick(sm)
     return server
 
@@ -376,6 +377,7 @@ async def mining_transaction(
 ) -> tuple[float, int]:
     server = Server(facts=[answer(FACT, SMALL_COST)], adjudicator=[VERDICT_REPLY])
     install(monkeypatch, server, "facts", "adjudicator")
+    await allow_deep(sm)
     await add_row(sm, content="An earlier digest of the memory service.")
     await stored_candidate(sm, monkeypatch)
     if outcome == "rollback":
@@ -422,13 +424,13 @@ async def sm(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[S
             await digest_spend.stop_buffering()
 
 
-# --- the write transactions that call the adjudicator ----------------------------------------
+# --- the writers that call the adjudicator ----------------------------------------
 
 
 @pytest.mark.parametrize("buffered", [False, True], ids=["write-through", "buffered"])
 @pytest.mark.parametrize("outcome", ["commit", "rollback"])
 @pytest.mark.parametrize("stage", TRANSACTIONS)
-async def test_each_write_transaction_charges_its_adjudicator_call_once(
+async def test_each_writer_charges_its_adjudicator_call_once(
     sm, monkeypatch, stage: str, outcome: str, buffered: bool
 ) -> None:
     if buffered:
@@ -439,7 +441,6 @@ async def test_each_write_transaction_charges_its_adjudicator_call_once(
     await digest_spend.stop_buffering()
 
     assert await stored_spend(sm) == (pytest.approx(cost), count)
-    assert digest_spend._deferred == {}
 
 
 async def test_an_erased_digest_charges_each_call_once(sm, monkeypatch) -> None:
@@ -928,9 +929,7 @@ async def test_the_fallback_summarizer_stops_at_its_cap_after_failed_paid_digest
 
 
 @pytest.mark.parametrize("outcome", ["commit", "rollback"])
-async def test_a_failed_charge_write_leaves_the_job_outcome_and_no_held_charge(
-    sm, monkeypatch, outcome: str
-) -> None:
+async def test_a_failed_charge_write_leaves_the_job_outcome(sm, monkeypatch, outcome: str) -> None:
     write = AsyncMock(side_effect=OSError("disk"))
     monkeypatch.setattr(digest_spend, "_upsert", write)
 
@@ -946,7 +945,6 @@ async def test_a_failed_charge_write_leaves_the_job_outcome_and_no_held_charge(
         assert len(list(summaries)) == (1 if outcome == "commit" else 0)
     assert job.lastError == (None if outcome == "commit" else "RuntimeError")
     assert await stored_spend(sm) is None
-    assert digest_spend._deferred == {}
     assert digest_spend._pending == {}
 
 
@@ -977,7 +975,7 @@ def hold_a_charge_write(
 async def cancel_during_the_write(
     sm: Sessionmaker, entered: asyncio.Event, release: asyncio.Event
 ) -> None:
-    """Run one tick and cancel it while a charge write is held."""
+    """Run one tick and cancel it while it is held at *entered*."""
     running = asyncio.create_task(tick(sm))
     waiter = asyncio.create_task(entered.wait())
     await asyncio.wait({running, waiter}, return_when=asyncio.FIRST_COMPLETED)
@@ -990,10 +988,10 @@ async def cancel_during_the_write(
         await running
 
 
-async def _a_digest_with_a_charge_after_its_commit(
+async def _a_digest_with_an_adjudicator_call(
     sm: Sessionmaker, monkeypatch: pytest.MonkeyPatch
 ) -> AsyncMock:
-    """A digest that holds an adjudicator charge. One counted failure would dead-letter its job.
+    """A digest that calls the adjudicator. One counted failure would dead-letter its job.
     Returns the mock of the notification."""
     server = Server(digest=[digest()], adjudicator=[VERDICT_REPLY])
     install(monkeypatch, server, "digest", "adjudicator")
@@ -1011,8 +1009,8 @@ async def _a_digest_with_a_charge_after_its_commit(
 
 
 async def test_a_cancel_after_the_commit_leaves_the_job_done(sm, monkeypatch) -> None:
-    event = await _a_digest_with_a_charge_after_its_commit(sm, monkeypatch)
-    entered, release = hold_a_charge_write(monkeypatch)
+    event = await _a_digest_with_an_adjudicator_call(sm, monkeypatch)
+    entered, release = hold_after_the_commit(monkeypatch)
 
     await cancel_during_the_write(sm, entered, release)
 
@@ -1030,10 +1028,10 @@ async def test_a_deadline_after_the_commit_leaves_the_job_done(
     sm, monkeypatch, delay: float, free_stalls: int
 ) -> None:
     expire = deadlines(monkeypatch)
-    event = await _a_digest_with_a_charge_after_its_commit(sm, monkeypatch)
+    event = await _a_digest_with_an_adjudicator_call(sm, monkeypatch)
     monkeypatch.setattr(consolidation, "_STALL_MAX_FREE_DEFERS", free_stalls)
     returned = spend_at_each_return(sm, monkeypatch)
-    entered, release = hold_a_charge_write(monkeypatch, then=expire(delay))
+    entered, release = hold_after_the_commit(monkeypatch, then=expire(delay))
 
     running = asyncio.create_task(tick(sm))
     await entered.wait()

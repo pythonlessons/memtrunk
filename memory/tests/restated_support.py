@@ -18,6 +18,7 @@ from memtrunk_memory.ingestion import consolidation
 from memtrunk_memory.ingestion import subagent_turn_facts as turns_stage
 from memtrunk_memory.ingestion.concepts import extract_concepts
 from memtrunk_memory.ingestion.consolidation_throttle import RateLimiter
+from memtrunk_memory.ingestion.ingest_plan import procedure_ingest_kwargs
 from memtrunk_memory.ingestion.summarizer import FakeSummarizer
 from memtrunk_memory.repositories import session_erasure, session_memory
 from memtrunk_memory.shared.models import MemoryConcept, SessionMemory
@@ -96,10 +97,12 @@ async def say(
         "event_ts": stamp,
         "project": project,
     }
-    if procedure:
-        await consolidation._ingest_procedures(sm, procedures=[text], **common)
-    else:
-        await consolidation.ingest_facts(sm, facts=[{"text": text, "type": "fact"}], **common)
+    claims: dict[str, Any] = (
+        procedure_ingest_kwargs([text])
+        if procedure
+        else {"facts": [{"text": text, "type": "fact"}]}
+    )
+    await consolidation.ingest_facts(sm, **claims, **common)
     return source_ids
 
 
@@ -263,6 +266,7 @@ async def ready_digest(sm: Sessionmaker, monkeypatch, *texts: str) -> None:
 async def legacy_writer(sm: Sessionmaker, monkeypatch, *texts: str) -> str:
     await digest(sm, S2, TWO)
     await clear_consolidated(sm, S2)
+    await allow_deep(sm, USER, PROJECT)
     install(monkeypatch, Claims(*texts), "facts")
     digests = await session_memory.get_unconsumed_digests(sm)
     changed = await consolidation.consolidate_episodic_to_semantic(sm, digests)

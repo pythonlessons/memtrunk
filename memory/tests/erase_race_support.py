@@ -593,7 +593,7 @@ async def erase_meets_a_checked_writer(
 async def erase_inside_the_adjudicator_call(
     sm: Sessionmaker, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> int:
-    """Commit the erase while the digest transaction is open, inside its adjudicator call."""
+    """Commit the erase inside the adjudicator call of a digest, before its write transaction."""
     await seed(sm, "digest")
     ran: list[str] = []
 

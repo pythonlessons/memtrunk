@@ -51,7 +51,7 @@ def _claims(*texts: str) -> list[dict[str, Any]]:
 def _verdicts(decision: str, *, outcome: str | None = None):
     """An adjudicator stand-in that gives every pair the same verdict on its first candidate."""
 
-    async def adjudicate(_sm, *, user_id, pairs, session=None):
+    async def adjudicate(_sm, *, user_id, pairs):
         return [
             Verdict(decision, 1 if decision != "DISTINCT" else None, 0.99, outcome or decision)
             for _pair in pairs
@@ -77,7 +77,6 @@ async def _plan(*texts: str, adjudicate=None, **extra: Any) -> IngestPlan:
         get_memory_sessionmaker(),
         user_id="u1",
         facts=_claims(*texts),
-        source_ids=[7],
         event_ts=TS,
         project=None,
         tier="semantic",
@@ -206,10 +205,10 @@ async def test_row_extra_reaches_facts_and_procedures_and_never_a_fold(db_engine
     sm = get_memory_sessionmaker()
     await _ingest(MARIA)
     await _ingest(MARIA, UNRELATED, row_extra={"sessionKind": "subagent"})
-    await consolidation._ingest_procedures(
+    await consolidation.ingest_facts(
         sm,
         user_id="u1",
-        procedures=["Run the migration before the deploy"],
+        **procedure_ingest_kwargs(["Run the migration before the deploy"]),
         source_ids=[99],
         event_ts=TS,
         row_extra={"sessionKind": "subagent"},
@@ -237,9 +236,7 @@ async def test_a_planning_failure_writes_nothing_and_returns_zero(db_engine, mon
     assert await _count() == before
 
 
-async def test_a_planning_failure_propagates_when_the_caller_owns_the_transaction(
-    db_engine, monkeypatch
-):
+async def test_a_planning_failure_propagates_to_a_caller_that_plans_itself(db_engine, monkeypatch):
     from memtrunk_memory.repositories import session_memory as repo
 
     async def boom(_sm, **_kwargs):
@@ -247,9 +244,8 @@ async def test_a_planning_failure_propagates_when_the_caller_owns_the_transactio
 
     await _ingest(MARIA)
     monkeypatch.setattr(repo, "nearest_semantic_facts", boom)
-    async with get_memory_sessionmaker()() as session:
-        with pytest.raises(RuntimeError, match="read failed"):
-            await _ingest(PRIYA, session=session)
+    with pytest.raises(RuntimeError, match="read failed"):
+        await _plan(PRIYA)
 
 
 def test_the_procedure_tier_arguments_are_one_definition():
