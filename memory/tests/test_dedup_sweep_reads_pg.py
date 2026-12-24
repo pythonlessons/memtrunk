@@ -10,7 +10,8 @@ test_memory_dedup_sweep_read_forms.py cannot show these facts of the read forms:
 * a whole sweep call, with the cursor, runs end to end on PostgreSQL.
 
 Restated facts (repositories/restatement.py): the second part runs cases of
-test_restated_facts.py and test_restated_sweep.py on PostgreSQL, with one parameter value where
+test_restated_facts.py, test_restated_writers.py and
+test_restated_sweep.py on PostgreSQL, with one parameter value where
 the others differ in no statement or lock. It also holds the cases that only a real server can
 show:
 
@@ -43,6 +44,7 @@ from memtrunk_memory.repositories import erase_guard, restatement, session_memor
 from memtrunk_memory.shared.models import MemoryBase, SessionMemory
 from tests import test_restated_facts as facts_cases
 from tests import test_restated_sweep as sweep_cases
+from tests import test_restated_writers as writer_cases
 from tests.dedup_sweep_support import (  # noqa: F401 (the fixture is autouse)
     DEPLOY_DEVELOP,
     DEPLOY_MAIN,
@@ -270,17 +272,17 @@ _SHARED = [
     _shared(facts_cases.test_lists_and_counts_leave_restatements_out),
     _shared(facts_cases.test_a_restatement_that_commits_between_the_counts_is_left_out),
     _shared(facts_cases.test_the_session_inventory_counts_no_restatement),
-    _shared(facts_cases.test_a_writer_restates_a_fact_of_another_session, writer="report"),
+    _shared(writer_cases.test_a_writer_restates_a_fact_of_another_session, writer="report"),
     _shared(
-        facts_cases.test_a_writer_stores_nothing_after_an_erase_inside_the_adjudicator_call,
+        writer_cases.test_a_writer_stores_nothing_after_an_erase_inside_the_adjudicator_call,
         writer="report",
     ),
     _shared(
-        facts_cases.test_a_writer_stores_nothing_after_an_erase_inside_the_adjudicator_call,
+        writer_cases.test_a_writer_stores_nothing_after_an_erase_inside_the_adjudicator_call,
         writer="turns",
     ),
-    _shared(facts_cases.test_a_hidden_arm_stores_no_restatement),
-    _shared(facts_cases.test_the_legacy_stage_mines_a_discarded_digest_again),
+    _shared(writer_cases.test_a_hidden_arm_stores_no_restatement),
+    _shared(writer_cases.test_the_legacy_stage_mines_a_discarded_digest_again),
     _shared(sweep_cases.test_a_sweep_restates_the_loser_of_another_session),
     _shared(sweep_cases.test_an_erase_after_a_sweep_succeeds, erased=S1),
     _shared(sweep_cases.test_a_sweep_moves_the_restatements_of_a_loser, loser_session=S2),
@@ -350,13 +352,13 @@ async def test_a_digest_stores_on_its_next_run_after_an_erase_after_the_target_r
 async def test_a_digest_stores_on_its_next_run_after_an_erase_of_two_targets(
     sm, monkeypatch
 ) -> None:
-    await say(sm, monkeypatch, S1, facts_cases.FIRST_REGION, verdict="DISTINCT")
-    await _ready_digest(sm, monkeypatch, TWO, facts_cases.SECOND_REGION)
+    await say(sm, monkeypatch, S1, writer_cases.FIRST_REGION, verdict="DISTINCT")
+    await _ready_digest(sm, monkeypatch, TWO, writer_cases.SECOND_REGION)
     adjudicate_with(monkeypatch, lambda: erase(sm, "session", session_id=S1))
 
     await _discards_and_then_stores(sm)
 
-    assert await shapes(sm) == {TWO: LATEST, facts_cases.SECOND_REGION: LATEST}
+    assert await shapes(sm) == {TWO: LATEST, writer_cases.SECOND_REGION: LATEST}
 
 
 async def test_a_digest_stores_no_correction_of_an_erased_fact(sm, monkeypatch) -> None:
