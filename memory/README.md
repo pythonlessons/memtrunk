@@ -296,10 +296,27 @@ nearest bound.
 **A long session takes several runs.** The digest reads a session in chunks, and each chunk is one
 model call. One run takes the oldest turns up to the chunk limit, and it stores one digest. The job
 then goes back to the queue behind the jobs that already wait. So a very long session gets several
-digests. The roll-up of `memorySynthesisEnabled` runs on the last run only. A failed chunk keeps
+digests. The roll-up of `memorySynthesisEnabled` runs on the last run of a project only. A failed chunk keeps
 its turns for a later run. A job with two or more failures takes a later part of the session, so
 one bad chunk cannot hide the turns behind it. When only failing chunks are left, the job goes to
 the dead-letter queue.
+
+**One digest covers one project.** A session can hold turns of several projects. One run reads the
+turns of one of them: the project with Deep memory on that has the oldest unread turn. So each check
+of a switch asks about the project of every turn in the run. Turns of a project with Deep memory off
+are not digested. The job then takes the next open project, or it waits behind the closed switch. A
+session with turns outside a run is digested only when the turns of the run are due: they are older
+than `memoryConsolidationIdleSec`, or they fill a window. This stops one small digest for each new
+turn. A roll-up reads and replaces only the earlier digests of its project. Two keys of one
+repository, such as a folder and its subfolder, count as two projects here.
+
+**A turn with no project belongs to the project before it.** Such a turn is unattributed, and no
+switch names it. It belongs to the project of the nearest earlier turn of its session that has one,
+and it goes with the runs of that project. So a turn that follows the text of one project never goes
+into the digest of another. A turn with no project and no such earlier turn belongs to none. No
+digest reads it, for example each turn of a session with no project at all. The worker finds the
+earlier turn among the stored turns and digests. So an erase of a project can move a later turn with
+no project to the project before it.
 
 **A dead job gets later chances.** A job is dead after `consolidationDeadLetterThreshold` failures.
 It becomes claimable again when its delay is over. The delay is
@@ -331,17 +348,22 @@ project links. Capture and recall have their own switches, and this rule does no
 
 **A turn behind a closed switch expires.** With consolidation on, a turn expires only when a digest
 covers it. A turn of a project with Deep memory off never gets a digest. It now expires by
-`memoryRetentionDays`, `memoryRetentionMode` and `memoryRetentionAction`, like any other turn. This
-also applies to a turn with no project, which Deep memory never covers. These turns stay:
+`memoryRetentionDays`, `memoryRetentionMode` and `memoryRetentionAction`, like any other turn. A
+turn with no project expires with the project that it belongs to, and one that belongs to none
+expires too. In a session of several projects, one sweep expires the turns of the oldest closed one.
+These turns stay:
 
 - A turn whose job waits for another reason, such as no summarizer, a spend cap or a fault.
 - A turn whose job failed, is dead or is in progress, and a turn with no job yet.
 - A turn of a user whose memory is off, also by the org or by an admin forbid.
 - A turn of a project that only the user's own Deep memory switch for all projects closes.
+- With `AUTH_ENABLED=true`, each turn of a user that the principal mirror does not hold.
 - A turn whose captured turn is still in the inbox. `memoryCaptureRetentionDays` ends that.
+- A turn of a project while a newer turn with no project, which belongs to that project, still waits
+  in the session. Else that newer turn would pass to an earlier project.
 
 The sweep reads the switches again before it deletes. So a switch that a person turned on again
-keeps the turns, and their job runs at once.
+keeps the turns, and the sweep makes their job due.
 
 ## Lock files
 

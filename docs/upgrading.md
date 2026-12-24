@@ -113,17 +113,23 @@ This page lists the changes that need action when you upgrade.
 - **Turns of a switched-off project now expire. This deletes text.** With consolidation on, a turn
   of a project with Deep memory off stayed for ever, because no digest covered it. The retention
   sweep now deletes it when it is older than `memoryRetentionDays`. This includes turns that wait
-  since before the upgrade, and turns with no project. The default window is 36500 days, so a
-  default install deletes nothing. If you set a shorter window and you want to keep these turns,
-  act before you start the new version. Raise `memoryRetentionDays`, or set
-  `memoryRetentionAction` to `retain-inactive`, which archives each row before the delete. See
-  [The digest queue](../memory/README.md#the-digest-queue).
+  since before the upgrade, and turns with no project that no digest can read. The default window is
+  36500 days, so a default install deletes nothing. If you set a shorter window and you want to keep
+  these turns, act before you start the new version. Raise `memoryRetentionDays`, or set
+  `memoryRetentionAction` to `retain-inactive`, which archives each row before the delete. See [The
+  digest queue](../memory/README.md#the-digest-queue).
 - **Jobs that are already dead get later chances.** The worker takes at most 20 of them in each
   tick. Each one gets one attempt after each delay, at most `consolidationDeadReviveMax` times. This
   can cost model calls. The daily spend cap still holds. Set `consolidationDeadReviveMax` to 0 to
   keep them dead.
+  - While two versions run, an old worker can fail a revived job. It stores no time for the next
+    chance, so a new worker revives that job at once. The count of chances still holds.
+- **One digest covers one project.** A session with turns of several projects now gets a digest for
+  each project with Deep memory on. Turns of a switched-off project in such a session are no longer
+  digested. Before, the digest of an open project could hold them. A turn with no project now goes
+  with the project of the nearest earlier turn of its session. Stored digests do not change.
 - **A very long session now gets several digests,** one for each run of
-  `consolidationMaxChunksPerRun` chunks. Set it to 0 for one digest, as before.
+  `consolidationMaxChunksPerRun` chunks. Set it to 0 for no limit.
 - **A failed digest now keeps its turns for a later run.** 0.8.0 marked a failed chunk's turns as
   consolidated. On the HTTP service, a user with a stored digest summarizer, or with a fallback
   below its daily cap, gets no extractive digest, unless a database read of that lookup fails.
