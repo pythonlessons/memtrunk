@@ -162,3 +162,7 @@ An independent reviewer then reads the whole diff. The offline smoke runs of bot
   - A fold and a sweep use one lock order. The chunk search, the counts and the session inventory leave restatements out.
   - Accepted limit: on PostgreSQL, an erase of a session with 4900 restated facts takes about 50 seconds, because each promoted row enters the vector indexes again. A new issue covers it.
 - **Phases 3 and 4:** implemented in `3bfe60b`, `8146534`, `607f47d` and `6f2522d`. A prompt chooses from the newest 500 facts of its session.
+- **Final review of the whole change:** NEEDS_REVISION with two findings, then APPROVED at `ecaf7d0`.
+  - The lookup of the session facts took up to 13 seconds on PostgreSQL for a large user with a long session. It now compares integers and takes about 0.1 seconds.
+  - The deadlock test now covers the write order of a fold too.
+  - A session erase can end with a PostgreSQL deadlock while several writers fold facts. Issue 134 covers it.
