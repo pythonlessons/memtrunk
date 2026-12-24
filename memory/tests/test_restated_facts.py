@@ -419,14 +419,19 @@ async def test_a_project_delete_hands_over_to_another_project(sm, monkeypatch, k
     assert await leaks(sm, MARKS[S1]) == []
 
 
-async def test_a_purge_that_stops_part_way_leaves_nothing_on_the_next_run(sm, monkeypatch) -> None:
+# Six rows: a digest of each session, the fact and two restatements. A purge takes one row in each
+# batch, in no set order, so the test counts the rows and never names them.
+@pytest.mark.parametrize("stop", [3, 5, 7])
+async def test_a_purge_that_stops_part_way_leaves_nothing_on_the_next_run(
+    sm, monkeypatch, stop: int
+) -> None:
     for session_id in (S1, S2, S3):
         await say(sm, monkeypatch, session_id)
     real, calls = purge.lock_for_erase, []
 
     async def lock(session: Any, user_id: str) -> None:
         calls.append(user_id)
-        if len(calls) == 6:
+        if len(calls) == stop:
             raise RuntimeError("the database went away")
         await real(session, user_id)
 
@@ -434,7 +439,7 @@ async def test_a_purge_that_stops_part_way_leaves_nothing_on_the_next_run(sm, mo
     with pytest.raises(purge.MemoryPurgeError) as stopped:
         await purge.delete_by_user(sm, USER, batch=1)
     assert stopped.value.table == "session_memory"
-    assert await derived(sm) != []
+    assert await count(sm, SessionMemory, SessionMemory.userId == USER) == 8 - stop
 
     monkeypatch.setattr(purge, "lock_for_erase", real)
     await erase(sm, "purge")
@@ -646,9 +651,8 @@ async def test_a_row_that_took_the_id_of_the_target_stays_untouched(sm, monkeypa
     async def erase_and_reuse() -> None:
         await erase(sm, "session", session_id=S1)
         while target not in newcomers:
-            newcomers.append(
-                await fact(sm, f"unrelated row {len(newcomers)}", sessionId=S3, project=PROJECT)
-            )
+            # The same words, so only the identity of the earlier read tells the rows apart.
+            newcomers.append(await fact(sm, ONE, sessionId=S3, project=PROJECT))
 
     adjudicate_with(monkeypatch, erase_and_reuse)
     install(monkeypatch, Claims(), "facts")

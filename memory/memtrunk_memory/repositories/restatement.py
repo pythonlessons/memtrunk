@@ -23,7 +23,7 @@ from sqlalchemy.orm import defer
 
 from ..shared.models import MEMORY_RESTATED_TIER, MemoryConcept, SessionMemory
 from ..shared.platform.clock import now_iso
-from .erase_guard import _IDENTITY, begin_write, require_no_erase, surviving
+from .erase_guard import _IDENTITY, require_no_erase, surviving
 from .session_memory import insert_memories, not_subagent_hidden, reinforce_fact
 
 _WRITTEN: Final = "restatements"
@@ -79,7 +79,6 @@ async def fold_session(
         yield session
         return
     async with sm() as owned:
-        await begin_write(owned)
         yield owned
         await keep_targets(owned, user_id)
         await owned.commit()
