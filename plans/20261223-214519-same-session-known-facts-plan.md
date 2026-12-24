@@ -149,3 +149,10 @@ An independent reviewer then reads the whole diff. The offline smoke runs of bot
 - **Remove the shared fact.** This deletes what the other session states.
 - **Digest the other session again.** Retention can have removed its turns, and a call costs money.
 - **Store the wordings in a new column.** This needs a migration and gives the same result.
+
+## Phase outcomes
+
+- **Phases 1 and 2:** implemented in `8e2e8c0`, `88e37d4`, `558f3ff`, `ba74787` and `eb46ced`. The deep review runs on this state.
+  - A fact that a person stored directly can have entity mentions. They go with the fact. A promoted claim of a digest has none, like each other fact of a digest.
+  - Accepted limit: the two mining stages for old digests can still store a fact with sources of several sessions. They read only digests from before the current writer.
+  - Growth, with 200 sessions that state the same 20 facts on SQLite: 3980 more rows and 9 MB more.
