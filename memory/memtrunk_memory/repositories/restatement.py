@@ -169,7 +169,9 @@ async def keep_targets(session: AsyncSession, user_id: str) -> None:
     alive = await surviving(session, user_id, seen, with_hidden=True)
     lost = {own_id: target for own_id, (target, _) in written.items() if target not in alive}
     groups: dict[tuple[int, str | None], list[SessionMemory]] = {}
-    for row in await _restated(session, SessionMemory.userId == user_id, SessionMemory.id.in_(lost)):
+    for row in await _restated(
+        session, SessionMemory.userId == user_id, SessionMemory.id.in_(lost)
+    ):
         # An erase that committed in between can have handed this row over already.
         if row.supersededBy == lost[row.id]:
             groups.setdefault((lost[row.id], row.project), []).append(row)
@@ -236,9 +238,7 @@ async def _doomed_row(
     return state
 
 
-async def _restated(
-    session: AsyncSession, *predicates: ColumnElement[bool]
-) -> list[SessionMemory]:
+async def _restated(session: AsyncSession, *predicates: ColumnElement[bool]) -> list[SessionMemory]:
     statement = (
         select(SessionMemory)
         .options(defer(SessionMemory.embedding))
