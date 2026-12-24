@@ -1,7 +1,7 @@
 """The extension ``status()`` report in the ``selection`` block of ``GET /healthz``.
 
 These tests pin the sanitiser for the optional report. They also pin that a failed, slow, hung or
-endless report does not break the probe.
+endless report does not break the probe. They pin the production time limit too.
 """
 
 from __future__ import annotations
@@ -29,6 +29,9 @@ from tests.healthz_selection_support import (  # noqa: F401 (the fixture is auto
     stand_in_places,
 )
 from tests.service_support import ServiceFactory
+
+# Read at import, because the autouse fixture replaces the value for each test.
+PRODUCTION_STATUS_TIMEOUT_S = selection_health.STATUS_TIMEOUT_S
 
 
 class _Endless(dict):
@@ -166,6 +169,24 @@ async def test_a_report_that_fails_or_is_empty_leaves_the_field_out(
     assert "secret-detail" not in response.text + caplog.text
 
 
+async def test_the_production_time_limit_lets_a_provider_that_answers_at_once_report(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(selection_health, "STATUS_TIMEOUT_S", PRODUCTION_STATUS_TIMEOUT_S)
+    wait_for, limits = asyncio.wait_for, []
+
+    async def recording_wait_for(awaitable: Any, timeout: float | None) -> Any:
+        limits.append(timeout)
+        return await wait_for(awaitable, 30.0)  # a late thread start must not fail the test
+
+    monkeypatch.setattr(asyncio, "wait_for", recording_wait_for)
+    _hold_seat(monkeypatch, _Reporting({"good": 1}))
+    assert (await selection_block())["extension"] == {"good": 1}
+    assert len(limits) == 1, f"the probe must wait once with a time limit, got {limits}"
+    assert limits[0] is not None, "the probe waits with no time limit"
+    assert 0.1 <= limits[0] <= 1.0, f"the production time limit is out of range: {limits[0]}"
+
+
 async def test_a_hung_status_holds_one_thread_and_leaves_the_default_executor_free(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -174,9 +195,11 @@ async def test_a_hung_status_holds_one_thread_and_leaves_the_default_executor_fr
     _hold_seat(monkeypatch, provider)
     try:
         assert "extension" not in await selection_block()
+        first_call = selection_health._inflight
         monkeypatch.setattr(selection_health, "STATUS_TIMEOUT_S", 0.02)
         for _ in range(49):
             assert "extension" not in await selection_block()
+            assert selection_health._inflight is first_call, "a probe replaced the in-flight call"
         assert provider.entered.wait(30)
         assert provider.calls == 1
         assert await asyncio.wait_for(asyncio.to_thread(lambda: 42), 30.0) == 42

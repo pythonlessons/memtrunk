@@ -79,3 +79,8 @@ All commands run in `memory/` of the worktree with `MEMTRUNK_MEMORY_EXTENSIONS=o
 ## Risks and follow-ups
 
 - The test for issue 73 reads how the probe waits. A change from `asyncio.wait_for` to another wait makes the test fail, and then the test needs an update.
+
+## Phase outcome
+
+- Phase 1: APPROVED. The split is a pure move. The two test files passed 46 of 46 tests, as the old file did.
+- Phase 2: APPROVED. The files are the status test file and `CHANGELOG.md`. The two test files passed 47 of 47 tests. All four negative controls failed as planned.
