@@ -28,7 +28,13 @@ from ..shared.runtime_config import (
     SUBAGENT_TURN_FACTS_USER_IDS_MAX,
     is_valid_turn_facts_user_id,
 )
-from ..shared.settings_recall_limits import MAX_LEXICAL_ROWS, MAX_LEXICAL_TERMS, MAX_RECALL_MS
+from ..shared.settings_recall_limits import (
+    MAX_LEXICAL_ROWS,
+    MAX_LEXICAL_TERMS,
+    MAX_RECALL_CONCURRENT,
+    MAX_RECALL_MS,
+    MAX_RECALL_WAIT_MS,
+)
 from ..shared.text_scrub import REDACTED
 from .envelope import AdminCall, AdminResult, AuditEvent, MemoryActor, MemoryAdminError
 from .settings_view import (
@@ -98,6 +104,8 @@ def _validate_recall_limits(updates: dict[str, Any]) -> None:
     """Refuse a bad value of a recall limit before it is stored. Null follows the env value."""
     for key, hi in (
         ("memoryRecallMaxMs", MAX_RECALL_MS),
+        ("memoryRecallMaxConcurrent", MAX_RECALL_CONCURRENT),
+        ("memoryRecallMaxWaitMs", MAX_RECALL_WAIT_MS),
         ("memoryLexicalMaxTerms", MAX_LEXICAL_TERMS),
         ("memoryLexicalMaxRows", MAX_LEXICAL_ROWS),
     ):

@@ -6,7 +6,13 @@
 from __future__ import annotations
 
 from .knob_spec import Knob
-from .settings_recall_limits import MAX_LEXICAL_ROWS, MAX_LEXICAL_TERMS, MAX_RECALL_MS
+from .settings_recall_limits import (
+    MAX_LEXICAL_ROWS,
+    MAX_LEXICAL_TERMS,
+    MAX_RECALL_CONCURRENT,
+    MAX_RECALL_MS,
+    MAX_RECALL_WAIT_MS,
+)
 
 RECALL_LIMIT_KNOBS: tuple[Knob, ...] = (
     Knob(
@@ -24,6 +30,22 @@ RECALL_LIMIT_KNOBS: tuple[Knob, ...] = (
         kind="int",
         lo=0,
         hi=MAX_RECALL_MS,
+        optional=True,
+    ),
+    Knob(
+        key="memoryRecallMaxConcurrent",
+        settings_attr="memory_recall_max_concurrent",
+        kind="int",
+        lo=0,
+        hi=MAX_RECALL_CONCURRENT,
+        optional=True,
+    ),
+    Knob(
+        key="memoryRecallMaxWaitMs",
+        settings_attr="memory_recall_max_wait_ms",
+        kind="int",
+        lo=0,
+        hi=MAX_RECALL_WAIT_MS,
         optional=True,
     ),
     Knob(

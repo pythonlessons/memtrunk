@@ -57,6 +57,10 @@ This page lists the changes that need action when you upgrade.
   - On SQLite, these migrations do not run. The hooks, `memtrunk mcp` and `memtrunk db upgrade`
     create the two new tables. An existing table gets none of the new indexes. For the HTTP service,
     copy the file, run `memtrunk-memory db upgrade`, then start it. That command is also one-way.
+- **Behind a transaction pooler such as PgBouncer, set `MEMORY_DATABASE_DIRECT_URL` before you
+  upgrade.** The re-embed pass and the injection signal scan now end the transaction of their lock
+  at once. Without a direct connection, the lock can stay held on a server connection of the pooler.
+  The two passes can then stop until the pooler closes that connection.
 - **`memtrunk db upgrade` is one-way for SQLite.** This release stores vectors as float32 bytes.
   The command converts the JSON vectors of an existing SQLite file.
   - An older version cannot read the converted file, so copy the file first.

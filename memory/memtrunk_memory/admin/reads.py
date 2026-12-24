@@ -89,7 +89,7 @@ from ..retrieval.recall import (
     recall,
 )
 from ..retrieval.rerank import effective_rerank_max_chars
-from ..shared import recall_limits, recall_timing
+from ..shared import recall_limits, recall_places, recall_timing
 from ..shared.knob_store import knob_snapshot
 from ..shared.models import MemoryRecallTotal
 from ..shared.runtime_config import low_confidence_floor_default
@@ -154,7 +154,7 @@ async def recall_rows(actor: MemoryActor, call: AdminCall) -> AdminResult:
     tiers = query["tiers"]
     tier_list = [t.strip() for t in tiers.split(",") if t.strip()] if tiers else None
     # Opened after the gates above, so a refused request writes no line.
-    with recall_timing.recall_line("admin"):
+    with recall_timing.recall_line("admin"), recall_places.asked_by(actor.user_id):
         work = partial(_subject_recall, subject_id, query, tier_list)
         rows = await recall_limits.within_recall_time(work, list)
     return AdminResult({"rows": rows})

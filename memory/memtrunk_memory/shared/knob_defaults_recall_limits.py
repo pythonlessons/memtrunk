@@ -10,6 +10,8 @@ from typing import Any
 RECALL_LIMIT_KNOB_DEFAULTS: dict[str, Any] = {
     "memoryRecallMaxMs": None,
     "memoryRecallStopOnDisconnect": None,
+    "memoryRecallMaxConcurrent": None,
+    "memoryRecallMaxWaitMs": None,
     "memoryLexicalMaxTerms": None,
     "memoryLexicalMaxRows": None,
 }

@@ -106,12 +106,13 @@ can be zero.
 **Symptom.** A recall takes long, or a prompt gets no memory because its recall reached the deadline.
 
 **Cause.** The time can go to the search, the reranker, a database connection or a busy recall thread.
+It can also go to the wait for a free recall place.
 
 **Fix.** Find the timing line of the recall in the service log. It starts with
 `[memory] recall timing`. This example has invented numbers:
 
 ```text
-[memory] recall timing block request_ms=184.20 scope_ms=3.10 total_ms=171.40 gather_wall_ms=96.30 lexical_ms=21.50 query_embed_ms=38.00 dense_parent_ms=44.10 dense_chunk_ms=12.70 concept_ms=8.20 fusion_ms=0.30 fetch_memories_ms=6.90 rerank_ms=52.60 reselect_embeddings_ms=0.00 finalize_ms=0.80 session_vote_ms=4.10 temporal_boost_ms=0.00 gate_score_ms=0.00 render_ms=0.00 select_ms=5.20 pool_wait_ms=2.40 executor_wait_ms=1.10 recalls=1 pool_checkouts=11 rows=8 dense_skip=0 rerank_fail=0 fail=0 deadline=0 cancel=0
+[memory] recall timing block request_ms=184.20 scope_ms=3.10 total_ms=171.40 gather_wall_ms=96.30 lexical_ms=21.50 query_embed_ms=38.00 dense_parent_ms=44.10 dense_chunk_ms=12.70 concept_ms=8.20 fusion_ms=0.30 fetch_memories_ms=6.90 rerank_ms=52.60 reselect_embeddings_ms=0.00 finalize_ms=0.80 session_vote_ms=4.10 temporal_boost_ms=0.00 gate_score_ms=0.00 render_ms=0.00 select_ms=5.20 pool_wait_ms=2.40 executor_wait_ms=1.10 place_wait_ms=0.00 recalls=1 pool_checkouts=11 rows=8 dense_skip=0 rerank_fail=0 fail=0 deadline=0 cancel=0 busy=0
 ```
 
 The word after `timing` names the entry point:
@@ -137,9 +138,11 @@ Every line has every field. A field that does not apply is 0. Times are in milli
 | `gate_score_ms`, `render_ms` | The relevance gate and the rendering. Only `mcp` sets them |
 | `pool_wait_ms`, `pool_checkouts` | The time to get database connections from the pool, and their number |
 | `executor_wait_ms` | The time that embedding and rerank calls waited for a recall thread |
+| `place_wait_ms` | The time that `recall()` waited for a place. `total_ms` does not hold it |
 | `recalls`, `rows` | The number of `recall()` runs and of the rows that they returned |
 | `dense_skip`, `rerank_fail` | 1 when recall ran without dense search, or without the reranker |
 | `fail`, `deadline`, `cancel` | 1 when the request failed, reached its deadline or was cancelled |
+| `busy` | 1 when a recall got no place within `memoryRecallMaxWaitMs` |
 
 With two or more `recall()` runs, each stage holds their sum.
 
@@ -151,10 +154,13 @@ time each count their own wait, so a wait can be longer than `request_ms`.
   raise it while connections are free. SQLite reports 0 for both pool fields.
 - If `executor_wait_ms` is high, raise `MEMORY_RECALL_EXECUTOR_WORKERS`.
 - If `lexical_ms` is high on PostgreSQL, set `memoryLexicalMaxRows` or `memoryLexicalMaxTerms`.
+- If `place_wait_ms` is high or `busy` is 1, the recalls wait for a place. Raise
+  `memoryRecallMaxConcurrent` when the server has room for more searches.
+- If every stage is slow while many recalls run, set `memoryRecallMaxConcurrent`.
 - To bound the time of each recall, set `memoryRecallMaxMs`. To stop a recall that no client waits
   for, set `memoryRecallStopOnDisconnect`.
 
-All four settings are off by default. See
+All six settings are off by default. See
 [Limits of the work of one recall](how-it-works.md#limits-of-the-work-of-one-recall).
 
 A request that only repeats a saved block writes no line. A request that a setting or a consent

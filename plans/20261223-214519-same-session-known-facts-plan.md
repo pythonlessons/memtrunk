@@ -156,3 +156,9 @@ An independent reviewer then reads the whole diff. The offline smoke runs of bot
   - A fact that a person stored directly can have entity mentions. They go with the fact. A promoted claim of a digest has none, like each other fact of a digest.
   - Accepted limit: the two mining stages for old digests can still store a fact with sources of several sessions. They read only digests from before the current writer.
   - Growth, with 200 sessions that state the same 20 facts on SQLite: 3980 more rows and 9 MB more.
+- **First deep review:** NEEDS_REVISION with six MAJOR findings. The fixes are in `c046192`, `8792ac1` and `699a7e6`.
+  - The handover now reads and writes in bulk. Before, its time grew with the square of the number of facts.
+  - When the target of a fold or of a correction is gone, the writer stores nothing. A discarded digest runs again. This replaces the promotion that phase 1 had for this race.
+  - A fold and a sweep use one lock order. The chunk search, the counts and the session inventory leave restatements out.
+  - Accepted limit: on PostgreSQL, an erase of a session with 4900 restated facts takes about 50 seconds, because each promoted row enters the vector indexes again. A new issue covers it.
+- **Phases 3 and 4:** implemented in `3bfe60b`, `8146534`, `607f47d` and `6f2522d`. A prompt chooses from the newest 500 facts of its session.
