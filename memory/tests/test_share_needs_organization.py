@@ -6,22 +6,27 @@ admin operations that a console calls.
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from typing import Any
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from memtrunk_memory import api
 from memtrunk_memory.admin.projects import SHARE_NEEDS_ORGANIZATION
 from memtrunk_memory.injection import recall_injection
+from memtrunk_memory.injection.loop_reading import execute_service_hop
 from memtrunk_memory.repositories import memory_project_share, principals
 from memtrunk_memory.repositories import purge as purge_repo
 from memtrunk_memory.shared import knob_store
-from memtrunk_memory.shared.models import MemoryProjectShare
+from memtrunk_memory.shared.memory_service_wire import HopServiceRequest
+from memtrunk_memory.shared.models import MemoryProjectShare, MemorySetting
 from memtrunk_memory.shared.platform.engine import get_memory_sessionmaker
 from memtrunk_memory.shared.principal import OrgSnapshot, PrincipalSnapshot, same_organization
+from memtrunk_memory.shared.runtime_config import bool_setting
 from memtrunk_memory.shared.settings import get_memory_settings
+from tests.service_support import AUTH, ServiceFactory
 from tests.test_ledger_erase_forms import _principal
 from tests.test_recall_loop_scope import (  # noqa: F401
     PROJECT,
@@ -196,15 +201,33 @@ async def test_the_stored_row_of_a_person_without_an_organization_blocks_nobody(
     assert await _members() == {ANN, BOB}
 
 
-async def test_a_member_of_another_organization_still_refuses_the_join():
-    await _people(ann="org-2", bob="org-1")
+async def _join_answer(how: str) -> str:
+    """Everything that one join of BOB to PROJECT returns, as bytes would show it."""
+    actor = _actor(BOB, "org-1")
+    if how == "manual":
+        body = {"project": PROJECT, "state": "on"}
+        result = await api.memory_admin_call("projects.share", actor, body=body)
+    else:
+        body = {"oldProject": ALIAS, "newProject": PROJECT}
+        result = await api.memory_admin_call("projects.share_fan_out", actor, body=body)
+    events = [(e.action, e.before, e.after) for e in result.audit]
+    return json.dumps([result.body, events], sort_keys=True)
+
+
+@pytest.mark.parametrize("other_org", ["org-2", None, "no-principal"])
+@pytest.mark.parametrize("how", ["manual", "automatic"])
+async def test_the_answer_to_a_join_depends_on_the_caller_alone(how, other_org):
+    await _people(bob="org-1")
+    await _stored_rows(BOB, project=ALIAS)
+    alone = await _join_answer(how)
+    async with get_memory_sessionmaker()() as session, session.begin():
+        await memory_project_share.remove(session, PROJECT, BOB)
+    if other_org != "no-principal":
+        await _people(ann=other_org)
     await _stored_rows(ANN)
 
-    with pytest.raises(api.MemoryAdminError) as raised:
-        await _switch(_actor(BOB, "org-1"), "on")
-
-    assert raised.value.status_code == 400
-    assert raised.value.detail != SHARE_NEEDS_ORGANIZATION
+    assert await _join_answer(how) == alone
+    assert await _members() == {ANN, BOB}
 
 
 async def test_the_automatic_join_carries_a_membership_to_the_other_project_key():
@@ -327,3 +350,110 @@ async def test_the_admin_switch_still_answers_first():
         await _switch(_actor(ANN, None), "on")
 
     assert "disabled by your administrator" in str(raised.value.detail)
+
+
+async def test_stored_pool_rows_wait_for_the_switch_and_a_leave_works_without_it(db_session):
+    await _people(ann="org-1", bob="org-1")
+    await _stored_rows(ANN, BOB)
+    await _seed_one_row_each(db_session)
+    await knob_store.set_knobs({"memoryProjectSharingEnabled": False})
+
+    assert not any(_found(text, {"bee"}) for text in await _recalled(ANN))
+    assert await _members() == {ANN, BOB}
+
+    await knob_store.set_knobs({"memoryProjectSharingEnabled": True})
+    assert all(_found(text, {"bee"}) for text in await _recalled(ANN))
+
+    await knob_store.set_knobs({"memoryProjectSharingEnabled": False})
+    assert (await _switch(_actor(ANN, "org-1"), "off"))["shared"] is False
+    assert await _members() == {BOB}
+
+
+async def test_an_install_without_a_stored_switch_shares_nothing(db_session):
+    async with get_memory_sessionmaker()() as session, session.begin():
+        await session.execute(
+            delete(MemorySetting).where(MemorySetting.key == "memoryProjectSharingEnabled")
+        )
+    await knob_store.reload()
+    await _people(ann="org-1", bob="org-1")
+    await _stored_rows(ANN, BOB)
+    await _seed_one_row_each(db_session)
+
+    assert not any(_found(text, {"bee"}) for text in await _recalled(ANN))
+    with pytest.raises(api.MemoryAdminError):
+        await _switch(_actor(ANN, "org-1"), "on", ALIAS)
+
+
+async def test_the_call_of_the_upgrade_notes_keeps_sharing_on(
+    db_session, make_service: ServiceFactory
+):
+    await knob_store.set_knobs({"memoryProjectSharingEnabled": False})
+    client = await make_service()
+    operator = {
+        "user_id": "op",
+        "role": "master_admin",
+        "auth_enabled": False,
+        "can_read_all": True,
+        "is_master_admin": True,
+        "read_only": False,
+        "impersonating": False,
+    }
+
+    response = await client.put(
+        "/v1/admin/settings",
+        headers=AUTH | {"X-Memory-Actor": json.dumps(operator)},
+        json={"updates": {"memoryProjectSharingEnabled": True}},
+    )
+
+    assert response.status_code == 200
+    assert bool_setting("memoryProjectSharingEnabled") is True
+
+
+CAM, DEE = "cam", "dee"
+GROUPS = {ANN: "org-1", BOB: "org-1", CAM: "org-2", DEE: "org-2"}
+
+
+async def _everything_of(user_id: str) -> str:
+    """Each use of the shared memory for *user_id*: recall, replay, side request and hop."""
+    pin = f"pin-{user_id}"
+    first = await _recall(user_id=user_id, query_text=QUESTION, pin_key=pin)
+    replay = await _recall(user_id=user_id, query_text=QUESTION, pin_key=pin)
+    side = await _recall(user_id=user_id, query_text=QUESTION, pin_key=pin, is_side_request=True)
+    values = first.loop | {"query": QUESTION, "seen_ids": [], "ledger": None}
+    hop = await execute_service_hop(HopServiceRequest.from_wire_dict(values))
+    tool = await recall_injection.execute_mcp_recall(
+        user_id=user_id, query=QUESTION, project=PROJECT
+    )
+    await recall_injection.drain_pending_writes()
+    replies = (first, replay, side)
+    texts = [reply.block or "" for reply in replies]
+    texts += [entry["text"] for reply in replies for entry in reply.replay]
+    return "".join([*texts, hop.rendered or "", tool["formatted"]])
+
+
+async def _assert_groups(groups: dict[str, str]) -> None:
+    for user_id, org_id in groups.items():
+        group = {other for other, org in groups.items() if org == org_id}
+        text = await _everything_of(user_id)
+        assert _found(text, {f"of-{other}" for other in groups}) == {f"of-{m}" for m in group}
+        reader = _actor(user_id, org_id)
+        body = (await api.memory_admin_call("reads.overview", reader, body=OVERVIEW)).body
+        assert set(body["projectShareMemberIds"][PROJECT]) == group - {user_id}
+
+
+async def test_two_organizations_on_one_project_key_each_share_in_their_own_group(db_session):
+    await _configure(memoryProjectSharingEnabled=True, memoryLedgerEnabled=True)
+    await _people(**GROUPS)
+    for user_id, org_id in GROUPS.items():
+        assert await _switch(_actor(user_id, org_id), "on", ALIAS) is not None
+        assert await _fan_out(_actor(user_id, org_id)) is True
+    await _seed(
+        db_session,
+        *(_row(f"of-{user_id}", user_id=user_id, session_id=f"s-{user_id}") for user_id in GROUPS),
+    )
+    await _assert_groups(GROUPS)
+
+    for moved in ({BOB: "org-2"}, {BOB: "org-1", CAM: "org-1"}):
+        groups = GROUPS | moved
+        await _people(**groups)
+        await _assert_groups(groups)

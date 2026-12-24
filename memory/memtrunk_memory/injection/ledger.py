@@ -34,7 +34,7 @@ from ..shared.platform import metrics
 from ..shared.recall_content import agent_reported_recall_enabled
 from ..shared.runtime_config import get_settings, int_setting
 from . import ledger_erase
-from .ledger_erase import RowSources
+from .ledger_erase import RowSources, ShareRecord
 from .placement import place_block
 
 # Sessions: a hard cap on how many (user_id, pin_key) ledgers may be held at
@@ -86,6 +86,8 @@ class SessionLedger:
     # The users whose rows the entries hold, beside the user of the ledger key.
     owners: set[str] = field(default_factory=set)
     unknown_owners: bool = False
+    # One record for each row of another person. Each replay checks them.
+    shares: set[ShareRecord] = field(default_factory=set)
     # The consent start of each agent report in the entries. None is the start in local mode.
     agent_starts: set[str | None] = field(default_factory=set)
     updated_at: float = field(default_factory=time.monotonic)
@@ -326,10 +328,12 @@ def append_entry(
             return False
         ledger = ensure_ledger(user_id=user_id, pin_key=pin_key)
         ledger.entries.append(entry)
-        if sources.owners is None:
+        # An owner without a record in this save is unknown, also when an older record names them.
+        recorded = {user_id, *(share.member for share in sources.shares)}
+        if sources.owners is None or not recorded.issuperset(sources.owners):
             ledger.unknown_owners = True
-        else:
-            ledger.owners.update(sources.owners)
+        ledger.owners.update(sources.owners or ())
+        ledger.shares.update(sources.shares)
         ledger.agent_starts.update(sources.agent_starts)
         ledger.messages_len_at_write = messages_len
         ledger.anchor_hash = anchor_hash
@@ -392,6 +396,7 @@ def append_hop_entry(
     that no hop filled, the save is refused while recall of agent reports is on, because the
     ledger could not record the consent of a report. With that setting off, the save is refused
     when any erase ran in the last 10 minutes, and each later erase of any user drops the ledger.
+    With auth on, the next request does not replay such a ledger, because no check can cover it.
     """
     if (sources is None or sources.since is None) and agent_reported_recall_enabled():
         return False
@@ -491,7 +496,10 @@ def seed_from_parent(
         messages_len=len(messages),
         anchor_hash=canonical_turn_hash(messages[0]),
         sources=RowSources(
-            None if parent.unknown_owners else parent.owners, since, parent.agent_starts
+            None if parent.unknown_owners else parent.owners,
+            since,
+            parent.agent_starts,
+            parent.shares,
         ),
     ):
         return None

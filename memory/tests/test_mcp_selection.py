@@ -156,7 +156,10 @@ def _original_result(rows: list[dict[str, Any]]) -> dict[str, Any]:
     """The result that the original code builds for *rows*, written without the code under test."""
     block = injection_module.build_recalled_memory_block_with_ids(rows, now=None)
     return {
-        "items": [{field: row.get(field) for field in ri._MCP_ITEM_FIELDS} for row in rows],
+        "items": [
+            {field: row.get(field) for field in ri._MCP_ITEM_FIELDS} | {"shared": False}
+            for row in rows
+        ],
         "formatted": block.text or "",
         "project": PROJECT,
         "scopeBlocked": False,

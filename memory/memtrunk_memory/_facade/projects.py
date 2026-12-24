@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from ..repositories.memory_project_share import (
     is_member as project_share_is_member,
-    is_org_compatible as project_share_is_org_compatible,
     join as project_share_join,
     leave as project_share_leave,
     list_members as project_share_list_members,
@@ -22,7 +21,6 @@ from ..repositories.project_memory_sources import (
 __all__: list[str] = [
     "known_source_keys_by_project",
     "project_share_is_member",
-    "project_share_is_org_compatible",
     "project_share_join",
     "project_share_leave",
     "project_share_list_for_user",
