@@ -1,6 +1,6 @@
 # Completion report: a shared item names the project of the request
 
-**Plan:** `plans/20261224-184500-shared-item-project-plan.md`
+**Plan:** the plan file with the same name
 **Branch:** `fix/shared-item-project`
 **Review:** APPROVED, no revision cycle
 
