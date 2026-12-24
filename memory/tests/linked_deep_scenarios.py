@@ -11,32 +11,39 @@ from collections.abc import Awaitable, Callable
 import pytest
 from sqlalchemy import delete, update
 
+from memtrunk_memory.ingestion import consolidation
 from memtrunk_memory.repositories import agent_report as report_repository
 from memtrunk_memory.shared.models import MemoryPrincipal, MemoryPrincipalProject, SessionMemory
 from tests.erase_race_support import (
     PROJECT,
     USER,
+    Model,
     Sessionmaker,
     count,
+    install,
     report_attempt,
     seed_report_run,
+    seed_turns,
     stored,
 )
 from tests.held_call_scenarios import _held, nothing_written
 from tests.held_call_support import Calls, add_principal, job_states, unmined_digests
+from tests.settings_support import reset_settings_caches
 
 GIT = "git:example.test/o/r"
 PARENT = "/w"
+LINKED_DIRECTORY = "/w/r"
+SUBFOLDER = "/w/r/sub"
 _REFUSED = "ineligible"
 
 
 async def link(sm: Sessionmaker) -> None:
-    """Link the project of the writers to the git key."""
+    """Link the project of the writers, and the directory above the subfolder, to the git key."""
     async with sm() as session, session.begin():
         await session.execute(
             update(MemoryPrincipal)
             .where(MemoryPrincipal.userId == USER)
-            .values(links={PROJECT: GIT})
+            .values(links={PROJECT: GIT, LINKED_DIRECTORY: GIT})
         )
 
 
@@ -122,13 +129,40 @@ async def own_setting_wins(sm: Sessionmaker, monkeypatch: pytest.MonkeyPatch, pl
         assert [status for status, _reason in await job_states(sm)] == ["done"]
 
 
+async def subfolder_digest(
+    sm: Sessionmaker, monkeypatch: pytest.MonkeyPatch, switched_off: bool
+) -> None:
+    """A session below a linked directory inherits Deep memory from the folder above it."""
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    reset_settings_caches()
+    await add_principal(sm)
+    await inherit_from_the_parent(sm)
+    await link(sm)
+    if switched_off:
+        await switch_git_off(sm)
+    await seed_turns(sm, project=SUBFOLDER)
+    model = Model()
+    install(monkeypatch, model, "digest")
+
+    await consolidation.consolidate_working_to_episodic(sm)
+
+    assert model.calls == ([] if switched_off else ["digest"])
+    assert [reason for _status, reason in await job_states(sm)] == [
+        "gate_off" if switched_off else None
+    ]
+
+
 async def report_persist(
-    sm: Sessionmaker, monkeypatch: pytest.MonkeyPatch, commit: str | None
+    sm: Sessionmaker,
+    monkeypatch: pytest.MonkeyPatch,
+    commit: str | None,
+    *,
+    project: str = PROJECT,
 ) -> None:
     """One paid agent report through the fence and ``persist``. With *commit* the linked key goes
     off inside the model call, and no report is stored."""
     await add_principal(sm)
-    run = await seed_report_run(sm)
+    run = await seed_report_run(sm, project=project)
     await inherit_from_the_parent(sm)
     real = report_repository.enrollment
     if commit:
@@ -143,7 +177,7 @@ async def report_persist(
 
     reports = await count(sm, SessionMemory, SessionMemory.tier == "agent_reported")
     async with sm() as session:
-        enrolled = await real(session, user_id=USER, project=PROJECT)
+        enrolled = await real(session, user_id=USER, project=project)
     if commit:
         assert (reports, enrolled) == (0, None)
         assert status != "completed"

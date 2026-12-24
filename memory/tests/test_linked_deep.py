@@ -12,7 +12,8 @@ from tests import linked_deep_scenarios as scenarios
 from tests.test_erase_during_model_call import db_path, sm  # noqa: F401 (fixtures)
 
 WORK, CLONE, OTHER, GIT = "/w/r", "/x/r", "/w/other", "git:example.test/o/r"
-LINKS = {WORK: GIT, CLONE: GIT}
+SUB, VENDOR, VENDOR_GIT = "/w/r/sub", "/w/r/vendor", "git:example.test/o/v"
+LINKS = {WORK: GIT, CLONE: GIT, VENDOR: VENDOR_GIT}
 PLACES = ("digest", "mining", "report", "turns", "shadow")
 
 
@@ -41,6 +42,27 @@ PLACES = ("digest", "mining", "report", "turns", "shadow")
         (WORK, {GIT}, {"/w"}, True, False),
         # A project with no link does not look at the group.
         (OTHER, {"/w"}, {GIT}, False, True),
+        ("/w/rx", {"/w"}, {GIT}, False, True),
+        # A subfolder belongs to the repository of its nearest linked directory.
+        (SUB, {"/w"}, {GIT}, False, False),
+        (SUB, set(), {GIT}, True, False),
+        ("/w/r/a/b", {"/w"}, {GIT}, False, False),
+        (SUB, {"/w"}, {CLONE}, False, False),
+        (SUB, {"/w"}, {"/x"}, False, False),
+        # A setting at least as near as the linked directory wins.
+        (SUB, {SUB}, {GIT}, False, True),
+        (SUB, {WORK}, {GIT}, False, True),
+        (SUB, {WORK}, {CLONE}, False, True),
+        ("/w/r/a/b", {"/w/r/a"}, {GIT}, False, True),
+        (SUB, {"/w"}, {WORK}, False, False),
+        # A setting of a subfolder of a linked key is not a setting of the repository.
+        (SUB, {"/w"}, {"/x/r/sub"}, False, True),
+        (WORK, {"/w"}, {"/x/r/sub"}, False, True),
+        # A linked key that is on turns nothing on for a subfolder.
+        (SUB, {GIT}, set(), False, False),
+        # A nested repository has its own group, and the outer one does not decide for it.
+        ("/w/r/vendor/x", {WORK}, {GIT}, False, True),
+        ("/w/r/vendor/x", {WORK}, {VENDOR_GIT}, False, False),
     ],
 )
 def test_the_rule_of_a_linked_project(
@@ -94,3 +116,17 @@ async def test_an_agent_report_is_not_stored_for_a_linked_project_that_is_off(
     sm, monkeypatch, commit: str | None
 ) -> None:
     await scenarios.report_persist(sm, monkeypatch, commit)
+
+
+@pytest.mark.parametrize("switched_off", [True, False], ids=["git_off", "control"])
+async def test_the_worker_skips_a_subfolder_of_a_linked_directory(
+    sm, monkeypatch, switched_off: bool
+) -> None:
+    await scenarios.subfolder_digest(sm, monkeypatch, switched_off)
+
+
+@pytest.mark.parametrize("commit", [None, *scenarios.COMMITS])
+async def test_no_agent_report_is_stored_for_a_subfolder_of_a_linked_directory(
+    sm, monkeypatch, commit: str | None
+) -> None:
+    await scenarios.report_persist(sm, monkeypatch, commit, project=scenarios.SUBFOLDER)

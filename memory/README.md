@@ -258,10 +258,14 @@ stays stored and searchable, and retention can expire it. The answers of the ass
 digested. A turn that a person typed and that starts like such a text is not digested either.
 
 **A Deep memory switch holds for linked projects.** The project links of a user map a path to a git
-key, so one repository can have several project keys. The worker decides in this order:
+key, so one repository can have several project keys. A subfolder of a linked directory belongs to
+the same repository. The linked directory of a project is the project itself, or its nearest parent
+folder that has a link. The worker decides in this order:
 
-1. A setting of the project itself wins, on or off.
-2. A linked key that is off, by its own setting or by a parent folder, turns the project off.
+1. A setting that is at least as near as the linked directory wins, on or off. This is a setting of
+   the project, or of a parent folder at or below the linked directory.
+2. A key that is linked through that directory and that is off, by its own setting or by a parent
+   folder, turns the project off. A setting of a subfolder of such a key does not count.
 3. Else the nearest parent folder decides, then the default of the admin.
 
 A linked key that is on turns nothing on. An admin forbid stays above all. The local engine has no
