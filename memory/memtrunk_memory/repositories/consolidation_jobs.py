@@ -303,11 +303,15 @@ async def complete(
     project: str | None = None,
     session: AsyncSession | None = None,
     remainder: bool = False,
+    failed_next: bool | None = None,
 ) -> None:
     """Mark a claimed job done. Persists *project* (resolved at process time) when given.
 
     With *remainder* the run stored a part of the session. The job goes back to ``pending`` with
     no attempt, and it waits from now, so it goes behind each job that already waits.
+
+    *failed_next* says that the counted failures belong to another project, so they stay. Then
+    ``deferrals`` with no reason holds it, and True sends that project next (``project_run``).
 
     *session*: when given, the UPDATE flushes onto it and the CALLER commits —
     job completion joins the same atomic unit as the memory writes that precede it, so a
@@ -335,6 +339,10 @@ async def complete(
             "claimedAt": None,
             "claimedBy": None,
         }
+    if failed_next is not None:
+        for kept in ("project", "attempts", *NO_REVIVES):
+            values.pop(kept, None)
+        values["deferrals"] = int(failed_next)
     stmt = update(ConsolidationJob).where(ConsolidationJob.id == job_id).values(**values)
     if session is not None:
         await session.execute(stmt)
@@ -444,7 +452,8 @@ async def release(
 
     The reasons of ``PAID_DEFER_REASONS`` count as one reason for the streak. A ``gate_off``
     release stores *project*, the project whose switch is closed. Without *project*, the stored
-    project stays. ``cancelled`` with *defer_sec* also serves a run that waits for its window.
+    project stays. It also stays on a job with counted failures, because it names the failing
+    project. ``cancelled`` with *defer_sec* also serves a run that waits for its window.
 
     *reason* is REQUIRED and must be a :data:`DeferReason` — the
     caller (consolidation.py) already knows which of the eight skip points it hit;
@@ -491,7 +500,9 @@ async def release(
         "nextAttemptAt": clock.iso_after_seconds(defer_sec) if defer_sec is not None else None,
     }
     if reason == "gate_off" and project is not _Stored.KEEP:
-        values["project"] = project
+        values["project"] = case(
+            (ConsolidationJob.attempts > 0, ConsolidationJob.project), else_=project
+        )
     if reason != "cancelled":
         values["lastDeferReason"] = reason
         values["lastDeferAt"] = clock.now_iso()

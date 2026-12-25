@@ -113,6 +113,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A digest that fails or waits for a retry now adds the spend of its model calls to the daily spend caps. This covers a stall, the time limit of a session, a cancel, a refused reply and a server error. Before, these calls did not count, so a user could pass a cap. If the cost of a call is unknown, the charge is at least the estimate of the digest, not the sum of all calls. A call that never got a connection to the server counts as zero.
 - A write that rolls back now keeps the spend of its duplicate check call. This covers a digest, the facts of an agent report, the turn facts of a subagent and the fact mining of digests. Before, the rollback could remove this spend.
 - The tests that use two slow benchmark smoke fixtures (`smoked` and `launched`) now have a time limit of 300 seconds. Before, the setup could pass the limit of 120 seconds and fail all their users.
+- The digest queue and its cost:
+  - A project whose digest always fails no longer holds back the other projects of its session. It still ends in the dead state.
+  - The fact and procedure calls of the stage that mines old digests now count for the daily spend. The stage makes no call for a user at the daily cap. When the user reaches the cap between the two calls of a digest, the digest gets no procedures.
+  - A cancel during the charge of a discarded digest now releases the job. Before, the job waited until its claim ran out.
 
 ## [0.9.1] - 2026-12-23
 

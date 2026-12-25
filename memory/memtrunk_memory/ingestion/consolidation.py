@@ -31,7 +31,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import math
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, NamedTuple
@@ -124,6 +124,7 @@ from .item_progress import (
     _ItemProgress,
     _ItemStalled,
 )
+from .mining_spend import at_daily_cap, charged_group, uncapped_digests
 from .project_run import RunTriggers, Wait, plan_job_run
 from .spend_meter import SpendMeter, current_spend_meter, spend_meter_scope
 from .statement_timeout import apply_worker_statement_timeout as _apply_worker_statement_timeout
@@ -138,7 +139,7 @@ from .summarizer import (
 from .summarizer_resolution import (
     LLM_DIGESTS_ONLY,
     _is_llm_summarizer,
-    _run_with_failover,
+    _run_with_failover,  # noqa: F401 - code outside this package reads it from here
     _run_with_failover_served,
     fallback_cap_reached,
     llm_summarizer_available_for,
@@ -402,6 +403,11 @@ def _estimate_digest_cost_usd(turns: list[dict[str, Any]], *, chunks: int) -> fl
         logger.debug(f"[MemoryConsolidation] digest cost estimate defaulted: {type(exc).__name__}")
         priced = 0.0
     return max(priced, _MIN_DIGEST_COST_USD)
+
+
+def _estimate_extraction_cost_usd(texts: list[str]) -> float:
+    """The estimate of one fact or procedure call over the digest *texts*."""
+    return _estimate_digest_cost_usd([{"content": text} for text in texts], chunks=1)
 
 
 def effective_consolidation_window_chars() -> int:
@@ -724,6 +730,8 @@ class _Runnable(NamedTuple):
     synthesis_candidates: list[Summarizer] | None
     # True when turns of the session stay for a later run, so the job goes back to the queue.
     remainder: bool = False
+    # ``Run.failed_next`` of ``project_run``.
+    failed_next: bool | None = None
 
 
 class _ProgressRelay:
@@ -1004,6 +1012,7 @@ async def _digest_and_store(
     limiter: RateLimiter | None = None,
     prefetched: _DigestPrefetch | None = None,
     remainder: bool = False,
+    failed_next: bool | None = None,
 ) -> tuple[int, str] | None:
     """Digest one claimed session and store the results, then mark the job done.
 
@@ -1074,6 +1083,7 @@ async def _digest_and_store(
     standing, which is exactly the result without synthesis rather than a lost digest.
 
     With *remainder* the job goes back to the queue in the same transaction, for the later turns.
+    *failed_next* goes to ``consolidation_jobs.complete``.
 
     *prefetched* (the ordered lookahead of ``_process_user_group``) is a digest call that
     already started for this job. The function awaits it in place of the known-facts read and the
@@ -1300,7 +1310,12 @@ async def _digest_and_store(
         )
         await _step("stamp")
         await consolidation_jobs.complete(
-            sm, job_id, project=project, session=session, remainder=remainder
+            sm,
+            job_id,
+            project=project,
+            session=session,
+            remainder=remainder,
+            failed_next=failed_next,
         )
         if digest_id is not None:
             # The graph writes stay last (lock order: repositories/graph.py). The heartbeat
@@ -1513,7 +1528,7 @@ async def _admit_claimed_jobs(
                 sm, job_id, reason=planned.reason, defer_sec=gate_defer_sec, project=planned.project
             )
             continue
-        project, turns, bounded, remainder = planned
+        project, turns, bounded, remainder, failed_next = planned
         if user_id not in daily_cost:
             try:
                 daily_cost[user_id] = await digest_spend.get_daily_cost(
@@ -1573,7 +1588,9 @@ async def _admit_claimed_jobs(
         if synthesis_on and not bounded and turns[-1]["ts"] < triggers.idle_cutoff_iso:
             synthesis = await resolve_summarizer_for_user(sm, user_id, "synthesis") or None
         runnable.append(
-            _Runnable(job, turns, project, candidates, has_llm, est, synthesis, remainder)
+            _Runnable(
+                job, turns, project, candidates, has_llm, est, synthesis, remainder, failed_next
+            )
         )
 
     return runnable, fault_alerts
@@ -1687,7 +1704,9 @@ async def _process_claimed_job(
     """Digest and store one admitted job in the digest pass; return True if consolidated."""
     from ..repositories import consolidation_jobs  # noqa: PLC0415
 
-    job, turns, project, candidates, has_llm, est, synthesis_candidates, remainder = item
+    job, turns, project, candidates, has_llm, est, synthesis_candidates, remainder, failed_next = (
+        item
+    )
     gate_defer_sec = float(cfg["consolidationGateDeferSec"])
     gate_defer_max_sec = float(cfg["consolidationGateDeferMaxSec"])
     fault_alert_threshold = int(cfg["consolidationFaultDeferAlertThreshold"])
@@ -1743,6 +1762,7 @@ async def _process_claimed_job(
                             limiter=limiter,
                             prefetched=prefetched,
                             remainder=remainder,
+                            failed_next=failed_next,
                         )
             except (MemoryGateDiscard, SourceErasedError) as exc:
                 discarded = exc
@@ -1850,13 +1870,19 @@ async def _process_claimed_job(
         # A digest without an LLM candidate can still hold the attempts of a failed synthesis.
         if has_llm or meter.attempts:
             llm_served = has_llm if meter.served_llm is None else meter.served_llm
-            await _add_digest_spend(
-                sm,
-                meter,
-                user_id=job["userId"],
-                bucket_day=bucket_day,
-                cost_usd=meter.charge(est, llm_served=llm_served),
-            )
+            try:
+                await _add_digest_spend(
+                    sm,
+                    meter,
+                    user_id=job["userId"],
+                    bucket_day=bucket_day,
+                    cost_usd=meter.charge(est, llm_served=llm_served),
+                )
+            except asyncio.CancelledError:
+                # A discarded digest still holds its claim. A stored one is done and stays done.
+                with contextlib.suppress(Exception):
+                    await consolidation_jobs.release(sm, job["id"], reason="cancelled")
+                raise
         if isinstance(discarded, SourceErasedError):
             logger.info(
                 f"[MemoryConsolidation] digest discarded, a source was erased "
@@ -2363,6 +2389,7 @@ async def consolidate_episodic_to_semantic(
     digests: list[dict[str, Any]],
     *,
     retry: set[int] | None = None,
+    paid: set[int] | None = None,
 ) -> int:
     """Extract semantic facts from *digests* (grouped per user AND project); return facts
     inserted + reinforced. Does NOT stamp the digests — the tick does, once, after
@@ -2382,7 +2409,11 @@ async def consolidate_episodic_to_semantic(
 
     A group whose digests or fold targets changed during a model call stores nothing. So does a
     group whose user or project withdrew the consent. Its digest ids go to *retry*, so the caller
-    leaves them for a later run.
+    leaves them for a later run. So do the ids of a group whose user is at the daily cap, which
+    makes no call.
+
+    Each group is charged one time for its extraction call (``mining_spend``). *paid* gets the
+    digest ids of each group whose model call was paid and whose result is stored.
     """
     if not digests:
         return 0
@@ -2395,53 +2426,65 @@ async def consolidate_episodic_to_semantic(
 
     changed = 0
     for (user_id, project), scope_digests in by_scope.items():
+        source_ids = [d["id"] for d in scope_digests]
         try:
+            if await at_daily_cap(sm, user_id):
+                if retry is not None:
+                    retry.update(source_ids)
+                continue
             candidates = await resolve_summarizer_for_user(sm, user_id, "facts")
             if not candidates:
                 continue
             texts = [scrub_for_storage(d["content"]) for d in scope_digests]
             # Before the extract call and after it, because the user can withdraw during a call.
             await require_memory_still_on(sm, user_id, project)
-            facts = await _run_with_failover(candidates, "facts", lambda s: s.extract_facts(texts))
-            await require_memory_still_on(sm, user_id, project)
-            gate_on = fact_quality_gate_enabled()
-            facts = [
-                f
-                for raw in facts
-                if (f := scrub_derived_text(raw)) and _keep_claim(f, gate_on=gate_on)
-            ]
-            if not facts:
-                continue
-            plans = await plan_tiers(
-                sm,
-                facts=[
-                    {"text": fact, "type": "fact", "confidence": _FACT_BASE_CONFIDENCE}
-                    for fact in facts
-                ],
-                procedures=[],
-                user_id=user_id,
-                event_ts=max(d["ts"] for d in scope_digests),
-                project=project,
-                hooks=_plan_hooks(),
-            )
-            source_ids = [d["id"] for d in scope_digests]
-            async with sm() as session:
-                group_changed = sum(
-                    [
-                        await apply_ingest_plan(sm, plan, source_ids=source_ids, session=session)
-                        for plan in plans
-                    ]
+            estimate = _estimate_extraction_cost_usd(texts)
+            async with charged_group(sm, user_id=user_id, estimate=estimate) as meter:
+                facts, served = await _run_with_failover_served(
+                    candidates, "facts", lambda s: s.extract_facts(texts)
                 )
-                await require_memory_on(session, user_id, project)
-                await require_sources(session, user_id, scope_digests)
-                await require_targets(session, user_id)
-                await session.commit()
-            changed += group_changed
+                meter.served_llm = _is_llm_summarizer(served)
+                await require_memory_still_on(sm, user_id, project)
+                gate_on = fact_quality_gate_enabled()
+                facts = [
+                    f
+                    for raw in facts
+                    if (f := scrub_derived_text(raw)) and _keep_claim(f, gate_on=gate_on)
+                ]
+                if facts:
+                    plans = await plan_tiers(
+                        sm,
+                        facts=[
+                            {"text": fact, "type": "fact", "confidence": _FACT_BASE_CONFIDENCE}
+                            for fact in facts
+                        ],
+                        procedures=[],
+                        user_id=user_id,
+                        event_ts=max(d["ts"] for d in scope_digests),
+                        project=project,
+                        hooks=_plan_hooks(),
+                    )
+                    async with sm() as session:
+                        group_changed = sum(
+                            [
+                                await apply_ingest_plan(
+                                    sm, plan, source_ids=source_ids, session=session
+                                )
+                                for plan in plans
+                            ]
+                        )
+                        await require_memory_on(session, user_id, project)
+                        await require_sources(session, user_id, scope_digests)
+                        await require_targets(session, user_id)
+                        await session.commit()
+                    changed += group_changed
+                if paid is not None and meter.served_llm:
+                    paid.update(source_ids)
         except (MemoryGateDiscard, SourceErasedError) as exc:
             reason = "the consent is gone" if isinstance(exc, MemoryGateDiscard) else "a row changed"
             logger.info(f"[MemoryConsolidation] semantic stage discarded, {reason}")
             if retry is not None:
-                retry.update(d["id"] for d in scope_digests)
+                retry.update(source_ids)
         except Exception as exc:  # noqa: BLE001
             logger.warn(
                 f"[MemoryConsolidation] semantic stage failed for one user: {type(exc).__name__}"
@@ -2454,6 +2497,7 @@ async def consolidate_to_procedural(
     digests: list[dict[str, Any]],
     *,
     retry: set[int] | None = None,
+    paid: Collection[int] = (),
 ) -> int:
     """Extract procedural how-to rows from *digests* (grouped per user AND project); return
     the number inserted. No dedup pass in v1 — batch stamping guarantees a
@@ -2475,6 +2519,10 @@ async def consolidate_to_procedural(
 
     A group whose user or project withdrew the consent stores nothing, and its digest ids go to
     *retry*.
+
+    A group whose user is at the daily cap makes no call, and its digest ids go to *retry*. The ids
+    in *paid* do not, because a later run would pay for their facts a second time. So the digest
+    loses its procedures. Each group is charged one time for its extraction call.
     """
     if not digests:
         return 0
@@ -2487,61 +2535,69 @@ async def consolidate_to_procedural(
 
     inserted = 0
     for (user_id, project), user_digests in by_scope.items():
+        digest_ids = [d["id"] for d in user_digests]
         try:
+            if await at_daily_cap(sm, user_id):
+                if retry is not None:
+                    retry.update(i for i in digest_ids if i not in paid)
+                continue
             candidates = await resolve_summarizer_for_user(sm, user_id, "procedures")
             if not candidates:
                 continue
             texts = [scrub_for_storage(d["content"]) for d in user_digests]
             await require_memory_still_on(sm, user_id, project)
-            procedures = await _run_with_failover(
-                candidates, "procedures", lambda s: s.extract_procedures(texts)
-            )
-            await require_memory_still_on(sm, user_id, project)
-            gate_on = fact_quality_gate_enabled()
-            procedures = [
-                p
-                for raw in procedures
-                if (p := scrub_derived_text(raw)) and _keep_claim(p, gate_on=gate_on)
-            ]
-            digest_ids = [d["id"] for d in user_digests]
-            # Several digests merge into one procedural row: take the latest event time.
-            # `ts` is a fixed-width UTC now_iso() string, so lexicographic max is chronological.
-            event_ts = max(d["ts"] for d in user_digests)
-            vecs = await embed_documents_off_loop(
-                get_embedder(), procedures, log_prefix="consolidation:procedural-tick"
-            )
-            group_inserted = 0
-            async with sm() as session:
-                for procedure, vec in zip(procedures, vecs):
-                    row_id = await _insert_derived_row(
-                        sm,
-                        {
-                            "sessionContentId": None,
-                            "userId": user_id,
-                            "sessionId": None,
-                            "ts": event_ts,
-                            "role": "procedure",
-                            "content": procedure,
-                            "embedding": vec,
-                            "importance": _PROCEDURE_BASE_IMPORTANCE,
-                            "concepts": extract_concepts(procedure),
-                            "enrichedAt": now_iso(),
-                            "tier": "procedural",
-                            "sourceIds": digest_ids,
-                            "project": project,
-                        },
-                        session=session,
-                    )
-                    if row_id is not None:
-                        group_inserted += 1
-                await require_memory_on(session, user_id, project)
-                await require_sources(session, user_id, user_digests)
-                await session.commit()
-            inserted += group_inserted
+            estimate = _estimate_extraction_cost_usd(texts)
+            async with charged_group(sm, user_id=user_id, estimate=estimate) as meter:
+                procedures, served = await _run_with_failover_served(
+                    candidates, "procedures", lambda s: s.extract_procedures(texts)
+                )
+                meter.served_llm = _is_llm_summarizer(served)
+                await require_memory_still_on(sm, user_id, project)
+                gate_on = fact_quality_gate_enabled()
+                procedures = [
+                    p
+                    for raw in procedures
+                    if (p := scrub_derived_text(raw)) and _keep_claim(p, gate_on=gate_on)
+                ]
+                # Several digests merge into one procedural row: take the latest event time.
+                # `ts` is a fixed-width UTC now_iso() string, so lexicographic max is
+                # chronological.
+                event_ts = max(d["ts"] for d in user_digests)
+                vecs = await embed_documents_off_loop(
+                    get_embedder(), procedures, log_prefix="consolidation:procedural-tick"
+                )
+                group_inserted = 0
+                async with sm() as session:
+                    for procedure, vec in zip(procedures, vecs):
+                        row_id = await _insert_derived_row(
+                            sm,
+                            {
+                                "sessionContentId": None,
+                                "userId": user_id,
+                                "sessionId": None,
+                                "ts": event_ts,
+                                "role": "procedure",
+                                "content": procedure,
+                                "embedding": vec,
+                                "importance": _PROCEDURE_BASE_IMPORTANCE,
+                                "concepts": extract_concepts(procedure),
+                                "enrichedAt": now_iso(),
+                                "tier": "procedural",
+                                "sourceIds": digest_ids,
+                                "project": project,
+                            },
+                            session=session,
+                        )
+                        if row_id is not None:
+                            group_inserted += 1
+                    await require_memory_on(session, user_id, project)
+                    await require_sources(session, user_id, user_digests)
+                    await session.commit()
+                inserted += group_inserted
         except MemoryGateDiscard:
             logger.info("[MemoryConsolidation] procedural stage discarded, the consent is gone")
             if retry is not None:
-                retry.update(d["id"] for d in user_digests)
+                retry.update(digest_ids)
         except Exception as exc:  # noqa: BLE001
             logger.warn(
                 f"[MemoryConsolidation] procedural stage failed for one user: {type(exc).__name__}"
@@ -2644,10 +2700,7 @@ async def release_own_claims(sm: async_sessionmaker[AsyncSession]) -> int:
 async def _consolidate_and_mine(sm: async_sessionmaker[AsyncSession]) -> int:
     global _tick_count
 
-    from ..repositories.session_memory import (  # noqa: PLC0415
-        get_unconsumed_digests,
-        stamp_consolidated,
-    )
+    from ..repositories.session_memory import stamp_consolidated  # noqa: PLC0415
 
     consolidated = await consolidate_working_to_episodic(sm)
     _tick_count += 1
@@ -2656,7 +2709,7 @@ async def _consolidate_and_mine(sm: async_sessionmaker[AsyncSession]) -> int:
         await decay_derived_memories(sm)
 
     try:
-        digests = await get_unconsumed_digests(sm, limit=_DIGEST_BATCH)
+        digests = await uncapped_digests(sm, limit=_DIGEST_BATCH)
     except Exception as exc:  # noqa: BLE001
         logger.warn(f"[MemoryConsolidation] digest fetch failed: {exc}")
         return consolidated
@@ -2683,10 +2736,11 @@ async def _consolidate_and_mine(sm: async_sessionmaker[AsyncSession]) -> int:
     digests = enabled_digests
 
     retry: set[int] = set()
-    await consolidate_episodic_to_semantic(sm, digests, retry=retry)
-    # Neither stage consumes a digest of a discarded group, so a later run mines it again.
+    paid: set[int] = set()
+    await consolidate_episodic_to_semantic(sm, digests, retry=retry, paid=paid)
+    # Neither stage consumes a digest of a skipped group, so a later run mines it again.
     digests = [digest for digest in digests if digest["id"] not in retry]
-    await consolidate_to_procedural(sm, digests, retry=retry)
+    await consolidate_to_procedural(sm, digests, retry=retry, paid=paid)
     digests = [digest for digest in digests if digest["id"] not in retry]
 
     try:
