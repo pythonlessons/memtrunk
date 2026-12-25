@@ -798,7 +798,7 @@ async def test_user_purge_revokes_first_and_still_drains_every_table(
 
     report = await purge.purge_user(get_memory_sessionmaker(), "a")
 
-    assert calls == [("before_erasure", "a")]
+    assert calls == [("before_erasure", "a"), *[("erase_user", "a")] * 3]
     assert report.failed_table is None
     assert report.deleted["usefulness_tool_excerpt"] == 4
     assert report.deleted["memory_usefulness_label"] == 2
