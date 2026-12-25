@@ -5,7 +5,8 @@ so each ledger records whose rows it holds. An erase of a user drops each ledger
 user. Each erase also gets a number when it ends, so that a recall that is still running at that
 time saves nothing of the user.
 
-All of this works in one process only.
+The store and the numbers are of one process. ``erase_marks`` carries an erase to the other
+processes of one PostgreSQL database.
 """
 
 from __future__ import annotations
@@ -25,8 +26,10 @@ from sqlalchemy.orm import Session, SessionTransaction
 
 # Absolute on purpose: relatively importing the top-level metrics module from inside a
 # memory/ subpackage can silently resolve to a memory-local `metrics`.
+from ..shared.ledger_gate import memory_ledger_enabled
 from ..shared.platform import metrics
 from ..shared.platform.logs import logger
+from . import erase_marks
 
 if TYPE_CHECKING:
     from .ledger import SessionLedger
@@ -67,12 +70,15 @@ class RowSources:
 
     ``owners`` None means that the owners are unknown. ``since`` None means that the writer took
     no number. ``agent_starts`` holds the consent start of each agent report in the block.
-    ``shares`` holds a record for each row of another person."""
+    ``shares`` holds a record for each row of another person. ``marks`` holds the erase marks from
+    before the first read, and None means no read. ``saves`` False means that no block is saved."""
 
     owners: Collection[str] | None = None
     since: int | None = None
     agent_starts: Collection[str | None] = ()
     shares: Collection[ShareRecord] = ()
+    marks: erase_marks.Marks | None = None
+    saves: bool = True
 
 
 def locked(func: Callable[P, R]) -> Callable[P, R]:
@@ -91,10 +97,21 @@ def erase_number() -> int:
     return _number
 
 
+async def hop_start(sources: RowSources | None) -> int:
+    """The erase number before the first read of a hop. Also take the marks for its save."""
+    since = erase_number()
+    if sources is not None and sources.saves and memory_ledger_enabled():
+        sources.marks = await erase_marks.read()
+    return since
+
+
 def is_stale(user_id: str, sources: RowSources) -> bool:
     """Whether a write of *sources* into a ledger of *user_id* must be refused.
 
-    Without a number, the write is refused when any erase ran in the last 10 minutes."""
+    Without a number, the write is refused when any erase ran in the last 10 minutes. A write
+    whose mark read failed is always refused."""
+    if sources.marks == erase_marks.FAILED:
+        return True
     if sources.since is None:
         if _erased_at is None:
             return False
@@ -247,12 +264,14 @@ async def erasing(
     *user_ids: str, unchanged: type[Exception] | tuple[()] = ()
 ) -> AsyncIterator[None]:
     """Clear the ledgers of *user_ids* when the block ends, also when it fails or is cancelled.
+    Each commit of a memory session in the block also stores their erase marks.
 
     Enter it before the erase transaction, so that it ends after the commit. An *unchanged*
     error means a certain rollback, so it clears nothing."""
     clear = True
     try:
-        yield
+        with erase_marks.holding(user_ids):
+            yield
     except unchanged:
         clear = False
         raise
@@ -263,7 +282,7 @@ async def erasing(
 
 def clear_on_commit(session: AsyncSession) -> set[str]:
     """For an erase that the caller of *session* commits. Add the erased user ids to the
-    returned set, and their ledgers clear after the outer commit."""
+    returned set. The outer commit stores their erase marks, and their ledgers clear after it."""
     sync_session = session.sync_session
     # A second call on one session is safe: the first listener that runs takes the pending ids.
     event.listen(sync_session, "before_commit", _before_commit)
@@ -276,6 +295,7 @@ def clear_on_commit(session: AsyncSession) -> set[str]:
 def _before_commit(session: Session) -> None:
     if not session.in_nested_transaction():
         session.info[_COMMITTING_KEY] = True
+        erase_marks.write(session, session.info.get(_PENDING_KEY, ()))
 
 
 def _after_commit(session: Session) -> None:
@@ -316,6 +336,7 @@ __all__ = [
     "drop_owners",
     "erase_number",
     "erasing",
+    "hop_start",
     "is_stale",
     "locked",
     "read_keys",

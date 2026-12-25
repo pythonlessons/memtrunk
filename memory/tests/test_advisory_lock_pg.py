@@ -12,6 +12,9 @@ The session erase also needs PostgreSQL for two more points. asyncpg refuses a s
 than 32767 bind parameters. A query over the source lists must not join its id set, because
 PostgreSQL can read a joined set again for each row. The scenarios are in
 session_erase_support.py.
+
+The tests in between run how an erase writes its marks (erase_mark_scenarios.py). An erase locks
+the mark rows after its advisory lock of the user, so they are the last lock of the same transaction.
 """
 
 # ruff: noqa: F811 -- the imported fixtures are requested by name
@@ -48,6 +51,7 @@ from memtrunk_memory.shared.platform.engine import get_memory_sessionmaker
 from memtrunk_memory.shared.settings import get_memory_settings
 from tests import session_erase_support as support
 from tests.capture_support import capture_turn
+from tests.erase_mark_scenarios import WRITE_CASES, mark, statements  # noqa: F401
 from tests.erase_race_support import waits_for_a_lock
 from tests.session_erase_support import PROJECT, add, derived, memory, new_user
 from tests.test_migration_revisions_pg import _dsn
@@ -55,6 +59,8 @@ from tests.test_nearest_semantic_facts_pg import (  # noqa: F401 (fixtures)
     migrated_url,
     pg_sessionmaker,
 )
+from tests.test_project_share_pg import processes, schema_template  # noqa: F401
+from tests.test_recall_loop_scope import providers  # noqa: F401
 
 _PG_URL = os.environ.get("MEMTRUNK_TEST_PG_DIRECT_URL") or ""
 pytestmark = pytest.mark.skipif(
@@ -222,6 +228,11 @@ async def test_a_release_that_finds_no_lock_gives_a_warning(key: int, warnings: 
 
     (warning,) = warnings
     assert "MEMORY_DATABASE_DIRECT_URL" in warning
+
+
+@pytest.mark.parametrize("case", WRITE_CASES, ids=lambda case: case.__name__)
+async def test_the_erase_marks_of_an_erase(processes, statements, case) -> None:
+    await case(processes, statements)
 
 
 async def test_a_session_of_more_ids_than_a_statement_can_bind_erases(pg_sessionmaker) -> None:
@@ -467,3 +478,4 @@ async def test_an_erase_that_a_real_deadlock_ends_runs_again(
     else:
         assert result.body["deletedMemories"] == 1
     assert await support.memory_ids(user) == set()
+    assert await mark(user) is not None
