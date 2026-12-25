@@ -94,8 +94,9 @@ async def _resolve_pending(session: AsyncSession, plan: IngestPlan) -> None:
     """Give each candidate that the earlier plan inserted the id of its row, and read those rows
     as targets. This transaction inserted them, so no erase can take one before the commit.
 
-    SQLite can give such a row the id of a stored target that an erase removed during a call. That
-    target is then noted as gone, so ``require_targets`` discards the write."""
+    On a SQLite file with no table rebuild yet (shared/platform/sqlite_ids.py), such a row can get
+    the id of a stored target that an erase removed during a call. That target is then noted as
+    gone, so ``require_targets`` discards the write."""
     from ..repositories.restatement import stored_rows  # noqa: PLC0415
 
     offered = [*plan.verbatim_folds, *(c for _, by_ref in plan.staged for c in by_ref.values())]

@@ -39,6 +39,8 @@ def make_old_file(file: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         old.setitem(SessionMemory.__table__.dialect_options["sqlite"], "autoincrement", False)
         MemoryBase.metadata.create_all(engine)
     engine.dispose()
+    # An install runs its file in WAL mode.
+    run_sql(file, "PRAGMA journal_mode=WAL")
     assert "AUTOINCREMENT" not in table_sql(file)
 
 

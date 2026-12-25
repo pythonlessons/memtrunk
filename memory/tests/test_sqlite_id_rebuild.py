@@ -363,6 +363,70 @@ def test_a_large_file_waits_for_db_upgrade(old_file, warnings, monkeypatch, caps
     assert snapshot(old_file)["search"] == before["search"]
 
 
+def test_a_start_leaves_a_file_above_4_mb(old_file, warnings) -> None:
+    for _ in range(50):
+        add_memory(old_file, "filler " * 14_000)
+    run_sql(old_file, "PRAGMA wal_checkpoint(TRUNCATE)")
+    assert 4 * 1024 * 1024 < old_file.stat().st_size < 8 * 1024 * 1024
+
+    run_memory_migrations_upgrade_head()
+
+    assert not _is_rebuilt(old_file) and len(warnings) == 1
+
+
+def test_a_wal_file_is_rebuilt_while_a_reader_is_open(old_file, warnings) -> None:
+    fill_old_file(old_file)
+    assert run_sql(old_file, "PRAGMA journal_mode") == [("wal",)]
+    rows = "SELECT id, content FROM session_memory ORDER BY id"
+    with closing(sqlite3.connect(old_file, isolation_level=None)) as reader:
+        reader.execute("BEGIN")
+        before = reader.execute(rows).fetchall()
+
+        run_memory_migrations_upgrade_head()
+
+        assert _is_rebuilt(old_file) and warnings == []
+        assert reader.execute(rows).fetchall() == before
+        reader.execute("COMMIT")
+        assert reader.execute(rows).fetchall() == before
+        reader.execute("DELETE FROM session_memory WHERE id = 3")
+    assert add_memory(old_file) == 4
+
+
+def test_a_file_of_an_earlier_release_gets_its_new_tables_before_the_rebuild(
+    old_file, warnings
+) -> None:
+    fill_old_file(old_file)
+    run_sql(old_file, "DROP TABLE subagent_turn_fact_run")
+    run_sql(old_file, 'ALTER TABLE session_memory DROP COLUMN "agentReportAt"')
+
+    run_memory_migrations_upgrade_head()
+
+    assert _is_rebuilt(old_file) and warnings == []
+    columns = [row[1] for row in run_sql(old_file, "PRAGMA table_info(session_memory)")]
+    assert "agentReportAt" in columns
+    assert add_memory(old_file) == 4
+
+
+@pytest.mark.parametrize("analyzed", [True, False], ids=["analyzed", "not-analyzed"])
+def test_the_rebuild_keeps_the_statistics_of_analyze(old_file, analyzed: bool) -> None:
+    fill_old_file(old_file)
+    if analyzed:
+        run_sql(old_file, "ANALYZE")
+
+    def statistics() -> list[tuple[Any, ...]] | None:
+        if not run_sql(old_file, "SELECT 1 FROM sqlite_master WHERE name = 'sqlite_stat1'"):
+            return None
+        columns = "SELECT idx, stat FROM sqlite_stat1 WHERE tbl = 'session_memory' ORDER BY idx"
+        return run_sql(old_file, columns)
+
+    before = statistics()
+    assert bool(before) == analyzed
+
+    run_memory_migrations_upgrade_head()
+
+    assert _is_rebuilt(old_file) and statistics() == before
+
+
 def test_db_upgrade_reports_a_file_that_it_cannot_rebuild(old_file, monkeypatch, capsys) -> None:
     monkeypatch.setattr(sqlite_ids, "_UPGRADE_BUSY_TIMEOUT_SEC", 0.05)
     with closing(sqlite3.connect(old_file, isolation_level=None)) as other:
@@ -372,7 +436,9 @@ def test_db_upgrade_reports_a_file_that_it_cannot_rebuild(old_file, monkeypatch,
         other.execute("ROLLBACK")
 
     assert exit_info.value.code == 1
-    assert "could not be rebuilt (OperationalError)" in capsys.readouterr().err
+    message = capsys.readouterr().err
+    assert "could not be rebuilt (OperationalError)" in message
+    assert "check the free disk space" in message
 
 
 @pytest.mark.parametrize(

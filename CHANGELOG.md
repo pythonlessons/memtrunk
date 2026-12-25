@@ -92,7 +92,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A user purge now also deletes the add-on rows that a hook stored from a turn, a memory or an injection event while the purge ran. On SQLite, a new memory no longer gets the id of a deleted memory.
   - The purge calls `erase_user` of the erasure provider three times, so a provider must be safe to repeat. A turn, a memory or an event that arrives after the purge drained its table stays until the next purge.
   - Each batch of memories deletes its chunks, concepts and entity mentions in the same transaction.
-  - An existing SQLite file gets a rebuilt memory table. See the [upgrade notes](docs/upgrading.md#upgrade-notes).
+  - An existing SQLite file gets a rebuilt memory table. A start does it for a database of 4 MB or less, and a larger one needs `db upgrade`. See the [upgrade notes](docs/upgrading.md#upgrade-notes).
 - The scale benchmark now stops with a clear error when the embedder `/healthz` answer is not a JSON object. Before, it stopped with an `AttributeError` traceback.
 - The scale benchmark now stops with a clear error when `MEMORY_EMBEDDER_URL` is not a valid URL. Before, such a URL could stop it with a traceback. The error does not show the URL.
 - The scale benchmark also stops with a clear error when `/healthz` has no model name in `model`, or a `version` that is not a string. With the reranker on, the same applies to `rerankerModel`. Before, it stopped with a traceback or took the wrong value.

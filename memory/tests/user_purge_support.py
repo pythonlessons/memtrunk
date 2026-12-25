@@ -227,10 +227,11 @@ async def check_a_stopped_purge_leaves_no_child(
     sm: Sessionmaker, monkeypatch: pytest.MonkeyPatch, clear: Callable[[], Awaitable[None]]
 ) -> None:
     """Stop the purge before each transaction from the first batch of memories to the table after
-    them, with one row in each batch. Transaction 1 is the one of the empty turn table."""
+    them, with one row in each batch. Transactions 1 and 2 are those of the empty excerpt and turn
+    tables."""
     real = purge.lock_for_erase
     stopped_in_memories = 0
-    for stop_at in range(2, 7):
+    for stop_at in range(3, 8):
         await clear()
         ids = await seed_children(sm)
         calls: list[str] = []

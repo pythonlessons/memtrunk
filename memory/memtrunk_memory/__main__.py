@@ -142,7 +142,7 @@ def _db(args: argparse.Namespace) -> int:
         except sqlite3.Error as exc:
             raise CommandError(
                 f"the SQLite file could not be rebuilt ({type(exc).__name__}). Stop each process "
-                "that uses it, then run db upgrade again"
+                "that uses it, and check the free disk space. Then run db upgrade again"
             ) from exc
         print(f"memory: {memory_current_revision()}")
         converted = convert_sqlite_vectors()

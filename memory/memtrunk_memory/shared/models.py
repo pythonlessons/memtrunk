@@ -1066,9 +1066,9 @@ class SessionMemoryArchive(MemoryBase):
     only for an owner whose session-content consent held at archive time. For any other owner
     ``contentZ``, ``codec`` and ``rawBytes`` are all NULL, and the row holds ids and metadata
     only. ``memoryId`` is the id the live row had. It is not the key, because an older SQLite
-    file can have given one id to two rows. No foreign keys (schema-wide convention), so the archive outlives the
-    capture turn named by ``sessionContentId``. The enrichment anti-join reads that column, so a
-    surviving turn is not enriched into a second live row.
+    file can have given one id to two rows. No foreign keys (schema-wide convention), so the
+    archive outlives the capture turn named by ``sessionContentId``. The enrichment anti-join
+    reads that column, so a surviving turn is not enriched into a second live row.
     """
 
     __tablename__ = "session_memory_archive"

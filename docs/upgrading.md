@@ -14,7 +14,7 @@ This page lists the changes that need action when you upgrade.
   memory to a new row. A new file no longer does that. An existing file needs a rebuild of its
   memory table. The rebuild runs in one transaction. It keeps each row, column, index, trigger and
   search result of the table.
-  - For a database of 8 MB or less, no action is necessary. The next hook or `memtrunk mcp` start
+  - For a database of 4 MB or less, no action is necessary. The next hook or `memtrunk mcp` start
     rebuilds the table.
   - For a larger database, a start changes nothing and logs one warning. Stop the memory service and run
     `memtrunk service stop`. Copy the file. Then run
@@ -22,7 +22,8 @@ This page lists the changes that need action when you upgrade.
   - The HTTP service does not rebuild at its start. Run `memtrunk-memory db upgrade` before you
     start it.
   - `db upgrade` also converts JSON vectors, and that change is one-way. See below.
-  - The rebuild needs free disk space for a second copy of the memory table.
+  - Keep free disk space of about three times the size of the database file. The file stays about
+    twice as large until `VACUUM` runs.
   - An id that SQLite used two times before the rebuild stays as it is.
 
 - **Project sharing is off by default.** `memoryProjectSharingEnabled` was on by default. An

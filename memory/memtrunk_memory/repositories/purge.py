@@ -312,7 +312,8 @@ async def delete_by_user(
     batch = min(batch, _BATCH)
     await extensions.erasure_provider().before_erasure(user_id)
     deleted = dict.fromkeys(PURGE_TABLES, 0)
-    for model in _PURGE_MODELS:
+    # A provider can delete excerpts in ``erase_user``, so a first drain counts them before that.
+    for model in (UsefulnessToolExcerpt, *_PURGE_MODELS):
         table = model.__tablename__
         try:
             await _drain(sm, model, user_id, batch, deleted)

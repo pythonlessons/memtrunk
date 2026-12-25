@@ -19,10 +19,9 @@ from .logs import logger
 _TABLE: Final = "session_memory"
 _REBUILT: Final = "session_memory_rebuilt"
 
-# Above this size, a start leaves the file to ``db upgrade``, because a hook has about 5 seconds.
-# At a load of 50 to 60, a rebuild of 8 MB took up to 2 s (800 memories with JSON vectors) and up to
-# 0.7 s (1,500 with float32 vectors). 47 MB took up to 5.5 s.
-_START_MAX_BYTES: Final = 8 * 1024 * 1024
+# Above this size, a start leaves the file to ``db upgrade``, because a recall hook has 3 seconds.
+# At a load of about 70, a rebuild of 8 MB took 3.0 to 3.7 s. So the bound is half of that size.
+_START_MAX_BYTES: Final = 4 * 1024 * 1024
 _START_BUSY_TIMEOUT_SEC: Final = 1.0
 _UPGRADE_BUSY_TIMEOUT_SEC: Final = 30.0
 
@@ -177,6 +176,9 @@ def _replace_table(conn: sqlite3.Connection) -> None:
         raise _UnknownLayout
     for (sql,) in objects:
         conn.execute(sql)
+    # The drop of the old table removed the statistics that ANALYZE stored for it.
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'sqlite_stat1'").fetchone():
+        conn.execute(f"ANALYZE {_TABLE}")
     _start_above_the_known_ids(conn)
 
 

@@ -7,10 +7,18 @@ from typing import Any
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import insert
+from sqlalchemy import delete, insert
 
 from memtrunk_memory.repositories import purge
-from memtrunk_memory.shared.models import MemoryBase, MemoryConcept, MemoryInjectionEvent
+from memtrunk_memory.shared import extensions
+from memtrunk_memory.shared.extensions import MemoryExtension
+from memtrunk_memory.shared.models import (
+    MemoryBase,
+    MemoryConcept,
+    MemoryInjectionEvent,
+    SessionMemory,
+    UsefulnessToolExcerpt,
+)
 from memtrunk_memory.shared.platform.engine import get_memory_sessionmaker
 from tests.user_purge_support import (
     CHILDREN,
@@ -19,6 +27,7 @@ from tests.user_purge_support import (
     SOURCES,
     TS,
     USER,
+    Addon,
     Sessionmaker,
     before_drain,
     check_a_hook_row_goes,
@@ -66,6 +75,49 @@ async def test_the_provider_runs_one_time_for_each_source_table_with_small_batch
     await purge.delete_by_user(sm, USER, batch=2)
 
     assert addon.calls == [(1, 3, 3), (0, 1, 3), (0, 0, 1)]
+
+
+def _excerpt() -> UsefulnessToolExcerpt:
+    return UsefulnessToolExcerpt(userId=USER, ts=TS, tool="Read", excerpt="output", createdAt=TS)
+
+
+class _ExcerptEraser(Addon):
+    """A provider that deletes a table that core drains too."""
+
+    async def erase_user(self, session, *, user_id: str) -> None:
+        owned = UsefulnessToolExcerpt.userId == user_id
+        await session.execute(delete(UsefulnessToolExcerpt).where(owned))
+        await super().erase_user(session, user_id=user_id)
+
+
+async def test_a_core_table_that_the_provider_deletes_too_keeps_its_count(sm, monkeypatch) -> None:
+    register(monkeypatch)
+    monkeypatch.setattr(extensions, "_registered", [MemoryExtension(erasure=_ExcerptEraser())])
+    await seed_sources(sm)
+    async with sm() as session, session.begin():
+        session.add_all([_excerpt() for _ in range(5)])
+
+    preview = await purge.purge_user(sm, USER, dry_run=True)
+    report = await purge.purge_user(sm, USER)
+
+    assert preview.deleted["usefulness_tool_excerpt"] == 5
+    assert report.deleted == preview.deleted
+    assert report.remaining is not None and not any(report.remaining.values())
+
+
+async def test_an_excerpt_that_arrives_after_the_first_drain_is_still_deleted(
+    sm, monkeypatch
+) -> None:
+    async def late_excerpt() -> None:
+        async with sm() as session, session.begin():
+            session.add(_excerpt())
+
+    before_drain(monkeypatch, SessionMemory, late_excerpt)
+
+    report = await purge.purge_user(sm, USER)
+
+    assert report.deleted["usefulness_tool_excerpt"] == 1
+    assert report.remaining is not None and report.remaining["usefulness_tool_excerpt"] == 0
 
 
 async def test_a_row_that_another_writer_deletes_does_not_end_the_drain_early(
