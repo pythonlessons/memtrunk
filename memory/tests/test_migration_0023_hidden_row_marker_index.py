@@ -267,15 +267,20 @@ async def test_every_count_sends_its_hidden_read_with_the_predicate_of_the_index
 
 
 @pytest.mark.parametrize(
-    "read",
+    ("read", "waiting_reads"),
     [
-        lambda: stats.tier_counts(get_memory_sessionmaker(), user_id="u1"),
-        lambda: stats.knowledge_type_counts(get_memory_sessionmaker(), user_id="u1"),
-        lambda: stats.project_counts(get_memory_sessionmaker(), user_id="u1"),
+        (lambda: stats.tier_counts(get_memory_sessionmaker(), user_id="u1"), 0),
+        (lambda: stats.knowledge_type_counts(get_memory_sessionmaker(), user_id="u1"), 0),
+        (lambda: stats.project_counts(get_memory_sessionmaker(), user_id="u1"), 1),
     ],
     ids=["tier", "knowledge-type", "project"],
 )
-async def test_the_total_read_of_a_count_carries_no_marker_term(db_engine, read) -> None:
-    """The first statement is the original read, so its covering index still serves it."""
-    first, _hidden, _restated = await _statements_of(read, db_engine)
+async def test_the_total_read_of_a_count_carries_no_marker_term(
+    db_engine, read, waiting_reads: int
+) -> None:
+    """The first statement is the original read, so its covering index still serves it. The project
+    count then reads once if a turn with no project waits."""
+    statements = [sql for sql in await _statements_of(read, db_engine) if "SAVEPOINT" not in sql]
+    first, _hidden, _restated, *waiting = statements
+    assert len(waiting) == waiting_reads
     assert "ORIGINCLASS" not in first and "SESSIONKIND" not in first

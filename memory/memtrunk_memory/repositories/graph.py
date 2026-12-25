@@ -14,11 +14,7 @@ see ``lock_wait``. Three rules prevent a deadlock, and the caller must obey them
 
 * After ``upsert_entities``, a writer writes only graph rows (entity, mention, relation).
 * A delete transaction deletes and updates all its other rows first. It calls ``close_delete``
-  as its last step. One exception: ``parked_turns.delete_parked_turns`` can run the batch delete
-  several times in one transaction, so it deletes rows while it holds the graph lock. A writer
-  that holds a row lock on such a row, such as an enrichment of another process, can then
-  deadlock with it. PostgreSQL ends one of the two. The mention pass runs again. A later sweep
-  repeats the delete.
+  as its last step.
 * A transaction that locks the graphs of several users takes them in the order of their ids.
   ``close_delete`` and ``reconcile_entities`` do that.
 

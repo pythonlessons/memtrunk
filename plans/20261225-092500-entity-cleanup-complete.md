@@ -40,6 +40,13 @@ The test machine had a load of 43 to 57. The times are for the whole delete.
 
 A bulk load with no `VACUUM` is the worst case. One count of the 20 large entities then took 4.29 s of the 5 s statement limit. The code before this change took 3.57 s there.
 
+## Together with pull request 188
+
+- The sweep of the waiting turns deletes one batch in each transaction. So no row delete follows the graph lock there.
+- A PostgreSQL test runs the real entity writer and the real sweep at the same time. It fails when two batches run in one transaction.
+- When PostgreSQL ends the sweep because of a deadlock, the sweep goes on with the other users and reports the error. The next scheduled sweep deletes the rest, by default after about one hour. A test calls the sweep a second time and checks that no row is half deleted.
+- The archive file gave 52 passed on PostgreSQL. Twelve sweep, erase, census and graph files gave 399 passed.
+
 ## Tests
 
 - Entity values, relations, entity cleanup and command on SQLite: 79 passed, from before the merge.
@@ -52,7 +59,8 @@ A bulk load with no `VACUUM` is the worst case. One count of the 20 large entiti
 
 - The first review asked for a revision. It compared all six delete paths with a simple model on 900 random graphs and found no wrong row.
 - It found that the new times made a delete slow on SQLite and stopped a retention batch on PostgreSQL. It also found that no test held the bound of 100,000 rows. All three points are fixed.
-- The second review found no fault in the code. It found that no test held two cases of the time limit of a lock wait. The test exists now.
+- The second review found no wrong result. It found that no test held two cases of the time limit of a lock wait, and one needless read. Both are fixed.
+- The third review approved the code before the merge of pull request 188.
 
 Revision cycles: 2
 

@@ -89,10 +89,10 @@ async def test_an_open_switch_wakes_the_job_and_keeps_the_turns(bed) -> None:
     assert await parked.sweep(bed) == 0
 
     assert await parked.kept(bed, ids) == ids
-    assert (
-        await parked_turns.old_parked_turns(bed, cutoff_iso=parked.NEWER, grace_cutoff_iso=None)
-        == []
+    old = await parked_turns.old_parked_turns(
+        bed, cutoff_iso=parked.NEWER, grace_cutoff_iso=None, deadline=0.0, failures=[]
     )
+    assert old == []
 
 
 async def test_a_switch_waits_for_the_delete_that_read_the_gate(bed, monkeypatch) -> None:

@@ -1,4 +1,4 @@
-"""Tier-2 live-PostgreSQL proof of the retention batch and of deletes next to graph writers.
+"""Tier-2 live-PostgreSQL proof of the archive step of the retention batch.
 
 Runs ONLY against a live Postgres bed, skipped unless MEMTRUNK_TEST_PG_DIRECT_URL is set (the
 switch of test_migration_revisions_pg.py). The SQLite tests in test_memory_archive_batch.py cannot
@@ -6,56 +6,88 @@ show that on asyncpg:
 
 * the parent delete returns the archive columns and the insert accepts the compressed bytes;
 * a failing archive write rolls the parent delete back with the rest of the batch;
-* the all-or-none content check lets an owner without consent keep ids and metadata only;
-* the graph lock of one user does not stop the delete of another user;
-* a retention delete and the enrichment mention pass leave no mention of a deleted memory;
-* the mention pass runs a timed out transaction again, and a project delete gets in between.
+* the all-or-none content check lets an owner without consent keep ids and metadata only.
+
+The second part of the file proves three more things on PostgreSQL: the erase of loose turns, the
+retention rule of enrichment and a failed read of a sweep or a count. Its cases use the ``sm``
+fixture, and the archive cases do not request it.
+
+The file also runs the cases of the memory graph in ``graph_lock_pg_cases.py``.
 """
 
-# ruff: noqa: F811 -- the imported fixtures are requested by name
+# ruff: noqa: F401, F811 -- the imported tests and fixtures are collected and requested by name
 
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import os
-from collections.abc import AsyncIterator
+import re
+from collections.abc import Iterator
 from typing import Any
 
 import asyncpg
 import pytest
 import pytest_asyncio
-from sqlalchemy import func, select, text
+from sqlalchemy import event, func, select, text
 from sqlalchemy.exc import DBAPIError
-from sqlalchemy.ext.asyncio import AsyncSession
 
-from memtrunk_memory.admin import projects as admin_projects
-from memtrunk_memory.admin.envelope import AdminCall
-from memtrunk_memory.ingestion import enrichment, mention_pass
-from memtrunk_memory.repositories import graph, lock_wait, session_memory
+from memtrunk_memory import api
+from memtrunk_memory.repositories import graph, session_memory, stats
+from memtrunk_memory.repositories.erase_guard import try_writer_lock
 from memtrunk_memory.shared import extensions
 from memtrunk_memory.shared.extensions import MemoryExtension
 from memtrunk_memory.shared.models import (
+    MemoryBase,
     MemoryConcept,
     MemoryPrincipal,
     SessionMemory,
     SessionMemoryArchive,
 )
-from memtrunk_memory.shared.platform.engine import get_memory_sessionmaker
+from memtrunk_memory.shared.platform.engine import get_memory_engine
 from memtrunk_memory.shared.settings import get_memory_settings
 from memtrunk_memory.shared.zstd_codec import decompress_text
-from tests.capture_support import insert_capture_turns
-from tests.erase_race_support import waits_for_a_lock
-from tests.graph_pg_support import (  # noqa: F401 (fixtures)
-    TS,
-    delete_project,
-    graph_state,
-    new_user,
-    seed,
-    short_timeout,
+from tests import erase_loose_turns_support as loose
+from tests import parked_expiry_support as parked
+from tests.erase_race_support import USER, configure, waits_for_a_lock
+from tests.graph_lock_pg_cases import (
+    emptied,
+    test_a_large_enrichment_batch_and_a_project_delete_both_succeed,
+    test_a_long_writer_of_one_user_does_not_stop_the_delete_of_another,
+    test_a_mention_pass_that_times_out_once_writes_in_the_second_attempt,
+    test_a_retention_delete_during_the_mention_pass_leaves_no_mention,
+    test_the_mention_pass_and_the_parked_sweep_both_succeed,
+    test_the_next_sweep_repeats_a_delete_that_a_deadlock_ended,
 )
-from tests.session_erase_support import actor
-from tests.test_entity_orphan_cleanup import _PROJECT, _memory, _store
+from tests.graph_pg_support import short_timeout
+from tests.settings_support import reset_settings_caches
+from tests.test_digest_chunk_coverage import QUIET
+from tests.test_enrichment_retention_skip import (
+    test_a_deleted_row_does_not_come_again,
+    test_a_late_turn_that_no_digest_covers_gets_its_row,
+    test_a_turn_that_no_digest_reads_is_not_made_again,
+    test_active_days_count_each_scope_on_its_own,
+    test_the_backlog_counts_leave_out_the_skipped_turns,
+    test_the_skip_rule_reads_client_text_as_the_digest_does,
+    test_the_lane_of_live_sessions_skips_the_same_turns,
+)
+from tests.test_erase_of_loose_turns import (
+    test_a_captured_turn_that_waits_for_enrichment_is_erased_too,
+    test_a_session_erase_deletes_the_chunks_of_a_turn_that_it_takes,
+    test_a_session_erase_takes_the_turns_that_follow_its_project,
+    test_an_archived_turn_places_a_later_turn,
+    test_an_erase_takes_only_the_turns_that_follow_its_project,
+    test_captured_turns_of_one_time_keep_their_order,
+    test_no_digest_reads_a_turn_of_the_erased_project,
+    test_the_project_counts_hold_the_turns_that_an_erase_takes,
+    test_the_session_counts_hold_the_turns_that_an_erase_takes,
+)
+from tests.test_erase_of_waiting_turns import (
+    test_a_session_with_every_turn_in_the_archive_is_placed,
+    test_a_turn_behind_a_captured_turn_of_another_project_stays_with_it,
+    test_a_turn_that_no_digest_read_is_erased,
+    test_a_turn_that_only_the_stored_rows_put_in_the_project_moves,
+    test_an_archived_turn_with_no_project_is_erased,
+)
 from tests.test_memory_archive_batch import (
     _delete_old,
     _principal,
@@ -68,9 +100,9 @@ from tests.test_nearest_semantic_facts_pg import (  # noqa: F401 (fixtures)
     migrated_url,
     pg_sessionmaker,
 )
+from tests.test_parked_expiry_failures import _parked_user, warnings
 
 _DIRECT_URL = os.environ.get("MEMTRUNK_TEST_PG_DIRECT_URL")
-_OLD = "2020-01-01T00:00:00.000Z"
 
 pytestmark = pytest.mark.skipif(
     not _DIRECT_URL, reason="requires MEMTRUNK_TEST_PG_DIRECT_URL (live PG bed)"
@@ -237,171 +269,218 @@ async def test_an_erase_that_waits_on_an_uncommitted_archiving_batch_leaves_no_a
     assert await _count(pg_sessionmaker, SessionMemoryArchive) == 0
 
 
-@contextlib.asynccontextmanager
-async def _writer(user: str) -> AsyncIterator[AsyncSession]:
-    """A writer transaction that holds the graph lock of *user* and commits at the end."""
-    async with get_memory_sessionmaker()() as session:
-        await graph.upsert_entities(session, user_id=user, names=["writer"], ts_iso=TS)
-        yield session
-        await session.commit()
+# --- erase of loose turns, retention rule and failed reads ----------------------------------------
 
 
-async def test_a_long_writer_of_one_user_does_not_stop_the_delete_of_another(pg_sessionmaker):
-    busy, user = new_user(), new_user()
-    await seed(user)
-
-    async with _writer(busy):
-        assert await asyncio.wait_for(delete_project(user), timeout=20) == 1
-
-    assert await graph_state(user) == ({}, set(), [])
-
-
-async def _stored(user: str, count: int) -> list[dict[str, Any]]:
-    memories = [
-        _memory(userId=user, project="/kept", content=f"We use Kept{n} here.") for n in range(count)
-    ]
-    await _store(*memories)
-    names = ("id", "userId", "content", "ts", "enrichedAt", "role", "project", "sessionId")
-    return [{name: getattr(row, name) for name in names} for row in memories]
-
-
-@pytest.mark.parametrize("deleted", [False, True], ids=["kept", "deleted"])
-async def test_a_mention_pass_that_times_out_once_writes_in_the_second_attempt(
-    pg_sessionmaker, short_timeout, monkeypatch, deleted
-):
-    monkeypatch.setattr(lock_wait, "LOCK_WAIT_MS", 0)  # the lock wait ends with the default timeout
-    user = new_user()
-    rows = await _stored(user, 2)
-    attempts: list[str] = []
-    held = get_memory_sessionmaker()()
-    await graph.lock_entity_graph(held, user, exclusive=True)
-    real = mention_pass._write
-
-    async def write(sm, user_id, group) -> None:
-        try:
-            await real(sm, user_id, group)
-        except Exception as exc:
-            attempts.append(exc.orig.sqlstate)  # type: ignore[attr-defined]
-            if deleted:
-                async with sm() as session, session.begin():
-                    await session.execute(
-                        SessionMemory.__table__.delete().where(SessionMemory.id == rows[0]["id"])
-                    )
-            await held.close()
-            raise
-
-    monkeypatch.setattr(mention_pass, "_write", write)
-
-    await mention_pass.link_batch_mentions(get_memory_sessionmaker(), rows)
-
-    assert attempts == ["57014"]
-    expected = {row["id"] for row in rows[1 if deleted else 0 :]}
-    assert (await graph_state(user))[1] == expected
-
-
-async def test_a_large_enrichment_batch_and_a_project_delete_both_succeed(
-    pg_sessionmaker, monkeypatch
-):
-    # No part of this test depends on the speed of the host.
+@pytest_asyncio.fixture
+async def sm(pg_sessionmaker, monkeypatch):
+    """The migrated scratch database of one tenant, with empty tables after each test."""
+    monkeypatch.setenv("AUTH_ENABLED", "false")
     monkeypatch.setenv("MEMORY_DB_STATEMENT_TIMEOUT_MS", "60000")
+    configure(monkeypatch)
+    reset_settings_caches()
     get_memory_settings.cache_clear()
-    user = new_user()
-    await seed(user)
-    turns = [
-        {
-            "userId": user,
-            "sessionId": "s2",
-            "project": "/kept",
-            "ts": TS,
-            "role": "user",
-            "content": f"We decided to keep the Name{n} service in the Shared repository.",
-        }
-        for n in range(150)
-    ]
-    async with get_memory_sessionmaker()() as session, session.begin():
-        await insert_capture_turns(session, turns)
-
-    async def batch_size(_sm: Any) -> int:
-        return len(turns)
-
-    monkeypatch.setattr(enrichment, "_current_batch_size", batch_size)
-    monkeypatch.setattr(enrichment, "get_embedder", lambda: None)
-    warnings: list[str] = []
-    monkeypatch.setattr(mention_pass.logger, "warn", lambda message, **_: warnings.append(message))
-    deletes: list[asyncio.Task[Any]] = []
-    done_before: list[bool] = []
-    real_upsert, real_write = mention_pass.upsert_entities, mention_pass._write
-
-    async def upsert(session: AsyncSession, **kwargs: Any) -> Any:
-        result = await real_upsert(session, **kwargs)
-        if not deletes:
-            call = AdminCall(body={"project": _PROJECT})
-            deletes.append(asyncio.create_task(admin_projects.delete_project(actor(user), call)))
-            assert await waits_for_a_lock(pg_sessionmaker, deletes[0])
-        return result
-
-    async def write(*args: Any) -> None:
-        # The delete gets in between two transactions of the pass, not after the last one.
-        if deletes:
-            await asyncio.wait_for(asyncio.shield(deletes[0]), timeout=60)
-            done_before.append(True)
-        await real_write(*args)
-
-    monkeypatch.setattr(mention_pass, "upsert_entities", upsert)
-    monkeypatch.setattr(mention_pass, "_write", write)
-
-    assert await enrichment.enrich_batch(pg_sessionmaker) == len(turns)
-
-    assert (await deletes[0]).body["deletedMemories"] == 1
-    assert done_before and warnings == []
-    entities, mentions, sources = await graph_state(user)
-    assert "one" not in entities and "two" not in entities and sources == []
-    assert entities["shared"] == len(mentions) == len(turns)
+    await api.set_memory_settings(QUIET)
+    yield pg_sessionmaker
+    async with pg_sessionmaker() as session, session.begin():
+        for table in reversed(MemoryBase.metadata.sorted_tables):
+            await session.execute(table.delete())
 
 
-@pytest.mark.parametrize("first", ["pass", "delete"])
-async def test_a_retention_delete_during_the_mention_pass_leaves_no_mention(
-    pg_sessionmaker, monkeypatch, first
-):
-    user = new_user()
-    (memory,) = await _store(_memory(userId=user, ts=_OLD, content="We use Orphan here."))
-    async with get_memory_sessionmaker()() as session:
-        row = await session.get(SessionMemory, memory)
-    names = ("id", "userId", "content", "ts", "enrichedAt", "role", "project", "sessionId")
-    rows = [{name: getattr(row, name) for name in names}]
-
-    async def expire(session: AsyncSession) -> None:
-        clause = SessionMemory.userId == user
-        assert await session_memory._delete_doomed_batch(session, clause, 10, archive=False) == 1
-
-    if first == "delete":
-        async with get_memory_sessionmaker()() as session, session.begin():
-            await expire(session)
-            task = asyncio.create_task(
-                mention_pass.link_batch_mentions(get_memory_sessionmaker(), rows)
+async def test_a_session_erase_waits_for_a_writer_before_it_places_the_turns(sm) -> None:
+    await loose.add(sm, 1, loose.B)
+    follower = "a turn that a writer stores while the erase waits"
+    async with sm() as writer:
+        assert await try_writer_lock(writer, USER)
+        writer.add(
+            SessionMemory(
+                userId=USER,
+                sessionId=loose.SESSION,
+                ts=loose.ts(2),
+                role="user",
+                content=follower,
+                tier="working",
+                enrichedAt=loose.ts(2),
             )
-            assert await waits_for_a_lock(pg_sessionmaker, task)
-        await task
-    else:
-        deletes: list[asyncio.Task[None]] = []
-        real = mention_pass.upsert_entities
+        )
+        await writer.flush()
+        erasing = asyncio.create_task(loose.erase_sessions())
+        done, _pending = await asyncio.wait({erasing}, timeout=1)
+        assert not done
+        await writer.commit()
 
-        async def upsert(session: AsyncSession, **kwargs: Any) -> Any:
-            # The row lock of the pass stops a delete only. An update of the row does not wait.
-            async with get_memory_sessionmaker()() as other, other.begin():
-                touch = SessionMemory.__table__.update().where(SessionMemory.id == memory)
-                await asyncio.wait_for(other.execute(touch.values(accessCount=1)), timeout=5)
+    result = await asyncio.wait_for(erasing, timeout=30)
 
-            async def run() -> None:
-                async with get_memory_sessionmaker()() as other, other.begin():
-                    await expire(other)
+    assert result["deleted"]["session_memory"] == 2
+    assert await loose.stored_texts(sm) == set()
 
-            deletes.append(asyncio.create_task(run()))
-            assert await waits_for_a_lock(pg_sessionmaker, deletes[0])
-            return await real(session, **kwargs)
 
-        monkeypatch.setattr(mention_pass, "upsert_entities", upsert)
-        await mention_pass.link_batch_mentions(get_memory_sessionmaker(), rows)
-        await deletes[0]
+@pytest.fixture
+def sql_error(sm) -> Iterator[list]:
+    """Replace each statement that an installed rule names with one that PostgreSQL refuses."""
+    engine = get_memory_engine().sync_engine
+    rules: list = []
 
-    assert await graph_state(user) == ({}, set(), [])
+    def listener(_conn, _cursor, statement, parameters, _context, _many):
+        if any(rule(statement, tuple(parameters)) for rule in rules):
+            return "SELECT 1/0", ()
+        return statement, parameters
+
+    event.listen(engine, "before_cursor_execute", listener, retval=True)
+    yield rules
+    event.remove(engine, "before_cursor_execute", listener)
+
+
+@pytest.mark.parametrize(
+    "fails",
+    [
+        lambda statement, params: (
+            "GROUP BY consolidation_job.id" in statement and "healthy" not in params
+        ),
+        lambda statement, params: "turns_before" in statement and "broken" in params,
+    ],
+    ids=["first_statement", "placing_pass"],
+)
+async def test_a_real_sql_error_of_one_user_leaves_the_others(
+    sm, sql_error, warnings, fails
+) -> None:
+    broken = await _parked_user(sm, "broken", loose=True)
+    healthy = await _parked_user(sm, "healthy", loose=True)
+    await parked.settings()
+    sql_error.append(fails)
+
+    with pytest.raises(DBAPIError):
+        await parked.sweep(sm)
+
+    assert await parked.kept(sm, broken + healthy) == broken
+    assert any("DBAPIError" in line or "ProgrammingError" in line for line in warnings)
+    assert not any("quasarmarker" in line for line in warnings)
+
+
+async def test_a_real_sql_error_in_the_placing_read_keeps_the_stored_project_counts(
+    sm, sql_error, warnings
+) -> None:
+    await loose.add(sm, 1, loose.B)
+    await loose.add(sm, 2, None)
+    sql_error.append(lambda statement, _params: "turns_before" in statement)
+
+    async with sm() as session, session.begin():
+        counts = await stats.project_counts(sm, user_id=USER, session=session)
+        assert await session.scalar(select(func.count()).select_from(SessionMemory)) == 2
+
+    assert counts == {loose.B: 1, "(none)": 1}
+    assert any("waiting turns not counted" in line for line in warnings)
+    assert not any("division" in line for line in warnings)
+
+
+@pytest.fixture
+def transactions(sm) -> Iterator[list[list[tuple[str, Any]]]]:
+    """The statements and parameters of each transaction that ends, in the order that they ran."""
+    engine = get_memory_engine().sync_engine
+    running: dict[Any, list[tuple[str, Any]]] = {}
+    ended: list[list[tuple[str, Any]]] = []
+
+    def record(conn, _cursor, statement, parameters, _context, _many) -> None:
+        running.setdefault(conn, []).append((statement, parameters))
+
+    def end(conn) -> None:
+        ended.append(running.pop(conn, []))
+
+    event.listen(engine, "before_cursor_execute", record)
+    event.listen(engine, "commit", end)
+    event.listen(engine, "rollback", end)
+    yield ended
+    event.remove(engine, "before_cursor_execute", record)
+    event.remove(engine, "commit", end)
+    event.remove(engine, "rollback", end)
+
+
+def _takes_the_graph_lock(statement: str, parameters: Any) -> bool:
+    exclusive = "pg_advisory_xact_lock(" in statement
+    return exclusive and any(str(p).startswith("memory-entity-graph:") for p in parameters)
+
+
+async def test_no_memory_delete_follows_the_graph_lock_in_a_sweep(sm, transactions) -> None:
+    """A delete after the graph lock can deadlock with a writer of entities."""
+    await parked.switch(sm, on=False)
+    ids = [await parked.turn(sm), await parked.turn(sm, project=None, ts=parked.NEWER)]
+    await parked.park(sm)
+    await parked.settings()
+    async with sm() as session, session.begin():
+        names = await graph.upsert_entities(
+            session, user_id=USER, names=["Invoice Service"], ts_iso=parked.OLD
+        )
+        for memory_id in ids:
+            await graph.link_mentions(
+                session, user_id=USER, entity_ids=list(names.values()), memory_id=memory_id
+            )
+    transactions.clear()
+
+    assert await parked.sweep(sm) == 2
+
+    deletes = locks = 0
+    for statements in transactions:
+        locked = False
+        for statement, parameters in statements:
+            locked = locked or _takes_the_graph_lock(statement, parameters)
+            if re.match(r"DELETE FROM session_memory\s", statement):
+                assert not locked
+                deletes += 1
+        locks += locked
+    assert (deletes, locks) == (2, 2)
+
+
+def _sqlstate(error: BaseException) -> str:
+    return getattr(getattr(error, "orig", None), "sqlstate", None) or type(error).__name__
+
+
+async def test_a_writer_that_asks_for_the_graph_lock_meets_no_deadlock_in_a_sweep(
+    sm, monkeypatch
+) -> None:
+    """The writer holds the row of the second turn and then asks for the graph lock. A sweep that
+    deletes both turns in one transaction holds that lock while it waits for the row."""
+    await parked.switch(sm, on=False)
+    own = await parked.turn(sm)
+    follower = await parked.turn(sm, project=None, ts=parked.NEWER)
+    await parked.park(sm)
+    await parked.settings()
+    async with sm() as session, session.begin():
+        names = await graph.upsert_entities(
+            session, user_id=USER, names=["Invoice Service"], ts_iso=parked.OLD
+        )
+        await graph.link_mentions(
+            session, user_id=USER, entity_ids=list(names.values()), memory_id=follower
+        )
+    locked, asked = asyncio.Event(), asyncio.Event()
+    real = graph.reconcile_entities
+
+    async def reconcile(session: Any, touched: Any) -> None:
+        await real(session, touched)
+        if touched and not locked.is_set():
+            locked.set()
+            await asked.wait()
+
+    monkeypatch.setattr(graph, "reconcile_entities", reconcile)
+
+    async with asyncio.timeout(30), sm() as writer:
+        row = select(SessionMemory.id).where(SessionMemory.id == own)
+        await writer.execute(row.with_for_update(read=True, key_share=True))
+
+        async def write() -> None:
+            try:
+                await graph.lock_entity_graph(writer, USER)
+                await writer.commit()
+            except BaseException:
+                await writer.rollback()
+                raise
+
+        sweeping = asyncio.create_task(parked.sweep(sm))
+        await locked.wait()
+        writing = asyncio.create_task(write())
+        assert await waits_for_a_lock(sm, writing)
+        asked.set()
+        results = await asyncio.gather(sweeping, writing, return_exceptions=True)
+
+    assert [_sqlstate(result) for result in results if isinstance(result, BaseException)] == []
+    assert results[0] == 2
+    assert await parked.kept(sm, [own, follower]) == []
