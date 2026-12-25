@@ -26,9 +26,9 @@ from sqlalchemy.pool import NullPool
 
 from memtrunk_memory.admin import projects as admin_projects
 from memtrunk_memory.admin.envelope import AdminCall
-from memtrunk_memory.ingestion import mention_pass
+from memtrunk_memory.ingestion import entity_cleanup, mention_pass
 from memtrunk_memory.ingestion.statement_timeout import apply_worker_statement_timeout
-from memtrunk_memory.repositories import entity_cleanup, erase_guard, graph, lock_wait
+from memtrunk_memory.repositories import erase_guard, graph, lock_wait
 from memtrunk_memory.shared.models import MemoryEntity
 from memtrunk_memory.shared.platform import engine as db_engine
 from memtrunk_memory.shared.platform import locks

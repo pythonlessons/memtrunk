@@ -215,7 +215,7 @@ CLASSIFIED: dict[str, dict[str, tuple[str, ...]]] = {
         "_check_parents": ("archive-or-purge", "erasure check of source ids, no text"),
     },
     f"{REPOS}graph.py": {"living_rows": _VECTORS, "reconcile_entities": _VECTORS},
-    f"{REPOS}entity_cleanup.py": {"_dead_mention": _VECTORS, "_count": _VECTORS},
+    f"{PKG}ingestion/entity_cleanup.py": {"_dead_mention": _VECTORS, "_count": _VECTORS},
     f"{PKG}ingestion/mention_pass.py": {"_write": _VECTORS},
     SCOPE: {
         "_capped_count_sql": ("counter-or-admin", "a row count that picks a scan plan"),

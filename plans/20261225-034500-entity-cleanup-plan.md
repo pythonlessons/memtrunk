@@ -19,7 +19,7 @@ entity writer of the same time both succeed.
   - `memory/memtrunk_memory/repositories/graph.py` (about 380 lines)
   - `memory/memtrunk_memory/repositories/session_memory.py` (3254 lines, must not grow)
   - `memory/memtrunk_memory/repositories/session_erasure.py`
-  - `memory/memtrunk_memory/repositories/entity_cleanup.py` (new, the command)
+  - `memory/memtrunk_memory/ingestion/entity_cleanup.py` (new, the command)
   - `memory/memtrunk_memory/__main__.py` (the subcommand)
   - `memory/memtrunk_memory/ingestion/enrichment.py` (the mention pass only)
   - tests in `memory/tests/`, `memory/README.md`, `docs/`, `CHANGELOG.md`

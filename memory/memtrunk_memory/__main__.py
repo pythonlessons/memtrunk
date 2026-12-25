@@ -64,9 +64,9 @@ from .auth import (
     list_service_api_keys,
     revoke_service_api_key,
 )
+from .ingestion import entity_cleanup
 from .ingestion.subagent_turn_facts_backfill import BackfillError, run_backfill, warm_caches
 from .ingestion.subagent_turn_facts_purge import PurgeError, run_purge
-from .repositories import entity_cleanup
 from .shared import extensions
 from .shared.platform.engine import get_memory_sessionmaker
 from .shared.platform.logs import LOGGER_NAME

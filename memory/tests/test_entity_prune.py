@@ -9,7 +9,7 @@ import pytest
 from sqlalchemy import select
 
 from memtrunk_memory import __main__ as cli
-from memtrunk_memory.repositories import entity_cleanup
+from memtrunk_memory.ingestion import entity_cleanup
 from memtrunk_memory.shared.models import (
     MemoryBase,
     MemoryEntity,

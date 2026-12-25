@@ -24,11 +24,11 @@ from typing import Any, Final
 from sqlalchemy import ColumnElement, and_, exists, func, select, union
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from ..ingestion.statement_timeout import apply_worker_statement_timeout, reading_session
+from ..repositories import graph
+from ..repositories.erase_guard import try_writer_lock
+from ..repositories.id_sets import id_select, list_pages
 from ..shared.models import MemoryEntity, MemoryEntityMention, MemoryRelation, SessionMemory
-from . import graph
-from .erase_guard import try_writer_lock
-from .id_sets import id_select, list_pages
+from .statement_timeout import apply_worker_statement_timeout, reading_session
 
 _BATCH: Final = 500  # the graph rows of one transaction
 _TIMEOUT_MS: Final = 60_000

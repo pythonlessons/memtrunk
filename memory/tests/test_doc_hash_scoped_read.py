@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -158,9 +159,20 @@ async def test_doc_hash_and_delete_statements_avoid_is_not_distinct_from(project
         async def __aexit__(self, *exc):
             return False
 
+        def get_bind(self) -> Any:
+            return SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
+
         async def execute(self, stmt):
             executed.append(stmt)
             return Result()
+
+        async def scalars(self, stmt):
+            executed.append(stmt)
+            return [1]
+
+        async def scalar(self, stmt):
+            executed.append(stmt)
+            return None
 
     await get_knowledge_doc_hashes(
         RecordingSession, user_id="u1", project=project, doc_paths=["doc.md"]
@@ -168,13 +180,16 @@ async def test_doc_hash_and_delete_statements_avoid_is_not_distinct_from(project
     await delete_knowledge_path(
         RecordingSession(), doc_path="doc.md", user_id="u1", project=project
     )
-    assert len(executed) == 5
+    # The hash read, the row delete, its three child deletes and the look for a relation.
+    assert len(executed) == 6
     expected = "project IS NULL" if project is None else "session_memory.project = "
-    for stmt in executed:
-        sql = str(stmt.compile(dialect=postgresql.dialect()))
+    statements = [str(stmt.compile(dialect=postgresql.dialect())) for stmt in executed]
+    for sql in statements:
         assert "IS NOT DISTINCT FROM" not in sql
         if "session_memory" in sql and "project" in sql:
             assert expected in sql
+    # The read and the row delete are scoped to the project. The child deletes go by row id.
+    assert [expected in sql for sql in statements] == [True, True, False, False, False, False]
 
 
 def _doc(path: str, *, project: str | None = "/w/proj", kind: str = "content") -> DocSyncRow:
