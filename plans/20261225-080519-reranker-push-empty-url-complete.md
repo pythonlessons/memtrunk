@@ -19,8 +19,7 @@ The final whole-task review ended APPROVED.
 **All Files Created/Modified:**
 - `memory/tests/test_reranker_switch_push.py`
 - `CHANGELOG.md`
-- `plans/20261225-080519-reranker-push-empty-url-plan.md`
-- `plans/20261225-080519-reranker-push-empty-url-complete.md`
+- The plan file and this report.
 
 **Test Coverage:**
 - Total tests written: 0. One test changed.
@@ -31,7 +30,9 @@ Test gate: targeted (1 tests), full suite left to the MR pipeline
 - Chosen test: `memory/tests/test_reranker_switch_push.py`.
 - Reason: the project declares `Test gate: targeted` and a CI pipeline.
 
-**`.project/` updates:** none. The project has no `.project/` folder.
+**Knowledge base updates:** none. The project has no knowledge base folder.
+
+**Pipeline fix:** the first pipeline run failed one repository hygiene test. This report named internal paths. The lines are reworded. The targeted selection did not include that test.
 
 **Follow-ups:**
 | Title | Type | Risk | Autonomy | Evidence (`path:line`) | Dedupe key | Issue |
