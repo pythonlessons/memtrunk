@@ -37,7 +37,8 @@ Test gate: full (fallback: uncovered files `memory/pyproject.toml` and `memory/t
 - The set of module names is explicit. A person adds each new benchmark subprocess module to it.
 - A hung benchmark test now fails after 300 seconds.
 - The protected-path check matched `memory/pyproject.toml`.
-- No `.project/` folder exists, so no registry or knowledge-base update applies.
+- This repository has no registry or knowledge base to update.
+- The first CI run failed in the public surface test, because this report held an internal folder name. A later commit removed it.
 - Lessons capture and skill creation are off in an unattended run. There is no durable candidate.
 
 **Follow-ups:**
