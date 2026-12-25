@@ -26,7 +26,7 @@ RANKING_KNOB_DEFAULTS: dict[str, Any] = {
     # None = inherit the env default (MEMORY_RERANKER_PROVIDER / MEMORY_RERANK_MAX_CHARS),
     # so an operator's env choice is never silently overridden by a persisted row.
     # NOT in MEMORY_ENV_SEEDED for that reason. Resolved at the read site
-    # (memory/clients/embedder_client.py, memory/retrieval/rerank.py).
+    # (memory/clients/embedder_endpoints.py, memory/retrieval/rerank.py).
     # Also pushed to the POST /config of every configured embedder endpoint, each with its own
     # token, so the switch loads or releases the model with no embedder restart. A save pushes
     # after it commits, in the background, so the save does not wait for the model load. The

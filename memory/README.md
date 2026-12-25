@@ -380,6 +380,8 @@ and it goes with the runs of that project. So a turn that follows the text of on
 go into the digest of another. A turn of a subagent places no other turn, because it can run in
 another project. A turn with no project and no such earlier turn belongs to none. No digest reads
 it, for example each turn of a session with no project at all.
+The overview of the waiting work counts each turn under the same project, and it splits the counts
+by the same Deep memory rule.
 
 The worker finds the earlier turn among the stored turns and digests. So a turn with no project can
 move to the project before it when the rows of its project are gone. An erase of that project does
@@ -399,19 +401,36 @@ turns, for example helper prompts and continuation texts. The digest does not re
 stays stored and searchable, and retention can expire it. The answers of the assistant are still
 digested. A turn that a person typed and that starts like such a text is not digested either.
 
-**A Deep memory switch holds for linked projects.** The project links of a user map a path to a git
-key, so one repository can have several project keys. A subfolder of a linked directory belongs to
-the same repository. The linked directory of a project is the project itself, or its nearest parent
-folder that has a link. The worker decides in this order:
+**A Deep memory switch and a recall switch hold for linked projects.** The project links of a user
+map a path to a git key, so one repository can have several project keys. A subfolder of a linked
+directory belongs to the same repository. The linked directory of a project is the project itself,
+or its nearest parent folder that has a link. Each switch follows this order:
 
 1. A setting that is at least as near as the linked directory wins, on or off. This is a setting of
    the project, or of a parent folder at or below the linked directory.
 2. A key that is linked through that directory and that is off, by its own setting or by a parent
    folder, turns the project off. A setting of a subfolder of such a key does not count.
-3. Else the nearest parent folder decides, then the default of the admin.
+3. Else the nearest parent folder decides, then the default. The default of recall is on. The
+   default of Deep memory is the default of the admin, and off without one.
 
 A linked key that is on turns nothing on. An admin forbid stays above all. The local engine has no
-project links. Capture and recall have their own switches, and this rule does not change them.
+project links. Capture has its own switch, and this rule does not change it.
+
+A recalled block, `memory_recall`, an evidence hop, live sessions and `memory_status` follow this
+rule for the project of the request. In a shared project, the rule uses the links of each member for
+that member. These limits apply:
+
+- A saved block of a session stays in use when the next request of that session belongs to another
+  project or to no project, also when recall of the project of its rows is off now. The same holds
+  for a directory with its own setting on. A new session does not have this limit.
+- `memory_entities` and `memory_graph` check the switch of the project that the call names. A call
+  with no project or with another project does not filter the entities and relations by
+  the switches.
+- A hop takes the recall switches of the caller from its recall. So a later change counts from the
+  next recall. A hop reads the switches of the other members again.
+- The enrichment of new turns reads each project key alone. So it can still store and embed a turn
+  of a project that this rule turns off. A new recall leaves that project out. The
+  `awaitingEmbedding` counts of the overview follow the enrichment.
 
 **A turn behind a closed switch expires.** With consolidation on, a turn expires only when a digest
 covers it. A turn of a project with Deep memory off never gets a digest. It now expires by

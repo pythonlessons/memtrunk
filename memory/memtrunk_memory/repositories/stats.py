@@ -33,6 +33,7 @@ from ..shared.models import (
     SessionMemory,
 )
 from . import principals
+from .digest_backlog import count_awaiting_consolidation
 from .session_memory import (
     _ARCHIVED_TURN,
     _content_floor,
@@ -314,19 +315,9 @@ async def awaiting_consolidation_by_project(
     sm: async_sessionmaker[AsyncSession], *, user_id: str, session: AsyncSession | None = None
 ) -> dict[str, int]:
     """Per-project count of the caller's own working-tier memories not yet consolidated
-    to episodic (the digest input — mirrors get_working_turns/consolidate_working_to_episodic,
-    self-scoped and grouped instead of per-session)."""
-    stmt = (
-        select(SessionMemory.project, func.count())
-        .where(
-            SessionMemory.userId == user_id,
-            SessionMemory.tier == "working",
-            SessionMemory.consolidatedAt.is_(None),
-        )
-        .group_by(SessionMemory.project)
-    )
+    to episodic, the digest input (``digest_backlog.py``)."""
     async with _session_or(sm, session) as session:
-        return {(row[0] or _NO_PROJECT): row[1] for row in (await session.execute(stmt)).all()}
+        return await count_awaiting_consolidation(session, user_id)
 
 
 async def browse_memories(

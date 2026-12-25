@@ -6,10 +6,13 @@ with the pool and principal tables only. SQLite cannot show these facts, because
 * an automatic join and a leave of one user take turns, whichever starts first;
 * the reserved prefix of a leave mark filters in SQL the way it does on SQLite.
 
-The last tests run two processes on one migrated database. Each has its own engine, saved blocks and
-settings cache. A change or an erase that one commits reaches the other at its next use of a saved
-block. An erase while the other recalls runs in a second Python process. More cases of the marks are
-in erase_mark_scenarios.py.
+Two processes run on one migrated database. Each has its own engine, saved blocks and settings
+cache. A change or an erase that one commits reaches the other at its next use of a saved block. An
+erase while the other recalls runs in a second Python process. More cases of the marks are in
+erase_mark_scenarios.py.
+
+The last tests run the recall switch of linked keys and the view of the waiting turns on such a
+database.
 """
 
 from __future__ import annotations
@@ -42,7 +45,9 @@ from memtrunk_memory.shared.models import (
 )
 from memtrunk_memory.shared.platform import engine as db_engine
 from memtrunk_memory.shared.settings import get_memory_settings
+from tests import awaiting_consolidation_scenarios as awaiting
 from tests import erase_mark_scenarios as marks
+from tests import linked_recall_scenarios as linked
 from tests.erase_mark_scenarios import elsewhere, mark, side, statements  # noqa: F401
 from tests.project_pool_support import (
     ANN,
@@ -56,6 +61,7 @@ from tests.project_pool_support import (
     setup,
     theirs,
 )
+from tests.settings_support import reset_settings_caches
 from tests.test_ledger_erase_forms import (
     ERASED,
     ERASES,
@@ -427,3 +433,36 @@ async def test_a_failed_mark_read_sends_and_saves_no_block(processes, monkeypatc
     assert reply.loop is not None and reply.loop["ledger"] is None
     assert (await hop(loop_reply, pin="hopped")).rendered
     assert saved() == sent(loop_reply)
+
+
+@pytest.mark.parametrize("auth", ["true", "false"], ids=["auth_on", "auth_off"])
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        lambda: linked.git_key_off_stops_each_recall(PROJECT),
+        lambda: linked.git_key_off_stops_each_recall(linked.SUB),
+        linked.linked_rows_stay_out_of_a_search_of_all_projects,
+        linked.a_member_with_the_git_key_off_is_not_pooled,
+        linked.a_member_shares_only_the_linked_directory_with_its_own_setting,
+        linked.a_reader_with_the_git_key_off_shares_nothing_of_the_directory,
+        linked.a_link_added_or_removed_counts_from_the_next_request,
+        awaiting.the_view_splits_the_waiting_turns_as_the_worker_does,
+    ],
+    ids=[
+        "directory",
+        "subfolder",
+        "row_filter",
+        "member",
+        "member_nearer",
+        "reader",
+        "link_change",
+        "waiting",
+    ],
+)
+async def test_the_recall_switch_and_the_waiting_view_hold_for_linked_keys(
+    processes, monkeypatch: pytest.MonkeyPatch, auth: str, scenario
+) -> None:
+    monkeypatch.setenv("AUTH_ENABLED", auth)
+    reset_settings_caches()
+
+    await scenario()

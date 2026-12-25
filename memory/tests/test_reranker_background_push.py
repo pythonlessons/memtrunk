@@ -13,7 +13,7 @@ import respx
 from memtrunk_memory.admin import settings as settings_admin
 from memtrunk_memory.api import MemoryActor, memory_admin_call
 from memtrunk_memory.app import create_app
-from memtrunk_memory.clients import embedder_client
+from memtrunk_memory.clients import embedder_endpoints
 from memtrunk_memory.clients.embedder_client import EmbedderEndpointConfig
 from memtrunk_memory.shared import knob_store
 from tests.embedder_push_support import FakeEmbedder, wait_until
@@ -43,8 +43,8 @@ async def _put(updates: dict[str, Any], reset_keys: list[str] | None = None) -> 
 
 @pytest.fixture
 def embedder(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(embedder_client, "effective_embedder_url", lambda: URL)
-    monkeypatch.setattr(embedder_client, "effective_embedder_token", lambda: "tok")
+    monkeypatch.setattr(embedder_endpoints, "effective_embedder_url", lambda: URL)
+    monkeypatch.setattr(embedder_endpoints, "effective_embedder_token", lambda: "tok")
     fake = FakeEmbedder()
     with respx.mock(assert_all_called=False) as router:
         router.post(f"{URL}/config").mock(side_effect=fake)
@@ -81,7 +81,7 @@ async def test_an_erroring_embedder_never_fails_the_save(
 async def test_an_unreachable_embedder_never_fails_the_save(
     db_engine, monkeypatch: pytest.MonkeyPatch, drain_reranker_pushes
 ) -> None:
-    monkeypatch.setattr(embedder_client, "effective_embedder_url", lambda: URL)
+    monkeypatch.setattr(embedder_endpoints, "effective_embedder_url", lambda: URL)
     with respx.mock(assert_all_called=False) as router:
         route = router.post(f"{URL}/config").mock(side_effect=httpx.ConnectError("refused"))
         result = await _put({"memoryRerankerEnabled": True})
@@ -221,7 +221,7 @@ async def test_a_batch_size_reset_pushes_the_stored_switch_only_to_the_endpoints
         "b": EmbedderEndpointConfig("http://b.test", "b-tok", None),
     }
     monkeypatch.setattr(
-        embedder_client, "effective_embedder_endpoints", lambda: list(endpoints.values())
+        embedder_endpoints, "effective_embedder_endpoints", lambda: list(endpoints.values())
     )
     fakes = {"a": FakeEmbedder(status=status_a), "b": FakeEmbedder(status=status_b)}
     await knob_store.set_knobs({"memoryRerankerEnabled": True})
