@@ -163,6 +163,14 @@ def row_owners(rows: Sequence[dict[str, Any]], scope_user_id: str | list[str]) -
     return {owner for row in rows for owner in row_users(row, scope_user_id)}
 
 
+def pool_projects(scope_user_id: str | list[str], pool_project: str | None) -> tuple[str, ...]:
+    """The project of the pool of a search over several users. The search keeps ids of rows of
+    other members, also of rows that no block shows."""
+    if isinstance(scope_user_id, str) or pool_project is None:
+        return ()
+    return (pool_project,)
+
+
 def row_projects(rows: Iterable[Mapping[str, Any]]) -> set[str]:
     """The projects of *rows*. A row with no project needs no record, because no switch turns it
     off."""
@@ -376,6 +384,7 @@ __all__ = [
     "is_stale",
     "locked",
     "no_rows",
+    "pool_projects",
     "read_keys",
     "reset_for_testing",
     "row_owners",

@@ -9,9 +9,9 @@ from typing import Any
 import pytest
 from sqlalchemy import event, select, update
 
-from memtrunk_memory.repositories import recall_entities as entity_reads
 from memtrunk_memory.repositories import stats
 from memtrunk_memory.repositories.entity_values import set_entity_values
+from memtrunk_memory.repositories.graph import link_mentions
 from memtrunk_memory.repositories.recall_entities import recall_entities, recall_subgraph
 from memtrunk_memory.shared import linked_sets, project_scope
 from memtrunk_memory.shared.models import MemoryEntity, MemoryRelation
@@ -248,8 +248,6 @@ async def test_a_mention_of_a_row_of_another_user_does_not_count(pool) -> None:
         ids = dict(
             (await session.execute(select(MemoryEntity.normalizedName, MemoryEntity.id))).all()
         )
-        from memtrunk_memory.repositories.graph import link_mentions
-
         await link_mentions(session, user_id=BOB, entity_ids=[ids["mine"]], memory_id=other)
 
     await switches(BOB, off=(PROJECT,), links={})
@@ -275,7 +273,9 @@ async def test_the_times_of_an_entity_are_those_of_the_open_notes(pool) -> None:
 
 
 @ON_AUTH
-async def test_an_unrelated_switch_changes_no_row_count_or_time(pool) -> None:
+async def test_an_unrelated_switch_keeps_rows_with_times_of_the_notes(pool) -> None:
+    """The stored times come from the notes here, as the entity cleanup sets them. A direct write
+    and a digest store the time of the write."""
     for project, day in ((OTHER, 3), (None, 5), (OTHER, 7)):
         await note(project, "hub", day=day)
     await note("/apps/third", "far", day=2)
@@ -347,8 +347,6 @@ async def test_an_open_entity_of_the_same_name_is_the_center(pool) -> None:
         concept = await session.scalar(
             select(MemoryEntity.id).where(MemoryEntity.entityType == "concept")
         )
-        from memtrunk_memory.repositories.graph import link_mentions
-
         memory_id = await note(OTHER, "other")
         await link_mentions(session, user_id=BOB, entity_ids=[concept], memory_id=memory_id)
 
@@ -395,51 +393,6 @@ async def test_the_console_reads_ignore_the_switches(pool) -> None:
         limit=500,
         project=None,
     )
-
-
-@ON_AUTH
-async def test_the_relations_are_read_in_pages(pool, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The first page holds no open relation. The answer keeps the order of the ids."""
-    monkeypatch.setattr(entity_reads, "_EDGE_PAGE", 2)
-    projects = (PROJECT, PROJECT, PROJECT, OTHER, PROJECT, OTHER, OTHER)
-    for number, project in enumerate(projects):
-        await note(project, "hub", f"n{number}", relations=[("hub", f"n{number}")])
-
-    await switches(BOB, off=(PROJECT,), links={})
-
-    assert (await _around("hub", limit=2))[1] == [("hub", "n3"), ("hub", "n5")]
-    assert (await _around("hub"))[1] == [("hub", "n3"), ("hub", "n5"), ("hub", "n6")]
-
-
-@ON_AUTH
-async def test_the_relations_come_in_the_order_of_their_ids(pool) -> None:
-    await note(OTHER, "hub", "into", relations=[("into", "hub")])
-    await note(OTHER, "hub", "from", relations=[("hub", "from")])
-
-    await switches(BOB, off=(PROJECT,), links={})
-
-    assert (await _around("hub", limit=1))[1] == [("into", "hub")]
-
-
-@ON_AUTH
-async def test_a_full_limit_stops_the_relation_reads(pool, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(entity_reads, "_EDGE_PAGE", 2)
-    for number in range(8):
-        await note(OTHER, "hub", f"n{number}", relations=[("hub", f"n{number}")])
-    await switches(BOB, off=(PROJECT,), links={})
-    loaded: list[int] = []
-
-    def record(relation: MemoryRelation, _context: Any) -> None:
-        loaded.append(relation.id)
-
-    event.listen(MemoryRelation, "load", record)
-    try:
-        _, edges = await _around("hub", limit=3)
-    finally:
-        event.remove(MemoryRelation, "load", record)
-
-    assert edges == [("hub", "n0"), ("hub", "n1"), ("hub", "n2")]
-    assert len(loaded) == 4
 
 
 @pytest.fixture

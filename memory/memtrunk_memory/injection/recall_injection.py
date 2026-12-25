@@ -93,7 +93,7 @@ from .ledger import (
     seed_from_parent,
     validate_ledger,
 )
-from .ledger_erase import RowSources, ShareRecord, closed_by
+from .ledger_erase import RowSources, ShareRecord, closed_by, pool_projects
 from .local_selection import LocalSelectionProvider, local_selection_provider
 from .loop_reading import (
     arm_mechanism_note,
@@ -711,6 +711,7 @@ def _ledger_memory(
     pooled = not isinstance(scope.scoped_user_id, str)
     if ledger is not None and (recall_completed or loop_on and pooled):
         ledger.closed_to.update(closed_by(scope.scoped_user_id, own_rows_only=scope.own_rows_only))
+        ledger.projects.update(pool_projects(scope.scoped_user_id, scope.effective_project))
     # A request that started before the consent or the pool changed can save here meanwhile.
     if ledger is not None and not (
         replayable(ledger, scope.agent_policy) and covered(ctx, ledger, scope=scope.inject_scope)

@@ -414,6 +414,8 @@ def append_remote_hop_entry(
         )
         ledger = ensure_ledger(user_id=user_id, pin_key=pin_key)
         ledger.closed_to.update(sources.closed_to)
+        # Also when the save is refused, because the ids stay.
+        ledger.projects.update(sources.projects or ())
         ledger.seen_ids.update(new_ids)
         return appended
 

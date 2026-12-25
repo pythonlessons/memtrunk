@@ -128,11 +128,11 @@ async def _open_edges(
     closed: Select[tuple[str]],
     where: Sequence[ColumnElement[bool]],
     limit: int,
-) -> tuple[list[MemoryRelation], dict[int, int]]:
+    counts: dict[int, int],
+) -> list[MemoryRelation]:
     """The first *limit* relations of *where*, by id, that have an open note and two open ends.
-    Also the open mention count of each end that has one."""
+    Adds to *counts* the open mention count of each end that has one."""
     edges: list[MemoryRelation] = []
-    counts: dict[int, int] = {}
     after = 0
     while len(edges) < limit:
         stmt = select(MemoryRelation).where(*where, MemoryRelation.id > after)
@@ -145,6 +145,7 @@ async def _open_edges(
         )
         open_sources = set(await session.scalars(named))
         ends = {e.sourceEntityId for e in page} | {e.targetEntityId for e in page}
+        ends -= counts.keys()
         mentioned = _open_mentions(user_id, closed).where(
             MemoryEntityMention.entityId.in_(id_select(session, ends))
         )
@@ -159,7 +160,7 @@ async def _open_edges(
         if len(page) < _EDGE_PAGE:
             break
         after = page[-1].id
-    return edges[:limit], counts
+    return edges[:limit]
 
 
 async def recall_subgraph(
@@ -200,8 +201,8 @@ async def recall_subgraph(
             return {"nodes": [], "edges": []}
         center = min(row.entityId for row in found)
         ends = or_(MemoryRelation.sourceEntityId == center, MemoryRelation.targetEntityId == center)
-        edges, counts = await _open_edges(session, user_id, closed, [*edge_where, ends], limit)
-        counts |= {row.entityId: row.mentions for row in found}
+        counts = {row.entityId: row.mentions for row in found}
+        edges = await _open_edges(session, user_id, closed, [*edge_where, ends], limit, counts)
         shown = {center} | {e.sourceEntityId for e in edges} | {e.targetEntityId for e in edges}
         stmt = select(MemoryEntity).where(
             MemoryEntity.userId == user_id, MemoryEntity.id.in_(id_select(session, shown))

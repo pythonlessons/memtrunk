@@ -14,12 +14,20 @@ import pytest
 from memtrunk_memory.injection import ledger as ledger_module
 from memtrunk_memory.injection import recall_injection
 from memtrunk_memory.injection.ledger_erase import RowSources, erase_number
+from memtrunk_memory.repositories import project_memory_sources
 from memtrunk_memory.shared import knob_store
+from memtrunk_memory.shared.platform.engine import get_memory_sessionmaker
 from tests.linked_recall_scenarios import _add_rows, switches
-from tests.project_pool_support import BOB, FIRST, ask, hop, sent, setup
+from tests.project_pool_support import ANN, BOB, FIRST, ask, hop, ids_of, sent, setup
 from tests.saved_switch_scenarios import APART, UNUSED
 from tests.settings_support import reset_settings_caches
-from tests.test_recall_loop_scope import PROJECT, _found, _row, providers  # noqa: F401
+from tests.test_recall_loop_scope import (  # noqa: F401
+    PROJECT,
+    QUESTION,
+    _found,
+    _row,
+    providers,
+)
 
 AUTH = pytest.mark.parametrize("auth", ["true", "false"], ids=["auth_on", "auth_off"])
 KIND = pytest.mark.parametrize("own", [False, True], ids=["plain", "own_rows"])
@@ -150,3 +158,90 @@ async def test_an_own_rows_request_with_no_recall_checks_a_block_saved_meanwhile
     reply = await ask(query_text="", own_rows_only=True)
 
     assert ("zq-meanwhile" in sent(reply)) is sent_out
+
+
+async def _a_row_of_the_other_project_that_the_block_shows() -> None:
+    """The block of BOB shows one row of APART, a memory source of PROJECT."""
+    await knob_store.set_knobs({"memoryInjectionMaxRows": 1, "memoryLedgerMaxEntries": 1})
+    best = _row("mine", user_id=BOB, session_id="s-bob", project=APART, age_seconds=-60)
+    best["content"] = f"{QUESTION} {QUESTION} {QUESTION} note zq-mine"
+    await _add_rows(best)
+    async with get_memory_sessionmaker()() as session, session.begin():
+        await project_memory_sources.add_manual_source(session, BOB, PROJECT, APART)
+        await project_memory_sources.set_recall_enabled(session, BOB, PROJECT, APART, enabled=True)
+
+
+def _older_row(marker: str, user_id: str) -> dict[str, Any]:
+    """A row of PROJECT that ranks below the row of APART."""
+    return _row(
+        marker, user_id=user_id, session_id=f"s-{marker}", project=PROJECT, age_seconds=-86400
+    )
+
+
+async def _their_row() -> None:
+    await _add_rows(_older_row("theirs", ANN))
+
+
+async def _ids_after(off: str) -> tuple[bool, bool]:
+    """Whether a later request elsewhere sends the same block, and an id of ANN."""
+    before = ledger_module._ledgers[(BOB, "pin")].entries[0].text
+    await switches(BOB, off=(off,), links={})
+    reply = await ask(later=True, project=APART)
+    ids = await ids_of(ANN)
+    seen = set(reply.loop["seen_ids"]) if reply.loop else set()
+    return before in sent(reply), bool(ids & seen)
+
+
+OFF = pytest.mark.parametrize("off", [PROJECT, UNUSED], ids=["pool_off", "unrelated_off"])
+
+
+@pytest.mark.parametrize("auth", ["true"], ids=["auth_on"])
+@OFF
+async def test_a_cut_row_of_another_member_leaves_with_its_pool(pool, off: str) -> None:
+    await _a_row_of_the_other_project_that_the_block_shows()
+    await _their_row()
+    first = await ask()
+    assert _found(sent(first), _MARKERS) == {"mine"}
+    assert await ids_of(ANN) <= set(first.loop["seen_ids"])
+
+    kept = off == UNUSED
+    assert await _ids_after(off) == (kept, kept)
+
+
+@pytest.mark.parametrize("auth", ["true"], ids=["auth_on"])
+async def test_a_cut_row_without_a_pool_keeps_the_block(pool) -> None:
+    await knob_store.set_knobs({"memoryProjectSharingEnabled": False})
+    await _a_row_of_the_other_project_that_the_block_shows()
+    await _add_rows(_older_row("late", BOB))
+    assert _found(sent(await ask()), _MARKERS) == {"mine"}
+
+    assert await _ids_after(PROJECT) == (True, False)
+
+
+@pytest.mark.parametrize("auth", ["true"], ids=["auth_on"])
+@OFF
+async def test_a_row_of_a_refused_hop_leaves_with_its_pool(pool, off: str) -> None:
+    await knob_store.set_knobs({"memoryProjectSharingEnabled": False})
+    await _a_row_of_the_other_project_that_the_block_shows()
+    await ask()
+    await knob_store.set_knobs({"memoryProjectSharingEnabled": True})
+    pooled = await ask(pin="other")
+    await _their_row()
+
+    await hop(pooled, seen_ids=sorted(await ids_of(BOB)))
+
+    held = ledger_module._ledgers[(BOB, "pin")]
+    assert len(held.entries) == 1 and await ids_of(ANN) <= held.seen_ids
+    kept = off == UNUSED
+    assert await _ids_after(off) == (kept, kept)
+
+
+@pytest.mark.parametrize("auth", ["true"], ids=["auth_on"])
+async def test_a_hop_over_a_pool_records_the_project_of_the_pool(pool) -> None:
+    await _a_row_of_the_other_project_that_the_block_shows()
+    first = await ask()
+    ledger_module.reset_for_testing()
+
+    await hop(first, seen_ids=[])
+
+    assert ledger_module._ledgers[(BOB, "pin")].projects == {PROJECT, APART}

@@ -130,15 +130,13 @@ def _unmarked(user_id: str, ledger: SessionLedger, now: erase_marks.Marks | None
 
 
 def _switched_on(ledger: SessionLedger, scope: ProjectInjectScope) -> bool:
-    """Whether recall is on for each project of the rows of *ledger*, and for the project of each
-    pool that gave a row of another person. With unknown projects, no project may be off."""
+    """Whether recall is on for each project of *ledger*: of its rows, and of each pool that its
+    searches asked. With unknown projects, no project may be off."""
     if not scope.explicit_off:
         return True
     if ledger.unknown_projects:
         return False
-    # A row of another person can be under a key that the switches of this caller do not reach.
-    pools = {share.pool_project for share in ledger.shares}
-    return not excluded_projects(scope, ledger.projects | pools)
+    return not excluded_projects(scope, ledger.projects)
 
 
 def covered(ctx: _LedgerContext, ledger: SessionLedger, *, scope: ProjectInjectScope) -> bool:

@@ -62,7 +62,7 @@ from .hop_render import (
     wrap_hop_block,
 )
 from .ledger import append_remote_hop_entry
-from .ledger_erase import RowSources, admit_hop, hop_start, row_projects
+from .ledger_erase import RowSources, admit_hop, hop_start, pool_projects, row_projects
 from .share_check import current_hop_pool
 from .principal_gate import request_agent_policy
 from .report_consent import hop_starts
@@ -659,7 +659,9 @@ async def run_hop(
         shown: list[dict[str, Any]] = []
         rendered = render_hop_rows(new_rows, shown=shown) or None
         if sources is not None:
-            sources.projects = row_projects(shown)
+            sources.projects = row_projects(shown).union(
+                pool_projects(pool.users, pool.pool_project)
+            )
             if policy is not None:
                 sources.agent_starts = hop_starts(policy, new_rows, rendered or "")
         return rendered

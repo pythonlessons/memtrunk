@@ -254,10 +254,11 @@ Limits:
 ### The recall switches and a saved block
 
 A saved block records the project of each of its rows. This covers your own rows, the rows of other
-members, the rows that a hop added and the rows that a subagent copied. A row of another member can
-be under a project key that your switches do not cover. So for such a row, memory also checks the
-project of the pool. Before the block goes out again, memory checks each of these projects with the
-recall switches of the request.
+members, the rows that a hop added and the rows that a subagent copied. A search over a pool also
+keeps the numbers of rows that no block shows. A row of another member can be under a project key
+that your switches do not cover. So memory also records the project of each pool that the session
+searched. Before the block goes out again, memory checks each of these projects with the recall
+switches of the request.
 
 - When recall is off for one of these projects, memory sends no part of the saved block.
 - A normal request then drops the block, unless recall is off for the project of the request. If it
@@ -273,8 +274,10 @@ recall switches of the request.
 
 ### The entity tools
 
-`memory_entities` and `memory_graph` show an entity when a note that mentions it is in a project with
-recall on, or has no project. The count and the two times of the entity hold those notes only.
+`memory_entities` and `memory_graph` show an entity when a note that mentions it is in a project
+with recall on, or has no project. The count and the two times of the entity hold those notes only.
+While a project is off, the two times come from the `ts` of these notes. With no project off, the
+tools show the stored times. A stored time can be the time of a write, so the two can differ.
 `memory_graph` shows a relation when a note that states it passes the same rule, and both ends show.
 The page size counts after this filter. The console reads do not filter by the switches.
 

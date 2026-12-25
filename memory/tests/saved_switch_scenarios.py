@@ -131,7 +131,7 @@ async def _their_saved_block(way: str, project: str | None) -> None:
     await switches(ANN, links=THEIR_LINKS)
     await switches(BOB)
     assert _found(sent(await ask())) == {"theirs"}
-    assert ledger_module._ledgers[(BOB, "pin")].projects == {THEIR_PATH}
+    assert ledger_module._ledgers[(BOB, "pin")].projects == {PROJECT, THEIR_PATH}
     assert await _request(way, project, "child-before") == {"theirs"}
 
 
