@@ -35,6 +35,11 @@ def _health_after_load(url: str) -> dict[str, Any]:
         health = httpx.get(f"{url}/healthz", timeout=_HTTP_TIMEOUT_SEC).json()
         if not isinstance(health, dict):
             raise BenchmarkError("the /healthz answer of the embedder service is not a JSON object")
+        # An absent field passes this guard, but a null does not.
+        if not isinstance(health.get("embedder", False), bool):
+            raise BenchmarkError(
+                "the /healthz answer of the embedder service has an embedder field that is not a boolean"
+            )
         state = health.get("embedderState")
         if health.get("embedder") or state not in ("loading", "failed"):
             return health
