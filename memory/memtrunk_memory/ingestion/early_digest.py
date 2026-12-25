@@ -28,12 +28,17 @@ from .summarizer import _known_facts_block
 @dataclass(slots=True)
 class PromptFacts:
     """The known facts of one prompt as (id, text) in prompt order, the rows behind them, and the
-    query that ranked them. *vector* is None when the lookup made no query."""
+    query that ranked them. *vector* is None when the lookup made no query.
+
+    *answered* is False when the lookup failed, or the session has facts and it got no query
+    vector. *sent* is True when a model call of this prompt started."""
 
     facts: list[tuple[int, str]] = field(default_factory=list)
     shown: list[Mapping[Any, Any]] = field(default_factory=list)
     vector: list[float] | None = None
     model: str | None = None
+    answered: bool = False
+    sent: bool = False
 
 
 class StaleDigest(Exception):
@@ -120,26 +125,33 @@ async def require_same_facts(
 ) -> None:
     """Raise :class:`StaleDigest` unless a prompt of now shows the facts of *prompt*, with the same
     texts in the same order. *limit* and *model* are the fact count and the embedding model of
-    now. It makes no embedding call."""
+    now. A failed read raises it too, so the job makes the call again. It makes no embedding
+    call."""
     if prompt.vector is not None and prompt.model != model:
         raise StaleDigest("embedding_model_changed")
     facts: list[tuple[int, str]] = []
+    appeared = False
     if limit > 0 and model is not None:
-        if prompt.vector is None:
-            async with _reading(sm, session) as reader:
-                if await facts_of_session(reader, user_id, project, session_id):
-                    raise StaleDigest("no_query_vector")
-        else:
-            facts, _ = await ranked_facts(
-                sm,
-                user_id=user_id,
-                session_id=session_id,
-                project=project,
-                vector=prompt.vector,
-                model=model,
-                limit=limit,
-                session=session,
-            )
+        try:
+            if prompt.vector is None:
+                async with _reading(sm, session) as reader:
+                    appeared = bool(await facts_of_session(reader, user_id, project, session_id))
+            else:
+                facts, _ = await ranked_facts(
+                    sm,
+                    user_id=user_id,
+                    session_id=session_id,
+                    project=project,
+                    vector=prompt.vector,
+                    model=model,
+                    limit=limit,
+                    session=session,
+                )
+        except Exception as exc:  # noqa: BLE001 - an unread fact proves nothing. A cancel passes.
+            logger.warn(f"[MemoryConsolidation] known-facts check failed: {type(exc).__name__}")
+            raise StaleDigest("read_failed") from exc
+    if appeared:
+        raise StaleDigest("no_query_vector")
     if facts != prompt.facts:
         raise StaleDigest("facts_changed")
 

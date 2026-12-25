@@ -663,17 +663,23 @@ async def _known_facts_for_digest(
     are attacker-influenced (a stored fact can carry markup planted in the session that
     produced it) and the summarizer prompt is a new place for them to surface.
 
-    An early call passes *prompt*, which then keeps the query and the result for the later check.
+    An early call passes *prompt*, which then keeps the query and the result for the later check,
+    and whether the lookup answered.
     """
     if (k := _digest_known_facts_k()) <= 0 or not session_id:
+        if prompt is not None:
+            prompt.answered = True
         return [], []
-    if (model := current_embedder_model()) is None:
-        return [], []
+    model = current_embedder_model()
     try:
         # Before the embedding call: a session with no fact of its own needs none.
         async with sm() as session:
             if not await facts_of_session(session, user_id, project, session_id):
+                if prompt is not None:
+                    prompt.answered = True
                 return [], []
+        if model is None:
+            return [], []
         query = " ".join(str(t.get("content") or "") for t in turns)[:_KNOWN_FACTS_QUERY_CHARS]
         vecs = await embed_documents_off_loop(
             get_embedder(), [query], log_prefix="consolidation:known_facts"
@@ -697,7 +703,7 @@ async def _known_facts_for_digest(
         )
         return [], []
     if prompt is not None:
-        prompt.facts, prompt.shown = facts, shown
+        prompt.facts, prompt.shown, prompt.answered = facts, shown, True
     return [text for _, text in facts], shown
 
 
@@ -750,10 +756,11 @@ class _DigestResult:
 
 @dataclass(frozen=True, slots=True)
 class _DigestPrefetch:
-    task: asyncio.Task[_DigestResult]
+    task: asyncio.Task[_DigestResult | None]
     relay: _ProgressRelay
     meter: SpendMeter
     results: EarlyResults
+    prompt: PromptFacts
 
 
 def _start_digest_prefetch(
@@ -769,6 +776,10 @@ def _start_digest_prefetch(
     The task takes one of the batch-wide *slots* around the read and the call only, so starting a
     prefetch never blocks the caller.
 
+    It reads the memory gate before it reads the facts, and again right before each send. A gate
+    that is off or unreadable raises ``MemoryGateDiscard``. A lookup with no answer ends the task
+    with None, and the job of *item* makes its own call.
+
     The prefetch owns a spend meter from its start, and the job of *item* uses it as its own
     meter. So the call is charged like the call of a sequential job, also when it fails or when
     no job uses it."""
@@ -777,30 +788,43 @@ def _start_digest_prefetch(
     meter = SpendMeter()
     prompt = PromptFacts()
 
-    async def _run() -> _DigestResult:
+    async def _run() -> _DigestResult | None:
+        user_id, project = item.job["userId"], item.project
         async with slots:
             with spend_meter_scope(meter):
-                known_facts, _ = await _known_facts_for_digest(
-                    sm,
-                    user_id=item.job["userId"],
-                    turns=promotable,
-                    project=item.project,
-                    session_id=item.job["sessionId"],
-                    prompt=prompt,
-                )
-
-                async def _digest_call(s: Summarizer) -> dict[str, Any]:
-                    await limiter.acquire()
-                    return await s.digest_session(
-                        promotable, known_facts=known_facts, progress=relay
+                try:
+                    await require_memory_still_on(sm, user_id, project)
+                    known_facts, _ = await _known_facts_for_digest(
+                        sm,
+                        user_id=user_id,
+                        turns=promotable,
+                        project=project,
+                        session_id=item.job["sessionId"],
+                        prompt=prompt,
                     )
+                    # A call without the facts of its session would be dropped and paid.
+                    if not prompt.answered:
+                        return None
 
-                digest, served = await _run_with_failover_served(
-                    item.candidates, "digest", _digest_call
-                )
+                    async def _digest_call(s: Summarizer) -> dict[str, Any]:
+                        await limiter.acquire()
+                        # The waits for a slot and for the limiter can be long.
+                        await require_memory_still_on(sm, user_id, project)
+                        prompt.sent = True
+                        return await s.digest_session(
+                            promotable, known_facts=known_facts, progress=relay
+                        )
+
+                    digest, served = await _run_with_failover_served(
+                        item.candidates, "digest", _digest_call
+                    )
+                except MemoryGateDiscard:
+                    # With no call sent, the job owes no charge, also not the estimate.
+                    meter.settled = not prompt.sent
+                    raise
         return _DigestResult(digest, served, prompt)
 
-    return _DigestPrefetch(asyncio.create_task(_run()), relay, meter, results)
+    return _DigestPrefetch(asyncio.create_task(_run()), relay, meter, results, prompt)
 
 
 async def _add_digest_spend(
@@ -1142,7 +1166,11 @@ async def _digest_and_store(
     shown: list[Mapping[Any, Any]] = []
     early: PromptFacts | None = None
     if promotable:
-        if prefetched is None:
+        ready: _DigestResult | None = None
+        if prefetched is not None:
+            prefetched.relay.bind(_step)
+            ready = await prefetched.task
+        if ready is None:
             known_facts, shown = await _known_facts_for_digest(
                 sm, user_id=user_id, turns=promotable, project=project, session_id=session_id
             )
@@ -1154,8 +1182,6 @@ async def _digest_and_store(
 
             digest, served = await _run_with_failover_served(candidates, "digest", _digest_call)
         else:
-            prefetched.relay.bind(_step)
-            ready = await prefetched.task
             digest, served, early = ready.digest, ready.served, ready.prompt
             shown = early.shown
         if (meter := current_spend_meter()) is not None:
@@ -1745,6 +1771,19 @@ async def _process_claimed_job(
     gate_defer_max_sec = float(cfg["consolidationGateDeferMaxSec"])
     fault_alert_threshold = int(cfg["consolidationFaultDeferAlertThreshold"])
     meter = SpendMeter() if prefetched is None else prefetched.meter
+    # The early call whose result is not yet in the tally of the batch.
+    uncounted = prefetched
+
+    def _count_early(dropped: str | None = None) -> None:
+        """Add the result of the early call to the tally, one time: used, or *dropped* with its
+        reason. A call that was not sent has no result."""
+        nonlocal uncounted
+        if uncounted is not None and uncounted.prompt.sent:
+            if dropped is None:
+                uncounted.results.used += 1
+            else:
+                uncounted.results.dropped[dropped] += 1
+        uncounted = None
 
     async def _charge_digest() -> None:
         """Add the cost of the digest of *meter* to the daily spend, one time."""
@@ -1775,6 +1814,7 @@ async def _process_claimed_job(
     async with semaphore:
         off_now, off_error = await memory_off_verdict(sm, {job["userId"]})
         if off_now or off_error is not None:
+            _count_early("consent_discard")
             await _charge_failed()
             await _release_memory_gate_job(
                 sm,
@@ -1819,11 +1859,9 @@ async def _process_claimed_job(
                     await progress.start("start")
                     try:
                         measurement = await _store()
-                        if prefetched is not None:
-                            prefetched.results.used += 1
+                        _count_early()
                     except StaleDigest as stale:
-                        assert prefetched is not None
-                        prefetched.results.dropped[stale.reason] += 1
+                        _count_early(stale.reason)
                         await _charge_digest()
                         await progress.report("early_digest_dropped")
                         if await may_call_again(
@@ -1841,6 +1879,8 @@ async def _process_claimed_job(
                         else:
                             capped = True
             except (MemoryGateDiscard, SourceErasedError) as exc:
+                erased = isinstance(exc, SourceErasedError)
+                _count_early("source_erased" if erased else "consent_discard")
                 discarded = exc
             except TimeoutError as exc:
                 if stall_cm.expired():
@@ -2040,7 +2080,7 @@ async def _process_user_group(
     prefetches: dict[int, _DigestPrefetch] = {}
     closed = False
 
-    def _note_outcome(task: asyncio.Task[_DigestResult]) -> None:
+    def _note_outcome(task: asyncio.Task[_DigestResult | None]) -> None:
         nonlocal closed
         if not task.cancelled() and task.exception() is not None:
             closed = True

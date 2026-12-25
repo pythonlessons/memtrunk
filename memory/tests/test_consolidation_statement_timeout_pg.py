@@ -334,3 +334,30 @@ async def test_an_erase_waits_for_the_store_of_an_early_result(
     async with queue() as session:
         statement = select(SessionMemory.id).where(SessionMemory.sessionId == early[0])
         assert list(await session.scalars(statement)) == []
+
+
+async def test_an_sql_error_in_the_store_read_drops_the_result_and_calls_again(
+    queue, fresh_knobs, monkeypatch
+) -> None:
+    model, _, early = await _two_sessions(queue, monkeypatch)
+    real = session_memory.top_known_facts
+    failed: list[str] = []
+
+    async def top(sm: Any, **kwargs: Any) -> Any:
+        # Only the read of the store transaction brings its session.
+        if (session := kwargs.get("session")) is not None and not failed:
+            failed.append(kwargs["session_id"])
+            await session.execute(text("SELECT 1 / 0"))
+        return await real(sm, **kwargs)
+
+    monkeypatch.setattr(session_memory, "top_known_facts", top)
+
+    assert await consolidation.consolidate_working_to_episodic(queue) == 2
+
+    assert failed == early
+    assert len([1 for session_id, _ in model.prompts if session_id == early[0]]) == 2
+    statement = select(SessionMemory.id).where(
+        SessionMemory.sessionId == early[0], SessionMemory.role == "summary"
+    )
+    async with queue() as session:
+        assert len(list(await session.scalars(statement))) == 1

@@ -73,8 +73,10 @@ These settings have a full rule in [memory/README.md](../memory/README.md):
   file that caches vectors of the `local` provider. The file keeps vectors that derive from text.
   The user purge does not delete it. See [Configuration](../memory/README.md#configuration).
 - `consolidationLookahead` is 1 by default. It lets the digest calls of one user overlap during
-  consolidation. The stored result is the same for every value. A value above 1 can cost a few more
-  calls, because a dropped early call is paid. The host accepts values from 1 to 8. See
+  consolidation. A value above 1 stores what a run stores that handles the sessions of a user one
+  after another in claim order. A value of 1 does this only with `consolidationMaxConcurrency` set
+  to 1. A value above 1 can cost a few more calls, because a dropped early call is paid. The host
+  accepts values from 1 to 8. See
   [Local consolidation](../memory/README.md#local-consolidation).
 - `consolidationMaxChunksPerRun` is 12 by default, from 0 to 100. It bounds the model calls of one
   digest run. 0 is no limit. A longer session takes several runs.

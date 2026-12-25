@@ -387,13 +387,15 @@ async def test_the_prefetch_meter_is_its_own_not_the_meter_of_the_creator(
     item = consolidation._Runnable(
         {"id": 1, "userId": USER, "sessionId": "s0"},
         [{"role": "user", "content": "I keep 2 bees in the orchard."}],
-        None,
+        PROJECT,
         [Stub(trace, usage=0.25)],
         True,
         0.0,
         None,
     )
     async with _store(tmp_path / "m.db", monkeypatch):
+        # The call reads the memory gate of its project first.
+        await hooks_cli.enable_local_deep_memory(USER, PROJECT)
         with spend_meter_scope() as creator:
             prefetch = consolidation._start_digest_prefetch(
                 item,
@@ -730,10 +732,20 @@ async def test_one_batch_holds_at_most_lookahead_early_calls_across_users(
     async with _store(tmp_path / "b" / "m.db", monkeypatch):
         await _seed_users(users, sessions, {"consolidationLookahead": 3, **KNOWN_FACTS_OFF})
         _install(monkeypatch, Stub(trace, hold=hold), trace)
+        installed, slots = consolidation._start_digest_prefetch, []
+
+        def start(item: Any, limiter: Any, shared: asyncio.Semaphore, *args: Any) -> Any:
+            slots.append(shared)
+            return installed(item, limiter, shared, *args)
+
+        monkeypatch.setattr(consolidation, "_start_digest_prefetch", start)
         tick = asyncio.create_task(_drain())
         await trace.launched.wait()
-        for _ in range(50):
-            await asyncio.sleep(0)
+        # Until each early call is in its model call or waits for a slot. Each reads the
+        # database first, so a count of loop turns says nothing.
+        async with asyncio.timeout(60):
+            while trace.prefetch_in_flight + len(slots[0]._waiters or ()) < users * 2:
+                await asyncio.sleep(0.01)
         assert trace.prefetch_in_flight == 3
         release.set()
         assert await tick == users * sessions

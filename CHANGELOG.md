@@ -8,7 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
-- `consolidationLookahead` now works while the digest prompt shows known facts. Before, a batch with known facts ran as with a value of 1. The stored result is the same for every value. The engine checks the known facts of an early call again before it stores the result. A value above 1 can cost a few more calls, because a dropped early call is paid. The default stays 1. See [Local consolidation](memory/README.md#local-consolidation).
+- `consolidationLookahead` now works while the digest prompt shows known facts. Before, a batch with known facts ran as with a value of 1. A value above 1 stores what a run stores that handles the sessions of a user one after another in claim order. A value of 1 does this only with `consolidationMaxConcurrency` set to 1. The engine checks the known facts of an early call again before it stores the result. A value above 1 can cost a few more calls, because a dropped early call is paid. The default stays 1. See [Local consolidation](memory/README.md#local-consolidation).
 - With project sharing, a note of another member shows `~` in place of a home folder path such as `/home/<name>`, `/Users/<name>` or `C:\Users\<name>`. A note of your own and the stored text do not change. See [Project sharing](memory/README.md#project-sharing).
 - Project sharing is off by default. `memoryProjectSharingEnabled` was on by default. A stored value keeps its effect, on or off. See the [upgrade notes](docs/upgrading.md#upgrade-notes).
 - Memory applies the pool rule each time it sends shared memory. A check that fails drops the block. See [Saved recall blocks and erases](memory/README.md#saved-recall-blocks-and-erases).
