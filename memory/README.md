@@ -222,6 +222,34 @@ Limits:
   that transaction. Commit soon after the erase. Until then, another erase with the same number
   waits, and it can reach its statement timeout.
 
+### The recall switches and a saved block
+
+A saved block records the project of each of its rows. This covers your own rows, the rows of other
+members, the rows that a hop added and the rows that a subagent copied. Before the block goes out
+again, memory checks each of these projects with the recall switches of the request.
+
+- When recall is off for one project, the whole saved block is dropped. The request then runs its own
+  recall. A side request sends no saved block and writes nothing.
+- A row with no project needs no record.
+- A block with unknown projects is dropped while recall is off for any of your projects.
+  `append_hop_entry` without `sources` saves such a block.
+- The check runs no statement, because the request reads the switches already.
+
+### The entity tools
+
+`memory_entities` and `memory_graph` show an entity when a note that mentions it is in a project with
+recall on, or has no project. The count and the two times of the entity hold those notes only.
+`memory_graph` shows a relation when a note that states it passes the same rule, and both ends show.
+The page size counts after this filter. The console reads do not filter by the switches.
+
+Each call of these tools reads your recall switches, also a call with no project. These limits apply
+while recall is off for any of your projects:
+
+- An entity with no mention does not show.
+- The name and the type of an entity can come from a note of a project that is off. So can the weight
+  and the validity times of a relation.
+- `memory_status` counts all your entities and relations.
+
 ### The pool check
 
 A saved block records, for each row of another member, the member, the project of the pool and the
@@ -449,15 +477,12 @@ A linked key that is on turns nothing on. An admin forbid stays above all. The l
 project links. Capture has its own switch, and this rule does not change it.
 
 A recalled block, `memory_recall`, an evidence hop, live sessions and `memory_status` follow this
-rule for the project of the request. In a shared project, the rule uses the links of each member for
-that member. These limits apply:
+rule for the project of the request. A [saved block](#the-recall-switches-and-a-saved-block) follows
+it for the project of each of its rows. `memory_entities` and `memory_graph` follow it for the
+project that the call names, and for the [notes behind each result](#the-entity-tools). A direct
+write follows it for the project of the write. In a shared project, the rule uses the links of each
+member for that member. These limits apply:
 
-- A saved block of a session stays in use when the next request of that session belongs to another
-  project or to no project, also when recall of the project of its rows is off now. The same holds
-  for a directory with its own setting on. A new session does not have this limit.
-- `memory_entities` and `memory_graph` check the switch of the project that the call names. A call
-  with no project or with another project does not filter the entities and relations by
-  the switches.
 - A hop takes the recall switches of the caller from its recall. So a later change counts from the
   next recall. A hop reads the switches of the other members again.
 - The enrichment of new turns reads each project key alone. So it can still store and embed a turn

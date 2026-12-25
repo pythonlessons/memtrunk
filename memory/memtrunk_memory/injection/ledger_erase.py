@@ -16,7 +16,15 @@ import functools
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import AsyncIterator, Callable, Collection, Iterator, Mapping, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Callable,
+    Collection,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ParamSpec, TypeVar
 
@@ -71,7 +79,8 @@ class RowSources:
     ``owners`` None means that the owners are unknown. ``since`` None means that the writer took
     no number. ``agent_starts`` holds the consent start of each agent report in the block.
     ``shares`` holds a record for each row of another person. ``marks`` holds the erase marks from
-    before the first read, and None means no read. ``saves`` False means that no block is saved."""
+    before the first read, and None means no read. ``saves`` False means that no block is saved.
+    ``projects`` holds the project of each row that has one. None means unknown."""
 
     owners: Collection[str] | None = None
     since: int | None = None
@@ -79,6 +88,7 @@ class RowSources:
     shares: Collection[ShareRecord] = ()
     marks: erase_marks.Marks | None = None
     saves: bool = True
+    projects: Collection[str] | None = None
 
 
 def locked(func: Callable[P, R]) -> Callable[P, R]:
@@ -142,6 +152,17 @@ def row_owners(rows: Sequence[dict[str, Any]], scope_user_id: str | list[str]) -
     return {owner for row in rows for owner in row_users(row, scope_user_id)}
 
 
+def row_projects(rows: Iterable[Mapping[str, Any]]) -> set[str]:
+    """The projects of *rows*. A row with no project needs no record, because no switch turns it
+    off."""
+    return {project for row in rows if (project := row.get("project")) is not None}
+
+
+def no_rows() -> RowSources:
+    """The sources of an entry that holds no rows, such as a directive alone."""
+    return RowSources((), erase_number(), projects=())
+
+
 def block_rows(
     *,
     delivered: Sequence[dict[str, Any]],
@@ -163,18 +184,21 @@ def block_rows(
         yield row, users
 
 
-def block_owners(
+def block_sources(
     *,
     delivered: Sequence[dict[str, Any]],
     read: Mapping[Any, tuple[Any, Any]],
     rendered_ids: Collection[Any],
     scope_user_id: str | list[str],
-) -> set[str]:
-    """The owners of the rows in one recalled block, as ``block_rows`` counts them."""
-    shown = block_rows(
-        delivered=delivered, read=read, rendered_ids=rendered_ids, scope_user_id=scope_user_id
+) -> tuple[set[str], set[str]]:
+    """The owners and the projects of the rows in one recalled block, as ``block_rows`` counts
+    them."""
+    shown = list(
+        block_rows(
+            delivered=delivered, read=read, rendered_ids=rendered_ids, scope_user_id=scope_user_id
+        )
     )
-    return {owner for _, users in shown for owner in users}
+    return {owner for _, users in shown for owner in users}, row_projects(row for row, _ in shown)
 
 
 def admit_hop(
@@ -327,8 +351,8 @@ __all__ = [
     "RowSources",
     "ShareRecord",
     "admit_hop",
-    "block_owners",
     "block_rows",
+    "block_sources",
     "clear_erased",
     "clear_on_commit",
     "current",
@@ -339,8 +363,10 @@ __all__ = [
     "hop_start",
     "is_stale",
     "locked",
+    "no_rows",
     "read_keys",
     "reset_for_testing",
     "row_owners",
+    "row_projects",
     "row_users",
 ]

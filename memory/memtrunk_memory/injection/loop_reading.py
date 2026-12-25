@@ -62,7 +62,7 @@ from .hop_render import (
     wrap_hop_block,
 )
 from .ledger import append_remote_hop_entry
-from .ledger_erase import RowSources, admit_hop, hop_start
+from .ledger_erase import RowSources, admit_hop, hop_start, row_projects
 from .share_check import current_hop_pool
 from .principal_gate import request_agent_policy
 from .report_consent import hop_starts
@@ -656,9 +656,12 @@ async def run_hop(
         new_rows = filter_new_rows(unseen, seen_ids)
         if not new_rows:
             return None
-        rendered = render_hop_rows(new_rows) or None
-        if sources is not None and policy is not None:
-            sources.agent_starts = hop_starts(policy, new_rows, rendered or "")
+        shown: list[dict[str, Any]] = []
+        rendered = render_hop_rows(new_rows, shown=shown) or None
+        if sources is not None:
+            sources.projects = row_projects(shown)
+            if policy is not None:
+                sources.agent_starts = hop_starts(policy, new_rows, rendered or "")
         return rendered
     except Exception as exc:  # noqa: BLE001
         recall_timing.mark_outcome(failed=True)

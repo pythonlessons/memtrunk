@@ -86,6 +86,9 @@ class SessionLedger:
     # The users whose rows the entries hold, beside the user of the ledger key.
     owners: set[str] = field(default_factory=set)
     unknown_owners: bool = False
+    # The projects of the rows in the entries. Each replay checks the recall switches of them.
+    projects: set[str] = field(default_factory=set)
+    unknown_projects: bool = False
     # One record for each row of another person. Each replay checks them.
     shares: set[ShareRecord] = field(default_factory=set)
     # The consent start of each agent report in the entries. None is the start in local mode.
@@ -288,6 +291,8 @@ def append_entry(
         if sources.owners is None or not recorded.issuperset(sources.owners):
             ledger.unknown_owners = True
         ledger.owners.update(sources.owners or ())
+        ledger.unknown_projects |= sources.projects is None
+        ledger.projects.update(sources.projects or ())
         ledger.shares.update(sources.shares)
         ledger.agent_starts.update(sources.agent_starts)
         ledger.messages_len_at_write = messages_len
@@ -458,6 +463,7 @@ def seed_from_parent(
             parent.agent_starts,
             parent.shares,
             parent.marks,
+            projects=None if parent.unknown_projects else parent.projects,
         ),
     ):
         return None

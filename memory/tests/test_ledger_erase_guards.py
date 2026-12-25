@@ -148,7 +148,7 @@ async def test_a_row_that_the_provider_made_counts_for_each_user_of_the_scope(
 def test_only_the_rows_of_the_block_name_owners():
     shown, cut = _fake_row(id=1, userId=READER), _fake_row(id=2, userId=ERASED)
 
-    owners = ledger_erase.block_owners(
+    owners, _ = ledger_erase.block_sources(
         delivered=[shown, cut],
         read=ledger_erase.read_keys([shown, cut]),
         rendered_ids=[1],
@@ -161,7 +161,7 @@ def test_only_the_rows_of_the_block_name_owners():
 def test_a_row_with_no_id_counts_for_each_user_of_the_scope():
     row = _fake_row(id=None)
 
-    owners = ledger_erase.block_owners(
+    owners, _ = ledger_erase.block_sources(
         delivered=[row], read={}, rendered_ids=[], scope_user_id=[READER, ERASED]
     )
 
