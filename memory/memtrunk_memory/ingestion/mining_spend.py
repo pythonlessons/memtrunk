@@ -82,8 +82,8 @@ async def uncapped_digests(
 ) -> list[dict[str, Any]]:
     """The oldest unconsumed digests of users below both caps, at most *limit*.
 
-    A user at a cap keeps the digests for a later run, with no limit of attempts. They take no place in the batch, so they do
-    not hold back the digests of other users."""
+    A user at a cap keeps the digests for a later run, with no limit of attempts. They take no
+    place in the batch, so they do not hold back the digests of other users."""
     capped: set[str] = set()
     while digests := await session_memory.get_unconsumed_digests(
         sm, limit=limit, without_users=capped
