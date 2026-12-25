@@ -157,8 +157,8 @@ async def the_entity_reads_stay_linear() -> None:
     finally:
         event.remove(engine, "before_cursor_execute", record)
     assert len(page) == 50 and graph["edges"]
-    # Each entity is in 25 notes of each project.
-    assert {row["mentionCount"] for row in page} == {25}
+    # Each entity is in 24 to 26 notes of each project, and the page starts with the most.
+    assert {row["mentionCount"] for row in page} == {26}
 
     # The id sets of the graph read need a plan with their values.
     assert any("plan_cache_mode" in sql for sql, _ in seen)
