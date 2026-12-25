@@ -1,14 +1,12 @@
-"""The parked expiry statements and their lock, on PostgreSQL.
+"""Cases of the parked expiry statements and their lock, on PostgreSQL.
 
-Runs ONLY against a live Postgres bed, skipped unless MEMTRUNK_TEST_PG_DIRECT_URL is set.
+``test_memory_archive_pg.py`` imports and runs them. That file holds the database fixtures and the
+PostgreSQL switch.
 """
-
-# ruff: noqa: F811 -- the imported fixtures are requested by name
 
 from __future__ import annotations
 
 import asyncio
-import os
 from typing import Any
 
 import pytest
@@ -36,15 +34,6 @@ from tests.erase_race_support import (
 )
 from tests.held_call_support import add_principal
 from tests.settings_support import reset_settings_caches
-from tests.test_nearest_semantic_facts_pg import (  # noqa: F401 (fixtures)
-    migrated_url,
-    pg_sessionmaker,
-)
-
-pytestmark = pytest.mark.skipif(
-    not os.environ.get("MEMTRUNK_TEST_PG_DIRECT_URL"),
-    reason="requires MEMTRUNK_TEST_PG_DIRECT_URL (live PG bed)",
-)
 
 
 @pytest_asyncio.fixture
