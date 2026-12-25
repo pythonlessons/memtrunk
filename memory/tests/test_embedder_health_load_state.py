@@ -1,5 +1,6 @@
 """The load state of the embedder: the health probe passes it on, and a running model load delays
-the outage alert for a bounded number of checks."""
+the outage alert for a bounded number of checks. An alert during a load names the load. A first
+load gives no answer, so it is a plain outage."""
 
 # ruff: noqa: F811 -- the imported fixtures are requested by name
 from __future__ import annotations
@@ -139,6 +140,59 @@ async def test_a_knob_above_the_load_limit_wins_for_a_running_load(probe, clock)
     await _tick(probe, _loading())
     [event] = await _events()
     assert event.metadata["consecutiveFailures"] == LOAD_LIMIT + 2
+
+
+async def test_an_alert_during_a_load_says_that_the_load_runs(probe, clock) -> None:
+    await _tick(probe, _unhealthy() | {"embedderState": "loading"}, times=LOAD_LIMIT)
+    [event] = await _events()
+    assert event.message == (
+        "embedder.test:8080 has been unhealthy for 10 consecutive checks. "
+        "A model load still runs. Last error: ConnectError."
+    )
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {},
+        {"embedderState": None},
+        {"embedderState": "failed"},
+        {"embedderState": "loaded"},
+        {"embedderState": "disabled"},
+    ],
+)
+async def test_an_alert_outside_a_load_does_not_name_a_load(
+    probe, clock, over: dict[str, Any]
+) -> None:
+    await _tick(probe, _unhealthy() | over, times=2)
+    [event] = await _events()
+    assert event.message == (
+        "embedder.test:8080 has been unhealthy for 2 consecutive checks. Last error: ConnectError."
+    )
+
+
+@respx.mock
+async def test_a_first_load_without_an_answer_alerts_at_the_knob_value_then_recovers(
+    probe, clock
+) -> None:
+    """An embedder accepts no request during its first load, so the real probe gets no answer."""
+    await knob_store.set_knobs({MIN_KEY: 3})
+    route = respx.get(f"{URL}/healthz").mock(side_effect=ConnectError("refused"))
+    no_answer = await probe_embedder_health(URL, "tok")
+    await _tick(probe, no_answer, times=2)
+    assert await _events() == []
+    await _tick(probe, no_answer)
+    [alert] = await _events()
+    assert alert.message == (
+        "embedder.test:8080 has been unhealthy for 3 consecutive checks. Last error: ConnectError."
+    )
+    route.side_effect = None
+    route.return_value = Response(200, json=BODY | {"embedderState": "loaded"})
+    await _tick(probe, await probe_embedder_health(URL, "tok"))
+    assert sorted(event.kind for event in await _events()) == [
+        "embedder_recovered",
+        "embedder_unhealthy",
+    ]
 
 
 async def test_a_load_that_ends_before_the_limit_records_nothing(probe, clock) -> None:
