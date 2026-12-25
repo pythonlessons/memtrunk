@@ -8,7 +8,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
-- The storage scrub masks every dot part of a `ghs_` token and some dot parts of other tokens, the rest of a masked value of a key or header, and a long URL password. See [Secrets in stored memories](docs/how-it-works.md#secrets-in-stored-memories).
 - With project sharing, a note of another member shows `~` in place of a home folder path such as `/home/<name>`, `/Users/<name>` or `C:\Users\<name>`. A note of your own and the stored text do not change. See [Project sharing](memory/README.md#project-sharing).
 - Project sharing is off by default. `memoryProjectSharingEnabled` was on by default. A stored value keeps its effect, on or off. See the [upgrade notes](docs/upgrading.md#upgrade-notes).
 - Memory applies the pool rule each time it sends shared memory. A check that fails drops the block. See [Saved recall blocks and erases](memory/README.md#saved-recall-blocks-and-erases).
@@ -35,6 +34,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - The scrub covers digests, roll-ups, facts, decisions, procedures, the two stages that mine old digests, agent reports, report facts, turn facts, graph entity names and types, relation types and concepts. It runs before the quality gate, the embedding, the duplicate check and the insert. A claim or a name that is only a redaction is dropped.
   - Stored text that goes into a prompt again passes the scrub too. This covers known facts, earlier digests, the old digests that are mined and the candidates of the duplicate check. The turn facts prompt uses the same scrub for the turn text, before it cuts a long turn.
   - The scrub also hides temporary AWS key ids, values in quotes and short values of a secret key name. After `=` or in quotes, a value of 8 or more characters that looks random is hidden. It looks random when it holds an upper-case letter, a lower-case letter and a digit, or a letter, a digit and a strong symbol.
+  - The scrub also masks every dot part of a `ghs_` token and some dot parts of other tokens, the rest of a masked value of a key or header, and a long URL password. See [Secrets in stored memories](docs/how-it-works.md#secrets-in-stored-memories).
   - After `:` without quotes, a value of 8 to 15 characters is hidden when it looks random and holds at least 2 digits. A name such as `Base64Url` stays. This also applies to `X-API-Key`.
   - A file path stays visible, for example `PRIVATE_KEY=~/.ssh/id_ed25519`.
   - A value longer than 256 characters is now hidden to its end. Before, the rest stayed visible, and a second pass could change the text again.
