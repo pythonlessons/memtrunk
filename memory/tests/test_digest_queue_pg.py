@@ -139,9 +139,11 @@ async def test_a_partial_run_returns_the_job_and_a_death_sets_the_next_chance(qu
     async with queue() as session:
         job = await session.get(ConsolidationJob, job_id)
     assert (job.status, job.attempts, job.nextAttemptAt) == ("pending", 0, job.updatedAt)
-    await consolidation_jobs.claim_batch(queue, limit=1, now=clock.now_iso(), claimed_by="w")
+    (claimed,) = await consolidation_jobs.claim_batch(
+        queue, limit=1, now=clock.now_iso(), claimed_by="w"
+    )
     assert await consolidation_jobs.fail(
-        queue, job_id, "Boom", backoff_base=1, backoff_max=1, dead_threshold=1
+        queue, claimed, "Boom", backoff_base=1, backoff_max=1, dead_threshold=1
     )
     async with queue() as session:
         job = await session.get(ConsolidationJob, job_id)

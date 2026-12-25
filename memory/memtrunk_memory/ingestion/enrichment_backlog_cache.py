@@ -6,7 +6,8 @@ enrichment worker can select, not every captured turn: turns under the content f
 turns of a project with memory off do not count. Called
 from GET /api/memory/overview on every page load, recomputing that count per
 request is wasted work: the backlog only moves as fast as the enrichment worker's
-tick, so a short TTL cache serves every request inside one window from memory.
+tick, so a short TTL cache serves every request inside one window from memory. A turn that
+retention would delete again does not count either.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from typing import Final
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from ..repositories.retention_skip import deleted_by_retention
 from ..repositories.stats import enrichment_backlog
 from .enrichment import _cascade_disabled_pairs, effective_min_content_chars
 
@@ -43,7 +45,10 @@ async def get_enrichment_backlog(sm: async_sessionmaker[AsyncSession]) -> int:
             return _cached_value
         floor = effective_min_content_chars()
         pairs = await _cascade_disabled_pairs(sm, min_content_chars=floor)
-        _cached_value = await enrichment_backlog(sm, exclude_pairs=pairs, min_content_chars=floor)
+        skip = await deleted_by_retention(sm)
+        _cached_value = await enrichment_backlog(
+            sm, exclude_pairs=pairs, min_content_chars=floor, skip=skip
+        )
         _cached_at = time.monotonic()
         return _cached_value
 

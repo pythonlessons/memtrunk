@@ -132,7 +132,7 @@ from .item_progress import (
     _ItemProgress,
     _ItemStalled,
 )
-from .mining_spend import at_a_cap, by_group, charged_group, uncapped_digests
+from .mining_spend import at_a_cap, by_group, charged_group, minable_digests
 from .project_run import RunTriggers, Wait, plan_job_run
 from .spend_meter import SpendMeter, current_spend_meter, spend_meter_scope
 from .statement_timeout import apply_worker_statement_timeout as _apply_worker_statement_timeout
@@ -1378,8 +1378,8 @@ async def _digest_and_store(
             failed_next=failed_next,
         )
         if digest_id is not None:
-            # The graph writes stay last (lock order: repositories/graph.py). The heartbeat
-            # goes first, because it writes on another connection.
+            # The graph writes stay last (lock order: repositories/graph.py). This report restarts
+            # the stall timer. On PostgreSQL it writes no heartbeat, as complete() holds the job row.
             await _step("graph")
             await _ingest_graph(
                 sm, user_id=user_id, memory_id=digest_id, ts_iso=stamp, session=session,
@@ -1483,7 +1483,7 @@ async def _release_memory_gate_job(
         streak = _defer_streak(job, "turn_load_error")
         await consolidation_jobs.release(
             sm,
-            job["id"],
+            job,
             reason="turn_load_error",
             defer_sec=_fault_defer_sec(streak, gate_defer_sec, gate_defer_max_sec),
             error_type=error_type,
@@ -1499,7 +1499,7 @@ async def _release_memory_gate_job(
     streak = _defer_streak(job, "user_memory_off")
     await consolidation_jobs.release(
         sm,
-        job["id"],
+        job,
         reason="user_memory_off",
         defer_sec=_fault_defer_sec(streak, gate_defer_sec, gate_defer_max_sec),
     )
@@ -1539,7 +1539,7 @@ async def _admit_claimed_jobs(
     memory_off, memory_off_error = await memory_off_verdict(sm, {j["userId"] for j in claimed})
     runnable: list[_Runnable] = []
     for job in claimed:
-        job_id, user_id = job["id"], job["userId"]
+        user_id = job["userId"]
         if memory_off_error is not None or user_id in memory_off:
             await _release_memory_gate_job(
                 sm,
@@ -1571,7 +1571,7 @@ async def _admit_claimed_jobs(
             )
             continue
         if planned is None:
-            await consolidation_jobs.complete(sm, job_id)
+            await consolidation_jobs.complete(sm, job["id"])
             continue
         if isinstance(planned, Wait):
             if deep_forbidden(gate_cache, user_id):
@@ -1585,7 +1585,7 @@ async def _admit_claimed_jobs(
                 )
                 continue
             await consolidation_jobs.release(
-                sm, job_id, reason=planned.reason, defer_sec=gate_defer_sec, project=planned.project
+                sm, job, reason=planned.reason, defer_sec=gate_defer_sec, project=planned.project
             )
             continue
         project, turns, bounded, remainder, failed_next = planned
@@ -1607,7 +1607,7 @@ async def _admit_claimed_jobs(
                 streak = _defer_streak(job, "budget_error")
                 await consolidation_jobs.release(
                     sm,
-                    job_id,
+                    job,
                     reason="budget_error",
                     defer_sec=_fault_defer_sec(streak, gate_defer_sec, gate_defer_max_sec),
                     error_type=budget_err_type,
@@ -1615,20 +1615,20 @@ async def _admit_claimed_jobs(
                 _note_fault_alert("budget_error", streak + 1, budget_err_type)
             else:
                 await consolidation_jobs.release(
-                    sm, job_id, reason="budget_cap", defer_sec=_seconds_until_next_utc_day()
+                    sm, job, reason="budget_cap", defer_sec=_seconds_until_next_utc_day()
                 )
             continue
         candidates = await resolve_summarizer_for_user(sm, user_id, "digest")
         if not candidates and await _paused_at_fallback_cap(sm, user_id):
             await consolidation_jobs.release(
-                sm, job_id, reason="budget_cap", defer_sec=_seconds_until_next_utc_day()
+                sm, job, reason="budget_cap", defer_sec=_seconds_until_next_utc_day()
             )
             continue
         if not candidates:
             streak = _defer_streak(job, "no_summarizer")
             await consolidation_jobs.release(
                 sm,
-                job_id,
+                job,
                 reason="no_summarizer",
                 defer_sec=_fault_defer_sec(streak, gate_defer_sec, gate_defer_max_sec),
             )
@@ -1706,7 +1706,7 @@ async def _counted_consolidation_fail(
 
     dead = await consolidation_jobs.fail(
         sm,
-        job["id"],
+        job,
         error_type,
         backoff_base=float(cfg["consolidationBackoffBaseSec"]),
         backoff_max=float(cfg["consolidationBackoffMaxSec"]),
@@ -1808,7 +1808,7 @@ async def _process_claimed_job(
                 await _drop_prefetch(sm, prefetched, item, bucket_day=bucket_day)
         except asyncio.CancelledError:
             with contextlib.suppress(Exception):
-                await consolidation_jobs.release(sm, job["id"], reason="cancelled")
+                await consolidation_jobs.release(sm, job, reason="cancelled")
             raise
 
     async with semaphore:
@@ -1828,7 +1828,7 @@ async def _process_claimed_job(
         stall_sec = float(cfg["consolidationStallTimeoutSec"])
         ceiling_cm = asyncio.timeout(float(cfg["consolidationItemDeadlineMaxSec"]))
         stall_cm = asyncio.timeout(stall_sec)
-        progress = _ItemProgress(sm, job_id=job["id"], stall_sec=stall_sec, deadline=stall_cm)
+        progress = _ItemProgress(sm, job=job, stall_sec=stall_sec, deadline=stall_cm)
         discarded: MemoryGateDiscard | SourceErasedError | None = None
         measurement: tuple[int, str] | None = None
         capped = False
@@ -1891,14 +1891,14 @@ async def _process_claimed_job(
         except asyncio.CancelledError:
             await _charge_failed()
             with contextlib.suppress(Exception):
-                await consolidation_jobs.release(sm, job["id"], reason="cancelled")
+                await consolidation_jobs.release(sm, job, reason="cancelled")
             raise
         except _ItemStalled:
             await _charge_failed()
             if (streak := _defer_streak(job, "stalled")) < _STALL_MAX_FREE_DEFERS:
                 await consolidation_jobs.release(
                     sm,
-                    job["id"],
+                    job,
                     reason="stalled",
                     defer_sec=_fault_defer_sec(streak, gate_defer_sec, gate_defer_max_sec),
                     error_type="stalled",
@@ -1925,7 +1925,7 @@ async def _process_claimed_job(
             ):
                 await consolidation_jobs.release(
                     sm,
-                    job["id"],
+                    job,
                     reason="summarizer_unavailable",
                     defer_sec=_unavailable_defer_sec(
                         exc, streak, gate_defer_sec, gate_defer_max_sec
@@ -1944,7 +1944,7 @@ async def _process_claimed_job(
             ):
                 await consolidation_jobs.release(
                     sm,
-                    job["id"],
+                    job,
                     reason="connection_lost",
                     defer_sec=_fault_defer_sec(streak, gate_defer_sec, gate_defer_max_sec),
                     error_type=type(exc).__name__,
@@ -1962,7 +1962,7 @@ async def _process_claimed_job(
             ):
                 await consolidation_jobs.release(
                     sm,
-                    job["id"],
+                    job,
                     reason="statement_timeout",
                     defer_sec=_fault_defer_sec(streak, gate_defer_sec, gate_defer_max_sec),
                     error_type=type(exc).__name__,
@@ -1990,11 +1990,11 @@ async def _process_claimed_job(
             # it, and another worker can hold the job now.
             if discarded is not None or capped:
                 with contextlib.suppress(Exception):
-                    await consolidation_jobs.release(sm, job["id"], reason="cancelled")
+                    await consolidation_jobs.release(sm, job, reason="cancelled")
             raise
         if capped:
             await consolidation_jobs.release(
-                sm, job["id"], reason="budget_cap", defer_sec=_seconds_until_next_utc_day()
+                sm, job, reason="budget_cap", defer_sec=_seconds_until_next_utc_day()
             )
             return False
         if isinstance(discarded, SourceErasedError):
@@ -2002,11 +2002,11 @@ async def _process_claimed_job(
                 f"[MemoryConsolidation] digest discarded, a source was erased "
                 f"(session_id={job['sessionId']})"
             )
-            await consolidation_jobs.release(sm, job["id"], reason="cancelled")
+            await consolidation_jobs.release(sm, job, reason="cancelled")
             return False
         if discarded is not None and discarded.project_off:
             await consolidation_jobs.release(
-                sm, job["id"], reason="gate_off", defer_sec=gate_defer_sec, project=project
+                sm, job, reason="gate_off", defer_sec=gate_defer_sec, project=project
             )
             return False
         if discarded is not None:
@@ -2827,31 +2827,12 @@ async def _consolidate_and_mine(sm: async_sessionmaker[AsyncSession]) -> int:
         await decay_derived_memories(sm)
 
     try:
-        digests = await uncapped_digests(sm, limit=_DIGEST_BATCH)
+        digests = await minable_digests(sm, limit=_DIGEST_BATCH)
     except Exception as exc:  # noqa: BLE001
         logger.warn(f"[MemoryConsolidation] digest fetch failed: {exc}")
         return consolidated
     if not digests:
         return consolidated
-
-    # The legacy digest-mining stages (2/3) run ONLY for Deep-memory-enabled
-    # (user, project) pairs. Filter before mining AND stamping — a disabled-project
-    # digest stays unstamped for later, mirroring the stage-1 skip. (Modern digests are
-    # consumed at creation, so this batch is near-empty in practice.)
-    gate_cache: DeepGateCache = {}
-    enabled_digests: list[dict[str, Any]] = []
-    # A hard-off user's digests stay unmined and unstamped (a lookup error mines none).
-    memory_off, memory_off_error = await memory_off_verdict(sm, {d["userId"] for d in digests})
-    if memory_off_error is not None:
-        return consolidated
-    for digest in digests:
-        if digest["userId"] in memory_off:
-            continue
-        if await deep_memory_enabled_for(sm, digest["userId"], digest.get("project"), gate_cache):
-            enabled_digests.append(digest)
-    if not enabled_digests:
-        return consolidated
-    digests = enabled_digests
 
     mined: list[int] = []
     # Both stages of one group before the next one, so that a user passes a cap by the calls of one

@@ -1535,7 +1535,7 @@ class ConsolidationJob(MemoryBase):
     claimedAt: Mapped[str | None] = mapped_column(String, nullable=True)  # ISO
     claimedBy: Mapped[str | None] = mapped_column(
         String, nullable=True
-    )  # instance tag (observability)
+    )  # instance tag of the claim
     createdAt: Mapped[str] = mapped_column(String, nullable=False)  # ISO (store.now_iso())
     updatedAt: Mapped[str] = mapped_column(String, nullable=False)  # ISO (store.now_iso())
 
@@ -1570,11 +1570,10 @@ class ConsolidationJobProgress(MemoryBase):
 
     Deliberately a SEPARATE table, never a column on ``consolidation_job``: the
     digest write transaction UPDATEs the job row (``complete()``) and holds that row lock
-    until its single commit, so a heartbeat written from its own short session would queue
-    on that tuple lock — and in the dangerous direction, a heartbeat holding the row makes
-    ``complete()`` block under the memory-pool ``statement_timeout`` and roll back
-    the ENTIRE digest. A table the write transaction never touches cannot contend at all,
-    so the worker may heartbeat freely through the whole write phase.
+    until its single commit, so a heartbeat that updates that row would queue on the lock.
+    ``upsert_progress`` writes this table only. On PostgreSQL it also takes ``FOR SHARE SKIP
+    LOCKED`` on the job row: it never waits for ``complete()``, and it skips its write then.
+    ``complete()`` can wait for a heartbeat that holds that lock, until its short commit.
 
     ISO strings, never real TIMESTAMPs — house rule: every other time column in this
     schema is an ISO string from ``store.now_iso()``. No index on ``heartbeatAt``: the

@@ -14,8 +14,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..shared.models import MemoryRelation, SessionMemory
 from .id_sets import id_select, list_pages, naming
 
-# The largest size that was measured with each statement under the 5 s time limit of PostgreSQL.
-MAX_ERASE_ROWS: Final = 200_000
+# Half of the largest measured size. At 200,000 rows, one statement took up to 4.7 s of the 5 s
+# time limit of PostgreSQL.
+MAX_ERASE_ROWS: Final = 100_000
 
 
 class SessionErasureConflict(Exception):
@@ -72,8 +73,8 @@ async def closure(
 async def _check_parents(session: AsyncSession, own: set[int], doomed: set[int]) -> None:
     """Retention deletes old turns, so a row of the erased sessions can name a parent that is gone.
     Such a row conflicts only when a parent outside *doomed* exists. A row that only the lineage
-    reaches must keep all its parents in *doomed*. SQLite reuses a deleted id, so a missing parent
-    can show that another id there is stale too.
+    reaches must keep all its parents in *doomed*. A SQLite file with no table rebuild yet (shared/platform/sqlite_ids.py) can
+    reuse a deleted id, so a missing parent can show that another id there is stale too.
     """
     conflicts = 0
     async for page in list_pages(session, SessionMemory.id, SessionMemory.sourceIds, doomed):

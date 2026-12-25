@@ -9,6 +9,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 
 - `consolidationLookahead` now works while the digest prompt shows known facts. Before, a batch with known facts ran as with a value of 1. A value above 1 stores what a run stores that handles the sessions of a user one after another in claim order. A value of 1 does this only with `consolidationMaxConcurrency` set to 1. The engine checks the known facts of an early call again before it stores the result. A value above 1 can cost a few more calls, because a dropped early call is paid. The default stays 1. See [Local consolidation](memory/README.md#local-consolidation).
+- `POST /v1/recall` refuses a field that it does not know, with status 422. Before, it ignored the field. Check the fields that your client sends before you update the service. See the [upgrade notes](docs/upgrading.md#upgrade-notes).
 - With project sharing, a note of another member shows `~` in place of a home folder path such as `/home/<name>`, `/Users/<name>` or `C:\Users\<name>`. A note of your own and the stored text do not change. See [Project sharing](memory/README.md#project-sharing).
 - Project sharing is off by default. `memoryProjectSharingEnabled` was on by default. A stored value keeps its effect, on or off. See the [upgrade notes](docs/upgrading.md#upgrade-notes).
 - Memory applies the pool rule each time it sends shared memory. A check that fails drops the block. See [Saved recall blocks and erases](memory/README.md#saved-recall-blocks-and-erases).
@@ -65,6 +66,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- A recall can ask for the rows of the caller only. `POST /v1/recall` takes `own_rows_only`, and the tool `memory_recall` takes the argument `own_rows_only`. The reply then holds `own_rows_only: true`, and the tool result holds `ownRowsOnly: true`. See [Project sharing](memory/README.md#project-sharing).
 - Each item of `memory_recall` has the boolean field `shared`. It is true for a row of another member of the project pool. No item names that member, and `sessionId` of such an item is `null`. A client that does not know the field can ignore it.
 - `POST /v1/admin/memories/owned` takes 1 to 200 memory ids and returns those that the actor owns now. See [Project sharing](memory/README.md#project-sharing).
 - The settings `consolidationMaxChunksPerRun` (default 12, from 0 to 100, 0 is no limit), `consolidationDeadReviveMax` (default 5, from 0 to 50, 0 turns it off) and `consolidationDeadReviveBackoffSec` (default 3600, from 60 to 86400).
@@ -91,6 +93,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- A late cancel or error of a consolidation worker no longer frees or fails the claim that another worker holds. For code that imports the package: `consolidation_jobs.release` and `fail` take the claimed job dict in place of the job id.
+- Digests of a memory-off user or of a project with Deep memory off no longer fill the mining batch. Before, they could hold back the digests of other users for ever. They stay unmined until the switch opens.
+- The paired comparison test of the LongMemEval benchmark now compares inputs that differ in one abstention row ([#145](https://github.com/pythonlessons/memtrunk/issues/145)).
+- The shard launcher tests now wait for their detached processes. A test fails when a process stays ([#164](https://github.com/pythonlessons/memtrunk/issues/164)).
+- Cancelled model calls no longer block later model calls over TLS. The shared HTTP client of the memory service now uses HTTP/1.1. Over HTTP/2, each cancelled call kept a part of the connection receive window. After about 16 MiB of unread bytes, later calls on that connection ended in a read timeout ([#138](https://github.com/pythonlessons/memtrunk/issues/138)).
+- A delete now removes the graph rows that only the deleted memories support. See [The entity graph](memory/README.md#the-entity-graph).
+  - A project delete now removes the relations of the deleted digests, as the session erase does. The retention sweep, the sync of a knowledge document and the purge of hidden rows follow the same rule ([issue 88](https://github.com/pythonlessons/memtrunk/issues/88)).
+  - A kept entity takes the first and last seen times of the memories that still mention it. Its name and type stay ([issue 90](https://github.com/pythonlessons/memtrunk/issues/90)).
+  - On PostgreSQL, the graph lock now covers one user. A wait for it, and the wait of a delete for the erase lock, can take 30 seconds. The enrichment writes entities in short transactions, and it runs a failed one again, three attempts in all ([issue 89](https://github.com/pythonlessons/memtrunk/issues/89)). Stop each old process before you start the new version.
+  - The new command `memtrunk-memory entities prune` counts the graph rows that no stored memory supports. With `--delete`, it removes them. Rows that an earlier delete left stay until you run it ([issue 91](https://github.com/pythonlessons/memtrunk/issues/91)).
+- A client that leaves an admin stream early no longer leaves its source open. This covers the embedder log stream and the archive export. The memory service now closes the source and frees what the stream holds before the request ends ([#199](https://github.com/pythonlessons/memtrunk/issues/199)).
+- The erase and the retention of waiting turns now do what the settings say. **An erase of a project now deletes more.**
+  - A project delete and a session removal also delete the waiting turns with no project that belong to the project, also a turn that a digest withheld and a turn in the archive. Before, such a turn passed to an earlier project, and a digest could read it there. A turn that a newer captured turn puts in another project stays, and it now carries that project. The session list and the project counts include these turns before the erase. See [The digest queue](memory/README.md#the-digest-queue).
+  - One retention sweep now expires the old turns of each closed project of a session. Before, the later projects waited for the oldest one.
+  - Enrichment no longer makes a memory row again after retention deleted it. This happened with a `memoryRetentionDays` below `memoryCaptureRetentionDays`. See [The enrichment tick](memory/README.md#the-enrichment-tick).
+  - A failed read or delete for one user no longer stops the expiry of parked turns for all users. The tick still counts as failed.
 - The Docker Compose steps now say what to do when the embedder does not become healthy and its log shows no error. They check for a container that restarts and for a download that still runs. See [Docker Compose](docs/self-hosting.md#docker-compose).
 - A user purge now also deletes the add-on rows that a hook stored from a turn, a memory or an injection event while the purge ran. On SQLite, a new memory no longer gets the id of a deleted memory.
   - The purge calls `erase_user` of the erasure provider three times, so a provider must be safe to repeat. A turn, a memory or an event that arrives after the purge drained its table stays until the next purge.
@@ -113,7 +131,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - A fact that another writer strengthens during the calls keeps that change. A fact that another writer closes keeps its successor, and the new claim is stored beside it.
 - An erase of a session no longer refuses because another session restated one of its facts. The oldest restatement takes the place of the fact, with the wording of its own session. Rows from before the upgrade do not change, so a fact that already has sources of two sessions still refuses.
 - A session erase now works for large sessions, shared graph relations and deadlocks.
-  - A session of more than 5000 rows, 5000 relations or 20000 source ids no longer refuses. One call now takes up to 200,000 memory rows ([issue 69](https://github.com/pythonlessons/memtrunk/issues/69)).
+  - A session of more than 5000 rows, 5000 relations or 20000 source ids no longer refuses. One call now takes up to 100,000 memory rows ([issue 69](https://github.com/pythonlessons/memtrunk/issues/69)).
   - A graph relation that another session also states no longer makes the erase refuse. The relation keeps the sources that still exist, and its weight returns to 0.5 ([issue 122](https://github.com/pythonlessons/memtrunk/issues/122)).
   - A session erase and a project delete that PostgreSQL ends because of a deadlock run again, three attempts in all ([issue 134](https://github.com/pythonlessons/memtrunk/issues/134)).
 - A claim that folds into a stored fact is no longer lost when an erase removes that fact during the model call. When a row that a claim folds into or retires is gone at the check before the commit, the writer stores nothing. A discarded digest runs again, and the stage that mines old digests keeps them for a later run. A discarded report or subagent run stores no facts.
@@ -149,6 +167,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A test of the reranker switch push can now fail. It checks that an empty embedder URL sends no request. Before, it also passed with a real URL.
 - The memory service records no outage alert for an embedder with `MEMORY_EMBEDDING_PROVIDER=none`. Before, such an embedder raised one as if it had failed. This needs an embedder service of version 1.13.0 or newer ([issue 165](https://github.com/pythonlessons/memtrunk/issues/165)).
 - The hygiene guard now fails on a web link to an issue or a pull request of another repository of the same owner. Five table rows with such links are gone from the completion reports. ([#170](https://github.com/pythonlessons/memtrunk/issues/170))
+- A worker that lost its claim on a consolidation job can no longer write the progress heartbeat of that job. The stale claim reaper now frees a job only when its claim is still stale at the update. On PostgreSQL it also locks the job from its check to its commit, and it never waits for a row lock. For code that imports the package: `consolidation_jobs.upsert_progress` takes the claimed job dict in place of the job id and `claimed_by`. ([#228](https://github.com/pythonlessons/memtrunk/issues/228), [#229](https://github.com/pythonlessons/memtrunk/issues/229))
 
 ## [0.9.1] - 2026-12-23
 

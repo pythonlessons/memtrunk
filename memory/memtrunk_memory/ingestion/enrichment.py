@@ -31,12 +31,10 @@ from ..clients.embedder_client import (
     embed_documents_classified,
     get_embedder,
 )
-from ..repositories import capture_inbox, embed_worker_state, session_memory_archive
+from ..repositories import capture_inbox, embed_worker_state, retention_skip, session_memory_archive
 from ..repositories.erase_guard import (
     SourceErasedError,
-    begin_write,
     require_sources,
-    surviving,
     surviving_turns,
 )
 from ..shared.access_mode import access_grace_cutoffs
@@ -75,6 +73,8 @@ from . import backlog_cursor
 from .parked_expiry import CutoffOf, expire_parked_turns
 from .backlog_cursor import _cascade_disabled_pairs
 from .concepts import extract_concepts
+from .importance import score_importance
+from .mention_pass import link_batch_mentions
 
 _task: asyncio.Task[None] | None = None
 _tick_count = 0
@@ -115,10 +115,6 @@ _enrich_selection_last_error: str | None = None
 # SELECTION query itself can stall the whole backfill.
 _chunk_backfill_stall_ticks = 0
 _chunk_backfill_last_error: str | None = None
-
-_IMPORTANCE_LENGTH_SCALE = 200.0  # content length (chars) treated as "fully substantial"
-_IMPORTANCE_USER_ROLE_BUMP = 0.15
-_IMPORTANCE_QUESTION_BUMP = 0.10
 
 # Cross-color advisory-lock key: both blue-green colors run this re-embed
 # sweep; without a guard they double-embed the same newest-first stale page — worst right
@@ -453,21 +449,6 @@ async def _throttle_pause() -> None:
         await asyncio.sleep(throttle_ms / 1000)
 
 
-def _score_importance(row: dict[str, Any]) -> float:
-    """Lightweight deterministic 0..1 importance heuristic.
-
-    Longer content and a user-authored question score higher — a coarse, fast
-    proxy for "worth recalling later" pending a learned signal.
-    """
-    content = row.get("content") or ""
-    score = min(len(content) / _IMPORTANCE_LENGTH_SCALE, 1.0) * 0.75
-    if row.get("role") == "user":
-        score += _IMPORTANCE_USER_ROLE_BUMP
-        if "?" in content:
-            score += _IMPORTANCE_QUESTION_BUMP
-    return min(score, 1.0)
-
-
 def _reset_enrich_selection_stall() -> None:
     """Zero the consecutive enrichment-SELECTION-failure streak: a tick where neither lane's
     query raised, whether or not either found rows (a drained backlog is success, not a
@@ -586,6 +567,7 @@ async def _select_batch_rows(
                 exclude_pairs=exclude_pairs,
                 min_content_chars=min_content_chars,
                 captured_since=lane_since,
+                skip=search.skip,
             )
         except Exception as exc:  # noqa: BLE001 — the backlog leg below still drains
             backlog_cursor.clear()
@@ -606,6 +588,7 @@ async def _select_batch_rows(
             exclude_pairs=exclude_pairs,
             min_content_chars=min_content_chars,
             after_id=after_id,
+            skip=search.skip,
         )
         live_ids = {row["id"] for row in live_rows}
         rows = live_rows + [row for row in backlog_rows if row["id"] not in live_ids]
@@ -650,9 +633,7 @@ async def enrich_batch(sm: async_sessionmaker[AsyncSession]) -> int:
     is logged and returns 0 rather than propagating. Directly unit-testable —
     not just reachable through the background loop.
     """
-    from ..repositories.graph import link_mentions, upsert_entities  # noqa: PLC0415
     from ..repositories.session_memory import insert_concepts, insert_memories  # noqa: PLC0415
-    from ..shared.entities import extract_entity_mentions  # noqa: PLC0415
 
     rows = await _select_batch_rows(sm, batch=await _current_batch_size(sm))
     if not rows:
@@ -679,7 +660,7 @@ async def enrich_batch(sm: async_sessionmaker[AsyncSession]) -> int:
                     "role": row["role"],
                     "content": content,
                     "embedding": embedding,
-                    "importance": _score_importance(row),
+                    "importance": score_importance(row),
                     "concepts": extract_concepts(content),
                     "enrichedAt": now_iso(),
                     # Raw turns enter as the short-term working buffer; the
@@ -726,50 +707,10 @@ async def enrich_batch(sm: async_sessionmaker[AsyncSession]) -> int:
             logger.warn(f"[MemoryEnrichment] batch write failed: {_brief(exc)}")
         return 0
 
-    # Deterministic entity mentions feed the memory graph, which exists
-    # even with zero LLM involvement. This runs in its
-    # OWN transaction, separate from the memories+concepts commit above: a
-    # mention failure must never fail the enrichment batch — and now that it's
-    # a separate transaction, it genuinely can't, because the batch is already
-    # durably committed by the time this runs. Each row's graph work is further
-    # isolated by its own savepoint, so one problematic row can't drag down its
-    # siblings' entity/mention rows either.
-    try:
-        async with sm() as session:
-            await begin_write(session)
-            stored = [{**row, "id": i} for i, row in zip(ids, memory_rows, strict=True)]
-            alive = set()
-            for user_id in {row["userId"] for row in stored}:
-                owned = [row for row in stored if row["userId"] == user_id]
-                alive |= await surviving(session, user_id, owned)
-            for memory_id, mem_row in zip(ids, memory_rows, strict=True):
-                if memory_id not in alive:
-                    continue
-                names = extract_entity_mentions(mem_row["content"])
-                if not names:
-                    continue
-                try:
-                    async with session.begin_nested():
-                        entity_ids = await upsert_entities(
-                            session,
-                            user_id=mem_row["userId"],
-                            names=names,
-                            ts_iso=mem_row["ts"],
-                        )
-                        await link_mentions(
-                            session,
-                            user_id=mem_row["userId"],
-                            entity_ids=list(entity_ids.values()),
-                            memory_id=memory_id,
-                        )
-                except Exception as exc:  # noqa: BLE001
-                    logger.warn(
-                        f"[MemoryEnrichment] entity-mention pass failed for "
-                        f"memory id={memory_id}: {_brief(exc)}"
-                    )
-            await session.commit()
-    except Exception as exc:  # noqa: BLE001
-        logger.warn(f"[MemoryEnrichment] entity-mention pass failed: {_brief(exc)}")
+    # Deterministic entity mentions feed the memory graph, which exists even with zero LLM
+    # involvement. The memories are committed above, so this never fails the batch.
+    stored = [{**row, "id": i} for i, row in zip(ids, memory_rows, strict=True)]
+    await link_batch_mentions(sm, stored)
 
     return len(ids)
 
@@ -787,15 +728,17 @@ async def enrich_until_idle(
     The time is checked before each batch, so a batch that started always finishes. A batch that
     enriches nothing ends the loop. That is an empty inbox, a failed write, or a sibling process
     that enriched the same turns first. A batch whose turns all belong to switched-off projects also
-    ends it. The next call enriches the turns behind them. The caller checks that enrichment is on."""
+    ends it. The next call enriches the turns behind them. The caller checks that enrichment is on.
+    Only the local engine calls this, and it runs no retention sweep."""
     deadline = None if max_seconds is None else time.monotonic() + max_seconds
     total = 0
-    for _ in itertools.count() if max_batches is None else range(max_batches):
-        if deadline is not None and time.monotonic() >= deadline:
-            break
-        if not (enriched := await enrich_batch(sm)):
-            break
-        total += enriched
+    with retention_skip.no_sweep():
+        for _ in itertools.count() if max_batches is None else range(max_batches):
+            if deadline is not None and time.monotonic() >= deadline:
+                break
+            if not (enriched := await enrich_batch(sm)):
+                break
+            total += enriched
     return total
 
 
@@ -1321,7 +1264,10 @@ async def run_memory_sweep(sm: async_sessionmaker[AsyncSession]) -> int:
         await _sweep_archive(sm)
     except Exception as exc:  # noqa: BLE001 - re-raised below, once the live sweep has run
         archive_error = exc
-    deleted = await _sweep_live_memory(sm)
+    try:
+        deleted = await _sweep_live_memory(sm)
+    finally:
+        retention_skip.forget()
     if archive_error is not None:
         raise archive_error
     return deleted
@@ -1410,6 +1356,7 @@ async def _sweep_live_memory(sm: async_sessionmaker[AsyncSession]) -> int:
             cutoff_of=cutoff_of,
             latest_cutoff_iso=latest_cutoff,
             limit=_SWEEP_BATCH,
+            deadline=budget.deadline,
             **options,
         )
         deleted += parked

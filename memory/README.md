@@ -17,6 +17,7 @@ number lives in `pyproject.toml`.
 - [Project sharing](#project-sharing)
 - [Saved recall blocks and erases](#saved-recall-blocks-and-erases)
 - [Facts and sessions](#facts-and-sessions)
+  - [The entity graph](#the-entity-graph)
 - [The digest queue](#the-digest-queue)
 - [Lock files](#lock-files)
 - [Configuration](#configuration)
@@ -82,6 +83,7 @@ MEMORY_SERVICE_AUTH_TOKEN=... python -m memtrunk_memory   # serve on :8084 (MEMO
 python -m memtrunk_memory keys create --user-id U         # mint a service API key (printed once)
 python -m memtrunk_memory subagent-turn-facts purge       # dry run: plan to delete hidden turn-fact rows
 python -m memtrunk_memory subagent-turn-facts backfill    # dry run: plan to mine turn facts of old runs
+python -m memtrunk_memory entities prune                  # dry run: count graph rows that no memory supports
 docker build -t memtrunk-memory .                         # the image runs the same command
 ```
 
@@ -164,6 +166,33 @@ A host that stores recall results can tell its own rows from the rows of other m
   actor owns now, lowest first. Send 1 to 200 positive integers. The answer is always for the actor,
   also for an actor with `can_read_all`. An unknown id, a deleted id, an id of another person and a
   hidden row are all left out.
+
+A client can ask for its own rows only:
+
+- Send `own_rows_only: true` to `POST /v1/recall`, or pass the argument `own_rows_only` to the tool
+  `memory_recall`. The default is false. An in-process host passes `own_rows_only=True` to
+  `build_recalled_memory_deadlined` or `execute_mcp_recall`.
+- The search, the ranking and the character budget of that recall then read only rows of the caller.
+  A hop with the loop context of that recall does too.
+- The reply holds `own_rows_only: true`, and the tool result holds `ownRowsOnly: true`, also when
+  the recall returns nothing. That is how a client sees that the service knows the option. A service
+  without it does not add the field.
+- With `memoryLedgerEnabled` on, recall saves its blocks, see
+  [Saved recall blocks and erases](#saved-recall-blocks-and-erases). A saved block of a recall over
+  the pool is not sent with the option, also when it shows only your own rows. The same applies to
+  the saved blocks of a session after a hop over the pool, and after a request without the option
+  that can run one. It also applies to a block that a host saved without `sources`.
+- A request without the option does not use the saved blocks of a session that a recall with the
+  option wrote, also without a pool.
+- A request drops the saved blocks that it cannot use, and runs its own recall when it has a query.
+  A side request sends no saved block then, and drops nothing. The copy of a parent block to a
+  subagent follows the same rule. This rule drops no block between two requests of the same kind,
+  except after a hop that a host saved without `sources`.
+- A hop does not tell if its request had the option. So when a request with the option ran no recall
+  of its own, a request without it can send the block that such a hop saved. It also runs its own
+  recall when it has a query and the session has had none.
+- `POST /v1/recall` refuses a field that it does not know, with status 422. The error names the
+  fields. The tool `memory_recall` ignores an argument that it does not know.
 
 ## Saved recall blocks and erases
 
@@ -348,31 +377,25 @@ is 5000. Both claims stay latest in these cases:
 
 - Rows that exist before the upgrade do not change. A fact that already has sources of two sessions
   still makes an erase of one of them refuse. No prompt shows it.
-- An erase of a session changes each graph relation that names an erased row. The relation
-  keeps the sources that still exist for the user. With no such source, the relation goes. A
-  missing source does not make the erase refuse for a relation.
-  - The weight returns to the default of 0.5, because memory keeps only the highest weight of all
-    sources.
-  - A validity start becomes the time of the earliest remaining source. An empty start stays empty.
-    The creation time becomes the earliest time at which memory stored a remaining source.
-  - A closed relation stays closed, with its end and its successor.
-- A project delete and the retention sweep do not change relations yet
-  ([issue 88](https://github.com/pythonlessons/memtrunk/issues/88)).
-- A session erase takes a session of any size up to 200,000 memory rows in one call. This number
+- A session erase takes a session of any size up to 100,000 memory rows in one call. This number
   counts the rows of the named sessions and the rows that derive from them.
-  - An erase of 200,000 rows with 10,000 relations and 5,000 restated rows took 69 seconds on a
-    busy test machine with PostgreSQL 16. The longest statement took 3.4 seconds of the 5 second
-    statement limit. The same erase took 54 seconds on SQLite. The rows had short texts and no
-    vectors. The erase holds the erase lock of the user in that time.
-  - A slower database can reach the statement limit below 200,000 rows. The erase then fails and
-    deletes nothing. `MEMORY_DB_STATEMENT_TIMEOUT_MS` sets the limit.
+  - An erase of 100,000 rows with 10,000 relations, 5,000 restated rows and 50,000 entity mentions
+    took 31 seconds on a busy test machine with PostgreSQL 16. Its longest statement took 1.1
+    seconds of the 5 second statement limit. The rows had short texts and no vectors. The erase
+    holds the erase lock of the user in that time.
+  - The time of an erase follows the erased rows, and also the entity mentions of the entities that
+    it touches, the mentions of other rows included. A slower database can reach the statement
+    limit below 100,000 rows. The erase then fails and deletes nothing.
+    `MEMORY_DB_STATEMENT_TIMEOUT_MS` sets the limit.
+  - PostgreSQL 13 and older versions do not hash the id set, so a large erase is slow there.
 - A session erase refuses and deletes nothing in these cases:
-  - The call reaches more than 200,000 memory rows.
+  - The call reaches more than 100,000 memory rows.
   - A row of the named sessions names a source that exists and that the erase does not remove.
   - A row that only derives from them names a source that the erase does not remove. This also
     counts a source that is already gone.
   - A row that derives from them is in another project.
   - The source list of a row or a relation that the erase reaches is not a list of memory ids.
+- [The entity graph](#the-entity-graph) says what a delete does to the graph.
 - An erase of a session with many restated facts takes long. On PostgreSQL, on a busy machine with
   random vectors, one session with 1500 restated facts took 11 seconds. A session with 4900 took 51
   seconds. Without the two vector indexes, they took 2 and 6 seconds. On SQLite, they took 1 and 3
@@ -387,6 +410,71 @@ is 5000. Both claims stay latest in these cases:
 - An erase does not undo a correction.
 - The rows of restatements grow with the number of sessions. In a synthetic SQLite test, 200
   sessions stated the same 20 facts. The store got 3980 more rows and grew by 9 MB.
+
+### The entity graph
+
+The graph holds entities, mentions and relations. A mention links an entity to a memory. A relation
+links two entities, and it lists the digests that state it.
+
+Each delete of memory rows changes the graph in the same transaction. This covers the session erase,
+the project delete, the retention sweep, the sync of a knowledge document and the purge of hidden
+rows. The user purge deletes every graph row of the user.
+
+- The mentions of the deleted rows go.
+- A relation keeps the sources that still exist for the user. With no such source, the relation
+  goes. A missing source does not make a session erase refuse for a relation.
+- A relation that loses a source gets the default weight of 0.5, because memory keeps only the
+  highest weight of all sources. A validity start becomes the time of the earliest remaining source.
+  An empty start stays empty. The creation time becomes the earliest time at which memory stored a
+  remaining source. A closed relation stays closed, with its end and its successor.
+- An entity with no mention and no relation goes.
+- A kept entity gets its mention count again. Its first and last seen times become the earliest and
+  the latest time of the memories that still mention it. An entity that only relations name keeps
+  its times.
+  - Each delete reads all mentions of the entities that it touches, so its time grows with them. In
+    a test on a busy machine, a retention delete of 500 rows touched 20 entities with 110,000
+    mentions each. It took 2 seconds on PostgreSQL 16, and its longest statement took 0.3 seconds.
+    Right after a bulk load with no `VACUUM`, one statement took 4.3 seconds of the 5 second limit.
+  - After a large import on PostgreSQL, run `VACUUM (ANALYZE)` on `session_memory`, `memory_entity`,
+    `memory_entity_mention` and `memory_relation`. Do this before the first erase or retention
+    sweep.
+
+A kept entity keeps its name and its type, because no row stores which memory gave them. So both can
+come from a deleted memory. The name can differ from the text of the remaining memories in letter
+case, in spacing and in punctuation at its start or end. Case folding also treats some letters as
+equal, for example `ß` and `ss`. For a name of more than 200 characters, memory compares only the
+first 200.
+
+On PostgreSQL, one lock for each user covers the graph of that user. A delete and an entity writer
+of the same user take turns, and two users do not wait for each other. A project delete, a session
+erase and a user purge also wait for the erase lock of the user. A writer of derived rows holds it
+until its commit. A wait for one of these two locks can take 30 seconds, or the statement timeout
+when that is longer. The enrichment writes the entities of at most 10 memories of one user in one
+transaction. When a lock, a time limit or a deadlock ends such a transaction, it runs again, three
+attempts in all. A memory that the enrichment handles while an erase of its user runs gets no
+entity.
+
+#### Remove old graph rows
+
+A delete of an earlier version could leave graph rows that no memory supports. One command counts
+them, and it deletes them only with `--delete`:
+
+```bash
+python -m memtrunk_memory entities prune [--user ID ...]
+python -m memtrunk_memory entities prune [--user ID ...] --delete
+```
+
+- It removes a relation that names memory rows of which none exists, a mention of a memory that does
+  not exist, and an entity that then has no mention and no relation.
+- A relation with one existing source stays as it is, with its source list. A relation with an empty
+  source list also stays.
+- It changes a row that a stored memory supports in one case only. An entity that loses a mention of
+  a memory that does not exist gets its count and its times again.
+- Without `--user`, it covers every user. It prints user ids and counts, never a name.
+- It can run while the service runs. It works in batches of 500 rows of one user. It skips a user
+  whose erase runs, and then it exits with code 2. Run it again for that user.
+- A SQLite file with no table rebuild yet (`shared/platform/sqlite_ids.py`) can give a deleted id
+  to a new memory. An old relation that names such an id looks supported, so it stays.
 
 ## The digest queue
 
@@ -441,8 +529,26 @@ The overview of the waiting work counts each turn under the same project, and it
 by the same Deep memory rule.
 
 The worker finds the earlier turn among the stored turns and digests. So a turn with no project can
-move to the project before it when the rows of its project are gone. An erase of that project does
-this, and so does the expiry of read turns that gave no digest.
+move to the project before it when the rows of its project are gone. The expiry of read turns that
+gave no digest can do this.
+
+**An erase of a project takes these turns.** A project delete also deletes the waiting turns with no
+project that belong to the project. A session removal does the same in the sessions that you name.
+A turn waits until a digest reads it, also a turn that a digest withheld and a turn in the archive.
+The delete is final.
+
+- The stored turns, the archived turns and the captured turns with no memory row decide the project
+  of a turn.
+- A digest run places a turn by the stored turns only. So a captured turn with no memory row places
+  nothing there. When the stored turns put a turn in the erased project and the captured turns name
+  another one, the erase writes that other project on the turn. It deletes nothing of it.
+- A turn that a digest read stays in the group with no project.
+- An erase names one project key. The turns of a linked key stay, and so do the turns that they place.
+- The session list of a project counts these turns in the sessions that it lists. The project counts
+  include them too. The group with no project also counts them, because its erase deletes them. So
+  the project counts can add up to more than the number of memories.
+- When the read of these turns for a count fails or takes more than about 2 seconds, the count
+  shows the stored turns only, and the service logs the type of the error.
 
 **A dead job gets later chances.** A job is dead after `consolidationDeadLetterThreshold` failures.
 It becomes claimable again when its delay is over. The delay is
@@ -503,8 +609,10 @@ that member. These limits apply:
 covers it. A turn of a project with Deep memory off never gets a digest. It now expires by
 `memoryRetentionDays`, `memoryRetentionMode` and `memoryRetentionAction`, like any other turn. A
 turn with no project expires with the project that it belongs to, and one that belongs to none
-expires too. In a session of several projects, one sweep expires the turns of the oldest closed one,
-and the later ones wait until that one has nothing left.
+expires too. In a session of several projects, one sweep expires the old turns of each closed one.
+A failed read or delete for one user keeps the turns of that user, and the sweep goes on with the
+other users. It stops the reads after 5 failures in a row, and the next sweep tries again. The sweep
+then raises the first error, so the worker counts the failed tick.
 These turns stay:
 
 - A turn whose job waits for another reason, such as no summarizer, a spend cap or a fault.
@@ -654,9 +762,36 @@ that id can be enriched, so the search of the backlog starts above it.
 - It also searches again after a change of `memoryMinContentChars`, of a per-project recall switch,
   of a user record that the host pushes or of the record of a `migrate-from-gateway` copy. A copy
   that fails leaves no record, so restart the service after it.
+- It also searches again after a change of `memoryRetentionDays`, `memoryRetentionMode` or
+  `memoryConsolidationEnabled`.
 - A turn can become enrichable again because its memory row or its archive row was deleted. The
   worker does not see this until the next search of the whole inbox. The retention of captured
   turns can delete the turn before that.
+
+**Enrichment does not make a deleted row again.** A captured turn can outlive its memory row,
+because `memoryCaptureRetentionDays` is a window of its own. So the worker skips a turn with no
+memory row when the retention sweep would delete the new row again. A turn is skipped when it is
+old:
+
+- In `calendar-days` mode, it is older than `memoryRetentionDays`.
+- In `active-days` mode, its user and project have at least `memoryRetentionDays` active days, and
+  the turn is older than the newest `memoryRetentionDays` of them.
+
+With consolidation on, the sweep deletes a turn only after a digest covers it. So an old turn is
+skipped only when no digest reads it, or when a digest covers it. No digest reads a turn with no
+session id, a turn of untrusted origin, a turn of a subagent or the text of a client program. The
+worker finds such a text by its first words. A text behind an injected block, such as a
+`<system-reminder>`, or behind a no-break space can still get its row again. A digest covers a turn
+when it belongs to the same session and project and is as new as the turn. For a turn with no
+project, a digest of any project of the session counts. A late turn that is older than such a digest
+counts as covered, also when no digest read it.
+
+The worker never skips an imported turn or a turn of a role other than user and assistant. It skips
+no turn with a registered retention hold, with a window or a mode that the sweep refuses, or after a
+failed read of the windows. A window that reaches back before 1970, such as the default, skips no
+turn and runs no statement. It keeps the active days for up to 10 minutes, and each sweep drops them.
+The local engine runs no retention sweep, so it skips no turn. A longer window makes a skipped turn
+enrichable again.
 
 ### Subagent turn facts
 
