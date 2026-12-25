@@ -51,7 +51,11 @@ async def _settings(**settings: Any) -> None:
 
 
 async def _principal(
-    *, memory: bool = True, links: dict[str, str] | None = None, off: tuple[str, ...] = ()
+    *,
+    memory: bool = True,
+    links: dict[str, str] | None = None,
+    off: tuple[str, ...] = (),
+    on: tuple[str, ...] = (),
 ) -> None:
     snapshot = PrincipalSnapshot(
         userId=USER,
@@ -73,13 +77,13 @@ async def _principal(
         projects=tuple(
             ProjectStateSnapshot(
                 project=project,
-                enabled=False,
-                injectDisabled=True,
+                enabled=project in on,
+                injectDisabled=project in off,
                 captureEnabled=True,
                 deepMemoryEnabled=False,
                 deepMemoryDisabled=False,
             )
-            for project in off
+            for project in off + on
         ),
     )
     async with get_memory_sessionmaker()() as db, db.begin():
@@ -412,8 +416,9 @@ async def test_a_switched_off_request_project_gives_no_block(path: str) -> None:
 @pytest.mark.parametrize("path", PATHS)
 async def test_a_session_in_a_switched_off_project_stays_out(path: str) -> None:
     await _settings(**ON)
-    # A link ties the request project to its git key, and that key is off.
-    await _principal(off=(ALPHA_GIT,), links={ALPHA: ALPHA_GIT})
+    # A link ties the request project to its git key. That key is off, and the own setting of the
+    # request project keeps it on.
+    await _principal(off=(ALPHA_GIT,), on=(ALPHA,), links={ALPHA: ALPHA_GIT})
     facts = (
         _sibling("open", ALPHA, path=ALPHA),
         _sibling("shut", ALPHA_GIT, path="/tmp/clone", repo=ALPHA_GIT),

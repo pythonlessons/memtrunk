@@ -22,11 +22,25 @@ _TOKEN_BODY = r"[A-Za-z0-9_\-\.=/+]+"
 # disk_z, torchbearer w) and blanket-redact conversation prose that is never
 # retained raw. Applied per alternative — one lookbehind before the join would
 # bind to the first branch only.
-_LEFT_BOUNDARY = r"(?<![A-Za-z0-9_\-])"
+# In encoded text a written sequence can stand directly before a secret: an escape such as \n,
+# \x0a or \u00e9, a percent-encoded byte such as %0A, or the end of a terminal color code such as
+# [0m. The position behind such a sequence is a token start too. The lookbehinds take no character,
+# so the sequence stays. They read the last backslash only, so JSON inside JSON needs no further
+# form. A lookahead for the first letter stands before each border, because that test is cheap.
+_AFTER_ESCAPE = (
+    r"(?<=\\[nrtbfva0])|(?<=\\x[0-9A-Fa-f]{2})|(?<=\\u[0-9A-Fa-f]{4})|(?<=\\U[0-9A-Fa-f]{8})"
+    r"|(?<=%[0-9A-Fa-f]{2})"
+    r"|(?<=[\[;][mK])|(?<=[\[;][0-9][mK])|(?<=[\[;][0-9]{2}[mK])|(?<=[\[;][0-9]{3}[mK])"
+)
+_TOKEN_START = rf"(?:(?<![A-Za-z0-9_\-])|{_AFTER_ESCAPE})"
+# The gap after "bearer": real white space, %20, %09, %0A, %0D and a written \f, \n, \r, \t or
+# \v with any number of backslashes. Other sequences, such as \u0020, are no gap.
+_BEARER_GAP = r"(?:\s++|%20|%0[9AaDd]|\\++[fnrtv])++"
 _SECRET_TEXT_PATTERN = re.compile(
     "|".join(
-        _LEFT_BOUNDARY
-        + (re.escape(p.rstrip()) + r"\s+" if p.endswith(" ") else re.escape(p))
+        f"(?={p[0]})"
+        + _TOKEN_START
+        + (re.escape(p.rstrip()) + _BEARER_GAP if p.endswith(" ") else re.escape(p))
         + _TOKEN_BODY
         for p in _SECRET_VALUE_PREFIXES
     ),
@@ -38,12 +52,103 @@ _SECRET_TEXT_PATTERN = re.compile(
 _SECRET_FAST_MARKERS: Final[tuple[str, ...]] = ("cg_l", "sk-", "sk_", "bearer")
 
 
+# The scheme of a URL. The URL patterns need it, so it stays in front of "://".
+_SCHEME_END = re.compile(r"https?\Z")
+
+
+def _is_long_enough(token: str) -> bool:
+    """The length rule of the prefix pass. A backslash of a written escape does not count."""
+    return len(token) - token.count("\\") > _MIN_CREDENTIAL_LEN
+
+
+def _kept_end(text: str, start: int, end: int) -> re.Match[str] | None:
+    """The end of text[start:end] that a later pattern needs. Only the last characters can hold it,
+    so the search reads no more."""
+    return _KEPT_END.search(text, max(start, end - _KEPT_END_LEN), end)
+
+
+def _length_before_kept_end(value: str) -> int:
+    """The length of *value* without an end that a later pattern needs."""
+    kept = _kept_end(value, 0, len(value))
+    return kept.start() if kept else len(value)
+
+
+def _redact_token(m: re.Match[str]) -> str:
+    """The mark for a prefix or vendor token. A match can end in text that a later pattern needs: a
+    key name, a key block header, a Basic header or a URL scheme. That end stays."""
+    if kept := _kept_end(m.string, m.start(), m.end()):
+        return REDACTED + kept[0]
+    if m.string.startswith("://", m.end()):
+        if scheme := _SCHEME_END.search(m.string, m.start(), m.end()):
+            return REDACTED + scheme[0]
+    return REDACTED + m[0][_before_next_key(m, m.start(), len(m[0])) :]
+
+
+def _next_bearer(text: str, end: int) -> re.Match[str] | None:
+    """The ``Bearer`` match that starts at the last word before *end*. A hidden part can take that
+    word, and the token behind the word would stay."""
+    if text[end - 6 : end].casefold() != "bearer":
+        return None
+    behind = _SECRET_TEXT_PATTERN.match(text, end - 6)
+    return behind if behind and _is_long_enough(behind[0]) else None
+
+
+def _value_end(m: re.Match[str], start: int, floor: int, tail: re.Pattern[str]) -> int:
+    """Where the unquoted value from *start* ends, at *floor* at the earliest. Punctuation at the end
+    stays."""
+    stop = _long_value_end(m, start, floor, tail)
+    return floor + len(m.string[floor:stop].rstrip(",;:.&\\"))
+
+
+def _token_mark(m: re.Match[str]) -> tuple[str, int]:
+    """The replacement for a token match and where the hidden part ends. A match can hold a key
+    name, as ``Bearer token=abc`` in ``Bearer token=abc!def``. The rest of that value is hidden too,
+    because no later pattern can read it behind the mark."""
+    if (key := _NEXT_KEY.search(m.string, m.start() + 1, m.end())) and key.end() < m.end():
+        tail = _TAILS["kv_val" if key[0].isupper() else "kvi_val"]
+        if (end := _value_end(m, key.end(), m.end(), tail)) > m.end():
+            return REDACTED, end
+    mark = _redact_token(m)
+    # The match ends in a key name. The name stays, and its value is hidden.
+    if name := mark.removeprefix(REDACTED):
+        found = _NEXT_KEY.match(m.string, m.end() - len(name))
+        if found and not found[0].casefold().startswith("authorization"):
+            tail = _TAILS["kv_val" if found[0].isupper() else "kvi_val"]
+            if (end := _value_end(m, found.end(), found.end(), tail)) > found.end():
+                return REDACTED + found[0] + REDACTED, end
+    # A vendor token holds no "=". Text behind one that follows directly is hidden with it.
+    elif m.string.startswith("=", m.end()):
+        if (end := _value_end(m, m.end() + 1, m.end() + 1, _TAILS["kv_val"])) > m.end() + 1:
+            return mark, end
+    return mark, m.end()
+
+
+def _scan_tokens(text: str, pattern: re.Pattern[str]) -> str:
+    """Apply a token pattern left to right. A match that is not hidden takes no text, so a second
+    ``Bearer`` inside it is still read."""
+    parts: list[str] = []
+    done = pos = 0
+    while m := pattern.search(text, pos):
+        if not _is_long_enough(m[0]):
+            pos = m.start() + 1
+            continue
+        parts.append(text[done : m.start()])
+        mark, done = _token_mark(m)
+        # The mark for the token behind a last word "bearer" covers the first mark too.
+        while behind := _next_bearer(text, done):
+            mark, done = _token_mark(behind)
+        parts.append(mark)
+        pos = done
+    parts.append(text[done:])
+    return "".join(parts)
+
+
 def scrub_secrets_text(text: str) -> str:
     """Replace credential-shaped substrings in free text with REDACTED; keep the rest verbatim.
 
     Matches a cg_live_/sk-/sk_/Bearer-prefixed run over _MIN_CREDENTIAL_LEN chars —
     same shape the host's audit redaction treats as a live credential — but ONLY where the
-    prefix starts a token (_LEFT_BOUNDARY): an identifier that merely contains one
+    prefix starts a token (_TOKEN_START): an identifier that merely contains one
     (task_/risk-/disk_/torchbearer) is prose and survives verbatim. Conversation
     prose around a match is left untouched.
     """
@@ -52,9 +157,7 @@ def scrub_secrets_text(text: str) -> str:
     folded = text.casefold()
     if not any(m in folded for m in _SECRET_FAST_MARKERS):
         return text
-    return _SECRET_TEXT_PATTERN.sub(
-        lambda m: REDACTED if len(m.group(0)) > _MIN_CREDENTIAL_LEN else m.group(0), text
-    )
+    return _scan_tokens(text, _SECRET_TEXT_PATTERN)
 
 
 # Non-prefix credential SHAPES, kept as a separate compiled pattern from _SECRET_TEXT_PATTERN so the
@@ -73,39 +176,59 @@ def scrub_secrets_text(text: str) -> str:
 # possessive and stops at the next quote of its kind, so no character is in more than one value of
 # that kind. The vendor body is unbounded but its left boundary stops a restart inside the same
 # token run. All stay linear.
-_HEX32 = r"(?<![0-9a-fA-F])[0-9a-fA-F]{32}(?![0-9a-fA-F])"
+_HEX32 = rf"(?=[0-9a-fA-F])(?:(?<![0-9a-fA-F])|{_AFTER_ESCAPE})[0-9a-fA-F]{{32}}(?![0-9a-fA-F])"
 _B64URL = r"[A-Za-z0-9_\-]"
 _PEM_HEADER = r"-----BEGIN [A-Z ]{0,30}PRIVATE KEY-----"
 _PEM_FOOTER = r"-----END [A-Z ]{0,30}PRIVATE KEY-----"
+# A PGP private key block is longer than a PEM key, so it has its own bound. A block with a footer
+# is hidden up to the footer. Without a footer, a header counts only when a line break or the end of
+# the text stands behind it, so a text that only names the header stays. Such a cut block ends before
+# a double quote and its backslashes, so that a JSON string that holds it stays valid. Each body
+# stops at the next block line, so many headers stay linear.
+_PGP_HEADER = r"-----BEGIN PGP PRIVATE KEY BLOCK-----"
+_PGP_FOOTER = r"-----END PGP PRIVATE KEY BLOCK-----"
+_PGP_BLOCK = rf"{_PGP_HEADER}(?:(?!-----(?:BEGIN|END))[\s\S]){{0,16384}}+{_PGP_FOOTER}"
+_PGP_CUT_BLOCK = (
+    rf"{_PGP_HEADER}(?=[ \t]{{0,8}}+(?:[\r\n]|\\++(?:[nr]|u000[aAdD]|x0[aAdD])|\Z))"
+    r"(?:[^\x22\\\-]|\\++(?!\x22)|-(?!----(?:BEGIN|END))){0,16384}+"
+)
 _KV_KEY_NAMES = (
     r"PASSWORD|PASSWD|SECRET_ACCESS_KEY|SECRET_KEY|SECRET|TOKEN|API_KEY|APIKEY|AUTH_TOKEN"
     r"|PRIVATE_KEY|ACCESS_KEY"
 )
+# The left border of a key or header name. An underscore can precede a name.
+_KEY_BOUNDARY = rf"(?:(?<![A-Za-z0-9])|{_AFTER_ESCAPE})"
+# The end of a hidden part that a later pattern needs: the first word of a key block header, and a
+# Basic header with no space behind its separator. The header counts where the Basic pattern reads it.
+_KEPT_END = re.compile(rf"(?:-----BEGIN|{_KEY_BOUNDARY}(?i:Authorization)[=:](?i:Basic))\Z")
+_KEPT_END_LEN = len("Authorization=Basic")
 _VENDOR_TOKEN_PATTERN = re.compile(
-    rf"{_LEFT_BOUNDARY}(?:ghp_|gho_|ghu_|ghs_|ghr_|github_pat_|glpat-|xox[abpr]-){_B64URL}{{16,}}"
+    rf"(?=[gx]){_TOKEN_START}(?:ghp_|gho_|ghu_|ghs_|ghr_|github_pat_|glpat-|xox[abpr]-){_B64URL}{{16,}}"
 )
 _SECRET_SHAPE_PATTERN = re.compile(
     "|".join(
         (
             rf"{_HEX32}\.[A-Za-z0-9]{{16,128}}",
             rf"eyJ{_B64URL}{{5,500}}\.{_B64URL}{{8,500}}\.{_B64URL}{{8,500}}",
-            r"(?<![0-9A-Z])A[KS]IA[0-9A-Z]{16}(?![0-9A-Z])",
+            rf"(?=A)(?:(?<![0-9A-Z])|{_AFTER_ESCAPE})A[KS]IA[0-9A-Z]{{16}}(?![0-9A-Z])",
             rf"{_PEM_HEADER}(?:(?!-----END)[\s\S]){{0,4096}}(?:{_PEM_FOOTER})?",
+            _PGP_BLOCK,
+            _PGP_CUT_BLOCK,
             r"(?P<url_scheme>[A-Za-z][A-Za-z0-9+.\-]{0,20}://)"
             r"(?P<url_user>[^:@/\s]{1,128}):(?P<url_pass>[^@/\s]{1,256})@",
-            rf"(?<![A-Za-z0-9])(?P<kv_key>{_KV_KEY_NAMES})"
+            rf"(?=[PSTA]){_KEY_BOUNDARY}(?P<kv_key>{_KV_KEY_NAMES})"
             r"(?P<kv_sep>\s{0,8}[=:]\s{0,8})(?P<kv_val>[^\s\x22'`]{8,256})",
-            rf"(?<![A-Za-z0-9])(?P<kvi_key>(?i:{_KV_KEY_NAMES}))"
+            rf"(?=(?i:[psta])){_KEY_BOUNDARY}(?P<kvi_key>(?i:{_KV_KEY_NAMES}))"
             r"(?P<kvi_sep>\s{0,8}[=:]\s{0,8})(?P<kvi_val>[^\s\x22'`()\[\]{}<>]{8,256})",
-            rf"(?<![A-Za-z0-9])(?P<q_key>(?i:{_KV_KEY_NAMES}|X-API-KEY))"
+            rf"(?=(?i:[pstax])){_KEY_BOUNDARY}(?P<q_key>(?i:{_KV_KEY_NAMES}|X-API-KEY))"
             r"(?P<q_sep>(?:\\?[\x22'`])?\s{0,8}[=:]\s{0,8})(?P<q_open>\\?(?P<q_mark>[\x22'`]))"
             r"(?P<q_val>(?:(?!\\?(?P=q_mark))\S){8,4096}+)(?=(?P=q_open))",
-            r"(?<![A-Za-z0-9])(?P<hdr_key>(?i:X-API-KEY))"
+            rf"(?=[Xx]){_KEY_BOUNDARY}(?P<hdr_key>(?i:X-API-KEY))"
             r"(?P<hdr_sep>\s{0,8}:\s{0,8})(?P<hdr_val>[^\s\x22'`]{8,256})",
-            r"(?<![A-Za-z0-9])(?P<basic_prefix>(?i:Authorization)\s{0,8}[=:]\s{0,8}"
+            rf"(?=[Aa]){_KEY_BOUNDARY}(?P<basic_prefix>(?i:Authorization)\s{{0,8}}[=:]\s{{0,8}}"
             r"(?i:Basic)\s{1,8})(?P<basic_val>[A-Za-z0-9+/_\-]{8,512}={0,2})",
             r"(?P<proxy_prefix>https?://[^/\s]{1,253}/)"
-            r"(?P<proxy_token>[A-Za-z0-9_\-]{43})(?=[/?\s\x22'`]|$)",
+            r"(?P<proxy_token>[A-Za-z0-9_\-]{43})(?=[/?\\\s\x22'`]|$)",
         )
     )
 )
@@ -129,6 +252,21 @@ _NAME_WITH_NUMBER = re.compile(
 )
 # A written escape such as \n, or a final backslash that escapes the quote behind the value.
 _ESCAPE = re.compile(r"\\(?:[nrt]|\Z)")
+# A written control character or line break: a line break, a tab, a no-break space or another one.
+# An escape of a printable character, such as \u0026, is a part of the value. The match starts at
+# the last backslash.
+_BREAK_NAME = r"(?:[nrtbf]|(?:x|u00|U000000)(?:[01][0-9a-fA-F]|85|[aA]0)|u202[89])"
+_WRITTEN_BREAK = re.compile(rf"\\{_BREAK_NAME}")
+# The written breaks at the start of a value, as in ``password:\n`` before the next line.
+_LEADING_BREAKS = re.compile(rf"(?:\\++{_BREAK_NAME})*+")
+# The name and the separator of an assignment that starts a line, as ``PORT=`` or ``name:``.
+_LINE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.\-]{0,63}+[=:]")
+# What can stand in a variable name before the key name, as ``DB_`` in ``DB_PASSWORD``.
+_NAME_PREFIX = re.compile(r"[A-Za-z0-9_.\-]*+")
+# How far into a line the separator of its assignment can stand.
+_LINE_NAME_REACH = 64
+# A run of letters and digits as long as a key id or a token. A variable name rarely holds one.
+_TOKEN_RUN = re.compile(r"[A-Za-z0-9]{16,}+")
 # A file path is no secret. It starts at the home, at the working directory or at a common root, and
 # it holds path characters only. Punctuation and a written escape can follow it. Base64 that starts
 # with "/" starts with none of these roots.
@@ -147,11 +285,20 @@ _TAILS = {
 # The name of a further assignment, up to its separator. The second number is how far the
 # separator can sit behind the end of a value.
 _NEXT_KEY = re.compile(
-    rf"(?<![A-Za-z0-9])(?i:{_KV_KEY_NAMES}|X-API-KEY)(?:\\?[\x22'`])?\s{{0,8}}[=:]"
+    rf"(?=(?i:[pstax])){_KEY_BOUNDARY}(?i:{_KV_KEY_NAMES}|X-API-KEY|Authorization)(?:\\?[\x22'`])?\s{{0,8}}[=:]"
 )
 _NEXT_KEY_REACH = 16
+# The key forms that a pattern reads inside an unquoted value. Such a value holds no white space and
+# no quote, so only a name with its separator counts. _NEXT_KEY is wider: it also holds forms that no
+# pattern reads there, such as an Authorization header without Basic.
+_READ_KEY = re.compile(
+    rf"(?=(?i:[pstax])){_KEY_BOUNDARY}(?:(?i:{_KV_KEY_NAMES})[=:]|(?i:X-API-KEY):)"
+)
 # A redaction that punctuation follows. A later pass keeps it, so it keeps the text behind it too.
-_REDACTED_HEAD = re.compile(re.escape(REDACTED) + r"(?:\Z|[.,;&\\])")
+_REDACTED_HEAD = re.compile(rf"(?:{re.escape(REDACTED)})++(?:\Z|[.,;&\\])")
+# How far behind the bound of a value the scrub looks for a written break. A longer tail is hidden
+# whole, so that the work stays linear.
+_TAIL_REACH = 1024
 
 
 def _character_class_count(value: str) -> int:
@@ -233,16 +380,16 @@ def _header_secret_length(value: str) -> int:
     return _short_value_length(value, _looks_random_after_colon)
 
 
-def _unquoted_secret_length(m: re.Match[str], key_form: str) -> int:
-    """The gate of a KEY=value match. key_form is ``kv`` (upper-case key) or ``kvi``."""
-    value = m[f"{key_form}_val"]
+def _unquoted_secret_length(m: re.Match[str], key_form: str, value: str, offset: int) -> int:
+    """The gate of a KEY=value match. key_form is ``kv`` (upper-case key) or ``kvi``. value is the
+    matched value, or the part of it that starts at offset."""
     if _REDACTED_HEAD.match(value) or _is_file_path(value):
         return 0
     if len(value) >= _MIN_GATED_LEN and (
         _character_class_count(value) >= 3 if key_form == "kv" else _has_upper_lower_digit(value)
     ):
         return len(value)
-    if _CUT_AT_BRACKET.match(m.string, m.end(f"{key_form}_val")):
+    if _CUT_AT_BRACKET.match(m.string, m.start(f"{key_form}_val") + offset + len(value)):
         return 0
     if length := _alnum_secret_length(value):
         return length
@@ -250,6 +397,87 @@ def _unquoted_secret_length(m: re.Match[str], key_form: str) -> int:
         return _short_value_length(value, _looks_random)
     length = _short_value_length(value, _looks_random_after_colon)
     return length if length < _MIN_GATED_LEN else 0
+
+
+def _is_secret_like(text: str) -> bool:
+    """True for 8 or more characters that look random, or that hold a long run with 4 digits. A
+    file path is not."""
+    text = text.rstrip("\\").replace(REDACTED, "")
+    if len(text) < _MIN_SHORT_LEN or _is_file_path(text):
+        return False
+    return _looks_random(text) or any(
+        sum(map(str.isdigit, run)) >= 4 for run in _TOKEN_RUN.findall(text)
+    )
+
+
+def _can_go_on(line: str) -> bool:
+    """True when the text of a line behind a written break can be a part of the secret before it.
+
+    It can when the line, the name of its assignment or its value looks like a secret. A line with
+    a key that a pattern reads cannot, because the scan reads it."""
+    if key := _READ_KEY.search(line, 0, _LINE_NAME_REACH):
+        before = line[: key.start()]
+        if _NAME_PREFIX.fullmatch(before) and not _is_secret_like(before):
+            return False
+    if name := _LINE_NAME.match(line):
+        return _is_secret_like(name[0][:-1]) or _is_secret_like(line[name.end() :])
+    return _is_secret_like(line)
+
+
+def _run_end(run: re.Pattern[str], text: str, start: int, stop: int) -> int:
+    """Where the run that *run* matches at *start* ends, at *stop* at the latest."""
+    found = run.match(text, start, stop)
+    return found.end() if found else start
+
+
+def _line_end(value: str) -> int:
+    """Where a written control character ends an unquoted value, or 0 when the value stays whole.
+
+    A real line break ends such a value, so a written one does too. Breaks at the start of the
+    value do not end it. The value stays whole when a line behind the break can be a part of the
+    secret."""
+    if not (found := _WRITTEN_BREAK.search(value, _run_end(_LEADING_BREAKS, value, 0, len(value)))):
+        return 0
+    if any(map(_can_go_on, _WRITTEN_BREAK.split(value[found.end() :]))):
+        return 0
+    return len(value[: found.start()].rstrip("\\"))
+
+
+def _unquoted_or_header_length(m: re.Match[str], group: str, value: str, offset: int) -> int:
+    if group == "hdr_val":
+        return _header_secret_length(value)
+    return _unquoted_secret_length(m, group.removesuffix("_val"), value, offset)
+
+
+def _line_secret_length(m: re.Match[str], group: str) -> int:
+    """How far an unquoted or header value is hidden. The gate reads the whole value. The hidden part
+    stops before an end that a later pattern needs, such as the start of a key block header."""
+    return min(_gated_line_length(m, group), _length_before_kept_end(m[group]))
+
+
+def _gated_line_length(m: re.Match[str], group: str) -> int:
+    """The gate of an unquoted or header value. A written control character ends the value, and the
+    breaks at its start are no part of it. The first line is hidden when the whole value or that
+    line passes the gate. A file path on the first line stays, and so does a value of breaks."""
+    value = m[group]
+    lead = _run_end(_LEADING_BREAKS, value, 0, len(value))
+    if lead and not value[lead:].replace(REDACTED, "").strip("\\"):
+        return 0
+    whole = _unquoted_or_header_length(m, group, value, 0)
+    if whole <= lead:
+        whole = 0
+    if end := _line_end(value):
+        line = value[lead:end]
+        if _is_file_path(line):
+            return 0
+        if whole:
+            return min(whole, end)
+        length = _unquoted_or_header_length(m, group, line, lead)
+        return lead + length if length else 0
+    if whole or not lead:
+        return whole
+    length = _unquoted_or_header_length(m, group, value[lead:], lead)
+    return lead + length if length else 0
 
 
 def _is_quoted_secret(key: str, value: str) -> bool:
@@ -285,12 +513,10 @@ def _secret_length(m: re.Match[str], group: str) -> int:
     """
     value = m[group]
     match group:
-        case "kv_val" | "kvi_val":
-            return _unquoted_secret_length(m, group.removesuffix("_val"))
+        case "kv_val" | "kvi_val" | "hdr_val":
+            return _line_secret_length(m, group)
         case "q_val":
             secret = _is_quoted_secret(m["q_key"], value)
-        case "hdr_val":
-            return _header_secret_length(value)
         case "basic_val":
             secret = _decodes_to_user_and_password(value)
         case _:
@@ -300,12 +526,25 @@ def _secret_length(m: re.Match[str], group: str) -> int:
 
 def _before_next_key(m: re.Match[str], start: int, length: int) -> int:
     """*length*, or less when the hidden part ends in the name of the next assignment. A value
-    with no space before that name would take the name with it, and its value would stay."""
-    end = start + length
+    with no space before that name would take the name with it, and its value would stay. A
+    backslash at the end escapes the quote behind the name, as in encoded JSON."""
+    end = start + len(m.string[start : start + length].rstrip("\\"))
     for found in _NEXT_KEY.finditer(m.string, start, end + _NEXT_KEY_REACH):
         if found.start() < end <= found.end():
             return found.start() - start
     return length
+
+
+def _long_value_end(m: re.Match[str], start: int, end: int, tail: re.Pattern[str]) -> int:
+    """Where the hidden part ends for a value that goes on behind the bound of its pattern."""
+    reach = end + _TAIL_REACH
+    if (stop := _run_end(tail, m.string, end, reach)) == reach:
+        stop = _run_end(tail, m.string, stop, len(m.string))
+        length = _length_before_kept_end(m.string[start:stop])
+    else:
+        whole = m.string[start:stop]
+        length = _line_end(whole) or _length_before_kept_end(whole)
+    return start + _before_next_key(m, start, length)
 
 
 def _redact_shape_match(m: re.Match[str]) -> tuple[str, int]:
@@ -321,15 +560,22 @@ def _redact_shape_match(m: re.Match[str]) -> tuple[str, int]:
             kept = m.string[m.start() : start]
             length = _secret_length(m, group)
             if length and group in _TAILS:
-                length = _before_next_key(m, start, length)
+                # A value at the upper bound of its pattern can go on. The name of a next
+                # assignment counts at the real end of the value, not at the bound.
+                if length == _MAX_UNQUOTED_LEN:
+                    length = _long_value_end(m, start, start + length, _TAILS[group]) - start
+                else:
+                    length = _before_next_key(m, start, length)
+                # Written breaks alone are no secret, so they are never replaced.
+                stop = start + length
+                if _run_end(_LEADING_BREAKS, m.string, start, stop) == stop:
+                    length = 0
             if not length:
                 return kept, start
             end = start + length
-            # A value at the upper bound of its pattern can go on. Hide the rest of it too, so
-            # that a later pass finds no tail behind the mark.
-            tail = _TAILS.get(group) if length == _MAX_UNQUOTED_LEN else None
-            if tail and (rest := tail.match(m.string, end)):
-                end = rest.end()
+            # Written breaks at the start of an unquoted value stay, as real line breaks do.
+            if group in _TAILS and (lead := _run_end(_LEADING_BREAKS, m.string, start, end)) < end:
+                kept, start = kept + m.string[start:lead], lead
             # A backslash at the end can escape the quote behind the value, as in encoded JSON.
             # It stays, so that the text stays valid.
             end = start + len(m.string[start:end].rstrip("\\"))
@@ -354,9 +600,12 @@ def _scan_shapes(text: str) -> str:
 
 def scrub_secret_shapes(text: str) -> str:
     """Mask non-prefix credential shapes: dotted-hex keys, JWTs, AWS AKIA and ASIA key ids, PEM
-    private keys, URL userinfo passwords, KEY=value secrets (any key case, also quoted and JSON
+    and PGP private key blocks, URL userinfo passwords, KEY=value secrets (any key case, also quoted and JSON
     forms), ``X-API-Key`` values, ``Authorization: Basic`` credentials, proxy-token URL segments
     and vendor token prefixes.
+
+    A written escape such as ``\\n``, a percent-encoded byte and a terminal color code are a
+    border. A secret behind it is found. An unquoted value ends at a written control character.
 
     Linear-time and raises nothing on str input; a caller that stores the result must still drop
     the record when this raises (non-str input, MemoryError) rather than persist the raw text.
@@ -386,15 +635,22 @@ def scrub_secret_shapes(text: str) -> str:
       (``&quot;password&quot;: &quot;...&quot;``).
     - A ``KEY=value`` that follows an AWS key id with no separator between them.
     - Credentials passed as ``curl -u user:pass``.
-    - The part of a PEM private key body beyond 4096 characters.
+    - The part of a PEM private key body beyond 4096 characters, and of a PGP block beyond 16384.
+    - A PGP header with no footer and no line break behind it. A block with no footer also ends at
+      a double quote.
+    - A token behind ``Bearer\\u00a0``, ``Bearer\\x0b`` or ``Bearer\\u0020``.
     - A secret that the text states without a key name, when it has no known shape.
+    - The text behind a written line break or tab in an unquoted value, when it does not look like
+      a secret.
+    - A secret behind an octal escape such as ``\\012``, behind a byte that is percent-encoded two
+      times, or behind a terminal code that ends in another letter than ``m`` or ``K``.
 
     The scrub can also hide normal text. For example, it hides the value in
     ``next_token=page2&limit=100``.
     """
     if not text:
         return text
-    return _scan_shapes(_VENDOR_TOKEN_PATTERN.sub(REDACTED, text))
+    return _scan_shapes(_scan_tokens(text, _VENDOR_TOKEN_PATTERN))
 
 
 def scrub_for_storage(text: str) -> str:

@@ -9,13 +9,10 @@ from typing import AbstractSet
 
 from ..repositories import principals
 from ..shared.platform.engine import get_memory_sessionmaker
+from ..shared.linked_sets import switch_reader
 from ..shared.platform.logs import logger
 from ..shared.principal import same_organization
-from ..shared.project_scope import (
-    expand_project_scope,
-    inject_state_for_project,
-    is_share_eligible,
-)
+from ..shared.project_scope import expand_project_scope, is_share_eligible
 from ..shared.request_state import RequestStateCarrier
 from ..shared.runtime_config import bool_setting
 
@@ -25,10 +22,10 @@ def _member_authorized_keys(
 ) -> frozenset[str]:
     """Only an owner's own links and inject cascade can authorize their pooled aliases."""
     keys = expand_project_scope(links, project)
+    read = switch_reader(enabled, disabled)
+    # The default of recall is on.
     return frozenset(
-        key
-        for key in ([keys] if isinstance(keys, str) else keys)
-        if inject_state_for_project(key, enabled, disabled)
+        key for key in ([keys] if isinstance(keys, str) else keys) if read(key, True)[0]
     )
 
 
@@ -55,7 +52,8 @@ async def _share_members(
     * A candidate must be ``enabled``: a disabled account's memories are not pooled into
       anyone's recall.
     * A candidate must pass ``is_share_eligible`` on their OWN gates — the additive-never-
-      a-bypass rule (their per-project inject cascade, read through batched ON/OFF key sets).
+      a-bypass rule (their per-project inject cascade, read through batched ON/OFF key sets, with
+      the linked keys of that member resolved).
 
     Index 0 is load-bearing beyond ordering: ``retrieval/recall.py::_metrics_user_id``
     reads it as "the requesting caller" when attributing a pooled recall's metrics.
@@ -75,11 +73,13 @@ async def _share_members(
             and same_organization(member.orgId, caller.orgId)
             and member.enabled
         ]
-        scopes = await principals.get_inject_scopes_for_users(db, candidates)
+        scopes = await principals.load_inject_scopes(
+            db, {member_id: mirrored[member_id].links for member_id in candidates}
+        )
         eligible: dict[str, frozenset[str]] = {}
-        for member_id in candidates:
+        for member_id, scope in scopes.items():
             member = mirrored[member_id]
-            enabled, disabled = scopes.get(member_id, (set(), set()))
+            enabled, disabled = scope.explicit_on, scope.explicit_off
             if is_share_eligible(
                 project,
                 enabled,

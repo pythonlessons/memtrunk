@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from ..injection.ledger_erase import erasing
+from ..repositories.erase_guard import retry_on_deadlock
 from ..repositories.session_erasure import (
     SessionErasureConflict,
     inventory,
@@ -26,6 +27,7 @@ async def project_sessions(actor: MemoryActor, call: AdminCall) -> AdminResult:
     return AdminResult({"project": call.query["project"], **result})
 
 
+@retry_on_deadlock
 async def erase_sessions(actor: MemoryActor, call: AdminCall) -> AdminResult:
     """Remove the named sessions' memory rows in one transaction.
 
