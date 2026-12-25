@@ -42,3 +42,9 @@ The admin stream response does not close its source when the client leaves. A ne
 
 **Risks/Followups**
 - A source that awaits in its own cleanup can be cancelled again when the client leaves during a wait (spec 2.3). The two current sources protect their own close. Phase 1 checks the embedder log source against a real loopback server.
+
+**Phase outcome**
+- Phase 1 review: APPROVED. Final review of the whole diff: APPROVED.
+- The selector reported `memory/memtrunk_memory/closing_stream.py` as uncovered. The run used the full memory suite.
+- The change also adds the new module to the web framework allowlist in `memory/tests/test_package_self_contained.py`. A contract test requires it.
+- Open issue: from ASGI spec 2.4, a source that waits for data does not see a disconnect.

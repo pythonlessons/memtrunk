@@ -13,8 +13,9 @@ class ClosingStreamingResponse(StreamingResponse):
     """Starlette does not close the body iterator, so a client that leaves early can leave the source
     suspended. This response closes the source and then runs ``release``, however the response ends.
 
-    A source must shield each ``await`` of its own cleanup. When the client leaves while the source
-    waits for data, the cancel reaches the source directly and the shield here cannot protect it."""
+    A source must shield each ``await`` of its own cleanup. Below ASGI spec 2.4, a client that leaves
+    while the source waits for data cancels the source directly, and the shield here cannot protect
+    that cleanup. From spec 2.4, nothing cancels the wait, so the source stays open until it sends."""
 
     def __init__(
         self,
