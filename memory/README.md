@@ -384,8 +384,9 @@ no retry is left.
 **The model calls count for the daily spend.** Each digest call adds its cost to the daily spend of
 the user, also when the digest fails or is discarded. So does each fact call and each procedure
 call of the stage that mines old digests. A group holds the old digests of one project of one
-user. That stage starts no group for a user at `dailyDigestSpendCapUsd`, at the cap of the fallback
-summarizer, or when it cannot read the spend. The digests of that user wait with no limit of
+user. That stage starts no group for a user at `dailyDigestSpendCapUsd`, or when it cannot read the
+spend. It also starts none when the cap of the fallback summarizer leaves the user with no model for
+the facts or for the procedures. The digests of that user wait with no limit of
 attempts, and they do not hold back the digests of other users. A group that started can still make
 its second call, also past a cap.
 
