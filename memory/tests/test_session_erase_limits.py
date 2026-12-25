@@ -128,13 +128,13 @@ async def test_release_takes_the_exclusive_graph_lock_before_its_first_read(
     await support.add_relations(support.relation(user, [1]))
     order: list[str] = []
 
-    async def lock(_session: Any, *, exclusive: bool = False) -> None:
+    async def lock(_session: Any, _user_id: str, *, exclusive: bool = False) -> None:
         order.append("exclusive lock" if exclusive else "shared lock")
 
     def statement(_conn: Any, _cursor: Any, text: str, *_args: Any) -> None:
         order.append(text.split()[0])
 
-    monkeypatch.setattr(graph, "_lock_entity_graph", lock)
+    monkeypatch.setattr(graph, "lock_entity_graph", lock)
     event.listen(db_engine.sync_engine, "before_cursor_execute", statement)
     async with get_memory_sessionmaker()() as session, session.begin():
         assert (await graph.release_relations(session, user, [1]))[0] == 1
@@ -181,9 +181,14 @@ async def test_release_of_no_row_takes_no_graph_lock(
     async def locked(*_args: Any, **_kwargs: Any) -> None:
         raise AssertionError("locked")
 
-    monkeypatch.setattr(graph, "_lock_entity_graph", locked)
+    monkeypatch.setattr(graph, "lock_entity_graph", locked)
     async with get_memory_sessionmaker()() as session:
         assert await graph.release_relations(session, new_user(), []) == (0, set())
+
+
+def test_an_erase_takes_at_most_100_000_rows() -> None:
+    # Half of the largest measured size. A larger bound needs a new measurement.
+    assert session_lineage.MAX_ERASE_ROWS == 100_000
 
 
 @pytest.mark.parametrize(

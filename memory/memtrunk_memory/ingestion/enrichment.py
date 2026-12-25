@@ -34,9 +34,7 @@ from ..clients.embedder_client import (
 from ..repositories import capture_inbox, embed_worker_state, retention_skip, session_memory_archive
 from ..repositories.erase_guard import (
     SourceErasedError,
-    begin_write,
     require_sources,
-    surviving,
     surviving_turns,
 )
 from ..shared.access_mode import access_grace_cutoffs
@@ -76,6 +74,7 @@ from .parked_expiry import CutoffOf, expire_parked_turns
 from .backlog_cursor import _cascade_disabled_pairs
 from .concepts import extract_concepts
 from .importance import score_importance
+from .mention_pass import link_batch_mentions
 
 _task: asyncio.Task[None] | None = None
 _tick_count = 0
@@ -634,9 +633,7 @@ async def enrich_batch(sm: async_sessionmaker[AsyncSession]) -> int:
     is logged and returns 0 rather than propagating. Directly unit-testable —
     not just reachable through the background loop.
     """
-    from ..repositories.graph import link_mentions, upsert_entities  # noqa: PLC0415
     from ..repositories.session_memory import insert_concepts, insert_memories  # noqa: PLC0415
-    from ..shared.entities import extract_entity_mentions  # noqa: PLC0415
 
     rows = await _select_batch_rows(sm, batch=await _current_batch_size(sm))
     if not rows:
@@ -710,50 +707,10 @@ async def enrich_batch(sm: async_sessionmaker[AsyncSession]) -> int:
             logger.warn(f"[MemoryEnrichment] batch write failed: {_brief(exc)}")
         return 0
 
-    # Deterministic entity mentions feed the memory graph, which exists
-    # even with zero LLM involvement. This runs in its
-    # OWN transaction, separate from the memories+concepts commit above: a
-    # mention failure must never fail the enrichment batch — and now that it's
-    # a separate transaction, it genuinely can't, because the batch is already
-    # durably committed by the time this runs. Each row's graph work is further
-    # isolated by its own savepoint, so one problematic row can't drag down its
-    # siblings' entity/mention rows either.
-    try:
-        async with sm() as session:
-            await begin_write(session)
-            stored = [{**row, "id": i} for i, row in zip(ids, memory_rows, strict=True)]
-            alive = set()
-            for user_id in {row["userId"] for row in stored}:
-                owned = [row for row in stored if row["userId"] == user_id]
-                alive |= await surviving(session, user_id, owned)
-            for memory_id, mem_row in zip(ids, memory_rows, strict=True):
-                if memory_id not in alive:
-                    continue
-                names = extract_entity_mentions(mem_row["content"])
-                if not names:
-                    continue
-                try:
-                    async with session.begin_nested():
-                        entity_ids = await upsert_entities(
-                            session,
-                            user_id=mem_row["userId"],
-                            names=names,
-                            ts_iso=mem_row["ts"],
-                        )
-                        await link_mentions(
-                            session,
-                            user_id=mem_row["userId"],
-                            entity_ids=list(entity_ids.values()),
-                            memory_id=memory_id,
-                        )
-                except Exception as exc:  # noqa: BLE001
-                    logger.warn(
-                        f"[MemoryEnrichment] entity-mention pass failed for "
-                        f"memory id={memory_id}: {_brief(exc)}"
-                    )
-            await session.commit()
-    except Exception as exc:  # noqa: BLE001
-        logger.warn(f"[MemoryEnrichment] entity-mention pass failed: {_brief(exc)}")
+    # Deterministic entity mentions feed the memory graph, which exists even with zero LLM
+    # involvement. The memories are committed above, so this never fails the batch.
+    stored = [{**row, "id": i} for i, row in zip(ids, memory_rows, strict=True)]
+    await link_batch_mentions(sm, stored)
 
     return len(ids)
 
