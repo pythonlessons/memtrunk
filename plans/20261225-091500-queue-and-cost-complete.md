@@ -19,7 +19,7 @@ No migration and no new setting.
 - The column `project` of a job names the project of the last counted failure while `attempts` is above 0. A release for a closed switch and the parked sweep keep that name.
 - `deferrals` above 0 with no reason marks that the failing project goes next. Without this mark, a project that is due at each claim starves the failing one, and it never ends.
 - A free retry after a paid call takes the failing project again. Else a success of another project resets the streak of the free retries, and the paid call repeats without an end.
-- The mining stage runs both calls of one group before the next group starts. A group that started makes its second call, also past a cap and with an unread spend. Without it, a digest loses its procedures for ever.
+- The mining stage runs both calls of one group before the next group starts. A group whose fact call was paid and stored makes its second call, also past a cap and with an unread spend. Without it, a digest loses its procedures for ever. A group whose fact call failed is checked against the caps again.
 - Old digests at a cap wait with no limit of attempts. Before, the cap of the fallback summarizer stamped them with no facts.
 
 ## Evidence
@@ -54,7 +54,7 @@ Reflection rows written: 1
 - While a failing project alternates with a project that fills its window each time, a third, older project can wait until the job is dead.
 - A dead job stops the digests of each project of its session.
 - The bound of one group past a cap holds for each worker process.
-- The cap check of the mining stage reads the spend of each user in the batch in each tick. A full batch of 32 users costs up to 290 statements.
+- The cap check of the mining stage reads the spend of each user in the batch in each tick. One batch of 32 users with the extractive summarizer took about 290 statements. Users at a cap add more.
 - During a deploy with two versions, an old worker can reset a count for that time.
 - Nobody tested a real model, a killed process or two full worker processes.
 

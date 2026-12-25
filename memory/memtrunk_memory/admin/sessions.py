@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from ..injection.ledger_erase import erasing
-from ..repositories.erase_guard import retry_on_deadlock
+from ..repositories.erase_guard import lock_for_erase, retry_on_deadlock
+from ..repositories.erased_turns import claim_loose_turns, count_in_inventory
 from ..repositories.session_erasure import (
     SessionErasureConflict,
     inventory,
@@ -20,10 +21,10 @@ def _project(value: str) -> str | None:
 
 
 async def project_sessions(actor: MemoryActor, call: AdminCall) -> AdminResult:
+    project = _project(call.query["project"])
     async with get_memory_sessionmaker()() as session:
-        result = await inventory(
-            session, user_id=actor.user_id, project=_project(call.query["project"])
-        )
+        result = await inventory(session, user_id=actor.user_id, project=project)
+        await count_in_inventory(session, user_id=actor.user_id, project=project, result=result)
     return AdminResult({"project": call.query["project"], **result})
 
 
@@ -45,6 +46,13 @@ async def erase_sessions(actor: MemoryActor, call: AdminCall) -> AdminResult:
             get_memory_sessionmaker()() as session,
             session.begin(),
         ):
+            await lock_for_erase(session, actor.user_id)
+            await claim_loose_turns(
+                session,
+                user_id=actor.user_id,
+                project=project,
+                session_ids=call.body["sessionIds"],
+            )
             deleted = await remove(
                 session, user_id=actor.user_id, project=project, session_ids=call.body["sessionIds"]
             )
