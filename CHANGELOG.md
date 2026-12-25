@@ -122,6 +122,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A write that rolls back now keeps the spend of its duplicate check call. This covers a digest, the facts of an agent report, the turn facts of a subagent and the fact mining of digests. Before, the rollback could remove this spend.
 - The tests that use two slow benchmark smoke fixtures (`smoked` and `launched`) now have a time limit of 300 seconds. Before, the setup could pass the limit of 120 seconds and fail all their users.
 - A slow first model load no longer fails the first `docker compose up`. The healthcheck of `memtrunk-embedder` now has a `start_period` of 600 seconds, not 120. A failed load that leaves the embedder unhealthy is now reported later, after about 11 minutes and not about 3. See [Docker Compose](docs/self-hosting.md#docker-compose).
+- A test of the reranker switch push can now fail. It checks that an empty embedder URL sends no request. Before, it also passed with a real URL.
 
 ## [0.9.1] - 2026-12-23
 
