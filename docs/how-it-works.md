@@ -490,12 +490,29 @@ come from them. The scrub replaces each secret with `***redacted***`.
 The scrub finds these forms:
 
 - Keys that start with a known prefix such as `sk-` or `Bearer`, and tokens of common code hosts
-  and chat tools such as `ghp_` tokens.
+  and chat tools such as `ghp_` tokens. A `ghs_` token is hidden with every part behind its dots.
+  A `glpat-` token takes each part that holds a digit, and another token each part of 16 characters
+  or more. Such a token stops at the first part that does not count, so later long parts stay too.
+  A JWT or a dotted hex key behind a token is hidden by its own rule. When one starts inside the
+  token, the token takes all of it.
 - JWTs, AWS access key ids, dotted hex keys, and PEM and PGP private key blocks.
-- The password in a URL, `X-API-Key` values, `Authorization: Basic` values and token segments of a
-  proxy URL.
+- The password in a URL, also over 256 characters, `X-API-Key` values, `Authorization: Basic` values
+  and token segments of a proxy URL.
 - The value of a secret key name such as `PASSWORD`, `TOKEN`, `API_KEY` or `CLIENT_SECRET`, after
   `=` or `:` or in quotes.
+
+A token or a key can stand at the start of a longer value. When a masked token or key starts the
+value of a secret key name, an `X-API-Key` header or an `Authorization` header, the scrub hides the
+rest of that value too, up to white space or the end of the value. For example,
+`token=<token>,latency_ms=12,route=/v1/messages` becomes `token=***redacted***`.
+
+- A quote, the next key name or a written line break or tab also ends the value. A written break
+  does not end it when the text behind the break looks like a secret.
+- In an unquoted value of a lower-case or mixed-case key, a bracket ends it too. An `X-API-Key`
+  header is an exception.
+- Punctuation at the end stays.
+- The rest also stays when it holds only further `name=value` pairs, as `&page=2&limit=100`. Each
+  name holds letters, `_` and `-` only, and each value is under 8 characters with no `.`.
 
 A value looks random when it holds an upper-case letter, a lower-case letter and a digit, or a
 letter, a digit and a symbol other than `_ - . / : ,`.
@@ -533,6 +550,24 @@ The scrub works on patterns, so it cannot find every secret. These forms stay vi
   double quote.
 - A token behind `Bearer\u00a0`, `Bearer\x0b` or `Bearer\u0020`.
 - A secret that the text states without a key name, when it has no known shape.
+- Text that `,`, `;`, `&` or a backslash joins to a token or a key block with no key or header name
+  before it. An example is the text behind the `;` in `Bearer <token>;more`.
+- A part under 16 characters behind a dot of a token with no key or header name before it, and
+  all parts behind it. A `ghs_` token takes every part, and a `glpat-` token stops at a part
+  without a digit.
+- Text before a token in a value, when only the token holds the digit that the value needs, as in
+  `token=<letters>=<token>`.
+- A URL password with a double quote behind its first 256 characters. The URL rule does not read
+  such a password.
+- A URL password over 256 characters that starts as a port does, with `,` or `;` behind it.
+- The start of a URL password over 256 characters that holds a key name with its value.
+- A JWT or a dotted hex key that is joined to a further one with no space. A part of a later one
+  can stay.
+- The payload and the signature of a JWT behind `Authorization: Basic`.
+- The user name in a URL, when it has 128 characters at most and the password 256 at most. This
+  holds also for a JWT there. A token with a known prefix is hidden.
+- A quoted value with no closing quote, when a further quoted key follows with no space. The value
+  of that key stays, as `<b>` in `password="<a>token="<b>"`.
 - The text behind a written line break or tab in an unquoted value, when it does not look like a
   secret. A written line break is `\n` as two characters, as JSON text holds it.
 - A secret behind an octal escape such as `\012`, behind a byte that is percent-encoded two times,
@@ -541,11 +576,18 @@ The scrub works on patterns, so it cannot find every secret. These forms stay vi
 The scrub can also hide normal text:
 
 - The value in `next_token=page2&limit=100`.
+- The text that joins a masked value with no space, as `,status=accepted` in
+  `token=<token>,status=accepted`.
+- A file extension or a host name right behind a `ghs_` token, as `.txt`. Behind a `glpat-`
+  token, one that holds a digit, as `.mp3`. Behind another token, a part of 16 characters or more.
 - The text that follows a token with a key name, up to the next space or quote, as in
   `Bearer token=<value>,alice,200`.
 - The text behind the header of a private key block that has no footer. For PEM this is up to 4096
   characters, and an encoded JSON text can become invalid. For PGP this is up to 16384 characters,
   and only when the header ends its line.
+- In a URL with no `/` behind the host, all text from the port up to an `@`, when more than 256
+  characters without a space, `/` or double quote stand between them. An example is
+  `http://localhost:3000?q=...&email=a@b.example`. A list with `,` or `;` behind the port stays.
 
 A captured turn is not a derived memory. Direct ingest scrubs the turns that you send to it. The
 capture seam of a host application stores each turn as the host passes it, so the host must redact

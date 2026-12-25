@@ -386,7 +386,14 @@ stays in the list, so that you can erase it.
 Each row that a model reply gives passes `scrub_for_storage` (`shared/text_scrub.py`) before the
 quality gate, the embedding, the duplicate check, a prompt and the insert. A writer of a claim, a
 digest or a name calls `scrub_derived_text`, which returns an empty string when only a redaction
-remains. The writer then drops the record. A new writer of a derived row must call it. The forms and the limits are in
+remains. The writer then drops the record. A new writer of a derived row must call it.
+
+When a masked token or key starts the value of a secret key name, an `X-API-Key` header or an
+`Authorization` header, the scrub hides the rest of that value too, up to white space, a quote or
+the end of the value. For example, `token=<token>,latency_ms=12,route=/v1/messages` becomes
+`token=***redacted***`. Punctuation at the end stays, and the next key name is read on its own. The
+rest also stays when it holds only further `name=value` pairs whose names hold letters, `_` and `-`
+and whose values are under 8 characters with no `.`, as `&page=2`. The forms and the limits are in
 [Secrets in stored memories](https://github.com/pythonlessons/memtrunk/blob/main/docs/how-it-works.md#secrets-in-stored-memories).
 
 ### Known facts in a prompt
