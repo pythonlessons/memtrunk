@@ -4,22 +4,42 @@ Such a turn belongs to the project of an earlier turn (``unread_turns``). An era
 deletes the earlier turn, and the turn then passes to a project before it. So the erase first
 writes the project on it, and each delete finds it by the project.
 
-The rule runs two times. One pass reads the stored rows, as a digest does. One pass also reads the
-captured turns that have no memory row, because enrichment can store them later. A turn that
-either pass puts in the project belongs to it. Nothing here returns the text of a turn.
+A turn waits while its tier is ``working``, also after a digest withheld it. The history decides
+its project: the stored rows, the archive rows and the captured turns with no memory row. A digest
+places a turn by the stored rows only. Where they name the erased project and the history names
+another one, the erase writes that other project on the turn. So no digest moves it, and the erase
+takes no turn of another project. Nothing here returns the text of a turn.
 """
 
 from __future__ import annotations
 
 import time
+from collections import defaultdict
 from collections.abc import Collection, Sequence
 from itertools import batched
-from typing import Any
+from typing import Any, Final
 
-from sqlalchemy import Subquery, case, literal, null, select, union, union_all, update
+from sqlalchemy import (
+    BigInteger,
+    ColumnElement,
+    Subquery,
+    literal,
+    null,
+    select,
+    true,
+    union,
+    union_all,
+    update,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..shared.models import MemoryCaptureTurn, SessionMemory, SessionMemoryChunk
+from ..shared.models import (
+    MemoryCaptureTurn,
+    SessionMemory,
+    SessionMemoryArchive,
+    SessionMemoryChunk,
+)
+from ..shared.platform.logs import logger
 from .enrichment_backlog import _ARCHIVED_TURN
 from .unread_turns import (
     IDS_PER_STATEMENT,
@@ -29,8 +49,13 @@ from .unread_turns import (
     placed_turns,
 )
 
-# (memory id or captured turn id, session, project that it belongs to)
+# (row id in its table, session, project that it belongs to)
 Place = tuple[int, str, str]
+# The history gives one id to each row: a memory id as it is, a captured turn id as a negative
+# number and an archive id above this one.
+_ARCHIVE_IDS: Final = 2**40
+# A person waits for a count, and a large store needs many passes.
+_COUNT_SECONDS: Final = 2.0
 
 _NO_ROW = ~(
     select(SessionMemory.id).where(SessionMemory.sessionContentId == MemoryCaptureTurn.id).exists()
@@ -38,79 +63,86 @@ _NO_ROW = ~(
 
 
 def _history(user_id: str, session_ids: Sequence[str]) -> Subquery:
-    """The stored rows of the sessions and their captured turns with no memory row. A captured
-    turn has a negative id. At one time it comes after each stored row, because its own row gets
-    a higher id. A captured turn whose row is in the archive places others, and it is not waiting.
-    """
-    stored = select(
-        SessionMemory.id,
-        SessionMemory.id.label("seq"),
-        literal(0).label("inbox"),
-        SessionMemory.userId,
-        SessionMemory.sessionId,
-        SessionMemory.ts,
-        SessionMemory.project,
-        SessionMemory.role,
-        SessionMemory.sessionKind,
-        SessionMemory.tier,
-        SessionMemory.consolidatedAt,
-        literal("").label("content"),
-    ).where(SessionMemory.userId == user_id, SessionMemory.sessionId.in_(session_ids))
-    captured = select(
-        (-MemoryCaptureTurn.id).label("id"),
-        MemoryCaptureTurn.id.label("seq"),
-        literal(1).label("inbox"),
-        MemoryCaptureTurn.userId,
-        MemoryCaptureTurn.sessionId,
-        MemoryCaptureTurn.ts,
-        MemoryCaptureTurn.project,
-        MemoryCaptureTurn.role,
-        MemoryCaptureTurn.sessionKind,
-        case((_ARCHIVED_TURN, "archived"), else_="working").label("tier"),
-        null().label("consolidatedAt"),
-        literal("").label("content"),
-    ).where(
-        MemoryCaptureTurn.userId == user_id, MemoryCaptureTurn.sessionId.in_(session_ids), _NO_ROW
-    )
-    return union_all(stored, captured).subquery()
+    """The rows of the sessions that place a turn or wait. Each waiting row reads as unread. At
+    one time a captured turn comes after each row, because its own row gets a higher id."""
+    legs = [
+        select(
+            number.label("id"),
+            seq.label("seq"),
+            literal(inbox).label("inbox"),
+            model.userId,
+            model.sessionId,
+            model.ts,
+            model.project,
+            model.role,
+            model.sessionKind,
+            tier.label("tier"),
+            null().label("consolidatedAt"),
+            literal("").label("content"),
+        ).where(model.userId == user_id, model.sessionId.in_(session_ids), extra)
+        for model, number, seq, inbox, tier, extra in (
+            (SessionMemory, SessionMemory.id, SessionMemory.id, 0, SessionMemory.tier, true()),
+            (
+                SessionMemoryArchive,
+                literal(_ARCHIVE_IDS, BigInteger) + SessionMemoryArchive.id,
+                SessionMemoryArchive.memoryId,
+                0,
+                SessionMemoryArchive.tier,
+                true(),
+            ),
+            (
+                MemoryCaptureTurn,
+                -MemoryCaptureTurn.id,
+                MemoryCaptureTurn.id,
+                1,
+                literal("working"),
+                _NO_ROW & ~_ARCHIVED_TURN,
+            ),
+        )
+    ]
+    return union_all(*legs).subquery()
 
 
 async def _sessions(
-    session: AsyncSession, user_id: str, project: str | None, *, inbox: bool
+    session: AsyncSession,
+    user_id: str,
+    project: str | None,
+    *,
+    copies: bool,
+    session_ids: Collection[str] | None,
 ) -> list[str]:
-    """The sessions that hold a waiting turn with no project and a row of *project*, or of any
-    project. With *inbox* a captured turn with no memory row counts as waiting too."""
-    waiting: Any = (
-        select(SessionMemory.sessionId)
-        .distinct()
-        .where(
-            SessionMemory.userId == user_id,
-            SessionMemory.tier == "working",
-            SessionMemory.consolidatedAt.is_(None),
-            SessionMemory.project.is_(None),
-            SessionMemory.sessionId.is_not(None),
+    """The sessions, of *session_ids* or of all, that hold a waiting turn with no project and a
+    row of *project*, or of any project. With *copies* an archive row and a captured turn with no
+    memory row count as waiting too."""
+    tables: list[tuple[Any, ColumnElement[bool]]] = [
+        (SessionMemory, SessionMemory.tier == "working")
+    ]
+    if copies:
+        tables += [
+            (SessionMemoryArchive, SessionMemoryArchive.tier == "working"),
+            (MemoryCaptureTurn, _NO_ROW & ~_ARCHIVED_TURN),
+        ]
+    waiting: Any = union(
+        *(
+            select(model.sessionId).where(
+                model.userId == user_id,
+                model.project.is_(None),
+                model.sessionId.is_not(None),
+                waits,
+                true() if session_ids is None else model.sessionId.in_(session_ids),
+            )
+            for model, waits in tables
         )
     )
-    if inbox:
-        waiting = union(
-            waiting,
-            select(MemoryCaptureTurn.sessionId).where(
-                MemoryCaptureTurn.userId == user_id,
-                MemoryCaptureTurn.project.is_(None),
-                MemoryCaptureTurn.sessionId.is_not(None),
-                _NO_ROW,
-                ~_ARCHIVED_TURN,
-            ),
-        )
     found: set[str] = set()
-    for chunk in batched(set(await session.scalars(waiting)), SESSIONS_PER_STATEMENT):
+    for chunk in batched(await session.scalars(waiting), SESSIONS_PER_STATEMENT):
         holds = [
             select(model.sessionId).where(
                 model.userId == user_id,
                 model.sessionId.in_(chunk),
                 model.project.is_not(None) if project is None else model.project == project,
             )
-            for model in (SessionMemory, MemoryCaptureTurn)
+            for model in (SessionMemory, SessionMemoryArchive, MemoryCaptureTurn)
         ]
         found.update(await session.scalars(union(*holds)))
     return sorted(found)
@@ -118,23 +150,26 @@ async def _sessions(
 
 async def _places(
     session: AsyncSession, user_id: str, session_ids: Sequence[str], deadline: float | None = None
-) -> tuple[set[Place], set[Place]]:
-    """The waiting turns with no project of the sessions, as (memory rows, captured turns). After
-    *deadline*, a time of ``time.monotonic``, it raises ``TimeoutError`` before the next pass."""
-    stored: set[Place] = set()
-    captured: set[Place] = set()
+) -> dict[Any, set[Place]]:
+    """The waiting turns with no project of the sessions, placed by the history, by the table that
+    holds each. After *deadline*, a time of ``time.monotonic``, it raises ``TimeoutError`` before
+    the next pass."""
+    places: dict[Any, set[Place]] = defaultdict(set)
     for chunk in batched(session_ids, SESSIONS_PER_PASS):
         if deadline is not None and time.monotonic() >= deadline:
             raise TimeoutError
-        by_rows = await loose_places(session, user_id=user_id, session_ids=chunk)
-        stored.update((row_id, sid, owner) for row_id, sid, owner in by_rows if owner is not None)
         turns = placed_turns(user_id, chunk, history=_history(user_id, chunk).c)
         statement = select(turns.c.id, turns.c.session_id, turns.c.placed).where(
             turns.c.project.is_(None), turns.c.placed.is_not(None)
         )
-        for turn_id, sid, owner in await session.execute(statement):
-            (stored if turn_id > 0 else captured).add((abs(turn_id), sid, owner))
-    return stored, captured
+        for number, sid, owner in await session.execute(statement):
+            if number > _ARCHIVE_IDS:
+                places[SessionMemoryArchive].add((number - _ARCHIVE_IDS, sid, owner))
+            elif number > 0:
+                places[SessionMemory].add((number, sid, owner))
+            else:
+                places[MemoryCaptureTurn].add((-number, sid, owner))
+    return places
 
 
 async def claim_loose_turns(
@@ -145,38 +180,42 @@ async def claim_loose_turns(
     session_ids: Collection[str] | None = None,
 ) -> None:
     """Write *project* on the waiting turns with no project that belong to it, in the sessions of
-    *session_ids* or in all of them. The group with no project claims nothing. The caller holds
-    the erase lock and commits."""
+    *session_ids* or in all of them. A turn that only the stored rows put there gets the project
+    of the history. The group with no project claims nothing. The caller holds the erase lock and
+    commits."""
     if project is None:
         return
-    sessions = await _sessions(session, user_id, project, inbox=True)
-    if session_ids is not None:
-        sessions = [sid for sid in sessions if sid in session_ids]
-    stored, captured = await _places(session, user_id, sessions)
-    row_ids = sorted(row_id for row_id, _, owner in stored if owner == project)
-    for chunk in batched(row_ids, IDS_PER_STATEMENT):
-        own = (SessionMemory.userId == user_id, SessionMemory.id.in_(chunk))
-        await session.execute(update(SessionMemory).where(*own).values(project=project))
-        await session.execute(
-            update(SessionMemoryChunk)
-            .where(SessionMemoryChunk.userId == user_id, SessionMemoryChunk.memoryId.in_(chunk))
-            .values(project=project)
-        )
-        await session.execute(
-            update(MemoryCaptureTurn)
-            .where(
-                MemoryCaptureTurn.userId == user_id,
-                MemoryCaptureTurn.id.in_(select(SessionMemory.sessionContentId).where(*own)),
+    sessions = await _sessions(session, user_id, project, copies=True, session_ids=session_ids)
+    by_rows = await loose_places(session, user_id=user_id, session_ids=sessions)
+    stored = {row_id for row_id, _, owner in by_rows if owner == project}
+    writes: dict[tuple[Any, str], list[int]] = defaultdict(list)
+    for model, places in (await _places(session, user_id, sessions)).items():
+        for row_id, _, owner in places:
+            if owner == project or (model is SessionMemory and row_id in stored):
+                writes[model, owner].append(row_id)
+    for (model, owner), row_ids in writes.items():
+        for chunk in batched(sorted(row_ids), IDS_PER_STATEMENT):
+            own = (model.userId == user_id, model.id.in_(chunk))
+            await session.execute(update(model).where(*own).values(project=owner))
+            if model is MemoryCaptureTurn:
+                continue
+            if model is SessionMemory:
+                await session.execute(
+                    update(SessionMemoryChunk)
+                    .where(
+                        SessionMemoryChunk.userId == user_id,
+                        SessionMemoryChunk.memoryId.in_(chunk),
+                    )
+                    .values(project=owner)
+                )
+            await session.execute(
+                update(MemoryCaptureTurn)
+                .where(
+                    MemoryCaptureTurn.userId == user_id,
+                    MemoryCaptureTurn.id.in_(select(model.sessionContentId).where(*own)),
+                )
+                .values(project=owner)
             )
-            .values(project=project)
-        )
-    turn_ids = sorted(turn_id for turn_id, _, owner in captured if owner == project)
-    for chunk in batched(turn_ids, IDS_PER_STATEMENT):
-        await session.execute(
-            update(MemoryCaptureTurn)
-            .where(MemoryCaptureTurn.userId == user_id, MemoryCaptureTurn.id.in_(chunk))
-            .values(project=project)
-        )
 
 
 async def loose_rows(
@@ -184,13 +223,24 @@ async def loose_rows(
     *,
     user_id: str,
     project: str | None = None,
-    deadline: float | None = None,
+    session_ids: Collection[str] | None = None,
 ) -> set[Place]:
-    """The waiting memory rows with no project that an erase of *project* takes. Without
-    *project*, those of each project. A user with no waiting row runs one statement."""
-    sessions = await _sessions(session, user_id, project, inbox=False)
-    stored, _ = await _places(session, user_id, sessions, deadline)
-    return stored if project is None else {place for place in stored if place[2] == project}
+    """The waiting memory rows with no project that an erase of *project* takes, for a count.
+    Without *project*, those of each project. A user with no waiting row runs one statement.
+
+    A read that fails or takes too long gives no row, so the stored counts stay. It runs in a
+    savepoint, because PostgreSQL aborts the whole transaction on a statement error."""
+    try:
+        async with session.begin_nested():
+            deadline = time.monotonic() + _COUNT_SECONDS
+            sessions = await _sessions(
+                session, user_id, project, copies=False, session_ids=session_ids
+            )
+            found = (await _places(session, user_id, sessions, deadline))[SessionMemory]
+    except Exception as exc:  # noqa: BLE001 - the stored counts stay
+        logger.warn(f"[MemoryOverview] waiting turns not counted: {type(exc).__name__}")
+        return set()
+    return found if project is None else {place for place in found if place[2] == project}
 
 
 async def count_in_inventory(
@@ -201,8 +251,8 @@ async def count_in_inventory(
     if project is None:
         return
     listed = {entry["sessionId"]: entry for entry in result["sessions"]}
-    followers = await loose_rows(session, user_id=user_id, project=project)
-    row_ids = [row_id for row_id, sid, _ in followers if sid in listed]
+    followers = await loose_rows(session, user_id=user_id, project=project, session_ids=listed)
+    row_ids = [row_id for row_id, _, _ in followers]
     for chunk in batched(row_ids, IDS_PER_STATEMENT):
         statement = select(
             SessionMemory.sessionId,

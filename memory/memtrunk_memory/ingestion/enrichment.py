@@ -1307,8 +1307,10 @@ async def run_memory_sweep(sm: async_sessionmaker[AsyncSession]) -> int:
         await _sweep_archive(sm)
     except Exception as exc:  # noqa: BLE001 - re-raised below, once the live sweep has run
         archive_error = exc
-    deleted = await _sweep_live_memory(sm)
-    retention_skip.forget()
+    try:
+        deleted = await _sweep_live_memory(sm)
+    finally:
+        retention_skip.forget()
     if archive_error is not None:
         raise archive_error
     return deleted

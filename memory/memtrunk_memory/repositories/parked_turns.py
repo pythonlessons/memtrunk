@@ -71,10 +71,12 @@ async def _each_user(
     *,
     deadline: float,
     failed: bool,
+    failures: list[Exception],
 ) -> list[_T]:
-    """Run *read* for each user. A failed read skips that user. The reads end after
-    ``_FAILURES_IN_A_ROW`` failures in a row, and at *deadline* once a read has failed. The order
-    is random, so the same failing users do not end the reads of the others in each sweep."""
+    """Run *read* for each user. A failed read skips that user and goes to *failures*. The reads
+    end after ``_FAILURES_IN_A_ROW`` failures in a row, and at *deadline* once a read has failed.
+    The order is random, so the same failing users do not end the reads of the others in each
+    sweep."""
     results: list[_T] = []
     in_a_row = 0
     for user_id in random.sample(user_ids, len(user_ids)):
@@ -84,6 +86,7 @@ async def _each_user(
             results.append(await read(user_id))
         except Exception as exc:  # noqa: BLE001 - a failed read expires nothing
             _log_failed_read(exc)
+            failures.append(exc)
             in_a_row, failed = in_a_row + 1, True
         else:
             in_a_row = 0
@@ -100,23 +103,31 @@ async def _old_rows(
 
 
 async def _rows_of_all(
-    sm: async_sessionmaker[AsyncSession], stmt: Select[Any], *, deadline: float
+    sm: async_sessionmaker[AsyncSession],
+    stmt: Select[Any],
+    *,
+    deadline: float,
+    failures: list[Exception],
 ) -> list[Any]:
     """The rows of *stmt* for each user. When one statement for all users fails, it runs for one
-    user at a time."""
+    user at a time. Its error goes to *failures* when a user stays unread."""
     try:
         return list(await _old_rows(sm, stmt))
     except Exception as exc:  # noqa: BLE001 - the reads of one user each follow
         _log_failed_read(exc)
+        first = exc
     try:
         async with sm() as session:
             users = select(ConsolidationJob.userId).where(_PARKED).distinct()
             user_ids = list(await session.scalars(users))
     except Exception as exc:  # noqa: BLE001 - a failed read expires nothing
         _log_failed_read(exc)
+        failures.append(first)
         return []
     read = partial(_old_rows, sm, stmt)
-    found = await _each_user(user_ids, read, deadline=deadline, failed=True)
+    found = await _each_user(user_ids, read, deadline=deadline, failed=True, failures=[])
+    if len(found) < len(user_ids):
+        failures.append(first)
     return [row for rows in found for row in rows]
 
 
@@ -149,6 +160,7 @@ async def old_parked_turns(
     cutoff_iso: str,
     grace_cutoff_iso: str | None,
     deadline: float,
+    failures: list[Exception],
 ) -> list[OldTurns]:
     """Each parked session that holds a turn which expires before *cutoff_iso*, by project, the
     jobs of one user together. A sweep with nothing old runs one statement and reads no gate.
@@ -157,8 +169,8 @@ async def old_parked_turns(
     ``oldest_ts``. The project of a turn is the one that it belongs to. Only the sessions with an
     old turn that has no project need the pass that places it (``unread_turns.loose_places``).
 
-    A failed read leaves out its user. After a failure, the reads end at *deadline*, a time of
-    ``time.monotonic``.
+    A failed read leaves out its user, and its error goes to *failures*. After a failure, the
+    reads end at *deadline*, a time of ``time.monotonic``.
     """
     expires = and_(_expiry_clause(cutoff_iso, grace_cutoff_iso), ~_capture_turn_exists())
     stmt = (
@@ -188,14 +200,16 @@ async def old_parked_turns(
     )
     oldest: dict[tuple[ParkedJob, str | None], str] = {}
     loose: dict[str, dict[str, ParkedJob]] = defaultdict(dict)
-    for row in await _rows_of_all(sm, stmt, deadline=deadline):
+    for row in await _rows_of_all(sm, stmt, deadline=deadline, failures=failures):
         job = ParkedJob(row[0], row[1], row[2], row[3])
         if row[4] is None:
             loose[job.userId][job.sessionId] = job
         else:
             oldest[job, row[4]] = row[5]
     read = partial(_old_loose, sm, loose, expires)
-    for found in await _each_user(list(loose), read, deadline=deadline, failed=False):
+    for found in await _each_user(
+        list(loose), read, deadline=deadline, failed=False, failures=failures
+    ):
         oldest.update(found)
     turns = [OldTurns(job, project, ts) for (job, project), ts in oldest.items()]
     return sorted(turns, key=lambda old: (old.job.userId, old.job.id))

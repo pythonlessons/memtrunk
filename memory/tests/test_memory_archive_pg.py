@@ -53,18 +53,26 @@ from tests.test_enrichment_retention_skip import (
     test_a_turn_that_no_digest_reads_is_not_made_again,
     test_active_days_count_each_scope_on_its_own,
     test_the_backlog_counts_leave_out_the_skipped_turns,
+    test_the_skip_rule_reads_client_text_as_the_digest_does,
     test_the_lane_of_live_sessions_skips_the_same_turns,
 )
 from tests.test_erase_of_loose_turns import (
     test_a_captured_turn_that_waits_for_enrichment_is_erased_too,
     test_a_session_erase_deletes_the_chunks_of_a_turn_that_it_takes,
     test_a_session_erase_takes_the_turns_that_follow_its_project,
-    test_an_archived_turn_places_but_does_not_wait,
+    test_an_archived_turn_places_a_later_turn,
     test_an_erase_takes_only_the_turns_that_follow_its_project,
     test_captured_turns_of_one_time_keep_their_order,
     test_no_digest_reads_a_turn_of_the_erased_project,
     test_the_project_counts_hold_the_turns_that_an_erase_takes,
     test_the_session_counts_hold_the_turns_that_an_erase_takes,
+)
+from tests.test_erase_of_waiting_turns import (
+    test_a_session_with_every_turn_in_the_archive_is_placed,
+    test_a_turn_behind_a_captured_turn_of_another_project_stays_with_it,
+    test_a_turn_that_no_digest_read_is_erased,
+    test_a_turn_that_only_the_stored_rows_put_in_the_project_moves,
+    test_an_archived_turn_with_no_project_is_erased,
 )
 from tests.test_memory_archive_batch import (
     _delete_old,
@@ -327,7 +335,8 @@ async def test_a_real_sql_error_of_one_user_leaves_the_others(
     await parked.settings()
     sql_error.append(fails)
 
-    assert await parked.sweep(sm) == 2
+    with pytest.raises(DBAPIError):
+        await parked.sweep(sm)
 
     assert await parked.kept(sm, broken + healthy) == broken
     assert any("DBAPIError" in line or "ProgrammingError" in line for line in warnings)

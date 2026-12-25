@@ -75,6 +75,12 @@ def fail_statements(sm) -> Iterator[Callable[[Callable[[str, tuple], bool]], lis
         event.remove(engine, "before_cursor_execute", listener)
 
 
+async def _sweep_fails(sm: Sessionmaker) -> None:
+    """The sweep ends the work of the other users and then raises."""
+    with pytest.raises(Failure):
+        await parked.sweep(sm)
+
+
 def _old_turns(statement: str) -> bool:
     return "GROUP BY consolidation_job.id" in statement
 
@@ -85,11 +91,43 @@ async def test_a_failed_read_of_one_user_leaves_the_others(sm, warnings, fail_st
     await parked.settings()
     fail_statements(lambda statement, params: _old_turns(statement) and "healthy" not in params)
 
-    assert await parked.sweep(sm) == 1
+    await _sweep_fails(sm)
 
     assert await parked.kept(sm, broken + healthy) == broken
     assert any("Failure" in line for line in warnings)
     assert not any(SECRET in line for line in warnings)
+
+
+async def test_a_statement_for_all_users_that_fails_once_is_only_logged(
+    sm, warnings, fail_statements
+) -> None:
+    ids = await _parked_user(sm, "u1") + await _parked_user(sm, "u2")
+    await parked.settings()
+    failed = fail_statements(
+        lambda statement, params: _old_turns(statement) and not {"u1", "u2"} & set(params)
+    )
+
+    assert await parked.sweep(sm) == 2
+
+    assert len(failed) == 1
+    assert await parked.kept(sm, ids) == []
+    assert any("Failure" in line for line in warnings)
+
+
+async def test_the_sweep_raises_the_first_error(sm, monkeypatch, in_user_order) -> None:
+    for name in ("u1", "u2"):
+        await _parked_user(sm, name)
+    await parked.settings()
+
+    async def delete(session, *, user_id: str, **_kwargs: Any) -> int:
+        raise Failure(user_id)
+
+    monkeypatch.setattr(parked_turns, "delete_parked_turns", delete)
+
+    with pytest.raises(Failure) as raised:
+        await parked.sweep(sm)
+
+    assert str(raised.value) == "u1"
 
 
 async def test_a_failed_placing_pass_of_one_user_leaves_the_others(
@@ -107,7 +145,7 @@ async def test_a_failed_placing_pass_of_one_user_leaves_the_others(
 
     monkeypatch.setattr(parked_turns, "loose_places", places)
 
-    assert await parked.sweep(sm) == 2
+    await _sweep_fails(sm)
 
     assert await parked.kept(sm, broken + healthy) == broken
     assert any("Failure" in line for line in warnings)
@@ -127,7 +165,7 @@ async def test_a_failed_delete_of_one_user_leaves_the_others(sm, monkeypatch, wa
 
     monkeypatch.setattr(parked_turns, "delete_parked_turns", delete)
 
-    assert await parked.sweep(sm) == 1
+    await _sweep_fails(sm)
 
     assert await parked.kept(sm, broken + healthy) == broken
     assert not any(SECRET in line for line in warnings)
@@ -140,7 +178,7 @@ async def test_a_database_that_fails_each_read_ends_the_sweep(
     await parked.settings()
     failed = fail_statements(lambda statement, _params: "FROM consolidation_job" in statement)
 
-    assert await parked.sweep(sm) == 0
+    await _sweep_fails(sm)
 
     assert len(failed) == 2
     assert await parked.kept(sm, ids) == ids
@@ -156,7 +194,7 @@ async def test_failures_in_a_row_end_the_reads(
     monkeypatch.setattr(parked_turns, "_FAILURES_IN_A_ROW", 2)
     failed = fail_statements(lambda statement, _params: _old_turns(statement))
 
-    assert await parked.sweep(sm) == 0
+    await _sweep_fails(sm)
 
     assert len(failed) == 3
 
@@ -172,7 +210,7 @@ async def test_a_read_that_works_starts_the_count_again(
         lambda statement, params: _old_turns(statement) and not {"u2-good", "u4-good"} & set(params)
     )
 
-    assert await parked.sweep(sm) == 2
+    await _sweep_fails(sm)
 
     left = await parked.kept(sm, [i for name in users for i in ids[name]])
     assert left == ids["u1-bad"] + ids["u3-bad"]
@@ -185,12 +223,15 @@ async def test_the_budget_of_the_sweep_ends_the_reads_after_a_failure(
     await parked.settings()
     failed = fail_statements(lambda statement, _params: _old_turns(statement))
 
+    failures: list[Exception] = []
+
     found = await parked_turns.old_parked_turns(
-        sm, cutoff_iso=parked.NEWER, grace_cutoff_iso=None, deadline=0.0
+        sm, cutoff_iso=parked.NEWER, grace_cutoff_iso=None, deadline=0.0, failures=failures
     )
 
     assert found == []
     assert len(failed) == 1
+    assert [type(exc) for exc in failures] == [Failure]
 
 
 async def _only_the_loose_turn_waits(sm: Sessionmaker) -> None:
@@ -204,7 +245,7 @@ async def _only_the_loose_turn_waits(sm: Sessionmaker) -> None:
 
 async def _old_turns_of(sm: Sessionmaker) -> list[parked_turns.OldTurns]:
     return await parked_turns.old_parked_turns(
-        sm, cutoff_iso=parked.NEWER, grace_cutoff_iso=None, deadline=0.0
+        sm, cutoff_iso=parked.NEWER, grace_cutoff_iso=None, deadline=0.0, failures=[]
     )
 
 

@@ -11,7 +11,9 @@ import pytest
 from memtrunk_memory import hooks_cli
 from memtrunk_memory.ingestion import backlog_cursor, enrichment, enrichment_backlog_cache
 from memtrunk_memory.repositories import retention_skip, stats
+from memtrunk_memory.shared.content_filters import is_harness_user_turn
 from memtrunk_memory.shared.platform.logs import logger
+from memtrunk_memory.shared.request_literals import _HARNESS_TURN_LITERALS, _SIDE_REQUEST_LITERALS
 from tests import enrichment_retention_support as aged
 from tests import parked_expiry_support as parked
 from tests import test_digest_chunk_coverage as coverage
@@ -87,6 +89,52 @@ async def test_a_turn_that_no_digest_reads_is_not_made_again(sm, fields: dict[st
     await aged.tick(sm)
 
     assert await aged.rows(sm) == {"read by a digest later"}
+
+
+@pytest.mark.parametrize("mode", parked.MODES)
+async def test_a_turn_of_a_client_program_does_not_come_again(sm, monkeypatch, mode: str) -> None:
+    await aged.settings(mode, digests=True)
+    await aged.capture(sm, "a turn of the person", 10)
+    await aged.capture(sm, f"{_HARNESS_TURN_LITERALS[0]} and the rest", 9)
+    await aged.capture(sm, "new turn", 0, session_id=NEW_SESSION)
+    await _one_cycle(sm, monkeypatch, digests=True)
+    assert await aged.rows(sm) == {"new turn"}
+
+    for _ in range(2):
+        await aged.tick(sm)
+        assert await aged.rows(sm) == {"new turn"}
+        await aged.digest(sm, monkeypatch)
+        await enrichment.run_memory_sweep(sm)
+
+
+async def test_the_skip_rule_reads_client_text_as_the_digest_does(sm) -> None:
+    await aged.settings(digests=True)
+    literals = (*_SIDE_REQUEST_LITERALS, *_HARNESS_TURN_LITERALS)
+    turns = [(f"{literal} number {n}", "user") for n, literal in enumerate(literals)]
+    turns += [(literal.rstrip(), "user") for literal in literals if literal != literal.rstrip()]
+    turns += [(f" \n\t{literals[0]} after white space  ", "user")]
+    turns += [(f"I wrote: {literals[0]}", "user"), (literals[0].upper(), "user")]
+    turns += [(f"{literals[1]} in a reply", "assistant")]
+    for content, role in turns:
+        await aged.capture(sm, content, 10, role=role)
+
+    while await enrichment.enrich_batch(sm):
+        pass
+
+    read = {content for content, role in turns if not is_harness_user_turn(role, content)}
+    assert len(read) == 3
+    assert await aged.rows(sm) == read
+
+
+async def test_a_newer_turn_that_is_no_digest_covers_nothing(sm) -> None:
+    await aged.settings(digests=True)
+    await aged.capture(sm, "new turn", 0)
+    await aged.tick(sm)
+    await aged.capture(sm, "old turn", 10)
+
+    await aged.tick(sm)
+
+    assert await aged.rows(sm) == {"new turn", "old turn"}
 
 
 @pytest.mark.parametrize("mode", parked.MODES)
@@ -254,6 +302,24 @@ async def test_a_sweep_during_the_read_of_the_active_days_keeps_the_rule(sm, mon
     await aged.tick(sm)
 
     assert await aged.rows(sm) == {"new turn", "other new turn"}
+
+
+async def test_a_sweep_that_raises_drops_the_cached_active_days(sm, monkeypatch) -> None:
+    await aged.settings("active-days")
+    await aged.capture(sm, "new turn", 0)
+    await aged.tick(sm)
+    await aged.capture(sm, "old turn", 10)
+    await retention_skip.deleted_by_retention(sm)
+    assert retention_skip._scope_starts
+
+    async def fail(*_args: Any, **_kwargs: Any) -> Any:
+        raise Failure
+
+    monkeypatch.setattr(enrichment, "_sweep_live_memory", fail)
+    with pytest.raises(Failure):
+        await enrichment.run_memory_sweep(sm)
+
+    assert not retention_skip._scope_starts
 
 
 class Failure(Exception):

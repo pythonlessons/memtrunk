@@ -307,6 +307,7 @@ CLASSIFIED: dict[str, dict[str, tuple[str, ...]]] = {
     f"{REPOS}erased_turns.py": {
         "_history": _VECTORS,
         "_sessions": _VECTORS,
+        "_places": _VECTORS,
         "claim_loose_turns": ("archive-or-purge", "writes a project on the turns that an erase takes"),
         "count_in_inventory": _VECTORS,
     },

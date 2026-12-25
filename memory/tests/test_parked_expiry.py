@@ -602,7 +602,11 @@ async def test_the_read_of_old_turns_returns_only_what_the_delete_would_take(sm)
 
     async def old(cutoff_iso: str) -> list[tuple[str | None, str]]:
         found = await parked_turns.old_parked_turns(
-            sm, cutoff_iso=cutoff_iso, grace_cutoff_iso="2020-01-01T00:00:00.000Z", deadline=0.0
+            sm,
+            cutoff_iso=cutoff_iso,
+            grace_cutoff_iso="2020-01-01T00:00:00.000Z",
+            deadline=0.0,
+            failures=[],
         )
         return [(turns.project, turns.oldest_ts) for turns in found]
 

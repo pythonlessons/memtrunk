@@ -6,13 +6,19 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from memtrunk_memory.admin import projects as admin_projects
 from memtrunk_memory.admin import sessions as admin_sessions
 from memtrunk_memory.admin.envelope import AdminCall, MemoryActor
 from memtrunk_memory.ingestion import consolidation, enrichment
-from memtrunk_memory.shared.models import MemoryCaptureTurn, MemoryPrincipalProject, SessionMemory
+from memtrunk_memory.shared.models import (
+    MemoryCaptureTurn,
+    MemoryPrincipalProject,
+    SessionMemory,
+    SessionMemoryArchive,
+    SessionMemoryChunk,
+)
 from tests.capture_support import capture_turn
 from tests.erase_race_support import USER, Model, Sessionmaker, digest_reply, install
 
@@ -34,10 +40,11 @@ async def add(
     stored: bool = True,
     kind: str | None = None,
     role: str = "user",
+    prefix: str = "",
     **memory_fields: Any,
 ) -> str:
     """One captured turn and, with *stored*, its working memory row. Return its text."""
-    text = f"Marker{session_id[2:]}{user[:2]}{minute:02d}end says where the key lives."
+    text = f"{prefix}Marker{session_id[2:]}{user[:2]}{minute:02d}end says where the key lives."
     fields: dict[str, Any] = {
         "userId": user,
         "sessionId": session_id,
@@ -55,6 +62,39 @@ async def add(
             row = fields | {"sessionContentId": turn.id, "tier": "working", "enrichedAt": ts(0)}
             session.add(SessionMemory(**(row | memory_fields)))
     return text
+
+
+async def archive(sm: Sessionmaker, text: str) -> None:
+    """Move the memory row of *text* to the archive, as a retention sweep does."""
+    async with sm() as session, session.begin():
+        row = await session.scalar(select(SessionMemory).where(SessionMemory.content == text))
+        copied = ("sessionContentId", "userId", "sessionId", "project", "ts", "role", "tier")
+        values = {name: getattr(row, name) for name in copied}
+        session.add(SessionMemoryArchive(memoryId=row.id, archivedAt=ts(9), **values))
+        await session.execute(delete(SessionMemory).where(SessionMemory.id == row.id))
+
+
+async def drop_captured(sm: Sessionmaker, text: str) -> None:
+    """Delete the captured turn of *text*, as the capture retention does."""
+    async with sm() as session, session.begin():
+        await session.execute(delete(MemoryCaptureTurn).where(MemoryCaptureTurn.content == text))
+
+
+async def archived_projects(sm: Sessionmaker) -> list[str | None]:
+    async with sm() as session:
+        statement = select(SessionMemoryArchive.project).order_by(SessionMemoryArchive.ts)
+        return list(await session.scalars(statement))
+
+
+async def add_chunk(sm: Sessionmaker, text: str) -> None:
+    async with sm() as session, session.begin():
+        row = await session.scalar(select(SessionMemory).where(SessionMemory.content == text))
+        session.add(SessionMemoryChunk(memoryId=row.id, chunkIndex=0, text=text, userId=USER))
+
+
+async def chunk_projects(sm: Sessionmaker) -> list[str | None]:
+    async with sm() as session:
+        return list(await session.scalars(select(SessionMemoryChunk.project)))
 
 
 async def stored_texts(sm: Sessionmaker) -> set[str]:

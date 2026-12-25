@@ -5,11 +5,11 @@
 from __future__ import annotations
 
 import pytest
-from sqlalchemy import delete, select
+from sqlalchemy import select
 
 from memtrunk_memory.repositories import erased_turns, stats
 from memtrunk_memory.shared.platform.logs import logger
-from memtrunk_memory.shared.models import SessionMemory, SessionMemoryArchive, SessionMemoryChunk
+from memtrunk_memory.shared.models import SessionMemory, SessionMemoryChunk
 from tests import erase_loose_turns_support as loose
 from tests import test_digest_chunk_coverage as coverage
 from tests.erase_loose_turns_support import A, B, LINKED, SECOND, SESSION
@@ -60,14 +60,16 @@ async def test_an_erased_project_that_waits_for_enrichment_places_a_stored_turn(
 
 
 async def test_a_turn_that_the_stored_rows_put_in_the_project_is_erased(sm) -> None:
-    """A digest reads the stored rows, so it takes the turn for the project of the erase."""
-    await loose.add(sm, 1, B)
-    await loose.add(sm, 2, A, stored=False)
-    follower = await loose.add(sm, 3, None)
+    """The stored rows and the captured turns agree on the project of the erase."""
+    await loose.add(sm, 1, A)
+    await loose.add(sm, 2, B)
+    await loose.add(sm, 3, B, stored=False)
+    follower = await loose.add(sm, 4, None)
 
     await loose.erase_project()
 
     assert follower not in await loose.stored_texts(sm)
+    assert follower not in await loose.captured_texts(sm)
 
 
 async def test_a_captured_turn_that_waits_places_after_a_stored_turn_of_its_time(sm) -> None:
@@ -153,7 +155,7 @@ async def test_a_subagent_turn_places_no_other_turn(sm) -> None:
 
 async def test_a_turn_that_a_digest_read_stays_with_no_project(sm) -> None:
     await loose.add(sm, 1, B)
-    read = await loose.add(sm, 2, None, consolidatedAt=loose.ts(9))
+    read = await loose.add(sm, 2, None, consolidatedAt=loose.ts(9), tier="episodic")
     await loose.add(sm, 3, None)
 
     await loose.erase_project()
@@ -250,39 +252,16 @@ async def test_the_project_counts_hold_the_turns_that_an_erase_takes(sm) -> None
     assert (await loose.erase_project())["deletedMemories"] == 2
 
 
-async def _archive(sm, text: str) -> None:
-    """Move the memory row of *text* to the archive, as a retention sweep does."""
-    async with sm() as session, session.begin():
-        row = await session.scalar(select(SessionMemory).where(SessionMemory.content == text))
-        session.add(
-            SessionMemoryArchive(
-                memoryId=row.id,
-                sessionContentId=row.sessionContentId,
-                userId=row.userId,
-                sessionId=row.sessionId,
-                project=row.project,
-                ts=row.ts,
-                role=row.role,
-                tier=row.tier,
-                archivedAt=loose.ts(9),
-            )
-        )
-        await session.execute(delete(SessionMemory).where(SessionMemory.id == row.id))
-
-
-async def test_an_archived_turn_places_but_does_not_wait(sm) -> None:
+async def test_an_archived_turn_places_a_later_turn(sm) -> None:
     await loose.add(sm, 1, A)
     placing = await loose.add(sm, 2, B)
     follower = await loose.add(sm, 3, None)
-    archived = await loose.add(sm, 4, None)
-    await _archive(sm, placing)
-    await _archive(sm, archived)
+    await loose.archive(sm, placing)
 
     await loose.erase_project()
 
     assert follower not in await loose.stored_texts(sm)
-    assert archived in await loose.captured_texts(sm)
-    assert await loose.projects_of(sm, archived) == (None, None)
+    assert follower not in await loose.captured_texts(sm)
 
 
 async def test_captured_turns_of_one_time_keep_their_order(sm) -> None:
@@ -324,12 +303,13 @@ async def test_the_group_with_no_project_counts_each_turn_once(sm) -> None:
     assert session["rowCount"] == 1
 
 
-async def test_the_session_counts_skip_a_session_that_the_list_does_not_hold(sm) -> None:
+async def test_the_session_counts_skip_a_session_that_the_list_does_not_hold(sm, passes) -> None:
     await loose.add(sm, 1, A)
     await loose.add(sm, 2, B, stored=False)
     await loose.add(sm, 3, None)
 
     assert (await loose.inventory())["sessions"] == []
+    assert passes == []
 
 
 async def test_the_session_list_stays_in_the_order_of_its_newest_turn(sm) -> None:
@@ -363,10 +343,8 @@ async def test_an_erase_reads_only_the_sessions_that_it_can_change(sm, passes) -
     await loose.add(sm, 1, A, session_id="s-no-beta")
     await loose.add(sm, 2, None, session_id="s-no-beta")
     await loose.add(sm, 1, B, session_id="s-read")
-    await loose.add(sm, 2, None, session_id="s-read", consolidatedAt=loose.ts(9))
-    await loose.add(sm, 1, B, session_id="s-archived")
-    gone = await loose.add(sm, 2, None, session_id="s-archived")
-    await _archive(sm, gone)
+    read = {"consolidatedAt": loose.ts(9), "tier": "episodic"}
+    await loose.add(sm, 2, None, session_id="s-read", **read)
 
     await loose.erase_project()
 
@@ -382,7 +360,7 @@ async def test_a_failed_or_slow_read_of_waiting_turns_keeps_the_project_counts(
     lines: list[str] = []
     monkeypatch.setattr(logger, "warn", lambda message, *_a, **_k: lines.append(message))
     if fails == "time":
-        monkeypatch.setattr(stats, "_LOOSE_COUNT_SECONDS", 0.0)
+        monkeypatch.setattr(erased_turns, "_COUNT_SECONDS", 0.0)
     else:
 
         def broken(*_args, **_kwargs):
@@ -399,7 +377,7 @@ async def test_a_failed_or_slow_read_of_waiting_turns_keeps_the_project_counts(
 
 async def test_the_counts_of_a_user_with_no_waiting_turn_run_no_pass(sm, passes) -> None:
     await loose.add(sm, 1, B)
-    await loose.add(sm, 2, None, consolidatedAt=loose.ts(9))
+    await loose.add(sm, 2, None, consolidatedAt=loose.ts(9), tier="episodic")
 
     assert await stats.project_counts(sm, user_id="erase-user") == {B: 1, "(none)": 1}
 

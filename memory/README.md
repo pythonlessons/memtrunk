@@ -326,17 +326,21 @@ gave no digest can do this.
 
 **An erase of a project takes these turns.** A project delete also deletes the waiting turns with no
 project that belong to the project. A session removal does the same in the sessions that you name.
-A turn waits until a digest reads it. The delete is final.
+A turn waits until a digest reads it, also a turn that a digest withheld and a turn in the archive.
+The delete is final.
 
-- The erase reads the stored turns, and also the captured turns that have no memory row. When either
-  read puts a turn in the project, the erase takes the turn.
+- The stored turns, the archived turns and the captured turns with no memory row decide the project
+  of a turn.
+- A digest run places a turn by the stored turns only. So a captured turn with no memory row places
+  nothing there. When the stored turns put a turn in the erased project and the captured turns name
+  another one, the erase writes that other project on the turn. It deletes nothing of it.
 - A turn that a digest read stays in the group with no project.
 - An erase names one project key. The turns of a linked key stay, and so do the turns that they place.
 - The session list of a project counts these turns in the sessions that it lists. The project counts
   include them too. The group with no project also counts them, because its erase deletes them. So
   the project counts can add up to more than the number of memories.
-- When the read of these turns for the project counts fails or takes more than about 2 seconds, the
-  overview shows the stored counts and logs the type of the error.
+- When the read of these turns for a count fails or takes more than about 2 seconds, the count
+  shows the stored turns only, and the service logs the type of the error.
 
 **A dead job gets later chances.** A job is dead after `consolidationDeadLetterThreshold` failures.
 It becomes claimable again when its delay is over. The delay is
@@ -372,7 +376,8 @@ covers it. A turn of a project with Deep memory off never gets a digest. It now 
 turn with no project expires with the project that it belongs to, and one that belongs to none
 expires too. In a session of several projects, one sweep expires the old turns of each closed one.
 A failed read or delete for one user keeps the turns of that user, and the sweep goes on with the
-other users. It stops the reads after 5 failures in a row, and the next sweep tries again.
+other users. It stops the reads after 5 failures in a row, and the next sweep tries again. The sweep
+then raises the first error, so the worker counts the failed tick.
 These turns stay:
 
 - A turn whose job waits for another reason, such as no summarizer, a spend cap or a fault.
@@ -536,7 +541,9 @@ old:
 
 With consolidation on, the sweep deletes a turn only after a digest covers it. So an old turn is
 skipped only when no digest reads it, or when a digest covers it. No digest reads a turn with no
-session id, a turn of untrusted origin or a turn of a subagent. A digest covers a turn when it
+session id, a turn of untrusted origin, a turn of a subagent or the text of a client program. The
+worker finds such a text by its first words. A text behind an injected block, such as a
+`<system-reminder>`, is not found. A digest covers a turn when it
 belongs to the same session and project and is as new as the turn. For a turn with no project, a
 digest of any project of the session counts. A late turn that is older than such a digest counts as
 covered, also when no digest read it.

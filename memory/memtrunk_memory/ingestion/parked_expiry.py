@@ -11,7 +11,8 @@ A job keeps the reason ``gate_off`` until its next claim, so a person can open t
 that. The sweep reads the gate again and wakes each of those jobs that can run a project now. A job
 with no old turn waits for its next claim. Then each delete transaction reads the gate one more
 time, under a lock of the mirror rows. A failed read means that nothing of that user expires in
-this sweep. A failed delete ends the work of that user, and the other users go on.
+this sweep. A failed delete ends the work of that user, and the other users go on. The sweep then
+raises the first error of a failed read or delete. A failed read of a gate is only logged.
 
 A session can hold turns of several projects. One sweep expires the old turns of each closed one.
 A turn with no project expires with the project that it belongs to
@@ -180,15 +181,21 @@ async def expire_parked_turns(
     now. Return the rows deleted and whether the work is drained.
 
     *latest_cutoff_iso* is the latest cutoff of any scope, or None when nothing can expire.
-    *limit* is the rows of one batch. *deadline* is the end of the sweep budget.
+    *limit* is the rows of one batch. *deadline* is the end of the sweep budget. The first error
+    of a failed read or delete is raised after the work of the other users.
     """
     if latest_cutoff_iso is None:
         return 0, True
     expiry = _Expiry(cutoff_of, grace_cutoff_iso, archive, limit)
+    failures: list[Exception] = []
     old = await parked_turns.old_parked_turns(
-        sm, cutoff_iso=latest_cutoff_iso, grace_cutoff_iso=grace_cutoff_iso, deadline=deadline
+        sm,
+        cutoff_iso=latest_cutoff_iso,
+        grace_cutoff_iso=grace_cutoff_iso,
+        deadline=deadline,
+        failures=failures,
     )
-    total = 0
+    total, drained = 0, True
     for user_id, jobs in _due(old, cutoff_of).items():
         try:
             closed = await _wake_open(sm, user_id, jobs)
@@ -200,8 +207,11 @@ async def expire_parked_turns(
         except Exception as exc:  # noqa: BLE001 - the other users go on
             kind = type(exc).__name__
             logger.warn(f"[MemoryEnrichment] parked turns kept, delete failed: {kind}")
+            failures.append(exc)
             continue
         total += deleted
         if not drained:
-            return total, False
-    return total, True
+            break
+    if failures:
+        raise failures[0]
+    return total, drained

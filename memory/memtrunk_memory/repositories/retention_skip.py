@@ -7,7 +7,9 @@ both selection legs, the backlog cursor and the backlog counts apply it.
 
 A turn is skipped when it is old. With consolidation on, the sweep deletes a turn only after a
 digest covers it. So an old turn is then skipped only when no digest reads it, or when a digest of
-its user, session and project is as new as the turn.
+its user, session and project is as new as the turn. A digest does not read the text of a client
+program (``content_filters.is_harness_user_turn``). The rule here matches the start of the text
+and does not remove injected blocks first.
 
 The rule skips nothing when it cannot be sure: with a window or a mode that the sweep refuses, with
 a registered retention hold and after a failed read. It also skips nothing inside ``no_sweep``.
@@ -37,6 +39,7 @@ from ..shared.models import (
     SessionMemory,
 )
 from ..shared.platform.logs import logger
+from ..shared.request_literals import _HARNESS_TURN_LITERALS, _SIDE_REQUEST_LITERALS
 from ..shared.runtime_config import MEMORY_RETENTION_DAYS_MAX, server_settings
 from .enrichment_backlog import _ARCHIVED_TURN
 from .session_memory import _SWEEPABLE
@@ -49,6 +52,9 @@ _MAX_SCOPES = 5_000
 _USERS_PER_STATEMENT: Final = 500
 # No captured turn is older. A window that reaches back further skips none and needs no statement.
 _EARLIEST_TURN: Final = datetime(1970, 1, 1, tzinfo=UTC)
+_WHITE_SPACE: Final = " \t\n\r\x0b\x0c"
+# The longest client text is far shorter. The bound keeps a long turn cheap to test.
+_HEAD_CHARS: Final = 1024
 
 _NO_SWEEP: ContextVar[bool] = ContextVar("memory_no_retention_sweep", default=False)
 
@@ -131,7 +137,23 @@ def _no_digest_left() -> ColumnElement[bool]:
         turn.sessionId.is_(None),
         func.coalesce(turn.originClass, "").in_(MEMORY_NON_PROMOTABLE_ORIGIN_CLASSES),
         func.coalesce(turn.sessionKind, "").in_(MEMORY_NON_PROMOTABLE_SESSION_KINDS),
+        _client_text(),
         covered,
+    )
+
+
+def _client_text() -> ColumnElement[bool]:
+    """A user turn that starts with the text of a client program. It equals a literal too when the
+    literal ends in white space that the digest strips."""
+    head = func.substr(MemoryCaptureTurn.content, 1, _HEAD_CHARS)
+    text = func.rtrim(func.ltrim(head, _WHITE_SPACE), _WHITE_SPACE)
+    literals = (*_SIDE_REQUEST_LITERALS, *_HARNESS_TURN_LITERALS)
+    return and_(
+        MemoryCaptureTurn.role == "user",
+        or_(
+            *(func.substr(text, 1, len(literal)) == literal for literal in literals),
+            text.in_([literal.rstrip() for literal in literals]),
+        ),
     )
 
 

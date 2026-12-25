@@ -90,10 +90,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - The erase and the retention of waiting turns now do what the settings say. **An erase of a project now deletes more.**
-  - A project delete and a session removal also delete the waiting turns with no project that belong to the project. Before, such a turn passed to an earlier project, and a digest could read it there. The session list and the project counts include these turns before the erase. See [The digest queue](memory/README.md#the-digest-queue).
+  - A project delete and a session removal also delete the waiting turns with no project that belong to the project, also a turn that a digest withheld and a turn in the archive. Before, such a turn passed to an earlier project, and a digest could read it there. A turn that a newer captured turn puts in another project stays, and it now carries that project. The session list and the project counts include these turns before the erase. See [The digest queue](memory/README.md#the-digest-queue).
   - One retention sweep now expires the old turns of each closed project of a session. Before, the later projects waited for the oldest one.
   - Enrichment no longer makes a memory row again after retention deleted it. This happened with a `memoryRetentionDays` below `memoryCaptureRetentionDays`. See [The enrichment tick](memory/README.md#the-enrichment-tick).
-  - A failed read for one user no longer stops the expiry of parked turns for all users.
+  - A failed read or delete for one user no longer stops the expiry of parked turns for all users. The tick still counts as failed.
 - The scale benchmark now stops with a clear error when the embedder `/healthz` answer is not a JSON object. Before, it stopped with an `AttributeError` traceback.
 - An embedder whose `/healthz` answer is not a JSON object now shows as unhealthy, with an error text. Before, such an answer made the connection test fail. Each background health check also stopped at that embedder and skipped the embedders after it.
 - A test of the sharded benchmark launcher no longer leaves its stub spend watcher running. The stub now exits within about one second after pytest removes its folder.
