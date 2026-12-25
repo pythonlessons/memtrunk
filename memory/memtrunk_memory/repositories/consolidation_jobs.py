@@ -273,11 +273,10 @@ async def claim_batch(
 
     Returns the claimed jobs as dicts (id, userId, sessionId, project, attempts,
     deferrals, lastDeferReason, reviveCount). ``deferrals`` and ``lastDeferReason`` travel
-    together on purpose:
-    ``deferrals`` is a per-reason CONSECUTIVE streak, so it only means anything paired
-    with the reason it was counted for — a caller deriving fault backoff must compare
-    ``lastDeferReason`` against the reason it is about to defer on, and treat a
-    mismatch as a streak of 0.
+    together on purpose. With a reason, ``deferrals`` is a per-reason CONSECUTIVE streak, so a
+    caller deriving fault backoff must compare ``lastDeferReason`` against the reason it is
+    about to defer on, and treat a mismatch as a streak of 0. With no reason, a value above 0
+    is the mark of :func:`complete` with ``failed_next`` True.
 
     The select-and-update is ONE statement in ONE transaction so a concurrent claimer
     can never claim the same row (see module docstring for the per-dialect mechanism).

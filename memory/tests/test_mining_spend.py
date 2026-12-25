@@ -16,14 +16,16 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from memtrunk_memory import api
-from memtrunk_memory.ingestion import consolidation
+from memtrunk_memory.ingestion import consolidation, summarizer, summarizer_resolution
 from memtrunk_memory.ingestion.consolidation_memory_gate import MemoryGateDiscard
 from memtrunk_memory.ingestion.summarizer import ExtractiveSummarizer
 from memtrunk_memory.repositories import digest_spend
-from memtrunk_memory.shared.models import SessionMemory
+from memtrunk_memory.repositories.fallback_summarizer import DEFAULT_DAILY_CAP_USD
+from memtrunk_memory.shared.models import DigestSpendDaily, SessionMemory
+from tests import parked_expiry_support as parked
 from tests.erase_race_support import (
     OTHER_PROJECT,
     PROJECT,
@@ -33,20 +35,24 @@ from tests.erase_race_support import (
     allow_deep,
 )
 from tests.held_call_support import wait_for_entry
+from tests.settings_support import reset_settings_caches
 from tests.test_failed_digest_spend import (  # noqa: F401 (fixtures)
     ADJUDICATOR_COST,
     DIGEST_COST,
     DIGEST_ESTIMATE,
     FACT,
+    GATEWAY,
     PROCEDURE,
     VERDICT_REPLY,
     Reply,
     Server,
     answer,
+    fix_estimates,
     held,
     hold_a_charge_write,
     http_error,
     install,
+    model,
     sm,
     stored_candidate,
     stored_spend,
@@ -54,6 +60,7 @@ from tests.test_failed_digest_spend import (  # noqa: F401 (fixtures)
 
 PROCEDURE_COST = 0.02
 OTHER_USER = "other-user"
+THIRD_PROJECT = "/w/third"
 DIGEST_TEXT = "The session explains how the memory service stores the history of its schema."
 
 
@@ -308,11 +315,13 @@ async def test_capped_digests_do_not_hold_back_another_user(sm, monkeypatch) -> 
 async def test_a_group_with_paid_facts_stores_its_procedures_at_the_cap(
     sm, monkeypatch, gate: str
 ) -> None:
-    """The fact call of the first group reaches the cap, or the spend cannot be read after it."""
+    """The fact call of the first group reaches the cap, or the spend cannot be read from that
+    call on. No new group starts in either case."""
     await _digest(sm)
     second = await _digest(sm, minute=1, project=OTHER_PROJECT)
     server = _serve(monkeypatch)
-    await api.set_memory_settings({"dailyDigestSpendCapUsd": DIGEST_COST})
+    cap = DIGEST_COST if gate == "capped" else 100.0
+    await api.set_memory_settings({"dailyDigestSpendCapUsd": cap})
     if gate == "unread":
         real = digest_spend.get_daily_cost
 
@@ -353,3 +362,131 @@ async def test_the_digest_stays_at_the_cap_when_no_facts_were_paid_for(
     retry: set[int] = set()
     await consolidation.consolidate_to_procedural(sm, _rows(digest_id), retry=retry, paid=paid)
     assert retry == {digest_id}
+
+
+@pytest.mark.parametrize(
+    "cap", [DIGEST_COST, DIGEST_COST + PROCEDURE_COST], ids=["facts_reach_it", "group_reaches_it"]
+)
+async def test_one_group_at_most_passes_the_cap(sm, monkeypatch, cap: float) -> None:
+    await _digest(sm)
+    others = [
+        await _digest(sm, minute=minute, project=project)
+        for minute, project in enumerate((OTHER_PROJECT, THIRD_PROJECT), 1)
+    ]
+    server = _serve(monkeypatch)
+    await api.set_memory_settings({"dailyDigestSpendCapUsd": cap})
+
+    await _mine(sm)
+
+    assert server.calls == ["facts", "procedures"]
+    assert await _unmined(sm) == others
+
+
+def _fallback(monkeypatch: pytest.MonkeyPatch) -> MiningServer:
+    """The fallback summarizer of the instance, with no saved row, serves each user."""
+    monkeypatch.setenv("MEMORY_GATEWAY_URL", GATEWAY)
+    reset_settings_caches()
+    server = MiningServer(
+        facts=[answer(FACT, DIGEST_COST)],
+        procedures=[answer(PROCEDURE, PROCEDURE_COST)],
+        adjudicator=[VERDICT_REPLY],
+    )
+    client = httpx.AsyncClient(transport=httpx.MockTransport(server))
+    monkeypatch.setattr(summarizer, "get_http_client", lambda: client)
+    seed = model()
+    monkeypatch.setattr(summarizer_resolution, "get_summarizer", lambda: seed)
+    fix_estimates(monkeypatch)
+    return server
+
+
+@pytest.mark.parametrize("digests_only", [False, True], ids=["extractive_chain", "empty_chain"])
+async def test_no_digest_is_mined_without_both_calls_at_the_fallback_cap(
+    sm, monkeypatch, digests_only: bool
+) -> None:
+    projects = (PROJECT, OTHER_PROJECT, THIRD_PROJECT)
+    ids = [await _digest(sm, minute=n, project=project) for n, project in enumerate(projects)]
+    server = _fallback(monkeypatch)
+    token = summarizer_resolution.LLM_DIGESTS_ONLY.set(digests_only)
+    try:
+        await _mine(sm)
+        await _mine(sm)
+    finally:
+        summarizer_resolution.LLM_DIGESTS_ONLY.reset(token)
+
+    assert server.calls == ["facts", "procedures"] * 2
+    assert await _unmined(sm) == [ids[2]]
+
+
+async def test_a_user_at_the_fallback_cap_does_not_hold_back_another(sm, monkeypatch) -> None:
+    monkeypatch.setattr(consolidation, "_DIGEST_BATCH", 1)
+    held_back = await _digest(sm)
+    await _digest(sm, OTHER_USER, minute=1)
+    server = _fallback(monkeypatch)
+    await _spent(sm, DEFAULT_DAILY_CAP_USD)
+
+    await _mine(sm)
+
+    assert server.calls == ["facts", "procedures"]
+    assert await _unmined(sm) == [held_back]
+
+
+@pytest.mark.parametrize("stage", ["facts", "procedures"])
+async def test_a_stage_keeps_the_digest_at_the_fallback_cap(sm, monkeypatch, stage: str) -> None:
+    digest_id = await _digest(sm)
+    server = _fallback(monkeypatch)
+    await _spent(sm, DEFAULT_DAILY_CAP_USD)
+    run = (
+        consolidation.consolidate_episodic_to_semantic
+        if stage == "facts"
+        else consolidation.consolidate_to_procedural
+    )
+    retry: set[int] = set()
+
+    await run(sm, _rows(digest_id), retry=retry)
+
+    assert server.calls == []
+    assert retry == {digest_id}
+
+
+async def test_no_group_starts_when_only_the_procedures_have_no_summarizer_left(
+    sm, monkeypatch
+) -> None:
+    """The facts have a candidate of the user. Each procedure call would pass the fallback cap."""
+    digest_id = await _digest(sm)
+    server = _fallback(monkeypatch)
+    own = model()
+    real = summarizer_resolution.resolve_summarizer_for_user
+
+    async def resolve(sm_: Any, user_id: str, task: str, **kwargs: Any) -> list[Any]:
+        return [own] if task == "facts" else await real(sm_, user_id, task, **kwargs)
+
+    monkeypatch.setattr(consolidation, "resolve_summarizer_for_user", resolve)
+    await _spent(sm, DEFAULT_DAILY_CAP_USD)
+    retry: set[int] = set()
+
+    await consolidation.consolidate_episodic_to_semantic(sm, _rows(digest_id), retry=retry)
+
+    assert server.calls == []
+    assert retry == {digest_id}
+
+
+async def test_a_digest_waits_at_the_fallback_cap_with_no_limit(sm, monkeypatch) -> None:
+    """Many ticks and retention sweeps with a window of 1 day. Then the spend of the day ends."""
+    digest_id = await _digest(sm)
+    server = _fallback(monkeypatch)
+    await _spent(sm, DEFAULT_DAILY_CAP_USD)
+    await parked.settings()
+    await add_row(sm, role="user", tier="working", sessionId=None)
+    assert await parked.sweep(sm) == 1
+    for _ in range(12):
+        await _mine(sm)
+        await parked.sweep(sm)
+    assert server.calls == []
+    assert await _unmined(sm) == [digest_id]
+
+    async with sm() as session, session.begin():
+        await session.execute(delete(DigestSpendDaily))
+    await _mine(sm)
+
+    assert server.calls == ["facts", "procedures"]
+    assert await _unmined(sm) == []

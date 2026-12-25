@@ -190,6 +190,24 @@ def test_compose_publishes_the_embedder_port_on_loopback_only() -> None:
     assert "MEMTRUNK_PUBLISH_ADDRESS" not in embedder
 
 
+def test_compose_allows_a_long_first_model_load() -> None:
+    embedder = _compose_service("memtrunk-embedder")
+    assert (period := re.search(r"^      start_period: (\d+)s$", embedder, re.M))
+    assert int(period[1]) >= 600
+    page = (REPOSITORY / "docs" / "self-hosting.md").read_text(encoding="utf-8")
+    assert "Compose allows about 10 minutes" in " ".join(page.split())
+
+
+def test_the_embedder_image_and_compose_allow_the_same_start_period() -> None:
+    if not (dockerfile := _DOCKERFILES["embedder"]).is_file():
+        pytest.skip("embedder/Dockerfile ships beside memory/, not in it")
+    compose = _compose_service("memtrunk-embedder")
+    assert (allowed := re.search(r"^      start_period: (\d+)s$", compose, re.M))
+    healthcheck = r"^HEALTHCHECK .*--start-period=(\d+)s\b"
+    image = re.findall(healthcheck, dockerfile.read_text(encoding="utf-8"), re.M)
+    assert image == [allowed[1]]
+
+
 def test_serving_refuses_more_than_one_worker(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

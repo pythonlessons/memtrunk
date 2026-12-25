@@ -204,12 +204,21 @@ CLASSIFIED: dict[str, dict[str, tuple[str, ...]]] = {
             "archive-or-purge",
             "erasure counts; hidden rows are erased with their source",
         ),
-        "_closure": (
+        "_other_project_sessions": ("archive-or-purge", "erasure scope check"),
+        "remove": ("archive-or-purge", "erasure by lineage closure"),
+    },
+    f"{REPOS}session_lineage.py": {
+        "closure": (
             "archive-or-purge",
             "erasure lineage; hidden rows hold the report id as source",
         ),
-        "_other_project_sessions": ("archive-or-purge", "erasure scope check"),
-        "remove": ("archive-or-purge", "erasure by lineage closure"),
+        "_check_parents": ("archive-or-purge", "erasure check of source ids, no text"),
+    },
+    f"{REPOS}graph.py": {
+        "release_relations": (
+            "archive-or-purge",
+            "the remaining sources of a relation after an erase, no text",
+        ),
     },
     SCOPE: {
         "_capped_count_sql": ("counter-or-admin", "a row count that picks a scan plan"),
@@ -300,6 +309,7 @@ CLASSIFIED: dict[str, dict[str, tuple[str, ...]]] = {
         "unreconstructable_pending_ids": _PENDING,
         "count_pending_agent_turns": _PENDING,
     },
+    f"{REPOS}digest_backlog.py": {"count_awaiting_consolidation": _WORKING},
     f"{REPOS}unread_turns.py": {
         "placed_turns": _VECTORS,
         "loose_places": _VECTORS,
@@ -326,7 +336,6 @@ CLASSIFIED: dict[str, dict[str, tuple[str, ...]]] = {
             "_KNOWLEDGE_TIER",
         ),
         "embed_backlog": ("counter-or-admin", "global worker backlog, not user data"),
-        "awaiting_consolidation_by_project": _WORKING,
         "_entity_ids_in_project": ("counter-or-admin", "entity ids; a hidden row owns no mention"),
     },
     "memtrunk_benchmarks/_common.py": {

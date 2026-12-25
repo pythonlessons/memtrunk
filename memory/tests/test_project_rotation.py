@@ -12,7 +12,9 @@ import pytest
 from sqlalchemy import delete, select
 
 from memtrunk_memory import api
+from memtrunk_memory.ingestion import parked_expiry
 from memtrunk_memory.ingestion.summarizer import SummarizerUnavailableError
+from memtrunk_memory.repositories import parked_turns
 from memtrunk_memory.shared.models import ConsolidationJob, SessionMemory
 from tests import parked_expiry_support as parked
 from tests import test_digest_chunk_coverage as coverage
@@ -41,14 +43,14 @@ async def _failures(sm: Sessionmaker) -> tuple[str, int, str | None, int]:
     return job.status, job.attempts, job.project, job.reviveCount
 
 
-async def _failed_job(sm: Sessionmaker, **fields: Any) -> None:
-    """A waiting job with 2 counted failures of project ``A``."""
+async def _failed_job(sm: Sessionmaker, *, project: str = A, **fields: Any) -> None:
+    """A waiting job with 2 counted failures of *project*."""
     async with sm() as session, session.begin():
         session.add(
             ConsolidationJob(
                 userId=USER,
                 sessionId=ERASED,
-                project=A,
+                project=project,
                 status="pending",
                 attempts=2,
                 nextAttemptAt=coverage._ts(0),
@@ -223,3 +225,21 @@ async def test_the_free_retries_of_the_failing_project_stay_in_a_row(sm, monkeyp
     assert await _failures(sm) == ("dead", 5, A, 0)
     # Each counted failure follows as many free retries as the threshold of 5.
     assert model.calls.count([1, 2]) == 30
+
+
+async def test_the_parked_sweep_keeps_the_name_of_the_failing_project(sm, monkeypatch) -> None:
+    await _turns(sm, A, A, B, B)
+    await _switches(sm, a=False, b=False)
+    await _failed_job(sm, project=B, reviveCount=1)
+    model = _model(monkeypatch)
+    await _tick(sm)
+    job = await _job(sm)
+    assert (job.lastDeferReason, job.project) == ("gate_off", B)
+
+    old = {parked_turns.ParkedJob(job.id, USER, ERASED, job.project): {A}}
+    await parked_expiry._wake_open(sm, USER, old)
+    await parked.switch(sm, on=True, project=A)
+    await _tick(sm)
+
+    assert model.calls == [[1, 2]]
+    assert await _failures(sm) == ("pending", 2, B, 1)
