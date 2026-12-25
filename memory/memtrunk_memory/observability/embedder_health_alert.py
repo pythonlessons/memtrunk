@@ -7,7 +7,13 @@ events from memory's outbox into the admins' notifications.
 
 An outage is sustained after ``embedderHealthMinConsecutiveFailures`` failed probes in a row. A
 probe with ``embedderState`` ``loading`` needs that many or ten, whichever is higher. A running
-model load thus gets time to end, and a hung load still alerts.
+model load thus gets time to end, and a hung load still alerts. An alert for such a probe says that
+a model load still runs.
+
+The first load of an embedder process is different. The embedder accepts no request until that load
+ends, so a probe gets no answer and no ``embedderState``. A long first load is thus an outage, and
+the alert fires at ``embedderHealthMinConsecutiveFailures``. After such an alert, the first healthy
+probe records the recovery event.
 
 Each claim commits before its event is recorded, so a claim is exactly-once even when two service
 processes race the same tick. When the event write fails, the claim is released and the next tick
@@ -104,6 +110,8 @@ async def evaluate_embedder_alert(
         if not claimed:
             return
         message = f"{host} has been {status} for {consecutive_failures} consecutive checks."
+        if embedder_state == "loading":
+            message += " A model load still runs."
         if error_type := _error_type(last_error):
             message += f" Last error: {error_type}."
         recorded = await emit_memory_event(

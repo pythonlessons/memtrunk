@@ -53,6 +53,32 @@ requests. A failed load can be tried again after a cooldown of 5 seconds. The ne
   same way.
 - Each shared load runs on a thread of its own, so a full thread pool cannot delay it.
 
+### A long first load
+
+The service accepts no request until the load at startup ends. A probe gets no answer in that time,
+so it gets no `embedderState`. A start with an empty model cache downloads the model, so this load
+can take long.
+
+The memory service treats a long first load as an outage:
+
+- It samples `/healthz` every 60 seconds by default. The memory service setting
+  `EMBEDDER_HEALTH_SAMPLE_INTERVAL_SEC` changes the interval.
+- It records an outage alert after `embedderHealthMinConsecutiveFailures` failed samples in a row.
+  The default is 2. The setting `embedderHealthAlertsEnabled` must be on, and it is on by default.
+- It records at most one outage alert for each throttle window
+  (`embedderHealthThrottleHours`, default 12).
+- After such an alert, the first healthy sample records a recovery event.
+
+The alert needs a running memory service. The shipped `docker-compose.yml` starts
+`memtrunk-memory` only after the embedder is healthy. Thus the load of a first `docker compose up`
+raises no outage alert.
+
+To allow a longer first load, a master admin can raise the count. Send
+`PUT /v1/admin/settings` to the memory service with the body
+`{"updates": {"embedderHealthMinConsecutiveFailures": 10}}`. Send the service token and an
+`X-Memory-Actor` header of a `master_admin`, as in the [upgrade notes](../docs/upgrading.md). A
+higher count also delays the alert for every other outage.
+
 ## Run & test
 
 ```bash
