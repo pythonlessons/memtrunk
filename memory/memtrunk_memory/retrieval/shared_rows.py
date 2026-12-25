@@ -2,7 +2,8 @@
 
 A pooled recall searches the union of the project keys of all members, so the rows are filtered
 afterwards, each one by the keys of its own owner. ``knowledgeType`` can hold free text, so a row
-that is not of the caller keeps it only when it is a known type.
+that is not of the caller keeps it only when it is a known type. The ``content`` of such a row shows
+``~`` in place of each home folder.
 """
 
 from __future__ import annotations
@@ -10,6 +11,7 @@ from __future__ import annotations
 from collections.abc import Collection, Mapping
 from typing import Any
 
+from ..shared.home_paths import shorten_home
 from ..shared.selection_scoring import KNOWLEDGE_TYPES
 
 
@@ -30,10 +32,15 @@ def _share_authorized_rows(
 
 
 def _shared_row(row: dict[str, Any], caller: str) -> dict[str, Any]:
-    """*row*, or a copy without its ``knowledgeType``."""
-    if row.get("userId") == caller or row.get("knowledgeType") in KNOWLEDGE_TYPES:
+    """*row*, or a copy without its free ``knowledgeType`` and home folder names."""
+    if row.get("userId") == caller:
         return row
-    return {**row, "knowledgeType": None}
+    changes: dict[str, Any] = {}
+    if (content := row.get("content")) and (short := shorten_home(content)) != content:
+        changes["content"] = short
+    if row.get("knowledgeType") not in KNOWLEDGE_TYPES:
+        changes["knowledgeType"] = None
+    return {**row, **changes} if changes else row
 
 
 def pooled_rows(

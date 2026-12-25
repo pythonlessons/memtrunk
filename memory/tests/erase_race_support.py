@@ -505,12 +505,11 @@ async def writer_between_two_tables(
     writer, release = await start_held(lambda hold: run(sm, monkeypatch, worker, hold))
     real = purge._drain
 
-    async def drain(sessions: Any, model: Any, user_id: str, batch: int) -> int:
-        deleted = await real(sessions, model, user_id, batch)
+    async def drain(sessions: Any, model: Any, *args: Any) -> None:
+        await real(sessions, model, *args)
         if model.__tablename__ == table:
             release.set()
             await writer
-        return deleted
 
     monkeypatch.setattr(purge, "_drain", drain)
     await erase(sm, "purge")
@@ -536,7 +535,7 @@ async def waits_for_a_lock(sm: Sessionmaker, task: asyncio.Task[Any]) -> bool:
 
 # A point inside each erase transaction, after its first statement.
 _INSIDE_ERASE = {
-    "session": (session_erasure, "_closure"),
+    "session": (session_erasure, "closure"),
     "project": (admin_projects, "delete_memory_labels_for_project"),
     "purge": (purge, "lock_for_erase"),
 }

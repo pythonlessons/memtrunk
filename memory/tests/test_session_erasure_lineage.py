@@ -1,4 +1,6 @@
-"""Session erasure and lineage: only a row of the erased session may name a deleted parent."""
+"""Session erasure and lineage: only a row of the erased session may name a deleted parent.
+
+A relation never refuses for its sources. It keeps those that still exist, or it goes."""
 
 from __future__ import annotations
 
@@ -9,7 +11,7 @@ from typing import Any
 import pytest
 from sqlalchemy import delete, func, select, update
 
-from memtrunk_memory.repositories import session_erasure
+from memtrunk_memory.repositories import id_sets, session_erasure
 from memtrunk_memory.repositories.session_erasure import SessionErasureConflict
 from memtrunk_memory.repositories.session_memory import delete_old
 from memtrunk_memory.shared.models import MemoryRelation, SessionMemory
@@ -81,12 +83,12 @@ async def _reuse_a_deleted_id(
 ) -> None:
     """Name two rows of s2 as parents, delete them and write one row of s1.
 
-    session_memory has no AUTOINCREMENT on SQLite, so the new row takes the first deleted id."""
+    A SQLite file of an older release can give the first deleted id to the new row."""
     parents = await _seed(_row("s2", project=project), _row("s2", project=project))
     await name_parents(parents)
     async with get_memory_sessionmaker()() as session, session.begin():
         await session.execute(delete(SessionMemory).where(SessionMemory.id.in_(parents)))
-    assert await _seed(_row()) == parents[:1]
+    assert await _seed(_row(id=parents[0])) == parents[:1]
 
 
 async def _assert_refused(*, rows: tuple[int, int]) -> None:
@@ -109,18 +111,22 @@ async def test_a_fact_that_names_a_reused_id_refuses(db_engine_concurrent: Any) 
 
 
 @pytest.mark.parametrize("project", ["/p", "/q"], ids=["same-project", "other-project"])
-async def test_a_relation_that_names_a_reused_id_refuses(
+async def test_a_relation_that_names_a_reused_id_goes_with_it(
     db_engine_concurrent: Any, project: str
 ) -> None:
     await _reuse_a_deleted_id(_relate, project=project)
-    await _assert_refused(rows=(1, 1))
+    counts = await _erase()
+    assert (counts["session_memory"], counts["memory_relation"]) == (1, 1)
+    assert await _rows() == (0, 0)
 
 
-async def test_a_relation_that_names_a_deleted_parent_refuses(db_engine: Any) -> None:
+async def test_a_relation_that_names_a_deleted_parent_does_not_refuse(db_engine: Any) -> None:
     (turn,) = await _seed(_row())
     await _seed(_digest([turn, _MISSING]))
     await _relate([turn, _MISSING])
-    await _assert_refused(rows=(2, 1))
+    counts = await _erase()
+    assert (counts["session_memory"], counts["memory_relation"]) == (2, 1)
+    assert await _rows() == (0, 0)
 
 
 @pytest.mark.parametrize(
@@ -141,7 +147,7 @@ async def test_an_existing_parent_outside_the_delete_set_refuses(
     await _relate([turn, outside], [turn, _MISSING])
     with pytest.raises(SessionErasureConflict) as refused:
         await _erase()
-    assert refused.value.count == 3
+    assert refused.value.count == 1
     assert await _rows() == (3, 2)
 
 
@@ -150,7 +156,7 @@ async def test_the_existence_check_reads_every_batch(
 ) -> None:
     *outside, turn = await _seed(*(_row("s2") for _ in range(3)), _row())
     await _seed(*(_digest([turn, parent, _MISSING]) for parent in outside))
-    monkeypatch.setattr(session_erasure, "BATCH", 1)
+    monkeypatch.setattr(id_sets, "PAGE_IDS", 1)
     with pytest.raises(SessionErasureConflict) as refused:
         await _erase()
     assert refused.value.count == 3
@@ -167,10 +173,9 @@ async def test_a_digest_of_1500_turns_erases(db_engine: Any) -> None:
     assert await _rows() == (0, 0)
 
 
-async def test_the_byte_budget_accepts_the_longest_lineage_that_the_edge_cap_accepts(
-    db_engine: Any,
-) -> None:
-    ids = list(range(2**31 - 1 - session_erasure.MAX_LINEAGE_EDGES, 2**31 - 1))
+async def test_a_list_longer_than_the_text_budget_erases(db_engine: Any) -> None:
+    ids = list(range(2**31 - 1 - 40_000, 2**31 - 1))
+    assert len(json.dumps(ids)) > id_sets.PAGE_CHARS
     await _seed(_digest(ids))
     assert (await _erase())["session_memory"] == 1
 
@@ -205,29 +210,13 @@ async def test_a_malformed_relation_list_refuses(db_engine: Any, item: Any) -> N
     assert await _rows() == (1, 1)
 
 
-async def test_the_byte_budget_counts_all_memory_rows_of_a_query(
+async def test_lists_beyond_the_text_budget_of_a_page_erase(
     db_engine: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(id_sets, "PAGE_CHARS", 1)
     turns = await _seed(_row(), _row())
     await _seed(_digest(turns), _digest(turns))
-    one_list = len(json.dumps(turns))
-    monkeypatch.setattr(session_erasure, "MAX_LINEAGE_BYTES", 2 * one_list - 1)
-    with pytest.raises(SessionErasureConflict):
-        await _erase()
-    assert await _rows() == (4, 0)
-    monkeypatch.setattr(session_erasure, "MAX_LINEAGE_BYTES", 2 * one_list)
-    assert (await _erase())["session_memory"] == 4
-
-
-async def test_the_byte_budget_counts_all_relation_rows_of_a_query(
-    db_engine: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    (turn,) = await _seed(_row())
-    await _relate([turn], [turn])
-    one_list = len(json.dumps([turn]))
-    monkeypatch.setattr(session_erasure, "MAX_LINEAGE_BYTES", 2 * one_list - 1)
-    with pytest.raises(SessionErasureConflict):
-        await _erase()
-    assert await _rows() == (1, 2)
-    monkeypatch.setattr(session_erasure, "MAX_LINEAGE_BYTES", 2 * one_list)
-    assert (await _erase())["memory_relation"] == 2
+    await _relate(turns, turns)
+    counts = await _erase()
+    assert (counts["session_memory"], counts["memory_relation"]) == (4, 2)
+    assert await _rows() == (0, 0)

@@ -18,6 +18,7 @@ from ..shared.platform.engine import get_memory_sessionmaker
 from ..shared.platform.logs import logger
 from ..shared.request_state import RequestStateCarrier
 from ..shared.runtime_config import bool_setting, get_settings
+from . import erase_marks
 from .ledger import LedgerEntry, SessionLedger, reset_ledger
 from .ledger_erase import ShareRecord, block_rows, row_users
 from .share_scope import _expand_share_scope
@@ -115,18 +116,28 @@ def _accounted(user_id: str, ledger: SessionLedger) -> bool:
     return ledger.owners - {user_id} <= {share.member for share in ledger.shares}
 
 
-def covered(user_id: str, ledger: SessionLedger, checked: Collection[ShareRecord]) -> bool:
+def _unmarked(user_id: str, ledger: SessionLedger, now: erase_marks.Marks | None) -> bool:
+    """Whether no erase mark of a user of *ledger* differs in *now*."""
+    users = None if ledger.unknown_owners else (user_id, *ledger.owners)
+    return erase_marks.unchanged(ledger.marks, now, users)
+
+
+def covered(ctx: _LedgerContext, ledger: SessionLedger) -> bool:
     """Whether the checks of this request cover all that *ledger* holds now. Another request can
     save into it while this one waits."""
-    return _accounted(user_id, ledger) and ledger.shares <= set(checked)
+    if not (_accounted(ctx.user_id, ledger) and _unmarked(ctx.user_id, ledger, ctx.marks)):
+        return False
+    return ledger.shares <= ctx.checked
 
 
 async def checked_entries(user_id: str, ledger: SessionLedger) -> tuple[LedgerEntry, ...]:
     """The entries of *ledger* that may go out now: all of them or none. Writes nothing."""
+    now = await erase_marks.read()
+    # Taken after the read, so that an erase of this process during the read empties them.
     entries, shares = tuple(ledger.entries), set(ledger.shares)
-    if _accounted(user_id, ledger) and await shares_hold(user_id, shares):
-        return entries
-    return ()
+    if not (_accounted(user_id, ledger) and _unmarked(user_id, ledger, now)):
+        return ()
+    return entries if await shares_hold(user_id, shares) else ()
 
 
 def _dropped(ctx: _LedgerContext) -> _LedgerContext:
@@ -137,12 +148,23 @@ def _dropped(ctx: _LedgerContext) -> _LedgerContext:
 async def checked_context(
     request: RequestStateCarrier, ctx: _LedgerContext | None
 ) -> _LedgerContext | None:
-    """*ctx* with its saved block checked. A block that fails is dropped, so the request runs its
-    own recall."""
-    if ctx is None or (ledger := ctx.ledger) is None:
+    """*ctx* with the erase marks of the request and its saved block checked. A block that fails
+    is dropped, so the request runs its own recall. None when the marks cannot be read, so that
+    the request saves no block. Call it before the first read of memory rows."""
+    if ctx is None:
+        return None
+    ctx = replace(ctx, marks=await erase_marks.read())
+    if ctx.marks == erase_marks.FAILED:
+        _dropped(ctx)
+        return None
+    if (ledger := ctx.ledger) is None:
         return ctx
     shares = set(ledger.shares)
-    if _accounted(ctx.user_id, ledger) and await shares_hold(ctx.user_id, shares, request):
+    if (
+        _accounted(ctx.user_id, ledger)
+        and _unmarked(ctx.user_id, ledger, ctx.marks)
+        and await shares_hold(ctx.user_id, shares, request)
+    ):
         ctx.checked.update(shares)
         return ctx
     return _dropped(ctx)

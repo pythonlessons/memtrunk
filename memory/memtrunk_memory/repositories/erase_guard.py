@@ -12,6 +12,8 @@ under that lock in its write transaction, after its last slow call.
 * The lock and the read are separate statements, so under READ COMMITTED the read has a new
   snapshot.
 * On SQLite both sides take the write lock before the first read.
+* PostgreSQL can end an erase because of a deadlock with a writer. ``retry_on_deadlock`` runs
+  the erase again.
 
 Lock order. An erase takes this lock before every other lock. A writer takes it at any point,
 because it never waits for it, but always before ``graph.upsert_entities``. See the graph lock in
@@ -20,16 +22,27 @@ repositories/graph.py.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+import asyncio
+import functools
+import random
+from collections.abc import Awaitable, Callable, Coroutine, Iterable, Mapping, Sequence
 from itertools import batched
-from typing import Any, Final
+from typing import Any, Final, ParamSpec, TypeVar
 
 from sqlalchemy import select, text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..shared.models import MemoryCaptureTurn, SessionMemory
+from ..shared.platform.logs import logger
 from .session_memory import not_subagent_hidden
 
+P = ParamSpec("P")
+R = TypeVar("R")
+
+_DEADLOCK: Final = "40P01"  # the SQLSTATE of PostgreSQL
+_ATTEMPTS: Final = 3
+_PAUSE_S = 0.2  # the mean wait before the next attempt
 _ID_CHUNK: Final = 500  # asyncpg limits the bind parameters of one statement
 # ``enrichedAt`` separates a new fact from an erased one that had its id, text and event time.
 _IDENTITY: Final = (
@@ -45,6 +58,34 @@ _IDENTITY: Final = (
 
 class SourceErasedError(Exception):
     """A source row of a derived write is gone, or an erase of its user runs."""
+
+
+def retry_on_deadlock(erase: Callable[P, Awaitable[R]]) -> Callable[P, Coroutine[Any, Any, R]]:
+    """Run *erase* again when PostgreSQL ends its transaction because of a deadlock, three
+    attempts in all. Another error does not run again.
+
+    PostgreSQL rolls the whole transaction back, so an ended attempt leaves nothing in the
+    database. *erase* must open its own session, so that each attempt has a new one. The whole
+    function runs again, also ``before_erasure``, as when a user sends a failed request again.
+    The random wait keeps the same two transactions from meeting again.
+    """
+
+    @functools.wraps(erase)
+    async def run(*args: P.args, **kwargs: P.kwargs) -> R:
+        for attempt in range(1, _ATTEMPTS):
+            try:
+                return await erase(*args, **kwargs)
+            except DBAPIError as exc:
+                if getattr(exc.orig, "sqlstate", None) != _DEADLOCK:
+                    raise
+                logger.warn(
+                    f"[memory] an erase met a deadlock in attempt {attempt} of {_ATTEMPTS}, "
+                    "it runs again"
+                )
+                await asyncio.sleep(_PAUSE_S * random.uniform(0.5, 1.5))
+        return await erase(*args, **kwargs)
+
+    return run
 
 
 async def begin_write(session: AsyncSession) -> None:

@@ -21,7 +21,7 @@ from ..repositories.capture_inbox import (
 from ..repositories.capture_inbox import (
     delete_null_project as capture_inbox_delete_null_project,
 )
-from ..repositories.erase_guard import lock_for_erase
+from ..repositories.erase_guard import lock_for_erase, retry_on_deadlock
 from ..repositories.erased_turns import claim_loose_turns
 from ..repositories.label_stat import delete_memory_labels_for_project
 from ..repositories.memory_project_share import (
@@ -194,6 +194,7 @@ async def set_source_recall(actor: MemoryActor, call: AdminCall) -> AdminResult:
     return AdminResult(row, (audit,))
 
 
+@retry_on_deadlock
 async def delete_project(actor: MemoryActor, call: AdminCall) -> AdminResult:
     """Hard-delete the caller's own memory rows for one project, in one memory transaction.
 

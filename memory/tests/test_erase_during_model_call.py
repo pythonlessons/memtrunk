@@ -229,9 +229,9 @@ async def _unrelated(sm: Sessionmaker, ids: list[int], **fields: Any) -> list[di
         "tier": "working",
         "content": KEPT_TEXT,
     }
-    created = [await add_row(sm, **(values | fields)) for _ in ids]
-    assert created == ids, "SQLite must give the freed ids to the new rows"
-    return [await stored(sm, memory_id) for memory_id in created]
+    for memory_id in ids:
+        await add_row(sm, id=memory_id, **(values | fields))
+    return [await stored(sm, memory_id) for memory_id in ids]
 
 
 async def _assert_unchanged(sm: Sessionmaker, before: list[dict[str, Any]]) -> None:
@@ -760,7 +760,7 @@ async def test_a_session_erase_holds_the_write_lock_from_its_first_read(
 ) -> None:
     await seed(sm, "digest")
     writer, release = await start_held(lambda hold: run(sm, monkeypatch, "digest", hold))
-    real = session_erasure._closure
+    real = session_erasure.closure
     held: list[bool] = []
 
     async def closure(*args: Any, **kwargs: Any) -> Any:
@@ -771,7 +771,7 @@ async def test_a_session_erase_holds_the_write_lock_from_its_first_read(
             await writer
         return found
 
-    monkeypatch.setattr(session_erasure, "_closure", closure)
+    monkeypatch.setattr(session_erasure, "closure", closure)
 
     await erase(sm, "session")
     assert await writer == 0

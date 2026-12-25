@@ -320,11 +320,18 @@ async def hand_over(session: AsyncSession, user_id: str, doomed: Select[tuple[in
         SessionMemory.supersededBy,
         SessionMemory.reinforcements,
     )
-    statement = select(*columns).where(
-        SessionMemory.userId == user_id,
-        SessionMemory.tier == MEMORY_RESTATED_TIER,
-        SessionMemory.supersededBy.in_(doomed),
-        SessionMemory.id.not_in(doomed),
+    # An anti join. PostgreSQL reads the doomed set of a NOT IN again for each row when the set
+    # does not fit in work_mem.
+    gone = doomed.subquery()
+    statement = (
+        select(*columns)
+        .outerjoin(gone, gone.c.id == SessionMemory.id)
+        .where(
+            SessionMemory.userId == user_id,
+            SessionMemory.tier == MEMORY_RESTATED_TIER,
+            SessionMemory.supersededBy.in_(doomed),
+            gone.c.id.is_(None),
+        )
     )
     if not (heirs := (await session.execute(statement)).all()):
         return

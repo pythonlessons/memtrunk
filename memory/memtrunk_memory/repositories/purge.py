@@ -21,8 +21,14 @@ The drain deletes the source rows first: the capture turns, then the memories an
 copies, then the rows that derive from them. A worker can wait for a model call while the purge
 runs. It checks its sources before it writes (see repositories/erase_guard.py). Each batch takes
 the erase lock of the user first. So a writer that committed before the lock of a later batch is in
-reach of that batch, and a writer after it finds no source. A drain that stops part-way can leave
-child rows without their parent. The re-run removes them by ``userId``.
+reach of that batch, and a writer after it finds no source. The chunks, concepts and entity
+mentions of a memory go in the transaction of its batch. A drain that stops part-way can leave other
+derived rows, and the re-run removes them by ``userId``. One table drains before the sources and
+again after them: the tool excerpts, because the erasure provider can delete them.
+
+An add-on stores rows from three source tables: the capture turns, the memories and the injection
+events. The transaction that deletes the last rows of one of them first calls ``erase_user`` of the
+erasure provider. See "Erase safety for hooks" in shared/extensions.py.
 
 Deletes drain in bounded batches with a commit per batch: a single
 unbounded DELETE across memory_capture_turn/session_memory holds one long snapshot
@@ -86,10 +92,11 @@ with a table that turns on it:
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Final, cast
 
-from sqlalchemy import CursorResult, delete, func, inspect, select, tuple_
+from sqlalchemy import CursorResult, Row, Table, delete, func, inspect, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..shared import extensions
@@ -189,6 +196,10 @@ _PURGE_MODELS: Final[tuple[Any, ...]] = (
 
 PURGE_TABLES: Final[tuple[str, ...]] = tuple(m.__tablename__ for m in _PURGE_MODELS)
 
+# The tables that a hook checks before it stores a row.
+_SOURCE_MODELS: Final = (MemoryCaptureTurn, SessionMemory, MemoryInjectionEvent)
+_MEMORY_CHILDREN: Final = (SessionMemoryChunk, MemoryConcept, MemoryEntityMention)
+
 _BATCH: Final = 1000
 
 
@@ -231,25 +242,51 @@ async def count_by_user(sm: async_sessionmaker[AsyncSession], user_id: str) -> d
         }
 
 
-async def _drain(sm: async_sessionmaker[AsyncSession], model: Any, user_id: str, batch: int) -> int:
-    """Delete this user's rows from one table in bounded batches; return the total.
+async def _delete_rows(
+    session: AsyncSession, model: Any, user_id: str, rows: Sequence[Row[Any]]
+) -> dict[str, int]:
+    """Delete *rows*, the primary keys of one batch of *model*, and the children of a memory."""
+    targets = [delete(model).where(tuple_(*inspect(model).primary_key).in_(map(tuple, rows)))]
+    if model is SessionMemory:
+        ids = [row.id for row in rows]
+        targets += [
+            delete(child).where(child.userId == user_id, child.memoryId.in_(ids))
+            for child in _MEMORY_CHILDREN
+        ]
+    counts: dict[str, int] = {}
+    for statement in targets:
+        result = cast(CursorResult[Any], await session.execute(statement))
+        counts[cast(Table, statement.table).name] = result.rowcount or 0
+    return counts
+
+
+async def _drain(
+    sm: async_sessionmaker[AsyncSession],
+    model: Any,
+    user_id: str,
+    batch: int,
+    deleted: dict[str, int],
+) -> None:
+    """Delete this user's rows from one table in bounded batches and add the counts to *deleted*.
 
     One transaction per batch, so progress is durable if a later batch fails.
     Batches by primary-key tuple, which is uniform across the scalar-id tables and
     the composite-PK daily aggregates alike (row-value IN is supported by both
-    Postgres and SQLite).
+    Postgres and SQLite). The read decides which batch is the last one, because a
+    second writer can change the row count of the delete.
     """
     pk = list(inspect(model).primary_key)
-    total = 0
-    while True:
+    last = False
+    while not last:
         async with sm() as session, session.begin():
             await lock_for_erase(session, user_id)
             doomed = select(*pk).where(_scope(model, user_id)).limit(batch)
-            result = await session.execute(delete(model).where(tuple_(*pk).in_(doomed)))
-            deleted = cast(CursorResult[Any], result).rowcount or 0
-        total += deleted
-        if deleted < batch:
-            return total
+            rows = (await session.execute(doomed)).all()
+            if (last := len(rows) < batch) and model in _SOURCE_MODELS:
+                await extensions.erasure_provider().erase_user(session, user_id=user_id)
+            counts = await _delete_rows(session, model, user_id, rows) if rows else {}
+        for table, count in counts.items():
+            deleted[table] += count
 
 
 async def delete_by_user(
@@ -260,23 +297,27 @@ async def delete_by_user(
     Irreversible and NOT atomic — each table drains in its own committed batches
     (see the module docstring). Every key in PURGE_TABLES is present in the result
     even at zero, so an operator diffing two purges can see a table that went
-    silently missing from the inventory. Raises MemoryPurgeError carrying the
-    partial counts if a table fails; re-running resumes from whatever survived.
+    silently missing from the inventory. A child row that goes with its memory counts
+    under its own table. Raises MemoryPurgeError carrying the partial counts if a table
+    or the erasure provider fails; re-running resumes from whatever survived.
 
     The returned counts are what THIS call deleted, never a completeness claim —
     a live writer can re-materialize rows behind the drain. Callers re-run
     count_by_user afterwards to measure what is actually left.
     """
     if batch < 1:
-        # .limit(0) deletes nothing and the `deleted < batch` terminator is then
+        # .limit(0) reads nothing and the `len(rows) < batch` terminator is then
         # never true — the drain would spin forever inside the request handler.
         raise ValueError("batch must be >= 1")
+    # One statement binds each key of a batch, and asyncpg refuses more than 32767.
+    batch = min(batch, _BATCH)
     await extensions.erasure_provider().before_erasure(user_id)
     deleted = dict.fromkeys(PURGE_TABLES, 0)
-    for model in _PURGE_MODELS:
+    # A provider can delete excerpts in ``erase_user``, so a first drain counts them before that.
+    for model in (UsefulnessToolExcerpt, *_PURGE_MODELS):
         table = model.__tablename__
         try:
-            deleted[table] = await _drain(sm, model, user_id, batch)
+            await _drain(sm, model, user_id, batch, deleted)
         except Exception as exc:
             raise MemoryPurgeError(table=table, deleted=deleted) from exc
     return deleted

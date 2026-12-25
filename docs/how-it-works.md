@@ -491,7 +491,7 @@ The scrub finds these forms:
 
 - Keys that start with a known prefix such as `sk-` or `Bearer`, and tokens of common code hosts
   and chat tools such as `ghp_` tokens.
-- JWTs, AWS access key ids, dotted hex keys and PEM private keys.
+- JWTs, AWS access key ids, dotted hex keys, and PEM and PGP private key blocks.
 - The password in a URL, `X-API-Key` values, `Authorization: Basic` values and token segments of a
   proxy URL.
 - The value of a secret key name such as `PASSWORD`, `TOKEN`, `API_KEY` or `CLIENT_SECRET`, after
@@ -528,11 +528,24 @@ The scrub works on patterns, so it cannot find every secret. These forms stay vi
   (`&quot;password&quot;: &quot;...&quot;`).
 - A `KEY=value` that follows an AWS key id with no separator between them.
 - Credentials passed as `curl -u user:pass`.
-- The part of a PEM private key body beyond 4096 characters.
+- The part of a PEM private key body beyond 4096 characters, and of a PGP block beyond 16384.
+- A PGP header with no footer and no line break behind it. A block with no footer also ends at a
+  double quote.
+- A token behind `Bearer\u00a0`, `Bearer\x0b` or `Bearer\u0020`.
 - A secret that the text states without a key name, when it has no known shape.
+- The text behind a written line break or tab in an unquoted value, when it does not look like a
+  secret. A written line break is `\n` as two characters, as JSON text holds it.
+- A secret behind an octal escape such as `\012`, behind a byte that is percent-encoded two times,
+  or behind a terminal code that ends in another letter than `m` or `K`.
 
-The scrub can also hide normal text. For example, it hides the value in
-`next_token=page2&limit=100`.
+The scrub can also hide normal text:
+
+- The value in `next_token=page2&limit=100`.
+- The text that follows a token with a key name, up to the next space or quote, as in
+  `Bearer token=<value>,alice,200`.
+- The text behind the header of a private key block that has no footer. For PEM this is up to 4096
+  characters, and an encoded JSON text can become invalid. For PGP this is up to 16384 characters,
+  and only when the header ends its line.
 
 A captured turn is not a derived memory. Direct ingest scrubs the turns that you send to it. The
 capture seam of a host application stores each turn as the host passes it, so the host must redact

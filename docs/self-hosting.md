@@ -63,8 +63,8 @@ curl http://127.0.0.1:8084/healthz
 [memory/.env.example](../memory/.env.example) lists the memory settings. The file
 [.env.example](../.env.example) holds the Docker Compose keys.
 
-An erase clears saved recall blocks only in the process that runs it. If you run several processes
-that serve the API, restart the other processes after an erase. See
+On PostgreSQL an erase reaches the saved recall blocks of each process that serves the API. On
+SQLite it clears them only in the process that runs it. See
 [Saved recall blocks and erases](../memory/README.md#saved-recall-blocks-and-erases).
 
 These settings have a full rule in [memory/README.md](../memory/README.md):
@@ -156,10 +156,24 @@ docker compose exec memtrunk-memory python -m memtrunk_memory keys create --user
 ```
 
 The first start downloads the embedding model into the `embedder-model-cache` volume. The embedder
-downloads the reranker model only when `MEMORY_RERANKER_PROVIDER=onnx` is set. Published ports come
-from `MEMORY_SERVICE_PORT` (default `8084`) and `EMBEDDER_SERVICE_PORT` (default `8082`). Set
-`MEMORY_SERVICE_AUTH_TOKEN` to protect `/v1/*` and `/metrics`. Set `MEMORY_ENDPOINT_ENCRYPTION_KEY`
-(a Fernet key) to let users store LLM endpoint credentials.
+downloads the reranker model only when `MEMORY_RERANKER_PROVIDER=onnx` is set.
+
+On the first start, the embedder downloads and loads its models before it answers. The memory service
+waits until the embedder is healthy. Compose allows about 10 minutes for the load. If it takes
+longer, `docker compose up` fails because `memtrunk-embedder` is unhealthy. In that case:
+
+1. Run `docker compose logs memtrunk-embedder` and look for an error.
+2. If the log shows an error, correct its cause. Then run
+   `docker compose up -d --force-recreate memtrunk-embedder`.
+3. Wait until `docker compose ps` shows `memtrunk-embedder` as `healthy`.
+4. Run `docker compose up -d` again.
+
+A load that fails can leave the embedder running and unhealthy. Then `docker compose up` reports it
+only after the same wait, and the log holds the error.
+
+Published ports come from `MEMORY_SERVICE_PORT` (default `8084`) and `EMBEDDER_SERVICE_PORT` (default
+`8082`). Set `MEMORY_SERVICE_AUTH_TOKEN` to protect `/v1/*` and `/metrics`. Set
+`MEMORY_ENDPOINT_ENCRYPTION_KEY` (a Fernet key) to let users store LLM endpoint credentials.
 
 Inside the containers both services bind to `0.0.0.0`, because `docker-compose.yml` and the images
 set `HOST=0.0.0.0`. The stack publishes both ports on the host loopback address `127.0.0.1` by

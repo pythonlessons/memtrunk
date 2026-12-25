@@ -23,8 +23,8 @@ from __future__ import annotations
 import hashlib
 import json
 import time
-from collections.abc import Callable, Collection, Sequence
-from dataclasses import dataclass, field, replace
+from collections.abc import Callable, Collection
+from dataclasses import dataclass, field
 from typing import Any
 
 # Absolute on purpose: relatively importing the top-level metrics module from inside a
@@ -33,9 +33,9 @@ from ..shared.platform import metrics
 
 from ..shared.recall_content import agent_reported_recall_enabled
 from ..shared.runtime_config import get_settings, int_setting
-from . import ledger_erase
+from . import erase_marks, ledger_erase
 from .ledger_erase import RowSources, ShareRecord
-from .placement import place_block
+from .placement import replay_entries, strip_directives
 
 # Sessions: a hard cap on how many (user_id, pin_key) ledgers may be held at
 # once, least-recently-used evicted first. Deliberately NOT the host application's
@@ -90,6 +90,8 @@ class SessionLedger:
     shares: set[ShareRecord] = field(default_factory=set)
     # The consent start of each agent report in the entries. None is the start in local mode.
     agent_starts: set[str | None] = field(default_factory=set)
+    # The erase marks of the reads that gave the rows of the entries. None means no read.
+    marks: erase_marks.Marks | None = None
     updated_at: float = field(default_factory=time.monotonic)
 
 
@@ -155,56 +157,6 @@ def validate_ledger(ledger: SessionLedger, messages: list[Any]) -> bool:
         return True
     except Exception:  # noqa: BLE001 — malformed messages must never break the proxy
         return _record_diverged()
-
-
-def replay_entries(out: dict[str, Any], entries: Sequence[LedgerEntry]) -> int:
-    """Replay every *entries* into *out*, each at its own pinned ``turn_index``,
-    in ledger order. Return how many were placed.
-
-    Unlike ``inject_memory``, this carries NO marker-idempotence guard: a
-    session may legitimately accumulate more than one ``<recalled_memory>``
-    block across its ledger, so skipping a "duplicate" marker here would
-    silently drop every entry after the first. Entries pinned at the SAME
-    ``turn_index`` apply sequentially, each re-evaluating the str/list
-    placement branch against that turn's CURRENT state — so a ``str`` turn
-    becomes list-shaped after its first entry lands, and the second entry's
-    placement takes the list/APPEND branch.
-
-    Each entry is emitted as ``text + directive`` — its two frozen segments
-    concatenated, never re-rendered. An entry whose segments are both empty is
-    skipped: that happens only to a directive-only entry whose directive was
-    stripped (``strip_directives``), and Anthropic rejects an empty text block
-    outright.
-
-    Delegates the actual per-turn placement to ``placement.place_block``, the
-    same primitive ``inject_memory`` uses, so both paths place identically by
-    construction. A no-op (per-entry skip, never a raise) for a non-list
-    ``out["messages"]``, an out-of-range ``turn_index``, or a non-dict
-    message at that index — this must never break the proxy hot path on a
-    malformed body.
-    """
-    messages = out.get("messages")
-    if not isinstance(messages, list):
-        return 0
-    return sum(
-        place_block(messages, entry.turn_index, block)
-        for entry in entries
-        if (block := entry.text + entry.directive)
-    )
-
-
-def strip_directives(entries: Sequence[LedgerEntry]) -> tuple[LedgerEntry, ...]:
-    """*entries* with every frozen loop directive dropped — what replays for a request
-    whose loop interception is NOT armed.
-
-    Only the directive segment goes; each entry's ``text`` still replays byte for byte,
-    so the recalled memory itself survives a gate flip and only the instruction that
-    invites a ``<memory_search>`` reply disappears. The bytes of an affected entry do
-    change relative to the armed requests around it (unavoidable — that IS the fix), so
-    a flip costs one cache miss on the turns it touches; a leaked sentinel costs the
-    user their answer.
-    """
-    return tuple(replace(e, directive="") if e.directive else e for e in entries)
 
 
 def _max_entries() -> int:
@@ -276,7 +228,9 @@ def peek_ledger(*, user_id: str, pin_key: str) -> SessionLedger | None:
     return ledger
 
 
-def ensure_ledger(*, user_id: str, pin_key: str) -> SessionLedger:
+def ensure_ledger(
+    *, user_id: str, pin_key: str, marks: erase_marks.Marks | None = None
+) -> SessionLedger:
     """The (*user_id*, *pin_key*) ledger, created (size-capped) if absent.
 
     The WRITE-path accessor, deliberately distinct from ``get_ledger``: it
@@ -285,14 +239,14 @@ def ensure_ledger(*, user_id: str, pin_key: str) -> SessionLedger:
     existing-ledger hit still promotes it to most-recently-used, same as
     ``get_ledger`` — a write is a use too. Use it to reach the ledger a just-appended
     entry landed in — for the per-session scalars (``eager_recall_done``,
-    ``seen_ids``) that live beside the entries.
+    ``seen_ids``) that live beside the entries. A new ledger gets *marks*.
     """
     key = (user_id, pin_key)
     ledger = _ledgers.get(key)
     if ledger is None:
         if len(_ledgers) >= _MAX_LEDGERS:
             _ledgers.popitem(last=False)
-        _ledgers[key] = ledger = SessionLedger()
+        _ledgers[key] = ledger = SessionLedger(marks=marks)
     else:
         _ledgers.move_to_end(key)
     return ledger
@@ -326,7 +280,8 @@ def append_entry(
         if existing is not None and len(existing.entries) >= _max_entries():
             metrics.record_memory_ledger_outcome("overflow")
             return False
-        ledger = ensure_ledger(user_id=user_id, pin_key=pin_key)
+        ledger = ensure_ledger(user_id=user_id, pin_key=pin_key, marks=sources.marks)
+        ledger.marks = erase_marks.merged(ledger.marks, sources.marks)
         ledger.entries.append(entry)
         # An owner without a record in this save is unknown, also when an older record names them.
         recorded = {user_id, *(share.member for share in sources.shares)}
@@ -341,7 +296,9 @@ def append_entry(
         return True
 
 
-def latch_eager_recall(*, user_id: str, pin_key: str, messages: list[Any]) -> SessionLedger:
+def latch_eager_recall(
+    *, user_id: str, pin_key: str, messages: list[Any], marks: erase_marks.Marks | None = None
+) -> SessionLedger:
     """Record that this session's one eager recall has RUN, without appending an entry.
 
     A recall that completed but produced no block (it found nothing, or the
@@ -363,7 +320,7 @@ def latch_eager_recall(*, user_id: str, pin_key: str, messages: list[Any]) -> Se
     recall-on-every-turn loop one request later. Both are the same values ``append_entry``
     stamps, so a ledger that also took an entry this request lands identically either way.
     """
-    ledger = ensure_ledger(user_id=user_id, pin_key=pin_key)
+    ledger = ensure_ledger(user_id=user_id, pin_key=pin_key, marks=marks)
     ledger.eager_recall_done = True
     ledger.messages_len_at_write = len(messages)
     ledger.anchor_hash = canonical_turn_hash(messages[0])
@@ -500,6 +457,7 @@ def seed_from_parent(
             since,
             parent.agent_starts,
             parent.shares,
+            parent.marks,
         ),
     ):
         return None

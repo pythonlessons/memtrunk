@@ -35,6 +35,11 @@ def _health_after_load(url: str) -> dict[str, Any]:
         health = httpx.get(f"{url}/healthz", timeout=_HTTP_TIMEOUT_SEC).json()
         if not isinstance(health, dict):
             raise BenchmarkError("the /healthz answer of the embedder service is not a JSON object")
+        # An absent field passes this guard, but a null does not.
+        if not isinstance(health.get("embedder", False), bool):
+            raise BenchmarkError(
+                "the /healthz answer of the embedder service has an embedder field that is not a boolean"
+            )
         state = health.get("embedderState")
         if health.get("embedder") or state not in ("loading", "failed"):
             return health
@@ -47,6 +52,15 @@ def _health_after_load(url: str) -> dict[str, Any]:
             print("scale_bench: waiting for the embedder service to load", file=sys.stderr)
             waiting = True
         time.sleep(1.0)
+
+
+def _optional_text(health: dict[str, Any], field: str) -> str | None:
+    """A ``/healthz`` field that is a string, ``null`` or absent."""
+    if (value := health.get(field)) is None or isinstance(value, str):
+        return value
+    raise BenchmarkError(
+        f"the /healthz answer of the embedder service has a {field} field that is not a string"
+    )
 
 
 def check_embedder_service(*, reranker: bool) -> EmbedderService:
@@ -75,6 +89,9 @@ def check_embedder_service(*, reranker: bool) -> EmbedderService:
                     "MEMORY_RERANKER_PROVIDER=onnx."
                 )
         health = _health_after_load(url)
+    except httpx.InvalidURL:
+        # The error text of httpx can quote a part of the URL, which can be a password.
+        raise BenchmarkError("MEMORY_EMBEDDER_URL or a proxy variable is not a valid URL") from None
     except (httpx.HTTPError, ValueError) as exc:
         what = "reranker" if reranker else "embedder service"
         raise BenchmarkError(
@@ -82,10 +99,14 @@ def check_embedder_service(*, reranker: bool) -> EmbedderService:
         ) from None
     if not health.get("embedder"):
         raise BenchmarkError("the embedder service reports no embedding model loaded")
+    if not isinstance(model := health.get("model"), str) or not model:
+        raise BenchmarkError(
+            "the /healthz answer of the embedder service has no model name in its model field"
+        )
     return EmbedderService(
         url=url,
         headers=headers,
-        embedding_model=str(health["model"]),
-        reranker_model=(health.get("rerankerModel") or "unknown") if reranker else None,
-        version=health.get("version"),
+        embedding_model=model,
+        reranker_model=(_optional_text(health, "rerankerModel") or "unknown") if reranker else None,
+        version=_optional_text(health, "version"),
     )
