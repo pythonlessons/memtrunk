@@ -287,8 +287,40 @@ is 5000. Both claims stay latest in these cases:
 
 - Rows that exist before the upgrade do not change. A fact that already has sources of two sessions
   still makes an erase of one of them refuse. No prompt shows it.
-- A graph relation that two sessions share still makes an erase refuse
-  ([issue 122](https://github.com/pythonlessons/memtrunk/issues/122)).
+- An erase of a session changes each graph relation that names an erased row. The relation
+  keeps the sources that still exist for the user. With no such source, the relation goes. A
+  missing source does not make the erase refuse for a relation.
+  - The weight returns to the default of 0.5, because memory keeps only the highest weight of all
+    sources.
+  - A validity start becomes the time of the earliest remaining source. An empty start stays empty.
+    The creation time becomes the earliest time at which memory stored a remaining source.
+  - A closed relation stays closed, with its end and its successor.
+- A project delete and the retention sweep do not change relations yet
+  ([issue 88](https://github.com/pythonlessons/memtrunk/issues/88)).
+- A session erase takes a session of any size up to 200,000 memory rows in one call. This number
+  counts the rows of the named sessions and the rows that derive from them.
+  - An erase of 200,000 rows with 10,000 relations and 5,000 restated rows took 69 seconds on a
+    busy test machine with PostgreSQL 16. The longest statement took 3.4 seconds of the 5 second
+    statement limit. The same erase took 54 seconds on SQLite. The rows had short texts and no
+    vectors. The erase holds the erase lock of the user in that time.
+  - A slower database can reach the statement limit below 200,000 rows. The erase then fails and
+    deletes nothing. `MEMORY_DB_STATEMENT_TIMEOUT_MS` sets the limit.
+- A session erase refuses and deletes nothing in these cases:
+  - The call reaches more than 200,000 memory rows.
+  - A row of the named sessions names a source that exists and that the erase does not remove.
+  - A row that only derives from them names a source that the erase does not remove. This also
+    counts a source that is already gone.
+  - A row that derives from them is in another project.
+  - The source list of a row or a relation that the erase reaches is not a list of memory ids.
+- An erase of a session with many restated facts takes long. On PostgreSQL, on a busy machine with
+  random vectors, one session with 1500 restated facts took 11 seconds. A session with 4900 took 51
+  seconds. Without the two vector indexes, they took 2 and 6 seconds. On SQLite, they took 1 and 3
+  seconds. The erase holds the erase lock of the user in that time. A worker of that user that
+  finishes then discards its result. [A restated fact](#a-restated-fact) names the work that runs
+  again.
+- PostgreSQL can end a session erase or a project delete because of a deadlock. Memory then runs it
+  again, three attempts in all. A host that calls `remove_session_memory` runs its own
+  transaction, so it must run that transaction again itself.
 - The two stages that mine old digests can still store a fact with sources of several sessions. They
   read only digests from before the current writer.
 - An erase does not undo a correction.
@@ -331,6 +363,8 @@ and it goes with the runs of that project. So a turn that follows the text of on
 go into the digest of another. A turn of a subagent places no other turn, because it can run in
 another project. A turn with no project and no such earlier turn belongs to none. No digest reads
 it, for example each turn of a session with no project at all.
+The overview of the waiting work counts each turn under the same project, and it splits the counts
+by the same Deep memory rule.
 
 The worker finds the earlier turn among the stored turns and digests. So a turn with no project can
 move to the project before it when the rows of its project are gone. An erase of that project does
@@ -350,19 +384,36 @@ turns, for example helper prompts and continuation texts. The digest does not re
 stays stored and searchable, and retention can expire it. The answers of the assistant are still
 digested. A turn that a person typed and that starts like such a text is not digested either.
 
-**A Deep memory switch holds for linked projects.** The project links of a user map a path to a git
-key, so one repository can have several project keys. A subfolder of a linked directory belongs to
-the same repository. The linked directory of a project is the project itself, or its nearest parent
-folder that has a link. The worker decides in this order:
+**A Deep memory switch and a recall switch hold for linked projects.** The project links of a user
+map a path to a git key, so one repository can have several project keys. A subfolder of a linked
+directory belongs to the same repository. The linked directory of a project is the project itself,
+or its nearest parent folder that has a link. Each switch follows this order:
 
 1. A setting that is at least as near as the linked directory wins, on or off. This is a setting of
    the project, or of a parent folder at or below the linked directory.
 2. A key that is linked through that directory and that is off, by its own setting or by a parent
    folder, turns the project off. A setting of a subfolder of such a key does not count.
-3. Else the nearest parent folder decides, then the default of the admin.
+3. Else the nearest parent folder decides, then the default. The default of recall is on. The
+   default of Deep memory is the default of the admin, and off without one.
 
 A linked key that is on turns nothing on. An admin forbid stays above all. The local engine has no
-project links. Capture and recall have their own switches, and this rule does not change them.
+project links. Capture has its own switch, and this rule does not change it.
+
+A recalled block, `memory_recall`, an evidence hop, live sessions and `memory_status` follow this
+rule for the project of the request. In a shared project, the rule uses the links of each member for
+that member. These limits apply:
+
+- A saved block of a session stays in use when the next request of that session belongs to another
+  project or to no project, also when recall of the project of its rows is off now. The same holds
+  for a directory with its own setting on. A new session does not have this limit.
+- `memory_entities` and `memory_graph` check the switch of the project that the call names. A call
+  with no project or with another project does not filter the entities and relations by
+  the switches.
+- A hop takes the recall switches of the caller from its recall. So a later change counts from the
+  next recall. A hop reads the switches of the other members again.
+- The enrichment of new turns reads each project key alone. So it can still store and embed a turn
+  of a project that this rule turns off. A new recall leaves that project out. The
+  `awaitingEmbedding` counts of the overview follow the enrichment.
 
 **A turn behind a closed switch expires.** With consolidation on, a turn expires only when a digest
 covers it. A turn of a project with Deep memory off never gets a digest. It now expires by

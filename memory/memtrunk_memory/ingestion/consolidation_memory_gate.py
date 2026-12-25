@@ -29,7 +29,7 @@ Fail-open vs fail-safe, decided here so no caller re-derives it:
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from types import MappingProxyType
 from typing import Any, NamedTuple
 
@@ -39,7 +39,7 @@ from ..repositories import principals
 from ..repositories.erase_guard import begin_write
 from ..shared.memory_state import admin_value, deep_root_default, deep_state
 from ..shared.platform.logs import logger
-from ..shared.linked_deep import deep_state_with_links
+from ..shared.linked_sets import resolve_linked_sets, switch_reader
 from ..shared.runtime_config import get_settings
 
 
@@ -80,13 +80,20 @@ class DeepScope(NamedTuple):
             return False
         return not (self.self_off_default and self._replace(root_default=True).allows(project))
 
+    def allowed(self, projects: Iterable[str]) -> set[str]:
+        """The *projects* that ``allows`` says yes to. It resolves the linked keys one time, so the
+        work grows with the projects plus the keys of this scope (``shared/linked_sets.py``)."""
+        if self.forbidden:
+            return set()
+        sets = resolve_linked_sets(
+            self.links, self.enabled, self.disabled, root_default=self.root_default
+        )
+        read = switch_reader(*sets)
+        return {project for project in projects if read(project, self.root_default)[0]}
+
     def allows(self, project: str | None) -> bool:
         """Whether Deep memory is on for *project* (``shared/linked_deep.py``). Never for None."""
-        if self.forbidden or project is None:
-            return False
-        return deep_state_with_links(
-            project, self.enabled, self.disabled, links=self.links, root_default=self.root_default
-        )
+        return project is not None and project in self.allowed((project,))
 
 
 DeepGateCache = dict[str, tuple[Any, ...]]

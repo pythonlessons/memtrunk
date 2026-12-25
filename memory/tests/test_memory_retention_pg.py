@@ -10,7 +10,7 @@ statements compile and run on asyncpg:
 * the parent delete applies the expiry clause again, so a memory that a recall or a hold
   protected after the id read survives;
 * the session erase succeeds after retention, with a source list over 8192 characters, and
-  refuses a relation that names a deleted turn;
+  deletes a relation whose other sources are deleted turns;
 * the pair scan floor counts characters, not bytes, at the multibyte boundaries;
 * the daily access write does not wait for a held row, keeps its day guard in the locked
   subselect, and counts a row once when two calls run at the same time;
@@ -451,12 +451,6 @@ async def test_a_session_erasure_succeeds_after_retention_on_postgresql(pg_sessi
                 session, user_id="a", project="/p", session_ids=["s1"]
             )
 
-    with pytest.raises(session_erasure.SessionErasureConflict):
-        await erase()
-    for model in (SessionMemory, MemoryRelation):
-        assert await _count(pg_sessionmaker, model) == 1
-    async with pg_sessionmaker() as session, session.begin():
-        await session.execute(update(MemoryRelation).values(sourceMemoryIds=[digest.id]))
     counts = await erase()
     assert (counts["session_memory"], counts["memory_relation"]) == (1, 1)
     for model in (SessionMemory, MemoryRelation):
@@ -569,7 +563,7 @@ async def test_a_writer_that_another_erase_turned_away_stores_on_its_next_run_on
         release.set()
         waited.append(await race.waits_for_a_lock(erase_bed, writer))
 
-    race.during(monkeypatch, session_erasure, "_closure", meet)
+    race.during(monkeypatch, session_erasure, "closure", meet)
     await race.erase(erase_bed, "session")
 
     assert (await writer, waited) == (0, [False])

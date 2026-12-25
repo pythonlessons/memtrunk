@@ -45,7 +45,10 @@ async def purge_user(user_id: str, *, dry_run: bool = False) -> PurgeReport:
 async def remove_session_memory(
     session: AsyncSession, *, user_id: str, project: str | None, session_ids: list[str]
 ) -> dict[str, int]:
-    """``repositories.session_erasure.remove``. The caller commits."""
+    """``repositories.session_erasure.remove``. The caller commits.
+
+    PostgreSQL can end the transaction because of a deadlock (SQLSTATE 40P01). The caller then
+    runs its whole transaction again."""
     clear_on_commit(session).add(user_id)
     return await session_erasure.remove(
         session, user_id=user_id, project=project, session_ids=session_ids
