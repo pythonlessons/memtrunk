@@ -5,6 +5,9 @@ Runs only when MEMTRUNK_TEST_PG_DIRECT_URL is set. SQLite has no advisory locks.
 * While the lock is held, its connection is idle, has no open transaction and holds no snapshot.
 * Another connection cannot take the lock until the block ends, also after an error or a cancel.
 * A failed release closes the connection, so the lock does not stay on a pooled connection.
+
+The last test runs how an erase writes its marks (erase_mark_scenarios.py). An erase locks the mark
+rows after its advisory lock of the user, so they are the second lock of the same transaction.
 """
 
 from __future__ import annotations
@@ -21,6 +24,9 @@ from sqlalchemy.pool import NullPool
 from memtrunk_memory.shared.platform import engine as db_engine
 from memtrunk_memory.shared.platform import locks
 from memtrunk_memory.shared.settings import get_memory_settings
+from tests.erase_mark_scenarios import WRITE_CASES, statements  # noqa: F401
+from tests.test_project_share_pg import processes, schema_template  # noqa: F401
+from tests.test_recall_loop_scope import providers  # noqa: F401
 
 _PG_URL = os.environ.get("MEMTRUNK_TEST_PG_DIRECT_URL") or ""
 pytestmark = pytest.mark.skipif(
@@ -188,3 +194,8 @@ async def test_a_release_that_finds_no_lock_gives_a_warning(key: int, warnings: 
 
     (warning,) = warnings
     assert "MEMORY_DATABASE_DIRECT_URL" in warning
+
+
+@pytest.mark.parametrize("case", WRITE_CASES, ids=lambda case: case.__name__)
+async def test_the_erase_marks_of_an_erase(processes, statements, case) -> None:  # noqa: F811
+    await case(processes, statements)

@@ -131,14 +131,23 @@ copy on. A leave, a consent change or an erase of the first owner does not remov
 The path of a home folder holds the name of an account. So a memory of another member shows `~` in
 place of a home folder at the start of a path, in the item, the recalled block and a hop. This covers
 `/home/<name>`, `/Users/<name>` and `C:\Users\<name>`, also as a `file://` path and as the Windows
-folder in WSL or Git Bash. Your own memory, the stored text and the rest of the shared text do not
-change.
+folder in WSL or Git Bash. A path also starts after a one-letter option, as in `-I/home/<name>`, and
+after a `\n`, `\r` or `\t` that is written as two characters. Your own memory, the stored text and the
+rest of the shared text do not change.
 
 - Other paths stay, for example `/srv/home/<name>`, a network path and the path of a web address
   with a host. `/Users/Shared` and `C:\Users\Public` stay, because they belong to no person.
-- A web path without a host, such as `/home/feed`, reads like a folder, so it is shortened too.
+- A path with forward slashes that follows `}`, `)`, `]` or `%` stays, because a variable or an
+  expression can name its start.
+  A variable in place of the name stays too, such as `$USER` or `%USERNAME%`.
+- A web path without a host, such as `/home/feed`, reads like a folder, so it is shortened too. The
+  folder of a service account, such as `/home/<service>`, is shortened too.
 - A Windows name with a space is shortened as a whole when a separator follows it, or the quote
   that closes the path. Else only its first word becomes `~`.
+- Some names stay in part. A Windows name with a comma keeps the text from the comma. A Unix name
+  with a space keeps the text from the space. A Windows name of more than four words keeps all but
+  its first word.
+- A path that is joined to a longer option stays, such as `-isystem/home/<name>`.
 - A name that stands elsewhere in the text stays.
 
 A host that stores recall results can tell its own rows from the rows of other members:
@@ -200,6 +209,14 @@ Limits:
   `clear_saved_blocks_on_commit(session, user_id)` of `memtrunk_memory.api`, and then commit that
   session. Call it in the transaction that deletes, so that both commit together.
   `reset_owner(user_id=...)` works in one process only.
+- Under REPEATABLE READ or SERIALIZABLE, an erase can fail with a serialization error. This happens
+  when another erase with the same mark number commits after your transaction started to read. Run
+  your erase again.
+- The marks need a connection that reads its own writes. Do not send the reads of memory to a replica
+  that lags behind.
+- A session that joins a transaction of your connection keeps its mark rows locked until you commit
+  that transaction. Commit soon after the erase. Until then, another erase with the same number
+  waits, and it can reach its statement timeout.
 
 ### The pool check
 

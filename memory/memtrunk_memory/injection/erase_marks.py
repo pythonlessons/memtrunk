@@ -22,6 +22,7 @@ from uuid import uuid4
 
 from sqlalchemy import event
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import UnboundExecutionError
 from sqlalchemy.orm import Session
 
 from ..shared import settings_store
@@ -71,8 +72,13 @@ def holding(user_ids: Collection[str]) -> Iterator[None]:
 def _before_commit(session: Session) -> None:
     if not (users := _HELD.get()) or session.in_nested_transaction():
         return
-    # A session of another engine can commit in the block. Its database can have no settings table.
-    if session.bind is not None and session.bind.engine is get_memory_engine().sync_engine:
+    # A session of another database can commit in the block, and it can have no settings table.
+    try:
+        bind = session.get_bind(MemorySetting)
+    except UnboundExecutionError:
+        return
+    # The pool and not the engine, because a clone with other execution options shares the pool.
+    if bind.engine.pool is get_memory_engine().sync_engine.pool:
         write(session, users)
 
 

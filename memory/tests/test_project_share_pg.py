@@ -8,7 +8,8 @@ with the pool and principal tables only. SQLite cannot show these facts, because
 
 The last tests run two processes on one migrated database. Each has its own engine, saved blocks and
 settings cache. A change or an erase that one commits reaches the other at its next use of a saved
-block. An erase while the other recalls runs in a second Python process.
+block. An erase while the other recalls runs in a second Python process. More cases of the marks are
+in erase_mark_scenarios.py.
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ import os
 import sys
 import uuid
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -31,7 +32,7 @@ from sqlalchemy.schema import CreateIndex, CreateTable
 
 from memtrunk_memory import api
 from memtrunk_memory.admin import projects
-from memtrunk_memory.injection import erase_marks, ledger_erase, loop_reading, recall_injection
+from memtrunk_memory.injection import ledger_erase, loop_reading, recall_injection
 from memtrunk_memory.repositories import memory_project_share as pool
 from memtrunk_memory.shared import knob_store, settings_store
 from memtrunk_memory.shared.models import (
@@ -41,6 +42,8 @@ from memtrunk_memory.shared.models import (
 )
 from memtrunk_memory.shared.platform import engine as db_engine
 from memtrunk_memory.shared.settings import get_memory_settings
+from tests import erase_mark_scenarios as marks
+from tests.erase_mark_scenarios import elsewhere, mark, side, statements  # noqa: F401
 from tests.project_pool_support import (
     ANN,
     BOB,
@@ -276,12 +279,6 @@ async def test_two_processes_keep_the_shared_block_without_a_change(processes) -
     assert theirs(sent(await ask(later=True, is_side_request=True)))
 
 
-async def _elsewhere(processes: _Processes, erase: Callable[[], Awaitable[Any]]) -> None:
-    await processes.run_as(processes.other)
-    await erase()
-    await processes.run_as(processes.serving)
-
-
 async def _erase_session_of_ann() -> None:
     async with db_engine.get_memory_sessionmaker()() as session, session.begin():
         await api.remove_session_memory(
@@ -289,25 +286,19 @@ async def _erase_session_of_ann() -> None:
         )
 
 
-async def _mark(user_id: str) -> str | None:
-    key = f"memoryEraseMark.{erase_marks.bucket(user_id)}"
-    async with db_engine.get_memory_sessionmaker()() as session:
-        return (await settings_store.get_many(session, (key,))).get(key)
-
-
-async def _side(pin: str = "pin", user_id: str = BOB) -> str:
-    """What a side request sends. It sends saved blocks only, and writes nothing."""
-    return sent(await ask(user_id, pin, later=True, is_side_request=True))
+@pytest.mark.parametrize("case", marks.REQUEST_CASES, ids=lambda case: case.__name__)
+async def test_the_erase_marks_of_a_request(processes, statements, case) -> None:  # noqa: F811
+    await case(processes, statements)
 
 
 async def test_an_erase_in_another_process_reaches_each_saved_use(processes) -> None:
     await hop(await ask(pin="loop"), pin="hopped")
     await ask()
-    assert theirs(await _side("hopped"))
+    assert theirs(await side("hopped"))
 
-    await _elsewhere(processes, _erase_session_of_ann)
+    await elsewhere(processes, _erase_session_of_ann)
 
-    assert (await _side(), await _side("hopped")) == ("", "")
+    assert (await side(), await side("hopped")) == ("", "")
     assert theirs(saved())
     child = sent(await ask(pin="child", parent_pin_key="pin", later=True))
     assert not theirs(child) and mine(child)
@@ -322,12 +313,12 @@ async def test_a_subagent_copy_and_an_erase_of_another_number_keep_the_block(pro
         async with db_engine.get_memory_sessionmaker()() as session, session.begin():
             api.clear_saved_blocks_on_commit(session, "user-0")
 
-    await _elsewhere(processes, erase_another)
+    await elsewhere(processes, erase_another)
     async with db_engine.get_memory_sessionmaker()() as session:
         await _seed(session, _row("later", user_id=BOB, session_id="s-later"))
 
-    assert await _mark("user-0") is not None
-    assert first and await _side() == first
+    assert await mark("user-0") is not None
+    assert first and await side() == first
     # A copy holds no row that came after the recall of the parent.
     assert sent(await ask(pin="child", parent_pin_key="pin", later=True)) == first
 
@@ -382,7 +373,7 @@ async def test_a_block_that_was_read_before_a_script_erase_goes_out_once_at_most
     await gate.run(call, lambda: _erase_in_a_script(processes))
 
     assert theirs(saved().replace(sent(loop_reply), ""))
-    assert await _side() == ""
+    assert await side() == ""
     reply = sent(await ask(later=True))
     assert not theirs(reply) and mine(reply)
 
@@ -392,12 +383,12 @@ async def test_each_kind_of_erase_reaches_another_process(processes, form) -> No
     async with db_engine.get_memory_sessionmaker()() as session:
         await _setup(session)
     await _hold_pooled()
-    assert "zq-bee" in await _side("pooled", READER)
+    assert "zq-bee" in await side("pooled", READER)
 
-    await _elsewhere(processes, ERASES[form])
+    await elsewhere(processes, ERASES[form])
 
-    assert await _mark(ERASED) is not None
-    assert "zq-bee" not in await _side("pooled", READER)
+    assert await mark(ERASED) is not None
+    assert "zq-bee" not in await side("pooled", READER)
 
 
 async def test_a_rollback_and_a_dry_run_store_no_mark(processes, monkeypatch) -> None:
@@ -413,7 +404,7 @@ async def test_a_rollback_and_a_dry_run_store_no_mark(processes, monkeypatch) ->
         await api.memory_admin_call("projects.delete", _actor(ANN), body={"project": PROJECT})
     await api.purge_user(ANN, dry_run=True)
 
-    assert await _mark(ANN) is None
+    assert await mark(ANN) is None
 
 
 async def test_a_failed_mark_read_sends_and_saves_no_block(processes, monkeypatch) -> None:
@@ -428,7 +419,7 @@ async def test_a_failed_mark_read_sends_and_saves_no_block(processes, monkeypatc
 
     monkeypatch.setattr(settings_store, "get_many", failing)
 
-    assert await _side() == ""
+    assert await side() == ""
     assert theirs(saved().replace(sent(loop_reply), ""))
     reply = await ask(later=True)
     assert theirs(reply.block or "") and reply.replay == []

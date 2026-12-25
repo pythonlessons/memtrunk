@@ -77,10 +77,29 @@ USERS = "/Users"
         (f"/c{USERS}/ann/x", "~/x"),
         ("/c/Users/Ann Lee/x", "~/x"),
         (rf"C:\Users\ann\a and {HOME}/bob/b", r"~\a and ~/b"),
+        (f"gcc -I{HOME}/ann/inc -L{HOME}/ann/lib", "gcc -I~/inc -L~/lib"),
+        ("docker run -w/home/ann", "docker run -w~"),
+        ("-v/home/ann:/x", "-v~:/x"),
+        (r"-IC:\Users\ann\inc", r"-I~\inc"),
+        (f"-I/c{USERS}/ann/inc", "-I~/inc"),
+        (rf"a\n{HOME}/ann/x", r"a\n~/x"),
+        (rf"a\t{HOME}/ann/x", r"a\t~/x"),
+        (rf"a\r{HOME}/ann/x", r"a\r~/x"),
+        (rf"a\n-I{HOME}/ann/x", r"a\n-I~/x"),
+        (r"a\nC:\Users\ann", r"a\n~"),
+        (rf"a\t/mnt/c{USERS}/ann/x", r"a\t~/x"),
+        (f"file://localhost{HOME}/ann/x", "file://localhost~/x"),
+        (f"file://localhost/C:{USERS}/ann/x", "file://localhost~/x"),
+        (f"file://localhost/mnt/c{USERS}/ann/x", "file://localhost~/x"),
     ],
 )
 def test_the_home_folder_at_the_start_of_a_path_becomes_a_tilde(text, short):
     assert shorten_home(text) == short
+
+
+@pytest.mark.parametrize("lead", list(" \n\t\"'`=([{,;:"), ids=repr)
+def test_an_option_after_each_start_of_a_word_is_read(lead):
+    assert shorten_home(f"{lead}-I/home/ann") == f"{lead}-I~"
 
 
 @pytest.mark.parametrize(
@@ -108,6 +127,32 @@ def test_the_home_folder_at_the_start_of_a_path_becomes_a_tilde(text, short):
         r"C:\Users\All Users\x",
         r"abcC:\Users\ann",
         "the home of the users",
+        f"${{ROOT}}{HOME}/ann/x",
+        "$(pwd)/home/ann",
+        f"f'{{base}}{HOME}/feed'",
+        "arr[0]/home/ann",
+        "%ROOT%/home/ann",
+        f"{HOME}/${{USER}}/x",
+        "/home/$(whoami)",
+        "/home/$USER",
+        "/Users/%s",
+        r"C:\Users\%USERNAME%\x",
+        "-I${ROOT}/home/ann",
+        "-L$(pwd)/home/ann",
+        f"-I{HOME}/${{USER}}/inc",
+        "-w/home/$(whoami)",
+        "-v${PWD}/home/ann:/x",
+        "${ROOT}-I/home/ann",
+        "my-I/home/ann",
+        "https://example.org/x-I/home/ann",
+        "https://example.org/-I/home/ann",
+        "-isystem/home/ann",
+        r"-IC:\Users\%USERNAME%\inc",
+        r"a\n${ROOT}/home/ann",
+        rf"a\t{HOME}/${{USER}}",
+        f"file://localhost{HOME}/${{USER}}/x",
+        "https://localhost/home/ann",
+        "file://example.org/home/ann",
     ],
 )
 def test_a_path_that_is_no_home_folder_stays(text):
@@ -127,6 +172,12 @@ def test_a_path_that_is_no_home_folder_stays(text):
         "C:\\Users\\a " * 17_000,
         '"C:\\Users\\a b c d e ' * 10_000,
         "a:" * 100_000 + "users",
+        "-I/home/" * 25_000,
+        "-I" * 100_000 + "home",
+        "\\n/home/$" * 22_000,
+        "${x}/home/" * 20_000,
+        "file://localhost/home/" * 10_000,
+        "/home/$" + "a" * 200_000,
     ],
 )
 def test_a_long_hostile_note_takes_a_linear_time(text):

@@ -1,7 +1,7 @@
 """The erase marks without PostgreSQL: their rules, the save of a block and what SQLite runs.
 
 The cases with two processes on one PostgreSQL database are in test_project_share_pg.py and
-test_erase_marks_pg.py.
+erase_mark_scenarios.py.
 """
 
 from __future__ import annotations
