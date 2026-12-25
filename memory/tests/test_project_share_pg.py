@@ -11,8 +11,8 @@ cache. A change or an erase that one commits reaches the other at its next use o
 erase while the other recalls runs in a second Python process. More cases of the marks are in
 erase_mark_scenarios.py.
 
-The last tests run the recall switch of linked keys and the view of the waiting turns on such a
-database.
+The last tests run the recall switch of linked keys, of saved blocks and of the entity reads, and
+the view of the waiting turns, on such a database.
 """
 
 from __future__ import annotations
@@ -49,6 +49,8 @@ from tests import awaiting_consolidation_scenarios as awaiting
 from tests import erase_mark_scenarios as marks
 from tests import linked_recall_scenarios as linked
 from tests import own_rows_scenarios as own_rows
+from tests import recall_entity_scenarios as entities
+from tests import saved_switch_scenarios as saved_switch
 from tests.erase_mark_scenarios import elsewhere, mark, side, statements  # noqa: F401
 from tests.project_pool_support import (
     ANN,
@@ -448,6 +450,8 @@ async def test_a_failed_mark_read_sends_and_saves_no_block(processes, monkeypatc
         linked.a_reader_with_the_git_key_off_shares_nothing_of_the_directory,
         linked.a_link_added_or_removed_counts_from_the_next_request,
         awaiting.the_view_splits_the_waiting_turns_as_the_worker_does,
+        saved_switch.a_linked_key_that_is_off_drops_a_saved_block,
+        entities.the_entity_reads_stay_linear,
     ],
     ids=[
         "directory",
@@ -458,6 +462,8 @@ async def test_a_failed_mark_read_sends_and_saves_no_block(processes, monkeypatc
         "reader",
         "link_change",
         "waiting",
+        "saved_block",
+        "entity_reads",
     ],
 )
 async def test_the_recall_switch_and_the_waiting_view_hold_for_linked_keys(

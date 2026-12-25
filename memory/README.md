@@ -184,10 +184,10 @@ A client can ask for its own rows only:
   that can run one. It also applies to a block that a host saved without `sources`.
 - A request without the option does not use the saved blocks of a session that a recall with the
   option wrote, also without a pool.
-- A request drops the saved blocks that it cannot use, and runs its own recall when it has a query.
-  A side request sends no saved block then, and drops nothing. The copy of a parent block to a
-  subagent follows the same rule. This rule drops no block between two requests of the same kind,
-  except after a hop that a host saved without `sources`.
+- A normal request that reads the saved blocks drops those that it cannot use. It runs its own
+  recall when it has a query. A side request sends no saved block then, and drops nothing. The copy
+  of a parent block to a subagent follows the same rule. This rule drops no block between two
+  requests of the same kind, except after a hop that a host saved without `sources`.
 - A hop does not tell if its request had the option. So when a request with the option ran no recall
   of its own, a request without it can send the block that such a hop saved. It also runs its own
   recall when it has a query and the session has had none.
@@ -251,6 +251,44 @@ Limits:
   that transaction. Commit soon after the erase. Until then, another erase with the same number
   waits, and it can reach its statement timeout.
 
+### The recall switches and a saved block
+
+A saved block records the project of each of its rows. This covers your own rows, the rows of other
+members, the rows that a hop added and the rows that a subagent copied. A search over a pool also
+keeps the numbers of rows that no block shows. A row of another member can be under a project key
+that your switches do not cover. So memory also records the project of each pool that the session
+searched. Before the block goes out again, memory checks each of these projects with the recall
+switches of the request.
+
+- When recall is off for one of these projects, memory sends no part of the saved block.
+- A normal request then drops the block, unless recall is off for the project of the request. If it
+  has a query, it runs its own recall.
+- A side request sends no saved block and writes nothing.
+- A request for a project with recall off gets no memory, as before.
+- A row with no project needs no record.
+- Memory does not send a block with unknown projects while recall is off for any of your projects.
+  `append_hop_entry` without `sources` saves such a block.
+- The check runs no statement, because the request reads the switches already.
+- A saved block goes out only when this rule and the rule of
+  [`own_rows_only`](#project-sharing) both allow it.
+
+### The entity tools
+
+`memory_entities` and `memory_graph` show an entity when a note that mentions it is in a project
+with recall on, or has no project. The count and the two times of the entity hold those notes only.
+While a project is off, the two times come from the `ts` of these notes. With no project off, the
+tools show the stored times. A stored time can be the time of a write, so the two can differ.
+`memory_graph` shows a relation when a note that states it passes the same rule, and both ends show.
+The page size counts after this filter. The console reads do not filter by the switches.
+
+Each call of these tools reads your recall switches, also a call with no project. These limits apply
+while recall is off for any of your projects:
+
+- An entity with no mention does not show.
+- The name and the type of an entity can come from a note of a project that is off. So can the weight
+  and the validity times of a relation.
+- `memory_status` counts all your entities and relations.
+
 ### The pool check
 
 A saved block records, for each row of another member, the member, the project of the pool and the
@@ -258,8 +296,8 @@ project of the row. Before such a row goes out again, memory reads the setting, 
 principals and the project consent of the member. It uses the rule of a new recall. The check needs
 no event, so it also sees a change that another process committed.
 
-- When one record no longer holds, the whole saved block is dropped. The request then runs its own
-  recall. A side request sends no saved block and writes nothing.
+- When one record no longer holds, the whole saved block is dropped. If the request has a query, it
+  then runs its own recall. A side request sends no saved block and writes nothing.
 - A recall checks once just before its block goes out. When that check fails, the request gets no
   block. `memory_recall` then returns no items.
 - A hop reads the pool of the request again before it searches. It can only search fewer members
@@ -595,15 +633,12 @@ A linked key that is on turns nothing on. An admin forbid stays above all. The l
 project links. Capture has its own switch, and this rule does not change it.
 
 A recalled block, `memory_recall`, an evidence hop, live sessions and `memory_status` follow this
-rule for the project of the request. In a shared project, the rule uses the links of each member for
-that member. These limits apply:
+rule for the project of the request. A [saved block](#the-recall-switches-and-a-saved-block) follows
+it for the project of each of its rows. `memory_entities` and `memory_graph` follow it for the
+project that the call names, and for the [notes behind each result](#the-entity-tools). A direct
+write follows it for the project of the write. In a shared project, the rule uses the links of each
+member for that member. These limits apply:
 
-- A saved block of a session stays in use when the next request of that session belongs to another
-  project or to no project, also when recall of the project of its rows is off now. The same holds
-  for a directory with its own setting on. A new session does not have this limit.
-- `memory_entities` and `memory_graph` check the switch of the project that the call names. A call
-  with no project or with another project does not filter the entities and relations by
-  the switches.
 - A hop takes the recall switches of the caller from its recall. So a later change counts from the
   next recall. A hop reads the switches of the other members again.
 - The enrichment of new turns reads each project key alone. So it can still store and embed a turn

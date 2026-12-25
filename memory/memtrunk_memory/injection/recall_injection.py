@@ -93,7 +93,7 @@ from .ledger import (
     seed_from_parent,
     validate_ledger,
 )
-from .ledger_erase import RowSources, ShareRecord, closed_by
+from .ledger_erase import RowSources, ShareRecord, closed_by, pool_projects
 from .local_selection import LocalSelectionProvider, local_selection_provider
 from .loop_reading import (
     arm_mechanism_note,
@@ -211,12 +211,8 @@ async def _inject_scope(request: RequestStateCarrier, user_id: str) -> ProjectIn
     loaded once per request with the principal and cached on request.state. Two sets rather
     than one because the state of a project with no row of its own is decided by its NEAREST
     explicitly-set ancestor across both, so an exact-key OFF set alone cannot tell an
-    inherited-OFF descendant from an untouched one.
-
-    Shared by the own-project gate below AND the recall-scope exclusion in
-    _build_recalled_memory (the latter must run even for a None/unattributed project, which the
-    gate short-circuits before loading). Reached ONLY after the master gate passes, so it adds
-    zero hot-path work when memory is off.
+    inherited-OFF descendant from an untouched one. Reached ONLY after the master gate passes.
+    The own-project gate, the saved-block check and the recall scope use it, also with no project.
     """
     scope = getattr(request.state, "_memory_inject_scope", None)
     if scope is None:
@@ -550,6 +546,7 @@ async def _side_request_replay(
     messages: Any,
     policy: AgentRecallPolicy,
     own_rows_only: bool,
+    scope: ProjectInjectScope,
 ) -> tuple[LedgerEntry, ...]:
     """The ledger entries a side-request fork replays, with NO write of any kind.
 
@@ -569,9 +566,8 @@ async def _side_request_replay(
     byte-identical.
 
     An invalid, absent or expired ledger — own or parent's — replays nothing for THIS request
-    and is left exactly as found. So is a ledger whose agent reports *policy* does not let replay.
-    A ledger that fails the pool check replays nothing.
-    Never raises: any unexpected shape degrades to no replay.
+    and is left exactly as found. So is a ledger whose agent reports *policy* does not let replay,
+    and one that fails the pool check or a recall switch of *scope*. Never raises.
     """
     if pin_key is None:
         return ()
@@ -580,12 +576,12 @@ async def _side_request_replay(
             return ()
         ledger = peek_ledger(user_id=user_id, pin_key=pin_key)
         if ledger and validate_ledger(ledger, messages) and replayable(ledger, policy):
-            return await checked_entries(user_id, ledger, own_rows_only)
+            return await checked_entries(user_id, ledger, own_rows_only=own_rows_only, scope=scope)
         if parent_pin_key is None or parent_pin_key == pin_key:
             return ()
         parent = peek_ledger(user_id=user_id, pin_key=parent_pin_key)
         if parent and validate_ledger(parent, messages) and replayable(parent, policy):
-            return await checked_entries(user_id, parent, own_rows_only)
+            return await checked_entries(user_id, parent, own_rows_only=own_rows_only, scope=scope)
         return ()
     except Exception as exc:  # noqa: BLE001 — a fork degrades to no replay, never raises
         logger.warn(
@@ -621,10 +617,7 @@ def _ledger_append(
         entry=entry,
         messages_len=len(messages),
         anchor_hash=canonical_turn_hash(messages[0]),
-        # Without *sources* the entry is the directive alone, which holds no rows.
-        sources=replace(
-            sources or RowSources((), ledger_erase.erase_number(), closed_to=()), marks=ctx.marks
-        ),
+        sources=replace(sources or ledger_erase.no_rows(), marks=ctx.marks),
     )
     return ensure_ledger(user_id=ctx.user_id, pin_key=ctx.pin_key) if appended else None
 
@@ -717,8 +710,11 @@ def _ledger_memory(
     pooled = not isinstance(scope.scoped_user_id, str)
     if ledger is not None and (recall_completed or loop_on and pooled):
         ledger.closed_to.update(closed_by(scope.scoped_user_id, own_rows_only=scope.own_rows_only))
+        ledger.projects.update(pool_projects(scope.scoped_user_id, scope.effective_project))
     # A request that started before the consent or the pool changed can save here meanwhile.
-    if ledger is not None and not (replayable(ledger, scope.agent_policy) and covered(ctx, ledger)):
+    if ledger is not None and not (
+        replayable(ledger, scope.agent_policy) and covered(ctx, ledger, scope=scope.inject_scope)
+    ):
         reset_ledger(user_id=ctx.user_id, pin_key=ctx.pin_key)
         ledger, ephemeral = None, block
     entries = tuple(ledger.entries) if ledger is not None else ()
@@ -897,6 +893,7 @@ async def _check_recall_gates_and_fork_replay(
                 messages=messages,
                 policy=await request_agent_policy(request, user_id),
                 own_rows_only=own_rows_only,
+                scope=await _inject_scope(request, user_id),
             ),
         )
     return True, None
@@ -1180,7 +1177,7 @@ def _record_and_schedule_recall_persistence(
     )
 
     rows = recall_result.rows
-    owners = ledger_erase.block_owners(
+    owners, projects = ledger_erase.block_sources(
         delivered=selection.delivery_rows,
         read=recall_result.read,
         rendered_ids=selection.rendered_ids,
@@ -1188,7 +1185,7 @@ def _record_and_schedule_recall_persistence(
     )
     starts = block_starts(scope.agent_policy, selection.delivery_rows, selection.rendered_ids)
     closed_to = closed_by(scope.scoped_user_id, own_rows_only=scope.own_rows_only)
-    sources = RowSources(owners, since, starts, shares, closed_to=closed_to)
+    sources = RowSources(owners, since, starts, shares, closed_to=closed_to, projects=projects)
     if not pool_holds:
         # The event of a block that a pool change refused keeps no id of any recalled row.
         recall_result = replace(recall_result, rows=[], pool_ids=[], top_relevance=None)
@@ -1441,7 +1438,10 @@ async def _build_recalled_memory(
         messages=messages,
         policy=await request_agent_policy(request, user_id),
     )
-    ledger_ctx = await checked_context(request, ledger_ctx, own_rows_only)
+    switches = await _inject_scope(request, user_id)
+    ledger_ctx = await checked_context(
+        request, ledger_ctx, own_rows_only=own_rows_only, scope=switches
+    )
     raw_query = get_query_text()
     if not raw_query and ledger_ctx is None and not mechanism_note_armed():
         return None

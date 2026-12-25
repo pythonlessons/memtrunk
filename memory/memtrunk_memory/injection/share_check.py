@@ -3,6 +3,8 @@
 Recall reads the pool of a project when it searches. A saved block, a hop and a block that is about
 to go out read it again here, from fresh rows. A check that cannot run fails. A saved block or a
 new block that fails is dropped as a whole, and a hop then shows the rows of the caller only.
+
+A saved block is also dropped when recall is now off for the project of one of its rows.
 """
 
 from __future__ import annotations
@@ -14,8 +16,10 @@ from typing import TYPE_CHECKING, Any
 
 from ..shared import knob_store, settings_store
 from ..shared.knob_defaults import all_knob_defaults
+from ..shared.linked_sets import excluded_projects
 from ..shared.platform.engine import get_memory_sessionmaker
 from ..shared.platform.logs import logger
+from ..shared.project_scope import ProjectInjectScope
 from ..shared.request_state import RequestStateCarrier
 from ..shared.runtime_config import bool_setting, get_settings
 from . import erase_marks
@@ -125,24 +129,38 @@ def _unmarked(user_id: str, ledger: SessionLedger, now: erase_marks.Marks | None
     return erase_marks.unchanged(ledger.marks, now, users)
 
 
-def covered(ctx: _LedgerContext, ledger: SessionLedger) -> bool:
+def _switched_on(ledger: SessionLedger, scope: ProjectInjectScope) -> bool:
+    """Whether recall is on for each project of *ledger*: of its rows, and of each pool that its
+    searches asked. With unknown projects, no project may be off."""
+    if not scope.explicit_off:
+        return True
+    if ledger.unknown_projects:
+        return False
+    return not excluded_projects(scope, ledger.projects)
+
+
+def covered(ctx: _LedgerContext, ledger: SessionLedger, *, scope: ProjectInjectScope) -> bool:
     """Whether the checks of this request cover all that *ledger* holds now. Another request can
     save into it while this one waits."""
     if not _accounted(ctx.user_id, ledger, ctx.own_rows_only):
         return False
     if not _unmarked(ctx.user_id, ledger, ctx.marks):
         return False
-    return ledger.shares <= ctx.checked
+    return ledger.shares <= ctx.checked and _switched_on(ledger, scope)
 
 
 async def checked_entries(
-    user_id: str, ledger: SessionLedger, own_rows_only: bool
+    user_id: str, ledger: SessionLedger, *, own_rows_only: bool, scope: ProjectInjectScope
 ) -> tuple[LedgerEntry, ...]:
     """The entries of *ledger* that may go out now: all of them or none. Writes nothing."""
     now = await erase_marks.read()
     # Taken after the read, so that an erase of this process during the read empties them.
     entries, shares = tuple(ledger.entries), set(ledger.shares)
-    if not (_accounted(user_id, ledger, own_rows_only) and _unmarked(user_id, ledger, now)):
+    if not (
+        _accounted(user_id, ledger, own_rows_only)
+        and _unmarked(user_id, ledger, now)
+        and _switched_on(ledger, scope)
+    ):
         return ()
     return entries if await shares_hold(user_id, shares) else ()
 
@@ -153,7 +171,11 @@ def _dropped(ctx: _LedgerContext) -> _LedgerContext:
 
 
 async def checked_context(
-    request: RequestStateCarrier, ctx: _LedgerContext | None, own_rows_only: bool
+    request: RequestStateCarrier,
+    ctx: _LedgerContext | None,
+    *,
+    own_rows_only: bool,
+    scope: ProjectInjectScope,
 ) -> _LedgerContext | None:
     """*ctx* with the erase marks of the request and its saved block checked. A block that fails
     is dropped, so the request runs its own recall. None when the marks cannot be read, so that
@@ -170,6 +192,7 @@ async def checked_context(
     if (
         _accounted(ctx.user_id, ledger, ctx.own_rows_only)
         and _unmarked(ctx.user_id, ledger, ctx.marks)
+        and _switched_on(ledger, scope)
         and await shares_hold(ctx.user_id, shares, request)
     ):
         ctx.checked.update(shares)
