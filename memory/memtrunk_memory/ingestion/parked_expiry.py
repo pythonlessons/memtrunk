@@ -371,9 +371,14 @@ async def expire_parked_turns(
             if not (work.loose and reads.ended):
                 _line.take(work.user_id)
                 await _place(reads, work, cutoff_of)
-            try:
-                if work.jobs and not normal_done:
+            if work.jobs and not normal_done:
+                try:
                     await _drop_unfinished(sm, work, expiry, latest_cutoff_iso)
+                except Exception as exc:  # noqa: BLE001 - an unread session expires nothing
+                    work.log_kept("read failed", exc)
+                    failures.append(exc)
+                    continue
+            try:
                 closed = await _wake_open(sm, work.user_id, work.jobs) if work.jobs else {}
                 work.pairs = _pairs(closed)
             except Exception as exc:  # noqa: BLE001 - an unread gate expires nothing

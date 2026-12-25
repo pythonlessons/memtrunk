@@ -13,8 +13,14 @@ from typing import Any
 
 import pytest
 
-from memtrunk_memory.ingestion import early_sweep, enrichment
-from memtrunk_memory.repositories import retention_skip
+from memtrunk_memory.ingestion import (
+    early_sweep,
+    enrichment,
+    parked_expiry,
+    scope_expiry,
+    sweep_line,
+)
+from memtrunk_memory.repositories import parked_turns, retention_skip
 from tests import parked_expiry_support as parked
 from tests import test_digest_chunk_coverage as coverage
 from tests.erase_race_support import Sessionmaker
@@ -195,3 +201,50 @@ async def test_a_failing_sweep_with_nothing_left_is_not_repeated(sm, monkeypatch
 
     now[0] = 301.0
     assert not early_sweep.due()
+
+
+@pytest.mark.parametrize("kind", ["pairs", "parked_users"])
+async def test_the_early_sweeps_go_on_while_a_waiting_one_gets_its_turn(
+    sm, monkeypatch, now, kind: str
+) -> None:
+    """Five pairs or parked users, and no delete takes a row. A delete of a pair takes 40 seconds.
+    A parked user has two deletes of 25 seconds. So one sweep takes two of the five, and the second
+    early sweep takes the last one that waited."""
+    for n in range(5):
+        user = f"u{n}"
+        if kind == "parked_users":
+            await parked.switch(sm, on=False, user=user)
+            await parked.turn(sm, userId=user, sessionId=f"s-{user}")
+            await parked.park(sm, f"s-{user}", userId=user)
+        else:
+            await parked.turn(sm, userId=user, sessionId=f"s-{user}")
+            await parked.turn(sm, userId=user, sessionId=f"s-{user}", ts=parked.NEWER)
+    await parked.settings("active-days" if kind == "pairs" else "calendar-days")
+    clock = SimpleNamespace(monotonic=lambda: now[0])
+    for module in (enrichment, parked_expiry, scope_expiry, sweep_line):
+        monkeypatch.setattr(module, "time", clock)
+
+    async def slow_delete(*_args: Any, **_kwargs: Any) -> int:
+        now[0] += 40.0 if kind == "pairs" else 25.0
+        return 0
+
+    if kind == "pairs":
+        path = "memtrunk_memory.repositories.session_memory.delete_expired_in_scope"
+        monkeypatch.setattr(path, slow_delete)
+    else:
+        monkeypatch.setattr(parked_turns, "delete_parked_turns", slow_delete)
+    _ticks(monkeypatch, 1000, 1000)
+    runs: list[bool] = []
+    real = enrichment.run_memory_sweep
+
+    async def sweep(sessionmaker: Any, *, early: bool = False) -> int:
+        runs.append(early)
+        return await real(sessionmaker, early=early)
+
+    monkeypatch.setattr(enrichment, "run_memory_sweep", sweep)
+
+    for _ in range(5):
+        await enrichment.run_memory_enrichment_tick(sm)
+        now[0] += 300.0
+
+    assert runs == [False, True, True]

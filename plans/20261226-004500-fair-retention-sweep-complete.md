@@ -13,7 +13,7 @@ Test gate: targeted, full suite left to the CI of the pull request.
 2. **A failed delete of one project no longer stops the others.** Before, it ended the sweep. After 5 failed pairs in a row the sweep takes no more pairs. The sweep raises the first error at its end.
 3. **The parked turns get a part of each sweep.** With consolidation on, the normal expiry gets at most half of the rows and of the time first. Then the parked turns run. Then the normal expiry goes on with what is left. With no parked work, one project still gets the whole sweep.
 4. **One read of the switches takes 4 statements and not 8**, for a user with an organization. Each delete transaction still reads the switches under its lock.
-5. **A sweep that ends with work left goes on after 5 minutes.** This goes on while rows go, or until each one that waited had a turn. So an install whose line never fits in one sweep does not sweep without end.
+5. **A sweep that ends with work left goes on after 5 minutes.** This goes on while rows go, or until each one that waited had a turn. So early sweeps that delete nothing do not go on without end.
 
 The same turns are deleted and archived as before. No migration, no new index and no new setting.
 
@@ -33,7 +33,7 @@ PostgreSQL 16 on a CI machine. The two runs had different machines. The second o
 | One user with 20 parked turns | 51 statements, 67.9 ms | 39 statements, 73.2 ms |
 | Reads of the switches for that user, with no locks | 18 | 6 |
 
-- So one sweep of 60 seconds handled about 15,000 pairs that delete nothing, or about 880 users with parked turns, on the faster machine.
+- Before the change, one sweep of 60 seconds handled about 15,000 pairs that delete nothing, or about 880 users with parked turns, on the faster machine. After the change, it handled about 11,000 such pairs or about 820 such users on the slower machine. These four numbers are calculated from the times above.
 - The statements of a user fell by 24 %. The time of a user did not show it, because the second machine was slower by about one third.
 - One sweep with 300 pairs and 100 users with parked turns took 9.8 seconds after the change.
 - The measurement is not part of the pull request.
@@ -41,7 +41,7 @@ PostgreSQL 16 on a CI machine. The two runs had different machines. The second o
 ## Evidence
 
 - The author took each new guard out of the code in a direct script on SQLite. The named test then failed. One guard has a test and no such proof: a failed read of the switches deletes nothing.
-- The first CI run had two failures, both in tests. One new test counted the statements of its own clean-up. One new read of `session_memory` was not in the list of the readers. Both are corrected.
+- The first CI run had two failures, both in tests. One new test counted the statements of its own clean-up. One new read of `session_memory` was not in the list of the readers. Both are corrected. The next run passed: 19,080 tests on each Python version and 512 on PostgreSQL.
 - A test compares each answer of the new read of the switches with an answer from single reads. It covers all 16 user flags, both choices of the user and of the admin, and 7 states of the organization. It does not cover each combination of these with each other.
 - `ruff check` and `mypy` pass.
 
@@ -49,11 +49,11 @@ No local run of the tests was done. They are left to the CI, as the full suite i
 
 ## Review
 
-The pull request holds the verdict for the last commit.
+An independent reviewer read the change. The first verdict was NEEDS_REVISION with four major findings. No finding was a wrong delete. A new process did not order its lines at random. One failed read was only logged and did not count as a failed tick. Two guards had no test that fails without them. One sentence about the early sweeps was too strong. All are corrected. The reviewer also compared the old and the new read of the switches in 2,018 cases and found no difference. The pull request holds the verdict for the last commit.
 
-Revision cycles: 0
+Revision cycles: 1
 
-Reflection rows written: 0
+Reflection rows written: 1
 
 ## Known limits
 

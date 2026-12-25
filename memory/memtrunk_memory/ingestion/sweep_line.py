@@ -47,7 +47,7 @@ Drain = Callable[[DeleteBatch, Share], Awaitable[tuple[int, bool]]]
 class SweepLine(Generic[_Key]):
     def __init__(self) -> None:
         self.random = random.Random()
-        self.reset()
+        self.reset(restarted=True)
 
     def reset(self, *, restarted: bool = False) -> None:
         # By item: the number of the sweep in which it started to wait.

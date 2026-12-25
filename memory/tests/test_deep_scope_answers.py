@@ -1,10 +1,12 @@
 """The read of the Deep memory switches gives the same answer for each combination of the switches.
 
-The oracle composes the answer from one getter for each input, one statement each. It does not call
-``load_deep_scope`` or the read of the project switches.
+The oracle stands in this file. It takes the project switches and the links from the seed, and the
+verdict from ``get_gate_inputs`` and ``hard_off_user_ids``, each in one statement for all users. It
+does not call ``load_deep_scope`` or the read of the project switches.
 
-With auth on the test reads 1009 users, one for each combination and one with no mirror row, so it
-takes some seconds. With auth off no verdict is read, so it takes every 25th user.
+With auth on the test reads 1009 users, one for each combination and one with no mirror row. With
+auth off no verdict is read, so it takes every 25th user and the user with no mirror row. One read
+for each user gives both answers, and the row locks are off, because they change no answer.
 """
 
 from __future__ import annotations
@@ -31,6 +33,8 @@ _CHOICES = (None, "on", "off")
 _LINKS = {"/w/path": "git:example/repo"}
 # (deepMemoryEnabled, deepMemoryDisabled) of each project of each user.
 _PROJECTS = {"on": (True, False), "off": (False, True), "both": (True, True), "no": (False, False)}
+# The user with no mirror row has this switch too. So a read of another user's switches shows.
+_OWN = "own"
 # No org, an org with no row, and mirrored orgs by (active, memoryEnabled, Deep default). An org
 # that is open has each default. An org that is closed for one reason has the default on.
 _ORGS = (
@@ -92,16 +96,18 @@ async def _seed() -> list[str]:
             for user_id in ids
             for name, (on, off) in _PROJECTS.items()
         )
+        session.add(MemoryPrincipalProject(userId="ghost", project=_OWN, deepMemoryEnabled=True))
     return ids
 
 
-async def _oracle(session: Any, user_id: str, auth: bool) -> tuple[Any, Any]:
-    """What ``load_deep_scope`` and ``read_expiry_scope`` answer. The second one reads through
-    ``read_deep_scope``."""
-    enabled = await principals.get_deep_memory_enabled_projects(session, user_id)
-    disabled = await principals.get_deep_memory_disabled_projects(session, user_id)
-    links = await principals.get_links(session, user_id)
-    row = (await principals.get_gate_inputs(session, [user_id])).get(user_id)
+def _oracle(user_id: str, row: Any, off: bool, auth: bool) -> tuple[Any, Any]:
+    """What ``load_deep_scope`` and ``read_expiry_scope`` answer for the user with the gate inputs
+    *row* and the hard off *off*. The second one reads through ``read_deep_scope``."""
+    enabled = {name for name, (on, _off) in _PROJECTS.items() if on}
+    disabled = {name for name, (_on, stop) in _PROJECTS.items() if stop}
+    if user_id == "ghost":
+        enabled.add(_OWN)
+    links = {} if user_id == "ghost" else _LINKS
     if not auth or row is None:
         plain = (enabled, disabled, False, False, links, False)
         return plain, None if auth else plain
@@ -110,9 +116,7 @@ async def _oracle(session: Any, user_id: str, auth: bool) -> tuple[Any, Any]:
         admin_value("deep", row["user"]["memoryGrants"], row["org_defaults"]).state == "on"
     )
     forbidden = state.reason == "forbidden"
-    root = deep_root_default(state)
-    loaded = (enabled, disabled, root, forbidden, links, lowered)
-    off = await principals.hard_off_user_ids(session, [user_id])
+    loaded = (enabled, disabled, deep_root_default(state), forbidden, links, lowered)
     return loaded, None if off or forbidden else loaded
 
 
@@ -123,21 +127,33 @@ async def test_each_combination_of_the_switches_gives_the_answer_of_the_single_r
     monkeypatch.setattr(get_memory_settings(), "auth_enabled", auth)
     ids = await _seed()
     if not auth:
-        ids = ids[::25]
+        ids = [*ids[:-1:25], ids[-1]]
+    loaded: list[gate.DeepScope] = []
+    real_load = gate.load_deep_scope
+
+    async def load(session: Any, user_id: str) -> gate.DeepScope:
+        loaded.append(await real_load(session, user_id))
+        return loaded[-1]
+
+    async def no_lock(_session: Any, _user_id: str) -> None:
+        pass
+
+    monkeypatch.setattr(gate, "load_deep_scope", load)
+    monkeypatch.setattr(principals, "lock_gate_rows", no_lock)
     wrong = []
     closed = 0
 
     async with get_memory_sessionmaker()() as session:
+        rows = await principals.get_gate_inputs(session, ids)
+        hard_off = await principals.hard_off_user_ids(session, ids)
         for user_id in ids:
-            scopes = (
-                await gate.load_deep_scope(session, user_id),
-                await gate.read_expiry_scope(session, user_id),
-            )
+            expiry = await gate.read_expiry_scope(session, user_id)
+            scopes = (loaded.pop(), expiry)
             answers = tuple(None if scope is None else tuple(scope[:6]) for scope in scopes)
-            if answers != (expected := await _oracle(session, user_id, auth)):
+            expected = _oracle(user_id, rows.get(user_id), user_id in hard_off, auth)
+            if answers != expected:
                 wrong.append((user_id, answers, expected))
             closed += expected[1] is None
-            await session.rollback()
 
         # A user with no mirror row has no verdict, so the write path still reads the switches.
         assert await gate.read_deep_scope(session, "ghost", lock=False) is not None

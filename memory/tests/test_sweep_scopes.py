@@ -4,12 +4,14 @@ The first tests run the real loop over the pairs and its batch loop, with fake d
 that the test moves. The others run a whole sweep on a database.
 """
 
-# ruff: noqa: F811 -- the imported fixture is requested by name
+# ruff: noqa: F401, F811 -- the imported fixtures is requested by name
 
 from __future__ import annotations
 
+import importlib.util
 import math
 import random
+import sys
 from dataclasses import dataclass
 from functools import partial
 from types import SimpleNamespace
@@ -28,7 +30,7 @@ from memtrunk_memory.shared.models import (
 from tests import parked_expiry_support as parked
 from tests import test_digest_chunk_coverage as coverage
 from tests.erase_race_support import USER, Sessionmaker
-from tests.test_parked_expiry_failures import Failure
+from tests.test_parked_expiry_failures import Failure, warnings
 
 sm = coverage.sm
 
@@ -140,6 +142,48 @@ async def test_the_ended_pairs_stay_ended_in_a_later_step_of_the_sweep(monkeypat
 
     assert len(world.calls) == 5
     assert not normal.done
+
+
+async def test_one_failed_pair_with_no_other_item_is_not_done(monkeypatch) -> None:
+    world = _World(monkeypatch, {"a": 1})
+    world.failing = {"a"}
+    normal = world.normal([])
+    budget = enrichment._SweepBudget(100, 60.0)
+
+    assert await normal.run(
+        partial(enrichment._drain_batches, _Session, budget), budget.allows_batch, 1
+    )
+
+    assert not normal.done
+
+
+def test_a_new_line_orders_at_random_until_it_gives_a_turn() -> None:
+    line = sweep_line.SweepLine[str]()
+    line.random = random.Random(0)
+    ranks = {f"u{n}": n for n in range(6)}
+
+    first = list(line.order(ranks))
+    line.take(first[0])
+    second = list(line.order(ranks))
+
+    assert first != sorted(ranks)
+    assert second == [*sorted(set(ranks) - {first[0]}), first[0]]
+
+
+@pytest.mark.parametrize("module", [parked_expiry, scope_expiry], ids=["users", "pairs"])
+def test_the_line_of_a_new_process_orders_at_random(module: Any, monkeypatch) -> None:
+    """``conftest.py`` resets the lines of the imported modules. So this loads the module again,
+    and its line is as a new process has it."""
+    name = f"{module.__name__}_as_new"
+    spec = importlib.util.spec_from_file_location(name, module.__file__)
+    assert spec is not None and spec.loader is not None
+    fresh = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, name, fresh)
+
+    spec.loader.exec_module(fresh)
+
+    assert fresh._line is not module._line
+    assert fresh._line.restarted
 
 
 async def test_a_slow_pair_ends_its_turn_after_its_time(monkeypatch) -> None:
@@ -437,3 +481,76 @@ async def test_a_failed_read_of_the_switches_deletes_nothing(
 
     assert len(reads) == fails_on
     assert await parked.kept(sm, ids) == ids
+
+
+@pytest.mark.parametrize("mode", parked.MODES)
+async def test_a_large_parked_backlog_leaves_the_normal_expiry_its_part(
+    sm, monkeypatch, mode: str
+) -> None:
+    await parked.switch(sm, on=False, user="p")
+    waiting = [await parked.turn(sm, userId="p", sessionId="s-p") for _ in range(20)]
+    await parked.park(sm, "s-p", userId="p")
+    await parked.turn(sm, userId="p", sessionId="s-p-newer", ts=parked.NEWER)
+    backlog = await _withheld(sm, "b", 20)
+    await parked.settings(mode)
+    monkeypatch.setattr(enrichment, "_SWEEP_BATCH", 1)
+    monkeypatch.setattr(enrichment, "_SWEEP_MAX_BATCHES", 4)
+
+    assert await parked.sweep(sm) == 4
+
+    assert len(await parked.kept(sm, backlog)) == 18
+    assert len(await parked.kept(sm, waiting)) == 18
+
+
+async def test_a_session_whose_normal_delete_failed_waits_for_a_later_sweep(
+    sm, monkeypatch
+) -> None:
+    """The turn of B places the turn with no project. Its delete fails, and it is the only item of
+    the normal expiry. So the parked turns must not take the session in this sweep."""
+    await parked.switch(sm, on=False, project="/w/B")
+    ids = [
+        await parked.turn(sm, project="/w/B", consolidatedAt=parked.OLD),
+        await parked.turn(sm, project=None, ts="2020-01-02T00:00:00.000Z"),
+    ]
+    await parked.park(sm)
+    await parked.settings()
+
+    async def fail(*_args: Any, **_kwargs: Any) -> int:
+        raise Failure
+
+    with monkeypatch.context() as patch:
+        patch.setattr("memtrunk_memory.repositories.session_memory.delete_old", fail)
+        with pytest.raises(Failure):
+            await parked.sweep(sm)
+    assert await parked.kept(sm, ids) == ids
+
+    assert await parked.sweep(sm) == 2
+
+
+async def test_a_failed_read_of_the_unfinished_sessions_fails_the_sweep(
+    sm, monkeypatch, warnings
+) -> None:
+    """The normal expiry has turns left, so the parked turns ask for them. The read of *a* fails."""
+    users = {}
+    for user in ("a", "b"):
+        await parked.switch(sm, on=False, user=user)
+        users[user] = await parked.turn(sm, userId=user, sessionId=f"s-{user}")
+        await parked.park(sm, f"s-{user}", userId=user)
+    await _withheld(sm, "w", 20)
+    await parked.settings()
+    monkeypatch.setattr(enrichment, "_SWEEP_BATCH", 1)
+    monkeypatch.setattr(enrichment, "_SWEEP_MAX_BATCHES", 4)
+    real = parked_turns.left_to_the_normal_expiry
+
+    async def read(session: Any, *, user_id: str, **kwargs: Any) -> Any:
+        if user_id == "a":
+            raise Failure
+        return await real(session, user_id=user_id, **kwargs)
+
+    monkeypatch.setattr(parked_turns, "left_to_the_normal_expiry", read)
+
+    with pytest.raises(Failure):
+        await parked.sweep(sm)
+
+    assert warnings == ["[MemoryEnrichment] parked turns kept, read failed: Failure"]
+    assert await parked.kept(sm, list(users.values())) == [users["a"]]

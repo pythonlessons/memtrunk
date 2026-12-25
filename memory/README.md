@@ -724,8 +724,9 @@ The early sweeps go on while work is left, and only for one of two reasons:
 - It took some of the pairs and users that waited after the last normal sweep, and others of them
   still wait.
 
-So an install whose line never fits in one sweep does not sweep without end. A restart starts with
-the normal interval.
+So early sweeps that delete nothing do not go on without end. An install that deletes rows in each
+sweep keeps its early sweeps, about every 5 minutes, while work is left. A restart starts with the
+normal interval.
 
 **The sweep holds up the enrichment.** It runs inside the tick of the worker, so no new turn is
 enriched while it runs. The live memory part takes about 60 seconds at most, plus the batch in
