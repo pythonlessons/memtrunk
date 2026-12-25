@@ -14,10 +14,12 @@ from sqlalchemy import event, select
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from memtrunk_memory.api import memory_admin_call
 from memtrunk_memory.ingestion import mention_pass
 from memtrunk_memory.repositories import graph
 from memtrunk_memory.repositories import session_memory as repo
 from memtrunk_memory.shared import extensions
+from memtrunk_memory.shared.extensions import MemoryExtension
 from memtrunk_memory.shared.models import (
     MemoryEntity,
     MemoryEntityMention,
@@ -25,6 +27,7 @@ from memtrunk_memory.shared.models import (
     SessionMemory,
 )
 from memtrunk_memory.shared.platform.engine import get_memory_sessionmaker
+from tests.session_erase_support import actor
 from tests.test_entity_orphan_cleanup import (
     _PATHS,
     _PROJECT,
@@ -37,6 +40,7 @@ from tests.test_entity_orphan_cleanup import (
     _run,
     _store,
 )
+from tests.test_extension_registration_and_erasure import _Spy
 
 _OLD = "2020-01-01T00:00:00.000Z"
 _CUTOFF = "2021-01-01T00:00:00.000Z"
@@ -321,7 +325,7 @@ async def test_the_mention_pass_checks_the_sources_again_in_each_attempt(
     rows = await _rows("a", "a")
 
     async def reuse_first_id(_seconds: float) -> None:
-        # SQLite gives a deleted id to a new row, so the id alone proves nothing.
+        # SQLite can give a deleted id to a new row, so the id alone proves nothing.
         async with get_memory_sessionmaker()() as session, session.begin():
             doomed = SessionMemory.id == rows[0]["id"]
             await session.execute(SessionMemory.__table__.delete().where(doomed))
@@ -368,3 +372,38 @@ async def test_one_mention_transaction_covers_one_user_and_a_few_memories(db_eng
 
     assert written == [("a", 2), ("a", 1), ("b", 1)]
     assert len(await _mentioned()) == 4
+
+
+@pytest.mark.parametrize(
+    ("operation", "body", "provider_calls"),
+    [
+        (
+            "sessions.erase",
+            {"project": _PROJECT, "sessionIds": ["s1"]},
+            ["before_erasure", "erase_for_memories", "erase_for_memories", "erase_for_sessions"],
+        ),
+        ("projects.delete", {"project": _PROJECT}, ["before_erasure", "erase_project"]),
+    ],
+    ids=["session-erase", "project-delete"],
+)
+async def test_each_call_to_the_erasure_provider_comes_before_the_graph_lock(
+    db_engine, monkeypatch, operation, body, provider_calls
+):
+    calls: list[tuple[Any, ...]] = []
+
+    async def lock(session: AsyncSession, user_id: str, *, exclusive: bool = False) -> None:
+        calls.append(("graph_lock", user_id))
+
+    monkeypatch.setattr(graph, "lock_entity_graph", lock)
+    monkeypatch.delenv(extensions.ENV_VAR, raising=False)
+    monkeypatch.setattr(extensions, "_registered", [MemoryExtension(erasure=_Spy(calls))])
+    (doomed,) = await _store(_memory())
+    one, two = await _store(_entity("one"), _entity("two"))
+    await _store(_mention(one, doomed), _relation(one, two, doomed))
+
+    await memory_admin_call(operation, actor("a"), body=body)
+
+    names = [call[0] for call in calls]
+    first_lock = names.index("graph_lock")
+    assert names[:first_lock] == provider_calls
+    assert set(names[first_lock:]) == {"graph_lock"}

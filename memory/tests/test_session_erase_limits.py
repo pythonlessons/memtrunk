@@ -1,6 +1,6 @@
 """A large session erases, a shared relation stays, and a deadlock runs the erase again (SQLite).
 
-The PostgreSQL proof is in test_session_erase_limits_pg.py.
+The PostgreSQL proof is in test_advisory_lock_pg.py.
 """
 
 from __future__ import annotations
@@ -9,8 +9,9 @@ from collections.abc import Callable
 from typing import Any
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
 from sqlalchemy.exc import DBAPIError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from memtrunk_memory.admin import projects as admin_projects
 from memtrunk_memory.admin import sessions as admin_sessions
@@ -20,7 +21,12 @@ from memtrunk_memory.injection import ledger_erase
 from memtrunk_memory.injection.ledger_erase import RowSources
 from memtrunk_memory.repositories import erase_guard, graph, id_sets, session_lineage
 from memtrunk_memory.shared import extensions
-from memtrunk_memory.shared.models import MemoryInjectionQuery, MemoryLabelStat, SessionMemory
+from memtrunk_memory.shared.models import (
+    MemoryInjectionQuery,
+    MemoryLabelStat,
+    MemoryRelation,
+    SessionMemory,
+)
 from memtrunk_memory.shared.platform.engine import get_memory_sessionmaker
 from tests import session_erase_support as support
 from tests.session_erase_support import PROJECT, add, derived, memory, new_user
@@ -113,6 +119,60 @@ async def test_release_takes_a_named_id_out_also_while_its_row_exists(db_engine:
         assert await graph.release_relations(session, user, [gone]) == (0, set())
     (row,) = (await support.relations(user)).values()
     assert row.sourceMemoryIds == [kept]
+
+
+async def test_release_takes_the_exclusive_graph_lock_before_its_first_read(
+    db_engine: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    user = new_user()
+    await support.add_relations(support.relation(user, [1]))
+    order: list[str] = []
+
+    async def lock(_session: Any, _user_id: str, *, exclusive: bool = False) -> None:
+        order.append("exclusive lock" if exclusive else "shared lock")
+
+    def statement(_conn: Any, _cursor: Any, text: str, *_args: Any) -> None:
+        order.append(text.split()[0])
+
+    monkeypatch.setattr(graph, "lock_entity_graph", lock)
+    event.listen(db_engine.sync_engine, "before_cursor_execute", statement)
+    async with get_memory_sessionmaker()() as session, session.begin():
+        assert (await graph.release_relations(session, user, [1]))[0] == 1
+    assert order[:2] == ["exclusive lock", "SELECT"]
+
+
+async def test_a_page_with_no_relation_to_keep_updates_nothing(
+    db_engine: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    user, other = new_user(), new_user()
+    erased, kept, gone = await add(memory(user), memory(user, "s2"), memory(user))
+    (theirs,) = await add(memory(other))
+    await support.add_relations(
+        support.relation(user, [erased]),
+        support.relation(user, [erased, gone]),
+        support.relation(user, [kept]),
+        support.relation(other, [erased, theirs]),
+    )
+    before = await support.relations(user), await support.relations(other)
+    real = AsyncSession.execute
+    empty: list[str] = []
+
+    async def execute(session: Any, statement: Any, params: Any = None, **options: Any) -> Any:
+        if params is not None and not params:
+            empty.append(str(statement))
+        return await real(session, statement, params, **options)
+
+    monkeypatch.setattr(AsyncSession, "execute", execute)
+
+    assert (await support.erase(user))["memory_relation"] == 2
+
+    assert empty == []
+    after = await support.relations(user), await support.relations(other)
+    columns = [column.name for column in MemoryRelation.__table__.columns]
+    for was, now in zip(before, after, strict=True):
+        for key, row in now.items():
+            assert [getattr(row, c) for c in columns] == [getattr(was[key], c) for c in columns]
+    assert [len(now) for now in after] == [1, 1]
 
 
 async def test_release_of_no_row_takes_no_graph_lock(

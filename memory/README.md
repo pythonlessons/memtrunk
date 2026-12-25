@@ -277,10 +277,17 @@ is 5000. Both claims stay latest in these cases:
 
 - Rows that exist before the upgrade do not change. A fact that already has sources of two sessions
   still makes an erase of one of them refuse. No prompt shows it.
-- A session erase takes a session of any size up to 500,000 memory rows in one call. This number
+- A session erase takes a session of any size up to 100,000 memory rows in one call. This number
   counts the rows of the named sessions and the rows that derive from them.
+  - An erase of 100,000 rows with 10,000 relations, 5,000 restated rows and 50,000 entity mentions
+    took 26 seconds on a busy test machine with PostgreSQL 16. Its longest statement took 1 second
+    of the 5 second statement limit. The rows had short texts and no vectors. The erase holds the
+    erase lock of the user in that time.
+  - A slower database can reach the statement limit below 100,000 rows. The erase then fails and
+    deletes nothing. `MEMORY_DB_STATEMENT_TIMEOUT_MS` sets the limit.
+  - PostgreSQL 13 and older versions do not hash the id set, so a large erase is slow there.
 - A session erase refuses and deletes nothing in these cases:
-  - The call reaches more than 500,000 memory rows.
+  - The call reaches more than 100,000 memory rows.
   - A row of the named sessions names a source that exists and that the erase does not remove.
   - A row that only derives from them names a source that the erase does not remove. This also
     counts a source that is already gone.
@@ -294,7 +301,8 @@ is 5000. Both claims stay latest in these cases:
   finishes then discards its result. [A restated fact](#a-restated-fact) names the work that runs
   again.
 - PostgreSQL can end a session erase or a project delete because of a deadlock. Memory then runs it
-  again, three attempts in all.
+  again, three attempts in all. A host that calls `remove_session_memory` runs its own
+  transaction, so it must run that transaction again itself.
 - The two stages that mine old digests can still store a fact with sources of several sessions. They
   read only digests from before the current writer.
 - An erase does not undo a correction.
@@ -356,8 +364,8 @@ python -m memtrunk_memory entities prune [--user ID ...] --delete
 - Without `--user`, it covers every user. It prints user ids and counts, never a name.
 - It can run while the service runs. It works in batches of 500 rows of one user. It skips a user
   whose erase runs, and then it exits with code 2. Run it again for that user.
-- SQLite can give a deleted id to a new memory. An old relation that names such an id looks
-  supported, so it stays.
+- A SQLite file with no table rebuild yet (`shared/platform/sqlite_ids.py`) can give a deleted id
+  to a new memory. An old relation that names such an id looks supported, so it stays.
 
 ## The digest queue
 

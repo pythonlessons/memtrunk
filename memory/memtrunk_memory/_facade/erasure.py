@@ -48,7 +48,9 @@ async def remove_session_memory(
     """``repositories.session_erasure.remove``. The caller commits.
 
     PostgreSQL can end the transaction because of a deadlock (SQLSTATE 40P01). The caller then
-    runs its whole transaction again."""
+    runs its whole transaction again. On PostgreSQL the erase sets
+    ``plan_cache_mode = force_custom_plan``. The setting stays until the end of the transaction of
+    the caller. It changes no result."""
     clear_on_commit(session).add(user_id)
     return await session_erasure.remove(
         session, user_id=user_id, project=project, session_ids=session_ids

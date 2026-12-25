@@ -26,7 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..repositories import graph
 from ..repositories.erase_guard import try_writer_lock
-from ..repositories.id_sets import id_select, list_pages
+from ..repositories.id_sets import id_select, list_pages, plan_with_values
 from ..shared.models import MemoryEntity, MemoryEntityMention, MemoryRelation, SessionMemory
 from .statement_timeout import apply_worker_statement_timeout, reading_session
 
@@ -141,6 +141,7 @@ async def _delete(sm: Sessions, user_id: str) -> Unused:
                     result.skipped = True
                     return result
                 await apply_worker_statement_timeout(session, _TIMEOUT_MS)
+                await plan_with_values(session)
                 await graph.lock_entity_graph(session, user_id, exclusive=True)
                 relations, mentions, entities = await step(session, user_id, ids)
                 await session.commit()
@@ -155,8 +156,10 @@ async def _count(sm: Sessions, user_id: str) -> Unused:
     unsupported: list[int] = []
     async for ids in _ids(sm, MemoryRelation, user_id):
         async with reading_session(sm, _TIMEOUT_MS) as session:
+            await plan_with_values(session)
             unsupported += await _unsupported(session, user_id, ids)
     async with reading_session(sm, _TIMEOUT_MS) as session:
+        await plan_with_values(session)
         mentions = await session.scalar(
             select(func.count()).select_from(MemoryEntityMention).where(_dead_mention(user_id))
         )

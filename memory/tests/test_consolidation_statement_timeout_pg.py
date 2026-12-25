@@ -1,11 +1,20 @@
-"""Tier-2 integration proof that a SAVEPOINT cannot clobber the worker timeout override.
+"""Live PostgreSQL proof of statement time limits, lock waits and query plans.
 
 Runs ONLY against a live Postgres bed — skipped unless MEMTRUNK_TEST_PG_DIRECT_URL is set:
 
     MEMTRUNK_TEST_PG_DIRECT_URL   direct Postgres (no bouncer)   -> DATABASE_URL
 
-It proves the one thing the SQLite/stub Tier-1 suite cannot: that
-the two Postgres semantics this bug was made of really hold together on a real server.
+The locks and plans of the memory graph:
+
+* A wait for the graph lock or the erase lock has a time limit of its own, and it leaves the
+  statement timeout.
+* A transaction takes the graph lock of a user one time, also after a savepoint rollback.
+* ``entities prune`` waits for a writer of the graph, and it skips a user whose erase runs.
+* A delete and ``entities prune`` get no generic plan for a query over an id set.
+
+A SAVEPOINT cannot clobber the worker timeout override. The first three tests prove one thing
+that the SQLite/stub Tier-1 suite cannot: that the two Postgres semantics this bug was made of
+really hold together on a real server.
 The memory-pool ``after_begin`` listener fires for a SAVEPOINT begin as well as a
 real one, and Postgres does NOT undo a ``SET LOCAL`` issued inside a savepoint when that
 savepoint is RELEASEd — so before the guard, the fail-open GUC savepoint inside
@@ -17,13 +26,47 @@ The effective timeout is read from ``pg_settings.setting`` rather than ``SHOW``:
 renders 120000 as ``2min``, so an assertion on it would compare formatting, not value.
 """
 
+# ruff: noqa: F811 -- the imported fixtures are requested by name
+
 from __future__ import annotations
 
+import asyncio
 import os
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import text
+from sqlalchemy import event, func, select, text
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+
+from memtrunk_memory.admin import projects as admin_projects
+from memtrunk_memory.admin.envelope import AdminCall
+from memtrunk_memory.ingestion import entity_cleanup, mention_pass
+from memtrunk_memory.ingestion.statement_timeout import apply_worker_statement_timeout
+from memtrunk_memory.repositories import erase_guard, graph, lock_wait
+from memtrunk_memory.shared.models import MemoryEntity
+from memtrunk_memory.shared.platform.engine import get_memory_sessionmaker
+from tests import session_erase_support as support
+from tests.erase_race_support import waits_for_a_lock
+from tests.graph_pg_support import (  # noqa: F401 (fixtures)
+    TS,
+    graph_state,
+    new_user,
+    seed,
+    short_timeout,
+)
+from tests.session_erase_support import actor
+from tests.test_entity_orphan_cleanup import (
+    _PROJECT,
+    _entity,
+    _memory,
+    _mention,
+    _relation,
+    _store,
+)
+from tests.test_nearest_semantic_facts_pg import (  # noqa: F401 (fixtures)
+    migrated_url,
+    pg_sessionmaker,
+)
 
 _DIRECT_URL = os.environ.get("MEMTRUNK_TEST_PG_DIRECT_URL")
 
@@ -103,3 +146,305 @@ async def test_the_real_hnsw_guc_savepoint_does_not_clobber_the_worker_override(
         await _apply_worker_statement_timeout(session, _WORKER_TIMEOUT_MS)
         await _apply_hnsw_scan_gucs(session)
         assert await _statement_timeout(session) == str(_WORKER_TIMEOUT_MS)
+
+
+@pytest.mark.parametrize("holder", ["writer", "delete"])
+async def test_a_lock_wait_longer_than_the_statement_timeout_succeeds(
+    pg_sessionmaker, short_timeout, holder
+):
+    user = new_user()
+    memory, _, _ = await seed(user)
+    after: list[str] = []
+
+    async def wait() -> None:
+        async with get_memory_sessionmaker()() as session, session.begin():
+            if holder == "writer":
+                await graph.close_delete(session, {user: [memory]}, ())
+            else:
+                await graph.upsert_entities(session, user_id=user, names=["new"], ts_iso=TS)
+            after.append(await session.scalar(text("SHOW statement_timeout")))
+
+    async with get_memory_sessionmaker()() as session, session.begin():
+        await graph.lock_entity_graph(session, user, exclusive=holder == "delete")
+        task = asyncio.create_task(wait())
+        assert await waits_for_a_lock(pg_sessionmaker, task)
+        await asyncio.wait({task}, timeout=1.5)
+        assert not task.done()
+
+    await task
+    assert after == ["1s"]
+
+
+async def test_the_lock_keeps_a_higher_statement_timeout(pg_sessionmaker):
+    async with get_memory_sessionmaker()() as session, session.begin():
+        await apply_worker_statement_timeout(session, 60_000)
+        await graph.lock_entity_graph(session, new_user())
+        assert await session.scalar(text("SHOW statement_timeout")) == "1min"
+
+
+async def test_a_failed_lock_in_a_savepoint_leaves_the_statement_timeout(
+    pg_sessionmaker, short_timeout, monkeypatch
+):
+    monkeypatch.setattr(lock_wait, "LOCK_WAIT_MS", 1200)
+    user = new_user()
+    async with get_memory_sessionmaker()() as holder, holder.begin():
+        await graph.lock_entity_graph(holder, user, exclusive=True)
+        async with get_memory_sessionmaker()() as session, session.begin():
+            with pytest.raises(Exception, match="statement timeout"):
+                async with session.begin_nested():
+                    await graph.lock_entity_graph(session, user)
+            assert await session.scalar(text("SHOW statement_timeout")) == "1s"
+
+
+@pytest.mark.parametrize("support", ["mention", "relation-source"])
+async def test_the_cleanup_keeps_what_a_writer_of_the_same_time_supports(pg_sessionmaker, support):
+    user = new_user()
+    (live,) = await _store(_memory(userId=user))
+    one, two = await _store(_entity("one", user_id=user), _entity("two", user_id=user))
+    if support == "relation-source":
+        await _store(_relation(one, two, live + 1_000_000, user_id=user))
+
+    async with get_memory_sessionmaker()() as writer, writer.begin():
+        await graph.upsert_entities(writer, user_id=user, names=["one", "two"], ts_iso=TS)
+        task = asyncio.create_task(
+            entity_cleanup.prune(get_memory_sessionmaker(), users=[user], delete=True)
+        )
+        assert await waits_for_a_lock(pg_sessionmaker, task)
+        if support == "mention":
+            await graph.link_mentions(writer, user_id=user, entity_ids=[one, two], memory_id=live)
+        else:
+            await graph.upsert_relation(
+                writer,
+                user_id=user,
+                source_entity_id=one,
+                target_entity_id=two,
+                relation_type="uses",
+                weight=0.5,
+                source_memory_ids=[live],
+                ts_iso=TS,
+            )
+    (result,) = await task
+
+    assert (result.relations, result.mentions, result.entities) == (0, 0, 0)
+    entities, mentions, sources = await graph_state(user)
+    assert set(entities) == {"one", "two"}
+    if support == "relation-source":
+        assert sources == [[live, live + 1_000_000]]
+
+
+async def test_the_cleanup_counts_and_deletes_on_postgresql(pg_sessionmaker):
+    user = new_user()
+    memory, one, two = await seed(user)
+    dead, idle = await _store(_entity("dead", user_id=user), _entity("idle", user_id=user))
+    await _store(
+        _relation(dead, idle, memory + 1_000_000, user_id=user),
+        _mention(dead, memory + 1_000_000, user_id=user),
+    )
+    sm = get_memory_sessionmaker()
+
+    (planned,) = await entity_cleanup.prune(sm, users=[user], delete=False)
+    (done,) = await entity_cleanup.prune(sm, users=[user], delete=True)
+    (again,) = await entity_cleanup.prune(sm, users=[user], delete=True)
+
+    assert (planned.relations, planned.mentions, planned.entities) == (1, 1, 2)
+    assert (done.relations, done.mentions, done.entities) == (1, 1, 2)
+    assert (again.relations, again.mentions, again.entities) == (0, 0, 0)
+    assert set((await graph_state(user))[0]) == {"one", "two"}
+    assert user in [r.user_id for r in await entity_cleanup.prune(sm, users=None, delete=False)]
+
+
+async def test_the_cleanup_skips_a_user_while_an_erase_runs(pg_sessionmaker):
+    user = new_user()
+    await _store(_entity("idle", user_id=user))
+
+    async with get_memory_sessionmaker()() as erase, erase.begin():
+        await erase_guard.lock_for_erase(erase, user)
+        (result,) = await entity_cleanup.prune(get_memory_sessionmaker(), users=[user], delete=True)
+
+    assert (result.skipped, result.entities) == (True, 0)
+    async with get_memory_sessionmaker()() as session:
+        count = select(func.count()).where(MemoryEntity.userId == user)
+        assert await session.scalar(count) == 1
+
+
+async def test_a_project_delete_waits_past_the_statement_timeout_for_a_writer(
+    pg_sessionmaker, short_timeout
+):
+    user = new_user()
+    await seed(user)
+
+    async with get_memory_sessionmaker()() as writer, writer.begin():
+        assert await erase_guard.try_writer_lock(writer, user)
+        call = AdminCall(body={"project": _PROJECT})
+        task = asyncio.create_task(admin_projects.delete_project(actor(user), call))
+        assert await waits_for_a_lock(pg_sessionmaker, task)
+        await asyncio.wait({task}, timeout=1.5)
+        assert not task.done()
+
+    assert (await task).body["deletedMemories"] == 1
+
+
+async def test_the_erase_lock_leaves_the_statement_timeout(pg_sessionmaker, short_timeout):
+    async with get_memory_sessionmaker()() as session, session.begin():
+        await erase_guard.lock_for_erase(session, new_user())
+        assert await session.scalar(text("SHOW statement_timeout")) == "1s"
+
+
+@pytest.fixture
+def lock_statements(pg_sessionmaker) -> list[str]:
+    """Each statement of the engine that takes an advisory lock."""
+    seen: list[str] = []
+
+    def record(conn, cursor, statement, *_args) -> None:
+        if "pg_advisory_xact_lock" in statement:
+            seen.append(statement)
+
+    event.listen(pg_sessionmaker.kw["bind"].sync_engine, "before_cursor_execute", record)
+    return seen
+
+
+async def test_a_transaction_takes_the_graph_lock_of_a_user_one_time(
+    pg_sessionmaker, lock_statements
+):
+    user = new_user()
+
+    async with get_memory_sessionmaker()() as session:
+        for name in ("one", "two"):
+            await graph.upsert_entities(session, user_id=user, names=[name], ts_iso=TS)
+        async with session.begin_nested():
+            await graph.lock_entity_graph(session, user)
+        assert len(lock_statements) == 1
+        await graph.lock_entity_graph(session, user, exclusive=True)
+        await graph.lock_entity_graph(session, new_user())
+        assert len(lock_statements) == 3
+        await session.commit()
+        await graph.lock_entity_graph(session, user)
+
+    assert len(lock_statements) == 4
+
+
+async def test_a_mention_transaction_takes_the_graph_lock_one_time(
+    pg_sessionmaker, lock_statements
+):
+    user = new_user()
+    memories = [_memory(userId=user, content=f"We use Name{n} here.") for n in range(3)]
+    await _store(*memories)
+    names = ("id", "userId", "content", "ts", "enrichedAt", "role", "project", "sessionId")
+    rows = [{name: getattr(row, name) for name in names} for row in memories]
+
+    await mention_pass.link_batch_mentions(get_memory_sessionmaker(), rows)
+
+    # The erase lock has the seed 0, so only the graph lock has this seed.
+    graph_locks = [s for s in lock_statements if f", {graph._LOCK_SEED}))" in s]
+    assert len(graph_locks) == 1
+    assert len((await graph_state(user))[1]) == 3
+
+
+async def test_a_savepoint_rollback_releases_the_lock_and_the_next_call_takes_it_again(
+    pg_sessionmaker, lock_statements
+):
+    user = new_user()
+
+    async with get_memory_sessionmaker()() as session, session.begin():
+        await session.execute(text("SELECT 1"))
+        with pytest.raises(LookupError):
+            async with session.begin_nested():
+                await graph.lock_entity_graph(session, user, exclusive=True)
+                raise LookupError
+        await graph.lock_entity_graph(session, user, exclusive=True)
+        assert len(lock_statements) == 2
+        # PostgreSQL holds it: a writer of the same user waits.
+        writer = asyncio.create_task(_lock_shared(user))
+        assert await waits_for_a_lock(pg_sessionmaker, writer)
+
+    await writer
+
+
+async def _lock_shared(user: str) -> None:
+    async with get_memory_sessionmaker()() as session, session.begin():
+        await graph.lock_entity_graph(session, user)
+
+
+async def test_a_delete_on_a_connection_that_keeps_statements_gets_no_generic_plan(
+    pg_sessionmaker, migrated_url: str
+):
+    user = new_user()
+    await support.add_relations(*(support.relation(user, [n]) for n in range(1, 501)))
+    engine = create_async_engine(migrated_url)  # it keeps its prepared statements
+    settings: list[str] = []
+
+    def record(conn, cursor, statement, *_args) -> None:
+        if "force_custom_plan" in statement:
+            settings.append(statement)
+
+    event.listen(engine.sync_engine, "before_cursor_execute", record)
+    try:
+        async with AsyncSession(engine) as session, session.begin():
+            await session.execute(text("SET LOCAL statement_timeout = 5000"))
+            # Small sets first, on ids that no relation names. The large set comes last.
+            for run in range(8):
+                assert await graph.close_delete(session, {user: [10**9 + run]}, ()) == 0
+            settings.clear()
+            assert await graph.close_delete(session, {user: range(1, 150_001)}, ()) == 500
+            # One time for the look and for the release of one delete.
+            assert len(settings) == 1
+            # The pattern is a parameter, so that this statement does not match itself.
+            plans = text(
+                "SELECT generic_plans, custom_plans FROM pg_prepared_statements "
+                "WHERE statement LIKE :pattern"
+            )
+            found = await session.execute(plans, {"pattern": "%json_array_elements%LIMIT%"})
+            (runs,) = found.all()
+    finally:
+        await engine.dispose()
+
+    assert tuple(runs) == (0, 9)
+
+
+@pytest.fixture
+def unplanned(pg_sessionmaker) -> list[str]:
+    """Each id set query that runs before its transaction has ``plan_cache_mode`` set."""
+    planned: list[bool] = []
+    found: list[str] = []
+
+    def begin(conn) -> None:
+        planned.clear()
+
+    def record(conn, cursor, statement, *_args) -> None:
+        if "force_custom_plan" in statement:
+            planned.append(True)
+        elif not planned and ("unnest(" in statement or "json_array_elements(" in statement):
+            found.append(statement)
+
+    engine = pg_sessionmaker.kw["bind"].sync_engine
+    event.listen(engine, "begin", begin)
+    event.listen(engine, "before_cursor_execute", record)
+    return found
+
+
+@pytest.mark.parametrize("delete", [False, True], ids=["count", "delete"])
+async def test_the_cleanup_plans_each_id_set_query_with_its_values(
+    pg_sessionmaker, unplanned, delete
+):
+    user = new_user()
+    memory_id, _, _ = await seed(user)
+    dead, idle = await _store(_entity("dead", user_id=user), _entity("idle", user_id=user))
+    await _store(_relation(dead, idle, memory_id + 1_000_000, user_id=user))
+
+    (result,) = await entity_cleanup.prune(pg_sessionmaker, users=[user], delete=delete)
+
+    assert (result.relations, result.entities) == (1, 2)
+    assert unplanned == []
+
+
+async def test_the_session_erase_plans_each_id_set_query_with_its_values(
+    pg_sessionmaker, unplanned
+):
+    user = new_user()
+    (memory_id,) = await support.add(support.memory(user))
+    await support.add_relations(support.relation(user, [memory_id]))
+
+    counts = await support.erase(user)
+
+    assert (counts["session_memory"], counts["memory_relation"]) == (1, 1)
+    assert unplanned == []

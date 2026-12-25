@@ -1,13 +1,11 @@
 """Repository for the memory knowledge graph: MemoryEntity,
 MemoryEntityMention, MemoryRelation.
 
-Writes come from enrichment (entities + mentions) and the LLM-digest consolidation
-pass (relations), userId-scoped (no cross-user oracle). Each path that deletes memory rows
-removes their mentions, and then calls ``close_delete``. It takes the deleted rows out of the
-sources of the relations. A relation with no remaining source goes. It then reconciles the
-entities.
-The reads for the /api/memory graph views live in the sibling stats.py (a separate
-repository).
+Writes come from enrichment (entities + mentions) and the LLM-digest consolidation pass
+(relations), userId-scoped (no cross-user oracle). Each path that deletes memory rows removes
+their mentions, and then calls ``close_delete``. It takes the deleted rows out of the sources of
+the relations. A relation with no remaining source goes. It then reconciles the entities.
+The reads for the /api/memory graph views live in the sibling stats.py (a separate repository).
 
 Lock order on PostgreSQL. One advisory lock covers the graph of one user. ``upsert_entities``
 takes it shared. ``release_relations``, ``delete_relations`` and ``reconcile_entities`` take it
@@ -60,7 +58,7 @@ from sqlalchemy.orm import SessionTransaction
 from ..shared.models import MemoryEntity, MemoryEntityMention, MemoryRelation, SessionMemory
 from ..shared.entities import normalize_entity
 from ..shared.text_scrub import is_only_redaction
-from .id_sets import id_select, list_pages, naming
+from .id_sets import id_select, list_pages, naming, plan_with_values
 from .lock_wait import wait_for_lock
 
 _ID_CHUNK = 500  # asyncpg limits the bind parameters of one statement
@@ -321,6 +319,14 @@ async def release_relations(
     """
     if not gone_ids:
         return 0, set()
+    await plan_with_values(session)
+    return await _release(session, user_id, gone_ids)
+
+
+async def _release(
+    session: AsyncSession, user_id: str, gone_ids: Collection[int]
+) -> tuple[int, set[tuple[str, int]]]:
+    """``release_relations`` for a caller that sent ``plan_with_values``."""
     # A writer can add a source to a relation, so the lock comes before the first read.
     await lock_entity_graph(session, user_id, exclusive=True)
     gone = set(gone_ids)
@@ -348,7 +354,10 @@ async def release_relations(
                     "createdAt": min(alive[i].enrichedAt for i in sources),
                 }
             )
-        await session.execute(update(MemoryRelation), kept)
+        # An empty list must not reach ``execute``. SQLAlchemy 2 does not promise to send no
+        # statement for it.
+        if kept:
+            await session.execute(update(MemoryRelation), kept)
     if not unsupported:
         return 0, set()
     return await delete_relations(
@@ -443,6 +452,9 @@ async def close_delete(
     """
     pending = set(touched)
     users = {user_id for user_id, _ in pending}
+    if any(gone.values()):
+        # One time for the look and for each release. See ``id_sets.naming``.
+        await plan_with_values(session)
     for user_id, ids in gone.items():
         if user_id not in users and ids:
             found = naming(session, MemoryRelation.id, MemoryRelation.sourceMemoryIds, ids)
@@ -453,9 +465,10 @@ async def close_delete(
         await lock_entity_graph(session, user_id, exclusive=True)
     removed = 0
     for user_id in sorted(users):
-        count, endpoints = await release_relations(session, user_id, gone.get(user_id, ()))
-        removed += count
-        pending |= endpoints
+        if ids := gone.get(user_id):
+            count, endpoints = await _release(session, user_id, ids)
+            removed += count
+            pending |= endpoints
     # After the relations, so that a deleted relation does not keep its endpoints.
     await reconcile_entities(session, pending)
     return removed

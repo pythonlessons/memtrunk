@@ -950,7 +950,8 @@ async def update_embedding(
     """Replace one row's vector + model stamp (re-embed sweep; caller commits).
 
     The write matches *content*, the text that was embedded. An erase can free the id while the
-    embedder runs, and SQLite gives it to a new row, which keeps its own vector.
+    embedder runs. A SQLite file with no table rebuild yet (shared/platform/sqlite_ids.py) can
+    give that id to a new row, which keeps its own vector.
 
     A successful embed is the self-healing reset — clears any prior
     embed-failure quarantine state (embedAttempts/embedNextAttemptAt/embedLastError)

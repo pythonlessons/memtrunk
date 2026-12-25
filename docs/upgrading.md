@@ -159,6 +159,9 @@ This page lists the changes that need action when you upgrade.
 - **The secret scrub covers more text.** New digests, facts, procedures, roll-ups, agent reports and
   graph names can show `***redacted***`. Rows that are already stored do not change. See
   [Secrets in stored memories](how-it-works.md#secrets-in-stored-memories).
+- **A replayed turn with an encoded secret can be stored a second time.** A turn without a `turn_id`
+  that holds a secret behind an encoded border gets a new dedup key, because the key hashes the
+  scrubbed text. A replay of such a turn from before the upgrade is stored a second time.
 
 ## Local engine and hooks
 

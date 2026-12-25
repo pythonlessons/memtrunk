@@ -180,8 +180,9 @@ async def test_doc_hash_and_delete_statements_avoid_is_not_distinct_from(project
     await delete_knowledge_path(
         RecordingSession(), doc_path="doc.md", user_id="u1", project=project
     )
-    # The hash read, the row delete, its three child deletes and the look for a relation.
-    assert len(executed) == 6
+    # The hash read, the row delete, its three child deletes, the plan setting and the look for a
+    # relation.
+    assert len(executed) == 7
     expected = "project IS NULL" if project is None else "session_memory.project = "
     statements = [str(stmt.compile(dialect=postgresql.dialect())) for stmt in executed]
     for sql in statements:
@@ -189,7 +190,7 @@ async def test_doc_hash_and_delete_statements_avoid_is_not_distinct_from(project
         if "session_memory" in sql and "project" in sql:
             assert expected in sql
     # The read and the row delete are scoped to the project. The child deletes go by row id.
-    assert [expected in sql for sql in statements] == [True, True, False, False, False, False]
+    assert [expected in sql for sql in statements] == [True, True] + [False] * 5
 
 
 def _doc(path: str, *, project: str | None = "/w/proj", kind: str = "content") -> DocSyncRow:

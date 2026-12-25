@@ -6,8 +6,8 @@ becomes a row of its own in the tier ``restated``, closed behind the fact. No se
 decay reads that tier.
 
 Each delete of a fact calls ``hand_over`` first, in the same transaction, so a restatement takes
-the place of the fact. SQLite gives a deleted id to a new row, and an erase can commit during a
-model call. So a writer checks the identity of each row that it folded into or retired before it
+the place of the fact. A SQLite file with no table rebuild yet (shared/platform/sqlite_ids.py) can
+give a deleted id to a new row, and an erase can commit during a model call. So a writer checks the identity of each row that it folded into or retired before it
 commits (``require_targets``). It stores nothing when one is gone. The model calls run before the
 write transaction. So a fold reads its row again, and a retirement closes a latest row only
 (``retire_latest``).
@@ -320,11 +320,18 @@ async def hand_over(session: AsyncSession, user_id: str, doomed: Select[tuple[in
         SessionMemory.supersededBy,
         SessionMemory.reinforcements,
     )
-    statement = select(*columns).where(
-        SessionMemory.userId == user_id,
-        SessionMemory.tier == MEMORY_RESTATED_TIER,
-        SessionMemory.supersededBy.in_(doomed),
-        SessionMemory.id.not_in(doomed),
+    # An anti join. PostgreSQL reads the doomed set of a NOT IN again for each row when the set
+    # does not fit in work_mem.
+    gone = doomed.subquery()
+    statement = (
+        select(*columns)
+        .outerjoin(gone, gone.c.id == SessionMemory.id)
+        .where(
+            SessionMemory.userId == user_id,
+            SessionMemory.tier == MEMORY_RESTATED_TIER,
+            SessionMemory.supersededBy.in_(doomed),
+            gone.c.id.is_(None),
+        )
     )
     if not (heirs := (await session.execute(statement)).all()):
         return

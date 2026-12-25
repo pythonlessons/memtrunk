@@ -158,10 +158,13 @@ async def total(model: Any, user: str) -> int:
 
 
 async def refused(user: str, *, conflicts: int = 1) -> None:
-    """The erase of s1 refuses, and no memory row and no relation of *user* changes."""
+    """The erase of s1 refuses, and no memory row and no relation of *user* changes. The caller
+    commits after the refusal, so a write before the last check would stay."""
     before = await memory_ids(user), await _relation_states(user)
-    with pytest.raises(SessionErasureConflict) as error:
-        await erase(user)
+    async with get_memory_sessionmaker()() as session:
+        with pytest.raises(SessionErasureConflict) as error:
+            await session_erasure.remove(session, user_id=user, project=PROJECT, session_ids=["s1"])
+        await session.commit()
     assert error.value.count == conflicts
     assert (await memory_ids(user), await _relation_states(user)) == before
 
@@ -325,7 +328,8 @@ async def each_relation_keeps_its_remaining_sources() -> None:
         relation(user, [erased, late], tvalid=None),
         relation(user, [late, MISSING]),
     )
-    (theirs,) = await add_relations(relation(other, [erased, foreign]))
+    # The other user names the erased row and also a row of *user* that stays.
+    (theirs,) = await add_relations(relation(other, [erased, foreign, late]))
 
     assert (await erase(user))["memory_relation"] == 2
 
@@ -343,5 +347,7 @@ async def each_relation_keeps_its_remaining_sources() -> None:
     )
     assert (left[undated].tvalid, left[undated].createdAt) == (None, stamp(6))
     assert (left[untouched].weight, left[untouched].sourceMemoryIds) == (0.9, [late, MISSING])
-    assert (await relations(other))[theirs].sourceMemoryIds == [erased, foreign]
+    stays = (await relations(other))[theirs]
+    assert (stays.sourceMemoryIds, stays.weight) == ([erased, foreign, late], 0.9)
+    assert (stays.tvalid, stays.createdAt) == (stamp(20), stamp(20))
     assert await memory_ids(other) == {foreign}

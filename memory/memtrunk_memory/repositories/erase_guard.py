@@ -145,9 +145,10 @@ async def surviving(
     """The ids of the ``session_memory`` *rows* that still name the row that the worker read.
 
     A row survives when its id exists for the user and each identity column that it carries has
-    the same value. SQLite gives a deleted id to a new row, so the id alone proves nothing. An
-    id that two rows name survives only when both rows do. No row survives while an erase of the
-    user runs. A row with the hidden subagent marker survives only with *with_hidden*.
+    the same value. A SQLite file with no table rebuild yet (shared/platform/sqlite_ids.py) can
+    give a deleted id to a new row, so the id alone proves nothing. An id that two rows name
+    survives only when both rows do. No row survives while an erase of the user runs. A row with
+    the hidden subagent marker survives only with *with_hidden*.
     """
     if not rows or not await try_writer_lock(session, user_id):
         return set()
@@ -175,8 +176,8 @@ async def shown_fact_rows(
 ) -> list[Mapping[Any, Any]]:
     """The latest facts and procedures of *user_id* that a prompt shows, as the *shown* rows of
     ``require_sources``, so an erase of one discards the result. *contents* maps the id of each to
-    the text that was read. SQLite gives a deleted id to a new row, so a row with another text is
-    left out."""
+    the text that was read. A SQLite file with no table rebuild yet (shared/platform/sqlite_ids.py) can
+    give a deleted id to a new row, so a row with another text is left out."""
     columns = [getattr(SessionMemory, name) for name in _IDENTITY]
     statement = select(SessionMemory.id, *columns).where(
         SessionMemory.userId == user_id,
