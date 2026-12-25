@@ -467,8 +467,26 @@ The overview of the waiting work counts each turn under the same project, and it
 by the same Deep memory rule.
 
 The worker finds the earlier turn among the stored turns and digests. So a turn with no project can
-move to the project before it when the rows of its project are gone. An erase of that project does
-this, and so does the expiry of read turns that gave no digest.
+move to the project before it when the rows of its project are gone. The expiry of read turns that
+gave no digest can do this.
+
+**An erase of a project takes these turns.** A project delete also deletes the waiting turns with no
+project that belong to the project. A session removal does the same in the sessions that you name.
+A turn waits until a digest reads it, also a turn that a digest withheld and a turn in the archive.
+The delete is final.
+
+- The stored turns, the archived turns and the captured turns with no memory row decide the project
+  of a turn.
+- A digest run places a turn by the stored turns only. So a captured turn with no memory row places
+  nothing there. When the stored turns put a turn in the erased project and the captured turns name
+  another one, the erase writes that other project on the turn. It deletes nothing of it.
+- A turn that a digest read stays in the group with no project.
+- An erase names one project key. The turns of a linked key stay, and so do the turns that they place.
+- The session list of a project counts these turns in the sessions that it lists. The project counts
+  include them too. The group with no project also counts them, because its erase deletes them. So
+  the project counts can add up to more than the number of memories.
+- When the read of these turns for a count fails or takes more than about 2 seconds, the count
+  shows the stored turns only, and the service logs the type of the error.
 
 **A dead job gets later chances.** A job is dead after `consolidationDeadLetterThreshold` failures.
 It becomes claimable again when its delay is over. The delay is
@@ -529,8 +547,10 @@ that member. These limits apply:
 covers it. A turn of a project with Deep memory off never gets a digest. It now expires by
 `memoryRetentionDays`, `memoryRetentionMode` and `memoryRetentionAction`, like any other turn. A
 turn with no project expires with the project that it belongs to, and one that belongs to none
-expires too. In a session of several projects, one sweep expires the turns of the oldest closed one,
-and the later ones wait until that one has nothing left.
+expires too. In a session of several projects, one sweep expires the old turns of each closed one.
+A failed read or delete for one user keeps the turns of that user, and the sweep goes on with the
+other users. It stops the reads after 5 failures in a row, and the next sweep tries again. The sweep
+then raises the first error, so the worker counts the failed tick.
 These turns stay:
 
 - A turn whose job waits for another reason, such as no summarizer, a spend cap or a fault.
@@ -680,9 +700,36 @@ that id can be enriched, so the search of the backlog starts above it.
 - It also searches again after a change of `memoryMinContentChars`, of a per-project recall switch,
   of a user record that the host pushes or of the record of a `migrate-from-gateway` copy. A copy
   that fails leaves no record, so restart the service after it.
+- It also searches again after a change of `memoryRetentionDays`, `memoryRetentionMode` or
+  `memoryConsolidationEnabled`.
 - A turn can become enrichable again because its memory row or its archive row was deleted. The
   worker does not see this until the next search of the whole inbox. The retention of captured
   turns can delete the turn before that.
+
+**Enrichment does not make a deleted row again.** A captured turn can outlive its memory row,
+because `memoryCaptureRetentionDays` is a window of its own. So the worker skips a turn with no
+memory row when the retention sweep would delete the new row again. A turn is skipped when it is
+old:
+
+- In `calendar-days` mode, it is older than `memoryRetentionDays`.
+- In `active-days` mode, its user and project have at least `memoryRetentionDays` active days, and
+  the turn is older than the newest `memoryRetentionDays` of them.
+
+With consolidation on, the sweep deletes a turn only after a digest covers it. So an old turn is
+skipped only when no digest reads it, or when a digest covers it. No digest reads a turn with no
+session id, a turn of untrusted origin, a turn of a subagent or the text of a client program. The
+worker finds such a text by its first words. A text behind an injected block, such as a
+`<system-reminder>`, or behind a no-break space can still get its row again. A digest covers a turn
+when it belongs to the same session and project and is as new as the turn. For a turn with no
+project, a digest of any project of the session counts. A late turn that is older than such a digest
+counts as covered, also when no digest read it.
+
+The worker never skips an imported turn or a turn of a role other than user and assistant. It skips
+no turn with a registered retention hold, with a window or a mode that the sweep refuses, or after a
+failed read of the windows. A window that reaches back before 1970, such as the default, skips no
+turn and runs no statement. It keeps the active days for up to 10 minutes, and each sweep drops them.
+The local engine runs no retention sweep, so it skips no turn. A longer window makes a skipped turn
+enrichable again.
 
 ### Subagent turn facts
 

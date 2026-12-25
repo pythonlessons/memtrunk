@@ -19,6 +19,7 @@ from memtrunk_memory.shared.text_scrub import (
     scrub_secret_shapes,
     scrub_secrets_text,
 )
+from tests import _cpu_ratio as cpu_ratio
 
 HEX32_DOTTED = "ab12" * 8 + "." + "z" * 20
 JWT_LIKE = "eyJ" + "a" * 20 + "." + "b" * 30 + "." + "c" * 30
@@ -548,11 +549,9 @@ def test_the_documented_gaps_stay_gaps() -> None:
 
 
 SCALE_DOWN = 4
-MAX_TIME_RATIO = 8.0
-TIMING_FLOOR_SECONDS = 0.002
+MAX_TIME_RATIO = cpu_ratio.MAX_RATIO
 MIN_SMALL_SECONDS = 0.03
 MAX_DOUBLINGS = 6
-HANG_CEILING_SECONDS = 30.0
 TIMING_RUNS = 4
 
 Builder = Callable[[int], str]
@@ -576,21 +575,22 @@ def scaling_measure(
 
     Both inputs come from one builder, so they share a shape and differ only in size. Linear work
     gives a ratio near 4 and quadratic work a ratio near 16. The ratio divides by the small time
-    or by ``TIMING_FLOOR_SECONDS``, whichever is larger, so a run too fast to time cannot give a
+    or by ``cpu_ratio.FLOOR_SEC``, whichever is larger, so a run too fast to time cannot give a
     huge ratio.
 
     Each time is the fastest of its runs. The runs of the two sizes alternate: a round takes
     ``SCALE_DOWN`` small runs and one large run, because a small run costs about a quarter of a
-    large one. A slow burst of the host, such as a busy neighbor on a shared runner, then covers
-    the runs of one round at most. Three small runs in a row would sit inside one burst, and the
-    inflated small time would hide quadratic growth.
+    large one. ``cpu_ratio.settle`` runs ``TIMING_RUNS`` rounds, and more while the ratio is too
+    high. A short slow burst of a shared host then does not decide the ratio. Three small runs in a
+    row would sit inside one burst, and the inflated small time would hide quadratic growth.
     """
     small_text, large_text = build(count // SCALE_DOWN), build(count)
-    small, large = [], []
-    for _ in range(TIMING_RUNS):
-        small += [_cpu_seconds(scrub, small_text) for _ in range(SCALE_DOWN)]
-        large.append(_cpu_seconds(scrub, large_text))
-    return min(small), min(large), min(large) / max(min(small), TIMING_FLOOR_SECONDS)
+
+    def one_round() -> tuple[float, float]:
+        small = min(_cpu_seconds(scrub, small_text) for _ in range(SCALE_DOWN))
+        return small, _cpu_seconds(scrub, large_text)
+
+    return cpu_ratio.settle(one_round, TIMING_RUNS)
 
 
 def calibrated_count(build: Builder, scrub: Callable[[str], object], start: int = 8_000) -> int:
@@ -615,17 +615,17 @@ def assert_scales_linearly(
 ) -> None:
     """Fail when the time grows much faster than the size, or when one scrub looks hung.
 
-    A ratio under ``MAX_TIME_RATIO`` (8) passes. Linear work stays near 4 and a noisy run stays
-    under 8. Quadratic work reaches 16, so it fails. The test first raises *count* until the small
-    input takes ``MIN_SMALL_SECONDS``, so noise cannot decide the ratio. The wall clock is not used
-    and no absolute bound depends on the CPU, apart from the loose hang ceiling that no runner
-    comes near.
+    A ratio under ``MAX_TIME_RATIO`` (8) passes. Linear work stays near 4, and ``scaling_measure``
+    repeats a noisy run. Quadratic work reaches 16, so it fails. The test first raises *count*
+    until the small input takes ``MIN_SMALL_SECONDS``, so noise cannot decide the ratio. The wall
+    clock is not used and no absolute bound depends on the CPU, apart from the loose hang ceiling
+    that no runner comes near.
     """
     count = calibrated_count(build, scrub, count)
     small, large, ratio = scaling_measure(build, count, scrub)
     detail = f"{small:.4f}s at {count // SCALE_DOWN}, {large:.4f}s at {count}, ratio {ratio:.1f}"
     assert ratio < MAX_TIME_RATIO, detail
-    assert large < HANG_CEILING_SECONDS, detail
+    assert large < cpu_ratio.HANG_CEILING_SEC, detail
 
 
 WIDENED_CASES = [

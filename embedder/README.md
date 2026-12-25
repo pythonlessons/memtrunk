@@ -45,6 +45,8 @@ requests. A failed load can be tried again after a cooldown of 5 seconds. The ne
 | `failed` | `false` | `degraded` | The last load failed. A probe after the cooldown starts the next try and still answers `failed`. |
 | `disabled` | `false` | `degraded` | `MEMORY_EMBEDDING_PROVIDER` is `none`. No load starts. |
 
+- The memory service records no outage alert for a `disabled` embedder, because this setup is
+  deliberate. It counts no failed sample for it, but still stores the sample as `unhealthy`.
 - `/healthz` and `/metrics` do not wait. While the model is not loaded, `/healthz` answers `200`
   and `/metrics` reports the embedder as not ready. A later probe reports the loaded model.
 - `/embed` waits for the shared load. It answers `503` if the model is still unavailable. A client

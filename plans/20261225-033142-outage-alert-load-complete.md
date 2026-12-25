@@ -62,4 +62,3 @@ The merge follows only if CI passes, the host reports the PR mergeable and no pr
 |---|---|---|---|---|---|---|
 | An embedder with provider none can raise an outage alert | bug | LOW | guarded | `memory/memtrunk_memory/clients/embedder_client.py:391` | ghcp-dedupe-9ba5fa69cb72 | https://github.com/pythonlessons/memtrunk/issues/165 |
 | A long first model load can make the first compose start fail | debt | LOW | guarded | `docker-compose.yml:36` | ghcp-dedupe-58fa8fefe92e | https://github.com/pythonlessons/memtrunk/issues/166 |
-| Framework gap: reviewer-rejection in skills/implementation-workflow/SKILL.md | debt | LOW | guarded | `skills/implementation-workflow/SKILL.md:1` | ghcp-dedupe-8fc951d5e9c5 | https://github.com/pythonlessons/ghcp-agent/issues/973 |

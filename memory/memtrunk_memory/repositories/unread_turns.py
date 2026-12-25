@@ -17,7 +17,7 @@ from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
 from itertools import batched
-from typing import Final
+from typing import Any, Final
 
 from sqlalchemy import ColumnElement, Subquery, and_, case, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -53,7 +53,7 @@ def unread_turns(user_id: str, session_ids: Sequence[str]) -> ColumnElement[bool
     )
 
 
-def placed_turns(user_id: str, session_ids: Sequence[str]) -> Subquery:
+def placed_turns(user_id: str, session_ids: Sequence[str], *, history: Any = None) -> Subquery:
     """The unread turns of the sessions, each with ``placed``: the project that it belongs to.
 
     ``placed`` comes from one pass over each session, never from a search for each turn. A count
@@ -63,9 +63,12 @@ def placed_turns(user_id: str, session_ids: Sequence[str]) -> Subquery:
 
     Do not join this subquery to the table, also not with ``IN``. With old statistics PostgreSQL
     then runs the pass one time for each turn.
+
+    *history* replaces the table with other columns of the same names. Its ``inbox`` and ``seq``
+    columns order the rows of one time.
     """
-    row = aliased(SessionMemory)
-    order = (row.ts, row.id)
+    row: Any = aliased(SessionMemory) if history is None else history
+    order = (row.ts, row.id) if history is None else (row.ts, row.inbox, row.seq)
     unread = and_(row.tier == "working", row.consolidatedAt.is_(None))
     subagent = func.coalesce(row.sessionKind, "").in_(MEMORY_NON_PROMOTABLE_SESSION_KINDS)
     places = and_(row.project.is_not(None), row.role.in_(_PLACING_ROLES), ~subagent)
