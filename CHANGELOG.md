@@ -90,6 +90,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- A user purge now also deletes the add-on rows that a hook stored from a turn, a memory or an injection event while the purge ran. On SQLite, a new memory no longer gets the id of a deleted memory.
+  - The purge calls `erase_user` of the erasure provider three times, so a provider must be safe to repeat. A turn, a memory or an event that arrives after the purge drained its table stays until the next purge.
+  - Each batch of memories deletes its chunks, concepts and entity mentions in the same transaction.
+  - An existing SQLite file gets a rebuilt memory table. A start does it for a database of 4 MB or less, and a larger one needs `db upgrade`. See the [upgrade notes](docs/upgrading.md#upgrade-notes).
 - On PostgreSQL an erase now reaches the saved recall blocks of each process, not only of the process that runs it. The erase stores a mark, and a process reads the marks before it sends a saved block again. A host that deletes memory rows itself calls `clear_saved_blocks_on_commit`. SQLite does not change. See [Saved recall blocks and erases](memory/README.md#saved-recall-blocks-and-erases).
   - A host that calls `run_hop` itself: on PostgreSQL, pass the `sources` object of `run_hop` to `append_hop_entry`. A hop that is saved without it makes the next request of the session drop its saved blocks and run its own recall. See the [upgrade notes](docs/upgrading.md#upgrade-notes).
 - The scale benchmark now stops with a clear error when the embedder `/healthz` answer is not a JSON object. Before, it stopped with an `AttributeError` traceback.
