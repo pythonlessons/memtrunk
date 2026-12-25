@@ -58,6 +58,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The chunk backfill now honors `memoryEnrichmentThrottleMs`. It waits after each memory that it splits. The admin default of this setting is 200 ms, and chunk vectors are on by default, so a default install now waits 200 ms for each of these memories. The pause is off when the admin key and `MEMORY_ENRICHMENT_THROTTLE_MS` are both 0.
 - On PostgreSQL, a dense search with a full connection pool now fails after one wait. Before, it could wait a second time and then answer. That recall then returns no memories.
 - With project sharing, a shared item of `memory_recall` names the project of the request. A `knowledgeType` of a shared row that is not a known type is left out. See [Project sharing](memory/README.md#project-sharing).
+- The health probe of memory now returns `embedderState`, as the embedder sends it, or `None` when there is none. While the state is `loading`, the embedder alert needs 10 failed checks in a row, or `embedderHealthMinConsecutiveFailures` if that value is higher. Before, a retry of the model load alerted at the knob value. The first load at embedder startup alerts as before, because `/healthz` does not answer until it ends. The probe status does not change.
+- The embedder outage alert now says `A model load still runs.` when the embedder reports `loading`. A long first load gives no answer, so the alert treats it as an outage. See [A long first load](embedder/README.md#a-long-first-load).
 
 ### Added
 
@@ -87,6 +89,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- The scale benchmark now stops with a clear error when the embedder `/healthz` answer is not a JSON object. Before, it stopped with an `AttributeError` traceback.
+- The scale benchmark now stops with a clear error when `MEMORY_EMBEDDER_URL` is not a valid URL. Before, such a URL could stop it with a traceback. The error does not show the URL.
+- The scale benchmark also stops with a clear error when `/healthz` has no model name in `model`, or a `version` that is not a string. With the reranker on, the same applies to `rerankerModel`. Before, it stopped with a traceback or took the wrong value.
+- An embedder whose `/healthz` answer is not a JSON object now shows as unhealthy, with an error text. Before, such an answer made the connection test fail. Each background health check also stopped at that embedder and skipped the embedders after it.
+- A test of the sharded benchmark launcher no longer leaves its stub spend watcher running. The stub now exits within about one second after pytest removes its folder.
 - The digest no longer reads user turns that a client program wrote, such as helper prompts and continuation texts. They add no source, no importance and no event time to a digest. They stay stored and searchable, and retention can expire them. A turn that a person typed and that starts like one of these texts is not digested either.
 - A Deep memory switch now holds for linked projects and their subfolders. Before, a project that was off under its git key was still digested under a linked path when a parent folder or the admin default was on. This covers the digest, the mining of old digests, the agent reports and the subagent turn facts, with `AUTH_ENABLED` on or off.
 - A recall switch that is off now holds for linked projects and their subfolders. A project that is off under its git key is now off under each linked directory too, unless the directory has a nearer setting. Recall, live sessions, project sharing and `memory_status` follow this rule for the project of the request. `memory_entities` and `memory_graph` follow it for the project that the call names. A saved block of a session can still hold rows of such a project, and the enrichment of new turns still reads each project key alone. See [The digest queue](memory/README.md#the-digest-queue) ([issue 149](https://github.com/pythonlessons/memtrunk/issues/149)).
@@ -115,6 +122,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A digest that fails or waits for a retry now adds the spend of its model calls to the daily spend caps. This covers a stall, the time limit of a session, a cancel, a refused reply and a server error. Before, these calls did not count, so a user could pass a cap. If the cost of a call is unknown, the charge is at least the estimate of the digest, not the sum of all calls. A call that never got a connection to the server counts as zero.
 - A write that rolls back now keeps the spend of its duplicate check call. This covers a digest, the facts of an agent report, the turn facts of a subagent and the fact mining of digests. Before, the rollback could remove this spend.
 - The tests that use two slow benchmark smoke fixtures (`smoked` and `launched`) now have a time limit of 300 seconds. Before, the setup could pass the limit of 120 seconds and fail all their users.
+- A slow first model load no longer fails the first `docker compose up`. The healthcheck of `memtrunk-embedder` now has a `start_period` of 600 seconds, not 120. A failed load that leaves the embedder unhealthy is now reported later, after about 11 minutes and not about 3. See [Docker Compose](docs/self-hosting.md#docker-compose).
 
 ## [0.9.1] - 2026-12-23
 

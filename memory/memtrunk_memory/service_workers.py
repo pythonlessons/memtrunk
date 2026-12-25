@@ -199,6 +199,7 @@ async def _alert_on_health(
             consecutive_failures=failures,
             last_error=health["lastError"],
             checked_at=checked_at,
+            embedder_state=health.get("embedderState"),
         )
     except Exception as exc:  # noqa: BLE001 — an alert fault must not stop the sampler
         await session.rollback()

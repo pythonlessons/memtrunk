@@ -1029,9 +1029,9 @@ def stub_launcher(tmp_path: Path) -> Path:
         """
 case " $* " in *" --watch-once "*) exit 0 ;; esac
 case " $* " in
-  *" --watch-spend "*)
+  *" --watch-spend "*)  # The loop also ends when pytest removes this script before STOP is seen.
     [ "${FAKE_WATCHER:-good}" = never ] && exit 0
-    while [ ! -e "$LOGS/STOP" ]; do date >"$LOGS/watch.heartbeat"; sleep 1; done
+    while [ -e "$0" ] && [ ! -e "$LOGS/STOP" ]; do date >"$LOGS/watch.heartbeat"; sleep 1; done
     ;;
 esac
 exit 0
@@ -1054,9 +1054,9 @@ def test_the_launcher_starts_the_watcher_first_and_waits_for_its_heartbeat(
     tmp_path: Path,
 ) -> None:
     launcher = stub_launcher(tmp_path)
-    done = start_stub(tmp_path, launcher, "good")
     logs = tmp_path / "logs"
     try:
+        done = start_stub(tmp_path, launcher, "good")
         assert done.returncode == 0, done.stderr
         assert "started 2 shards" in done.stdout
         assert (logs / "watch.heartbeat").is_file()
