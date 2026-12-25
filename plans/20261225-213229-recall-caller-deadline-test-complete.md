@@ -34,6 +34,9 @@ Test gate: targeted (2 tests), full suite left to the MR pipeline
 
 - The 20 s guards of the test still limit a very slow runner.
 - PR 246 removes the test next to this one. The PR that merges second can need a small conflict fix.
+- The first full pipeline failed in one job, `memory (py3.12)`. One test failed: `test_an_erase_over_several_batches_takes_each_turn[session]`.
+- That test counts with a real time limit. The log showed a `TimeoutError`. This task does not touch that code. It passed for Python 3.13 and 3.14.
+- A new commit starts a new pipeline. The run merges only when every check of that pipeline passes.
 - PR 246 had failed CI jobs when this run started. The log showed the repository hygiene guard. This task does not change that branch.
 
 **Follow-ups:**
@@ -42,5 +45,6 @@ Test gate: targeted (2 tests), full suite left to the MR pipeline
 |---|---|---|---|---|---|---|
 | Remove the unused MAX_MS constant of the recall places test | debt | LOW | guarded | memory/tests/test_recall_places.py:58 | ghcp-dedupe-1c73fb0fb06e | https://github.com/pythonlessons/memtrunk/issues/249 |
 | Check that a search after a place wait gets only the remaining caller time | debt | LOW | guarded | memory/tests/test_recall_places_deadline.py:47 | ghcp-dedupe-84071dc098c9 | https://github.com/pythonlessons/memtrunk/issues/250 |
+| The waiting turns count test can fail on a slow runner | bug | LOW | guarded | memory/tests/test_erase_of_waiting_turns.py:220 | ghcp-dedupe-62d7bc45875f | https://github.com/pythonlessons/memtrunk/issues/253 |
 
 **Knowledge base:** no update is needed. The project has no knowledge-base folder.
