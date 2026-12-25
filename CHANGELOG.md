@@ -95,6 +95,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - One retention sweep now expires the old turns of each closed project of a session. Before, the later projects waited for the oldest one.
   - Enrichment no longer makes a memory row again after retention deleted it. This happened with a `memoryRetentionDays` below `memoryCaptureRetentionDays`. See [The enrichment tick](memory/README.md#the-enrichment-tick).
   - A failed read or delete for one user no longer stops the expiry of parked turns for all users. The tick still counts as failed.
+- The Docker Compose steps now say what to do when the embedder does not become healthy and its log shows no error. They check for a container that restarts and for a download that still runs. See [Docker Compose](docs/self-hosting.md#docker-compose).
 - A user purge now also deletes the add-on rows that a hook stored from a turn, a memory or an injection event while the purge ran. On SQLite, a new memory no longer gets the id of a deleted memory.
   - The purge calls `erase_user` of the erasure provider three times, so a provider must be safe to repeat. A turn, a memory or an event that arrives after the purge drained its table stays until the next purge.
   - Each batch of memories deletes its chunks, concepts and entity mentions in the same transaction.
@@ -151,6 +152,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The test that expects no push without an embedder endpoint now fails when an endpoint is configured. ([#198](https://github.com/pythonlessons/memtrunk/issues/198))
 - A test of the reranker switch push can now fail. It checks that an empty embedder URL sends no request. Before, it also passed with a real URL.
 - The memory service records no outage alert for an embedder with `MEMORY_EMBEDDING_PROVIDER=none`. Before, such an embedder raised one as if it had failed. This needs an embedder service of version 1.13.0 or newer ([issue 165](https://github.com/pythonlessons/memtrunk/issues/165)).
+- The hygiene guard now fails on a web link to an issue or a pull request of another repository of the same owner. Five table rows with such links are gone from the completion reports. ([#170](https://github.com/pythonlessons/memtrunk/issues/170))
 
 ## [0.9.1] - 2026-12-23
 
