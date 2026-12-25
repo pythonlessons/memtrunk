@@ -37,17 +37,12 @@ from ..ingestion.llm_endpoint_status import LOCAL_NO_SUMMARIZER_WARNING, NO_ENDP
 from ..ingestion.summarizer_resolution import llm_summarizer_available_for
 from ..injection.recall_injection import execute_mcp_recall
 from ..repositories import consolidation_jobs, principals
-from ..repositories.stats import (
-    browse_entities as stats_browse_entities,
-)
+from ..repositories.recall_entities import recall_entities, recall_subgraph
 from ..repositories.stats import (
     embed_backlog as stats_embed_backlog,
 )
 from ..repositories.stats import (
     embedding_counts as stats_embedding_counts,
-)
-from ..repositories.stats import (
-    entity_subgraph as stats_entity_subgraph,
 )
 from ..repositories.stats import (
     graph_counts as stats_graph_counts,
@@ -60,6 +55,7 @@ from ..repositories.stats import (
 )
 from ..shared.memory_service_wire import IngestServiceRequest
 from ..shared.platform.clock import now_iso
+from ..shared.project_scope import ProjectInjectScope
 from ..shared.runtime_config import get_settings
 from ..shared.gate_scope import gate_refusal
 from ..shared.platform.engine import (
@@ -430,34 +426,31 @@ async def consolidate_tool(actor: MemoryActor, call: AdminCall) -> AdminResult:
     return AdminResult(_tool_result(text, summary), (audit,))
 
 
-async def _project_inject_allowed(user_id: str, project: str | None) -> bool:
-    if project is None:
-        return True
+async def _inject_scope(user_id: str) -> ProjectInjectScope:
     async with get_memory_sessionmaker()() as session:
         links = {user_id: await principals.get_links(session, user_id)}
-        scope = (await principals.load_inject_scopes(session, links))[user_id]
-    return not scope.is_excluded(project)
+        return (await principals.load_inject_scopes(session, links))[user_id]
 
 
 async def entities_tool(actor: MemoryActor, call: AdminCall) -> AdminResult:
     args = call.body["arguments"]
     project = args["project"]
-    if not await _project_inject_allowed(actor.user_id, project):
+    if (scope := await _inject_scope(actor.user_id)).is_excluded(project):
         return AdminResult(
             _tool_result(
                 "Memory is disabled for this project.",
                 {"entities": [], "project": project, "scopeBlocked": True},
             )
         )
-    page = await stats_browse_entities(
+    rows = await recall_entities(
         get_memory_sessionmaker(),
+        scope=scope,
         user_id=actor.user_id,
         entity_type=args["entity_type"],
         q=args["query"],
         limit=args["limit"],
         project=project,
     )
-    rows = page["rows"]
     text = "\n".join(
         f"- {row['name']} ({row['entityType']}, {row['mentionCount']} mentions)" for row in rows
     )
@@ -471,15 +464,16 @@ async def graph_tool(actor: MemoryActor, call: AdminCall) -> AdminResult:
     if not (entity := args["entity"] or args["center"]):
         raise MemoryAdminError(422, "entity is required")
     project = args["project"]
-    if not await _project_inject_allowed(actor.user_id, project):
+    if (scope := await _inject_scope(actor.user_id)).is_excluded(project):
         return AdminResult(
             _tool_result(
                 "Memory is disabled for this project.",
                 {"nodes": [], "edges": [], "project": project, "scopeBlocked": True},
             )
         )
-    subgraph = await stats_entity_subgraph(
+    subgraph = await recall_subgraph(
         get_memory_sessionmaker(),
+        scope=scope,
         user_id=actor.user_id,
         entity_name=entity,
         limit=args["limit"],
