@@ -18,7 +18,9 @@ MEMORY_OPEN_TAG = "<recalled_memory>"
 MEMORY_CLOSE_TAG = "</recalled_memory>"
 
 
-def render_hop_rows(rows: list[dict[str, Any]], cap: int = HOP_CHAR_CAP) -> str:
+def render_hop_rows(
+    rows: list[dict[str, Any]], cap: int = HOP_CHAR_CAP, shown: list[dict[str, Any]] | None = None
+) -> str:
     """Render best-first *rows* into hop-evidence lines.
 
     An eval harness renders hop rows the same way. Each row gives one line,
@@ -49,6 +51,8 @@ def render_hop_rows(rows: list[dict[str, Any]], cap: int = HOP_CHAR_CAP) -> str:
             break
         lines.append(line)
         used += len(line) + 1
+        if shown is not None:
+            shown.append(row)
     return "\n".join(lines)
 
 

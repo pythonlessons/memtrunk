@@ -13,8 +13,8 @@ from typing import Any
 import pytest
 from sqlalchemy import update
 
-from memtrunk_memory.ingestion import consolidation, consolidation_memory_gate
-from memtrunk_memory.repositories import principals
+from memtrunk_memory.ingestion import consolidation, consolidation_memory_gate, mining_spend
+from memtrunk_memory.repositories import principals, session_memory
 from memtrunk_memory.shared.models import MemoryPrincipal
 from tests.erase_race_support import PROJECT, USER, Sessionmaker, add_row, allow_deep
 from tests.held_call_support import WITHDRAWALS, add_principal
@@ -137,3 +137,104 @@ async def test_a_failed_switch_read_runs_one_time_and_holds_back_no_one(sm, monk
     assert reads == [USER]
     assert server.calls == ONE_GROUP
     assert await _unmined(sm) == unread
+
+
+def _periodic_worker(monkeypatch: pytest.MonkeyPatch, *, pages: int) -> list[int]:
+    """Run the ticks as the periodic worker does, with a batch of 2 and *pages* pages in a call.
+    Returns a list that gets one entry for each page read."""
+    monkeypatch.setattr(consolidation, "_DIGEST_BATCH", 2)
+    monkeypatch.setattr(consolidation, "_task", object())
+    monkeypatch.setattr(mining_spend, "_MAX_PAGES", pages)
+    monkeypatch.setattr(mining_spend, "_resume_after", None)
+    real, reads = session_memory.get_unconsumed_digests, []
+
+    async def counted(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        reads.append(1)
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(session_memory, "get_unconsumed_digests", counted)
+    return reads
+
+
+async def test_held_digests_beyond_the_page_bound_do_not_hold_back_another_user(
+    sm, monkeypatch
+) -> None:
+    reads = _periodic_worker(monkeypatch, pages=2)
+    held = [await _closed(sm, minute=minute) for minute in range(9)]
+    await _digest(sm, OTHER_USER, minute=20)
+    server = _serve(monkeypatch)
+
+    for _ in range(2):
+        reads.clear()
+        await _mine(sm)
+        assert (len(reads), server.calls) == (2, [])
+    reads.clear()
+    await _mine(sm)
+
+    assert (len(reads), server.calls) == (2, ONE_GROUP)
+    assert await _unmined(sm) == held
+
+
+async def test_a_full_batch_keeps_the_start_position(sm, monkeypatch) -> None:
+    _periodic_worker(monkeypatch, pages=2)
+    held = [await _closed(sm, minute=minute) for minute in range(5)]
+    open_ids = [await _digest(sm, OTHER_USER, minute=minute) for minute in range(10, 13)]
+    _serve(monkeypatch)
+    await _mine(sm)
+    start = mining_spend._resume_after
+    assert start is not None and start[1] == held[3]
+
+    # The second page holds two open digests, and only the first one fits in the batch.
+    await _mine(sm)
+
+    assert mining_spend._resume_after == start
+    assert await _unmined(sm) == [*held, open_ids[2]]
+    await _mine(sm)
+    assert await _unmined(sm) == held
+
+
+async def test_the_end_of_the_rows_starts_again_at_the_oldest_digest(sm, monkeypatch) -> None:
+    _periodic_worker(monkeypatch, pages=2)
+    held = [await _closed(sm, minute=minute) for minute in range(5)]
+    _serve(monkeypatch)
+    await _mine(sm)
+    await _mine(sm)
+    assert mining_spend._resume_after is None
+
+    await allow_deep(sm, USER, THIRD_PROJECT)
+    await _mine(sm)
+
+    assert await _unmined(sm) == held[2:]
+
+
+async def test_a_run_with_no_periodic_worker_reads_all_pages_in_one_call(sm, monkeypatch) -> None:
+    reads = _periodic_worker(monkeypatch, pages=1)
+    monkeypatch.setattr(consolidation, "_task", None)
+    # A position behind all rows. A call that reads it finds no digest.
+    behind = ("9999-01-01T00:00:00.000Z", 0)
+    monkeypatch.setattr(mining_spend, "_resume_after", behind)
+    held = [await _closed(sm, minute=minute) for minute in range(9)]
+    await _digest(sm, OTHER_USER, minute=20)
+    server = _serve(monkeypatch)
+
+    await _mine(sm)
+
+    assert (len(reads), server.calls) == (6, ONE_GROUP)
+    assert await _unmined(sm) == held
+    assert mining_spend._resume_after == behind
+
+
+async def test_a_failed_memory_lookup_keeps_the_position(sm, monkeypatch) -> None:
+    _periodic_worker(monkeypatch, pages=2)
+    await _closed(sm)
+    before = ("2019-01-01T00:00:00.000Z", 0)
+    monkeypatch.setattr(mining_spend, "_resume_after", before)
+
+    async def fails(*_: Any) -> tuple[set[str], Exception]:
+        return set(), RuntimeError("read failed")
+
+    monkeypatch.setattr(mining_spend, "memory_off_verdict", fails)
+
+    assert await mining_spend.minable_digests(sm, limit=2, bounded=True) == []
+
+    assert mining_spend._resume_after == before

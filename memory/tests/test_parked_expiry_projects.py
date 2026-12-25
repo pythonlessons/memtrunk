@@ -95,8 +95,8 @@ async def test_a_budget_that_ends_between_the_two_steps_keeps_the_turns_of_the_p
     follower = await parked.turn(sm, ts=_ts(2), project=None)
     await parked.park(sm, project=PROJECT)
     await parked.settings()
-    # The normal sweep takes one batch, and the step of the turns with no project the other.
-    monkeypatch.setattr(enrichment, "_SWEEP_MAX_BATCHES", 2)
+    # The step of the turns with no project takes the only batch.
+    monkeypatch.setattr(enrichment, "_SWEEP_MAX_BATCHES", 1)
 
     assert await parked.sweep(sm) == 1
 
