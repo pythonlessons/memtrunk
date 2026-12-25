@@ -39,6 +39,7 @@ Test gate: full (fallback: uncovered files `memory/pyproject.toml` and `memory/t
 - The protected-path check matched `memory/pyproject.toml`.
 - This repository has no registry or knowledge base to update.
 - The first CI run failed in the public surface test, because this report held an internal folder name. A later commit removed it.
+- The second CI run failed on one `memory (py3.12)` case, a CPU time ratio test of the text scrub. The change touches no scrub code. Issue 239 records it.
 - Lessons capture and skill creation are off in an unattended run. There is no durable candidate.
 
 **Follow-ups:**
@@ -46,3 +47,5 @@ Test gate: full (fallback: uncovered files `memory/pyproject.toml` and `memory/t
 |---|---|---|---|---|---|---|
 | Memory tests: short waits inside benchmark tests can still fail on a loaded machine | debt | LOW | guarded | `memory/tests/test_locomo_benchmark_hardening.py:206` | ghcp-dedupe-06e5cd416594 | https://github.com/pythonlessons/memtrunk/issues/237 |
 | Stale comment on the global pytest time limit of the memory package | doc | LOW | guarded | `memory/pyproject.toml:57` | ghcp-dedupe-88c5ebeae408 | https://github.com/pythonlessons/memtrunk/issues/238 |
+| A text scrub ratio test failed once on the Python 3.12 CI job | bug | LOW | guarded | `memory/tests/test_text_scrub_shapes.py:719` | ghcp-dedupe-edcfb04ac0e4 | https://github.com/pythonlessons/memtrunk/issues/239 |
+| A turn facts stall test failed on develop with a wall clock bound | bug | LOW | guarded | `memory/tests/test_subagent_turn_facts.py:961` | ghcp-dedupe-b391c1fc73ba | https://github.com/pythonlessons/memtrunk/issues/240 |
