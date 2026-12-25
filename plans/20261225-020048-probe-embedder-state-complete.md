@@ -24,7 +24,7 @@ The final whole-task review also ended APPROVED.
 - `memory/memtrunk_memory/service_workers.py`
 - `memory/tests/test_embedder_health_load_state.py`
 - `CHANGELOG.md`
-- `plans/20261225-020048-probe-embedder-state-plan.md`
+- The plan file and this report.
 
 **Test Coverage:**
 - New test cases: 14.
@@ -51,11 +51,14 @@ The `targeted-tests.py select` script chose these files, because they cover the 
 **Merge**
 The merge follows only if CI passes, the host reports the PR mergeable and no protected path changed.
 
+**CI note**
+The first CI run failed in the `embedder` job. An earlier text of this report held internal directory names. The tracked-file guard in `embedder/tests/test_public_surface_hygiene.py` refused them. This text holds none. The local test selection did not include that guard.
+
 **Lessons and skills**
 - The run is unattended, so it writes no lesson and creates no skill.
-- Candidate lesson: none.
+- Candidate lesson: run the tracked-file guard of `embedder/` after each new plan or report file.
 
-**`.project/` updates:** none. The project has no `.project/` folder.
+**Knowledge base updates:** none. The repository has no knowledge base folder.
 
 **Follow-ups:**
 | Title | Type | Risk | Autonomy | Evidence (`path:line`) | Dedupe key | Issue |
@@ -64,3 +67,4 @@ The merge follows only if CI passes, the host reports the PR mergeable and no pr
 | The probe can raise on an answer that is not a JSON object | bug | LOW | guarded | `memory/memtrunk_memory/clients/embedder_client.py:388` | ghcp-dedupe-96d1a10b9384 | https://github.com/pythonlessons/memtrunk/issues/159 |
 | The outage alert does not name a running load | debt | LOW | guarded | `memory/memtrunk_memory/observability/embedder_health_alert.py:106` | ghcp-dedupe-c731a29c7d4b | https://github.com/pythonlessons/memtrunk/issues/160 |
 | The embedder client module is over the file size limit | debt | LOW | guarded | `memory/memtrunk_memory/clients/embedder_client.py:1` | ghcp-dedupe-29e0007eafa2 | https://github.com/pythonlessons/memtrunk/issues/161 |
+| The local test selection misses the tracked-file guard | debt | LOW | guarded | `embedder/tests/test_public_surface_hygiene.py:155` | ghcp-dedupe-002e9bee95a2 | https://github.com/pythonlessons/memtrunk/issues/162 |
