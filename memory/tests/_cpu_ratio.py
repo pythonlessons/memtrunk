@@ -49,8 +49,8 @@ def settle(
 def measure(small: Callable[[], object], large: Callable[[], object]) -> tuple[float, float, float]:
     """CPU seconds of the fastest ``small`` run, of the fastest ``large`` run, and their ratio.
 
-    The runs of the two calls alternate, so one slow burst of the host does not cover each run of
-    one call only. ``settle`` sets the number of rounds, ``RUNS`` or more."""
+    The runs of the two calls alternate, so a short slow burst of the host does not cover all runs
+    of one call. ``settle`` sets the number of rounds, ``RUNS`` or more."""
     return settle(lambda: (_cpu_seconds(small), _cpu_seconds(large)), RUNS)
 
 
