@@ -52,7 +52,6 @@ Test gate: targeted (5 tests), full suite left to the MR pipeline
 |---|---|---|---|---|---|---|
 | Some run time tests still use a wall clock bound | debt | LOW | guarded | `memory/tests/test_agent_report_facts.py:390` | ghcp-dedupe-3c68de8b1401 | https://github.com/pythonlessons/memtrunk/issues/206 |
 | Many scaling cases run too fast for the ratio check to see growth | debt | LOW | guarded | `memory/tests/_cpu_ratio.py:17` | ghcp-dedupe-9c36d770568a | https://github.com/pythonlessons/memtrunk/issues/207 |
-| Targeted test selection misses the tests that import a changed test module | bug | LOW | guarded | `scripts/targeted-tests.py:818` | ghcp-dedupe-1e2850eb1fbd | https://github.com/pythonlessons/ghcp-agent/issues/993 |
 
 ## Ratio table of the scaling cases
 
