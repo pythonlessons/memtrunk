@@ -530,7 +530,7 @@ old:
 
 - In `calendar-days` mode, it is older than `memoryRetentionDays`.
 - In `active-days` mode, its user and project have at least `memoryRetentionDays` active days, and
-  the turn is older than the newest of those days.
+  the turn is older than the newest `memoryRetentionDays` of them.
 
 With consolidation on, the sweep deletes a turn only after a digest covers it. So an old turn is
 skipped only when no digest reads it, or when a digest covers it. No digest reads a turn with no

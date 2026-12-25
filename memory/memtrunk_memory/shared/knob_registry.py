@@ -656,7 +656,7 @@ KNOBS: tuple[Knob, ...] = (
     ),
     # memoryEmbedderEnabled: the same BOOL-over-str-env shape as memoryRerankerEnabled
     # above (settings_attr is the embedding provider string, not a bool field). Its
-    # resolver, effective_embedder_provider() in memory/clients/embedder_client.py,
+    # resolver, effective_embedder_provider() in memory/clients/embedder_endpoints.py,
     # mirrors effective_reranker_provider() line for line. Joins _SIDECAR_CONNECTION_KEYS
     # (in the host application) for the same reason memoryRerankerEnabled does:
     # get_embedder() is a lazy singleton guarded by _embedder_loaded and cached for the

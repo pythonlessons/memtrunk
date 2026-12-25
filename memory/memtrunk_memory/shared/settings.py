@@ -399,7 +399,7 @@ class MemorySettings(
     # a higher-priority endpoint is classified "unavailable" (the transport/
     # gateway-class-status/malformed-response bucket) — never on "rejected" (the
     # payload itself was refused; a different endpoint can't change that). An unset
-    # slot is skipped entirely, preserving order (memory/clients/embedder_client.py:
+    # slot is skipped entirely, preserving order (memory/clients/embedder_endpoints.py:
     # effective_embedder_endpoints()). Superseded outright by the admin
     # memoryEmbedderEndpoints JSON array when that is non-empty — these are the
     # ops/env-only path, with no admin-settings equivalent of their own.
@@ -481,7 +481,7 @@ class MemorySettings(
     # ticks don't queue behind each other on a single thread.
     memory_recall_executor_workers: Annotated[int, Field(gt=0)] = 4
     # The embedding MODEL + DIM are no longer gateway Settings. The model
-    # identity is sourced from the embedder at runtime (memory/clients/embedder_client.py:
+    # identity is sourced from the embedder at runtime (memory/clients/embedder_endpoints.py:
     # current_embedder_model — the /embed response + cached /healthz probe); the dim
     # is the single shared/platform/vector_type.py:VECTOR_DIM schema constant. A boot-time
     # validator asserts the live embedder's reported dim == VECTOR_DIM.
