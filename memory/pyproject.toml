@@ -54,7 +54,8 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
 pythonpath = ["."]
-# Per-test timeout: a hung test fails in <=120s instead of hanging the CI runner.
+# Per-test timeout: by default a hung test fails after 120s instead of hanging the CI runner.
+# A `timeout` marker or `tests/conftest.py` can raise this limit for a test.
 timeout = 120
 
 [tool.mypy]

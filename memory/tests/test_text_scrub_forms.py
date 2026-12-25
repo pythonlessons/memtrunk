@@ -433,9 +433,9 @@ def test_a_long_value_leaves_no_tail_and_a_second_pass_changes_nothing(
 
 @pytest.mark.parametrize("tail", ["page2", "a1!b2c3d4"])
 def test_the_mark_of_an_earlier_pass_does_not_count_for_the_gate(tail: str) -> None:
-    once = scrub_for_storage(f"token={REDACTED}{tail}")
+    once = scrub_for_storage(f"token={tail}{REDACTED}")
     assert scrub_for_storage(once) == once
-    assert (once == f"token={REDACTED}{tail}") is (tail == "page2")
+    assert (once == f"token={tail}{REDACTED}") is (tail == "page2")
 
 
 @pytest.mark.parametrize(

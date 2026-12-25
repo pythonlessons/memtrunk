@@ -40,6 +40,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - The scrub covers digests, roll-ups, facts, decisions, procedures, the two stages that mine old digests, agent reports, report facts, turn facts, graph entity names and types, relation types and concepts. It runs before the quality gate, the embedding, the duplicate check and the insert. A claim or a name that is only a redaction is dropped.
   - Stored text that goes into a prompt again passes the scrub too. This covers known facts, earlier digests, the old digests that are mined and the candidates of the duplicate check. The turn facts prompt uses the same scrub for the turn text, before it cuts a long turn.
   - The scrub also hides temporary AWS key ids, values in quotes and short values of a secret key name. After `=` or in quotes, a value of 8 or more characters that looks random is hidden. It looks random when it holds an upper-case letter, a lower-case letter and a digit, or a letter, a digit and a strong symbol.
+  - The scrub also masks every dot part of a `ghs_` token and some dot parts of other tokens, the rest of a masked value of a key or header, and a long URL password. See [Secrets in stored memories](docs/how-it-works.md#secrets-in-stored-memories).
   - After `:` without quotes, a value of 8 to 15 characters is hidden when it looks random and holds at least 2 digits. A name such as `Base64Url` stays. This also applies to `X-API-Key`.
   - A file path stays visible, for example `PRIVATE_KEY=~/.ssh/id_ed25519`.
   - A value longer than 256 characters is now hidden to its end. Before, the rest stayed visible, and a second pass could change the text again.
@@ -67,6 +68,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - With project sharing, a shared item of `memory_recall` names the project of the request. A `knowledgeType` of a shared row that is not a known type is left out. See [Project sharing](memory/README.md#project-sharing).
 - The health probe of memory now returns `embedderState`, as the embedder sends it, or `None` when there is none. While the state is `loading`, the embedder alert needs 10 failed checks in a row, or `embedderHealthMinConsecutiveFailures` if that value is higher. Before, a retry of the model load alerted at the knob value. The first load at embedder startup alerts as before, because `/healthz` does not answer until it ends. The probe status does not change.
 - The embedder outage alert now says `A model load still runs.` when the embedder reports `loading`. A long first load gives no answer, so the alert treats it as an outage. See [A long first load](embedder/README.md#a-long-first-load).
+- The comment on the global pytest time limit of the memory package is now correct. It states that a `timeout` marker or `tests/conftest.py` can raise the limit of 120 seconds.
 
 ### Added
 
