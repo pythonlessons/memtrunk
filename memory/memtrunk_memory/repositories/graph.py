@@ -14,7 +14,11 @@ see ``lock_wait``. Three rules prevent a deadlock, and the caller must obey them
 
 * After ``upsert_entities``, a writer writes only graph rows (entity, mention, relation).
 * A delete transaction deletes and updates all its other rows first. It calls ``close_delete``
-  as its last step.
+  as its last step. One exception: ``parked_turns.delete_parked_turns`` can run the batch delete
+  several times in one transaction, so it deletes rows while it holds the graph lock. A writer
+  that holds a row lock on such a row, such as an enrichment of another process, can then
+  deadlock with it. PostgreSQL ends one of the two. The mention pass runs again. A later sweep
+  repeats the delete.
 * A transaction that locks the graphs of several users takes them in the order of their ids.
   ``close_delete`` and ``reconcile_entities`` do that.
 
@@ -45,7 +49,6 @@ from sqlalchemy import (
     Select,
     delete,
     exists,
-    func,
     select,
     text,
     update,
@@ -58,6 +61,7 @@ from sqlalchemy.orm import SessionTransaction
 from ..shared.models import MemoryEntity, MemoryEntityMention, MemoryRelation, SessionMemory
 from ..shared.entities import normalize_entity
 from ..shared.text_scrub import is_only_redaction
+from .entity_values import set_entity_values
 from .id_sets import id_select, list_pages, naming, plan_with_values
 from .lock_wait import wait_for_lock
 
@@ -382,8 +386,7 @@ def source_ids(value: Any) -> set[int]:
 async def reconcile_entities(session: AsyncSession, touched: Collection[tuple[str, int]]) -> int:
     """Set the values of the *touched* (userId, entityId) pairs again and delete unused entities.
 
-    The values are the count of mentions, and the earliest and the latest ``ts`` of the memories
-    that mention the entity. An entity that only relations name keeps its times. The name and the
+    ``entity_values`` sets the mention count and the first and last seen times. The name and the
     type stay, because no row stores which memory gave them.
 
     An entity is unused when no mention and no relation names it. A missing id is ignored.
@@ -399,34 +402,14 @@ async def reconcile_entities(session: AsyncSession, touched: Collection[tuple[st
     for user_id in sorted(by_user):
         await lock_entity_graph(session, user_id, exclusive=True)
     deleted = 0
-    mentions = (
-        select(func.count())
-        .where(MemoryEntityMention.entityId == MemoryEntity.id)
-        .scalar_subquery()
-    )
     for user_id, entity_ids in sorted(by_user.items()):
-        seen = (
-            select(SessionMemory.ts)
-            .join(MemoryEntityMention, MemoryEntityMention.memoryId == SessionMemory.id)
-            .where(MemoryEntityMention.entityId == MemoryEntity.id, SessionMemory.userId == user_id)
-        )
-        first = seen.with_only_columns(func.min(SessionMemory.ts)).scalar_subquery()
-        last = seen.with_only_columns(func.max(SessionMemory.ts)).scalar_subquery()
+        await set_entity_values(session, user_id, entity_ids)
         # userId leads both relation indexes.
         owned_relation = exists().where(MemoryRelation.userId == user_id)
         as_source = owned_relation.where(MemoryRelation.sourceEntityId == MemoryEntity.id)
         as_target = owned_relation.where(MemoryRelation.targetEntityId == MemoryEntity.id)
         for chunk in batched(sorted(entity_ids), _ID_CHUNK):
             owned = (MemoryEntity.userId == user_id, MemoryEntity.id.in_(chunk))
-            await session.execute(
-                update(MemoryEntity)
-                .where(*owned)
-                .values(
-                    mentionCount=mentions,
-                    firstSeenTs=func.coalesce(first, MemoryEntity.firstSeenTs),
-                    lastSeenTs=func.coalesce(last, MemoryEntity.lastSeenTs),
-                )
-            )
             unused = (MemoryEntity.mentionCount == 0, ~as_source, ~as_target)
             result = await session.execute(delete(MemoryEntity).where(*owned, *unused))
             deleted += cast(CursorResult[Any], result).rowcount or 0

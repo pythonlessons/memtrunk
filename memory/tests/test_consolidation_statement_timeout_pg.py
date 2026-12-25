@@ -182,6 +182,21 @@ async def test_the_lock_keeps_a_higher_statement_timeout(pg_sessionmaker):
         assert await session.scalar(text("SHOW statement_timeout")) == "1min"
 
 
+async def test_the_lock_leaves_no_setting_on_the_connection(migrated_url):
+    engine = create_async_engine(migrated_url, pool_size=1, max_overflow=0)  # one connection
+    try:
+        async with AsyncSession(engine) as session:
+            async with session.begin():
+                default = await session.scalar(text("SHOW statement_timeout"))
+            async with session.begin():
+                await session.execute(text("SET LOCAL statement_timeout = 5000"))
+                await graph.lock_entity_graph(session, new_user())
+            async with session.begin():
+                assert await session.scalar(text("SHOW statement_timeout")) == default
+    finally:
+        await engine.dispose()
+
+
 async def test_a_failed_lock_in_a_savepoint_leaves_the_statement_timeout(
     pg_sessionmaker, short_timeout, monkeypatch
 ):

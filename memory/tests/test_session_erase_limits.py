@@ -186,6 +186,11 @@ async def test_release_of_no_row_takes_no_graph_lock(
         assert await graph.release_relations(session, new_user(), []) == (0, set())
 
 
+def test_an_erase_takes_at_most_100_000_rows() -> None:
+    # Half of the largest measured size. A larger bound needs a new measurement.
+    assert session_lineage.MAX_ERASE_ROWS == 100_000
+
+
 @pytest.mark.parametrize(
     ("own", "reached", "erases"),
     [(3, 0, True), (4, 0, False), (2, 2, False), (2, 1, True)],

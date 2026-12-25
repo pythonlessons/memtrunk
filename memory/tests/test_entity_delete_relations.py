@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from memtrunk_memory.api import memory_admin_call
 from memtrunk_memory.ingestion import mention_pass
-from memtrunk_memory.repositories import graph
+from memtrunk_memory.repositories import graph, purge
 from memtrunk_memory.repositories import session_memory as repo
 from memtrunk_memory.shared import extensions
 from memtrunk_memory.shared.extensions import MemoryExtension
@@ -407,3 +407,29 @@ async def test_each_call_to_the_erasure_provider_comes_before_the_graph_lock(
     first_lock = names.index("graph_lock")
     assert names[:first_lock] == provider_calls
     assert set(names[first_lock:]) == {"graph_lock"}
+
+
+async def test_the_user_purge_calls_the_provider_and_takes_no_graph_lock(db_engine, monkeypatch):
+    calls: list[tuple[Any, ...]] = []
+
+    async def lock(session: AsyncSession, user_id: str, *, exclusive: bool = False) -> None:
+        calls.append(("graph_lock", user_id))
+
+    monkeypatch.setattr(graph, "lock_entity_graph", lock)
+    monkeypatch.delenv(extensions.ENV_VAR, raising=False)
+    monkeypatch.setattr(extensions, "_registered", [MemoryExtension(erasure=_Spy(calls))])
+    (doomed,) = await _store(_memory())
+    one, two = await _store(_entity("one"), _entity("two"))
+    await _store(_mention(one, doomed), _relation(one, two, doomed))
+
+    report = await purge.purge_user(get_memory_sessionmaker(), "a")
+
+    assert report.failed_table is None
+    # One call for each source table: the turns, the memories and the injection events.
+    assert [call[0] for call in calls] == [
+        "before_erasure",
+        "erase_user",
+        "erase_user",
+        "erase_user",
+    ]
+    assert await _entities() == {} and await _sources() == []

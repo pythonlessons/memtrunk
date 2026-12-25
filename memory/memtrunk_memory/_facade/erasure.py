@@ -8,6 +8,10 @@ its blocks before it sends them again.
 The project delete functions take no erase lock. A caller that builds its own project erase calls
 ``repositories.erase_guard.lock_for_erase`` as the first statement of that transaction. Else a
 worker that waits for a model call can store derived rows of the erased project.
+
+On PostgreSQL a session erase or a project delete sets ``plan_cache_mode = force_custom_plan``. A
+project delete sets it only when it deletes a row. The setting stays until the end of the
+transaction of the caller. It changes no result.
 """
 
 from __future__ import annotations
@@ -50,9 +54,7 @@ async def remove_session_memory(
     """``repositories.session_erasure.remove``. The caller commits.
 
     PostgreSQL can end the transaction because of a deadlock (SQLSTATE 40P01). The caller then
-    runs its whole transaction again. On PostgreSQL the erase sets
-    ``plan_cache_mode = force_custom_plan``. The setting stays until the end of the transaction of
-    the caller. It changes no result."""
+    runs its whole transaction again."""
     clear_on_commit(session).add(user_id)
     return await session_erasure.remove(
         session, user_id=user_id, project=project, session_ids=session_ids

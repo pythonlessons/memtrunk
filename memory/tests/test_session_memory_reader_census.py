@@ -214,7 +214,8 @@ CLASSIFIED: dict[str, dict[str, tuple[str, ...]]] = {
         ),
         "_check_parents": ("archive-or-purge", "erasure check of source ids, no text"),
     },
-    f"{REPOS}graph.py": {"living_rows": _VECTORS, "reconcile_entities": _VECTORS},
+    f"{REPOS}graph.py": {"living_rows": _VECTORS},
+    f"{REPOS}entity_values.py": {"_grouped": _VECTORS, "_walked": _VECTORS},
     f"{PKG}ingestion/entity_cleanup.py": {"_dead_mention": _VECTORS, "_count": _VECTORS},
     f"{PKG}ingestion/mention_pass.py": {"_write": _VECTORS},
     SCOPE: {

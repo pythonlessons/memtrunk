@@ -9,7 +9,7 @@ Test gate: targeted (the files below), full suite left to the CI of the pull req
 ## Result
 
 1. **Relations (#88).** Each path that deletes memory rows ends with one closing step, `graph.close_delete`. It takes the deleted ids out of the relations, deletes a relation with no remaining source, and deletes the entities that nothing names. It looks for a relation without a lock first, because most deletes touch none.
-2. **Kept entity (#90).** The first and last seen times come from the memories that still mention the entity. The name and the type stay, and the README states what a name can still show.
+2. **Kept entity (#90).** The first and last seen times come from the memories that still mention the entity. The name and the type stay, and the README states what a name can still show. One read for a small group of entities starts at their mentions and gives the count and both times (`entity_values.py`).
 3. **Tests (#92).** They cover retention and then a session erase with graph rows, and the entities across the chunks of the hidden row delete. The code was already right there.
 4. **Command (#91).** `memtrunk-memory entities prune` counts the graph rows that no stored memory supports. Only `--delete` removes them.
 5. **Lock (#89).** The graph lock covers one user. A wait for the graph lock or for the erase lock of a delete can take 30 seconds, and the statement limit then returns to its old value. The enrichment writes the mentions of at most 10 memories of one user in one transaction, and it tries a failed one again, three attempts in all.
@@ -26,12 +26,34 @@ Test gate: targeted (the files below), full suite left to the CI of the pull req
 - #90: a kept entity kept the time of the deleted memory.
 - #89: a delete of one user timed out behind a writer of another user. A wait longer than the statement limit failed. An enrichment batch next to a project delete failed.
 
+## Measured deletes
+
+The test machine had a load of 43 to 57. The times are for the whole delete.
+
+| Case | `develop` before this change | This change | Longest statement |
+|---|---|---|---|
+| SQLite, 20,000 rows, delete of 100 rows with 300 entities | 0.43 s | 1.23 s | 0.16 s |
+| SQLite, 40,000 rows, same delete | 0.53 s | 0.47 s | 0.06 s |
+| PostgreSQL, 20 entities of 110,000 mentions, retention of 500 rows | 1.46 s | 2.02 s | 0.28 s |
+| PostgreSQL, 80,000 rows and 5,000 entities, retention of 500 rows | 2.70 s | 5.05 s | 1.45 s |
+| PostgreSQL, same store, project delete of 19,875 rows | 5.77 s | 8.72 s | 0.68 s |
+
+A bulk load with no `VACUUM` is the worst case. One count of the 20 large entities then took 4.29 s of the 5 s statement limit. The code before this change took 3.57 s there.
+
 ## Tests
 
-- Wait and lock files on PostgreSQL: 45 passed, exit 0.
-- Relation, command, entity, archive and hidden row files on SQLite and PostgreSQL: 91 passed, exit 0.
-- Wait file and session erase limits: 49 passed, exit 0. Relations and session erase limits after the last change: 55 passed, exit 0.
-- `ruff check`: exit 0. `mypy` and the full suite: left to CI.
+- Entity values, relations, entity cleanup and command on SQLite: 79 passed.
+- Wait file, hidden rows and archive on PostgreSQL: 46 passed. Advisory lock file: 41 passed.
+- Session erase limits and reader census: 152 passed.
+- 70 deliberate faults in the new code each made a test fail.
+- `ruff check` and `mypy`: no finding. The full suite: left to CI.
+
+## Review
+
+- The first review asked for a revision. It compared all six delete paths with a simple model on 900 random graphs and found no wrong row.
+- It found that the new times made a delete slow on SQLite and stopped a retention batch on PostgreSQL. It also found that no test held the bound of 100,000 rows. All three points are fixed.
+
+Revision cycles: 1
 
 ## Limits
 
@@ -39,3 +61,5 @@ Test gate: targeted (the files below), full suite left to the CI of the pull req
 - On SQLite, an old relation can name an id that a new memory took. It looks supported, so the command keeps it.
 - An old process and a new process use different lock keys, so stop each old process first.
 - Relations from before this change stay until the command runs.
+- A project delete on PostgreSQL takes about 1.5 times as long as before.
+- The dry run of the command reads all mentions one time for each user.

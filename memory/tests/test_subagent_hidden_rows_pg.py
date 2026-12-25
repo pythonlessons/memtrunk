@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from memtrunk_memory.repositories import session_memory as repo
 from memtrunk_memory.repositories import subagent_turn_fact_run as ledger
+from memtrunk_memory.repositories import entity_values, graph
 from memtrunk_memory.shared.models import (
     MemoryConcept,
     MemoryEntity,
@@ -219,3 +220,23 @@ async def test_a_project_delete_of_more_rows_than_a_statement_can_bind(pg_sessio
     assert await delete_project(user) == 33_000
 
     assert await graph_state(user) == ({}, set(), [])
+
+
+@pytest.mark.parametrize("group_mentions", [50_000, 1], ids=["grouped", "walked"])
+async def test_the_values_of_an_entity_above_the_group_limit_on_postgresql(
+    pg_sessionmaker, monkeypatch, group_mentions
+):
+    monkeypatch.setattr(entity_values, "_GROUP_MENTIONS", group_mentions)
+    user = new_user()
+    days = [f"2026-01-0{day}T00:00:00Z" for day in (1, 2, 3)]
+    memories = await _store(*(_memory(userId=user, ts=day) for day in days))
+    (entity,) = await _store(_entity("many", user_id=user))
+    mentioned = (*memories, max(memories) + 1_000_000)
+    await _store(*(_mention(entity, memory_id, user_id=user) for memory_id in mentioned))
+
+    await _run(lambda s: graph.reconcile_entities(s, {(user, entity)}))
+
+    async with get_memory_sessionmaker()() as session:
+        row = await session.get(MemoryEntity, entity)
+        assert row is not None
+        assert (row.mentionCount, row.firstSeenTs, row.lastSeenTs) == (4, days[0], days[2])

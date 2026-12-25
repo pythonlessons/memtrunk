@@ -356,8 +356,10 @@ is 5000. Both claims stay latest in these cases:
     took 26 seconds on a busy test machine with PostgreSQL 16. Its longest statement took 1 second
     of the 5 second statement limit. The rows had short texts and no vectors. The erase holds the
     erase lock of the user in that time.
-  - A slower database can reach the statement limit below 100,000 rows. The erase then fails and
-    deletes nothing. `MEMORY_DB_STATEMENT_TIMEOUT_MS` sets the limit.
+  - The time of an erase follows the erased rows, and also the entity mentions of the entities that
+    it touches, the mentions of other rows included. A slower database can reach the statement
+    limit below 100,000 rows. The erase then fails and deletes nothing.
+    `MEMORY_DB_STATEMENT_TIMEOUT_MS` sets the limit.
   - PostgreSQL 13 and older versions do not hash the id set, so a large erase is slow there.
 - A session erase refuses and deletes nothing in these cases:
   - The call reaches more than 100,000 memory rows.
@@ -402,6 +404,10 @@ rows. The user purge deletes every graph row of the user.
 - A kept entity gets its mention count again. Its first and last seen times become the earliest and
   the latest time of the memories that still mention it. An entity that only relations name keeps
   its times.
+  - Each delete reads all mentions of the entities that it touches, so its time grows with them. In
+    a test on a busy machine, a retention delete of 500 rows touched 20 entities with 110,000
+    mentions each. It took 2 seconds on PostgreSQL 16, and its longest statement took 0.3 seconds.
+    Right after a bulk load with no `VACUUM`, one statement took 4.3 seconds of the 5 second limit.
 
 A kept entity keeps its name and its type, because no row stores which memory gave them. So both can
 come from a deleted memory. The name can differ from the text of the remaining memories in letter
