@@ -1,7 +1,9 @@
 """Session memory, erasure, purge and owner export.
 
-Each erase here clears the saved recall blocks of this process that hold rows of the user. An
-erase on the caller's session clears after the caller's outer commit.
+Each erase here clears the saved recall blocks that hold rows of the user. An erase on the
+caller's session clears after the caller's outer commit. The blocks of this process clear then.
+On PostgreSQL the commit also stores an erase mark, so each other process of the database drops
+its blocks before it sends them again.
 
 The project delete functions take no erase lock. A caller that builds its own project erase calls
 ``repositories.erase_guard.lock_for_erase`` as the first statement of that transaction. Else a
@@ -60,6 +62,12 @@ async def session_memory_delete_by_project(
     return await session_memory.delete_by_project(session, user_id=user_id, project=project)
 
 
+def clear_saved_blocks_on_commit(session: AsyncSession, *user_ids: str) -> None:
+    """For rows that the caller deletes in its own way. The commit of *session* clears the saved
+    recall blocks of *user_ids*, on PostgreSQL in each process of the database."""
+    clear_on_commit(session).update(user_ids)
+
+
 async def session_memory_delete_null_project(session: AsyncSession, *, user_id: str) -> int:
     """``repositories.session_memory.delete_null_project``. The caller commits."""
     clear_on_commit(session).add(user_id)
@@ -76,6 +84,7 @@ __all__: list[str] = [
     "build_export",
     "capture_inbox_delete_by_project",
     "capture_inbox_delete_null_project",
+    "clear_saved_blocks_on_commit",
     "delete_memory_labels_for_project",
     "delete_old_injection_events",
     "purge_user",

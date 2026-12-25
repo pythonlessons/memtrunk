@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- With project sharing, a note of another member shows `~` in place of a home folder path such as `/home/<name>`, `/Users/<name>` or `C:\Users\<name>`. A note of your own and the stored text do not change. See [Project sharing](memory/README.md#project-sharing).
 - Project sharing is off by default. `memoryProjectSharingEnabled` was on by default. A stored value keeps its effect, on or off. See the [upgrade notes](docs/upgrading.md#upgrade-notes).
 - Memory applies the pool rule each time it sends shared memory. A check that fails drops the block. See [Saved recall blocks and erases](memory/README.md#saved-recall-blocks-and-erases).
   - A host that forwards the loop fields to the hop route, or that calls `run_hop`, must pass `pool_project`. Without it, a hop shows the rows of the caller only. See the [upgrade notes](docs/upgrading.md#upgrade-notes).
@@ -87,6 +88,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- On PostgreSQL an erase now reaches the saved recall blocks of each process, not only of the process that runs it. The erase stores a mark, and a process reads the marks before it sends a saved block again. A host that deletes memory rows itself calls `clear_saved_blocks_on_commit`. SQLite does not change. See [Saved recall blocks and erases](memory/README.md#saved-recall-blocks-and-erases).
 - The digest no longer reads user turns that a client program wrote, such as helper prompts and continuation texts. They add no source, no importance and no event time to a digest. They stay stored and searchable, and retention can expire them. A turn that a person typed and that starts like one of these texts is not digested either.
 - A Deep memory switch now holds for linked projects and their subfolders. Before, a project that was off under its git key was still digested under a linked path when a parent folder or the admin default was on. This covers the digest, the mining of old digests, the agent reports and the subagent turn facts, with `AUTH_ENABLED` on or off.
 - The background jobs no longer hold a database transaction open while they wait for an embedding call or a model call. Before, PostgreSQL could not remove rows that died during such a call, in any table of the database. This covers the session digest, the semantic stage, the typed claims of an agent report and the subagent turn facts.

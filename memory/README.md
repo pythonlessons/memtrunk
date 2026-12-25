@@ -128,6 +128,19 @@ A change applies from the next time memory is sent. A memory that a member alrea
 stay in the memory of that member. A saved reply can repeat it, and project sharing can pass that
 copy on. A leave, a consent change or an erase of the first owner does not remove the copy.
 
+The path of a home folder holds the name of an account. So a memory of another member shows `~` in
+place of a home folder at the start of a path, in the item, the recalled block and a hop. This covers
+`/home/<name>`, `/Users/<name>` and `C:\Users\<name>`, also as a `file://` path and as the Windows
+folder in WSL or Git Bash. Your own memory, the stored text and the rest of the shared text do not
+change.
+
+- Other paths stay, for example `/srv/home/<name>`, a network path and the path of a web address
+  with a host. `/Users/Shared` and `C:\Users\Public` stay, because they belong to no person.
+- A web path without a host, such as `/home/feed`, reads like a folder, so it is shortened too.
+- A Windows name with a space is shortened as a whole when a separator follows it, or the quote
+  that closes the path. Else only its first word becomes `~`.
+- A name that stands elsewhere in the text stays.
+
 A host that stores recall results can tell its own rows from the rows of other members:
 
 - Each item of `memory_recall` has the boolean field `shared`. It is true when the row is of another
@@ -148,8 +161,9 @@ requests of the same session send that block again. With project sharing, one bl
 more than one user. A block with an agent report also has a [consent rule](https://github.com/pythonlessons/memtrunk/blob/main/docs/how-it-works.md#optional-settings-for-the-blocks).
 
 An erase of a user clears each saved block that holds rows of that user. Other blocks stay. The clear
-runs when the erase ends. A recall or a hop that is still running at that time sends and saves
-nothing of these rows.
+runs when the erase ends. A recall or a hop that is still running in the same process at that time
+sends and saves nothing of these rows. [Erases and other processes](#erases-and-other-processes)
+states what the other processes do.
 
 - Session removal, project delete, user purge, principal delete and principal prune clear. A dry run
   of the purge clears nothing.
@@ -157,10 +171,35 @@ nothing of these rows.
   longer shares with the old pool members.
 - The same functions of `memtrunk_memory.api` clear too. A function that takes your database session
   clears after your outer commit. If your session joins a transaction that you commit on the
-  connection, call `reset_owner(user_id=...)` after that commit.
+  connection, commit the session and then the connection. On SQLite, call
+  `reset_owner(user_id=...)` after that commit too.
 - The retention sweep, the archive sweep and the document sync do not clear saved blocks.
 
-The clear works in one process only.
+### Erases and other processes
+
+On PostgreSQL an erase reaches each process of the database. The transaction that erases also stores
+an erase mark for the user. A request that uses saved blocks reads the marks before it reads memory
+rows. When the mark of an owner of a saved block changed, the request drops the block and runs its
+own recall. A side request then sends no saved block and writes nothing. A failed read of the marks
+has the same effect, and that request saves no block.
+
+- A mark is a row of the table `memory_setting` with the key `memoryEraseMark.<number>`. The number
+  is from 0 to 63 and comes from a hash of the user id. Two users can share a number. An erase of
+  one then also costs the other one a new recall.
+- A block with unknown owners is dropped after each erase.
+- The read is one statement in each request that uses saved blocks, in a transaction of its own.
+
+Limits:
+
+- A recall that reads its rows before another process commits the erase can send that block one
+  time. The next request drops it.
+- A process with an older version writes no mark and reads none. While such a process runs, restart
+  each process that serves recall after an erase.
+- SQLite has no marks. The clear works in the process that runs the erase only.
+- A host that deletes memory rows in its own way must call
+  `clear_saved_blocks_on_commit(session, user_id)` of `memtrunk_memory.api`, and then commit that
+  session. Call it in the transaction that deletes, so that both commit together.
+  `reset_owner(user_id=...)` works in one process only.
 
 ### The pool check
 
@@ -187,21 +226,22 @@ no event, so it also sees a change that another process committed.
 
 | How you run memtrunk | Saves blocks | What you do after an erase |
 |---|---|---|
-| One HTTP service process, `MEMORY_ROLE` `all` or `api` | Yes | Nothing, when this process runs the erase. The service refuses more than one worker |
-| Several processes that serve the API | Yes, each its own | Restart each process that did not run the erase |
+| One HTTP service process, `MEMORY_ROLE` `all` or `api` | Yes | Nothing. The service refuses more than one worker |
+| Several processes that serve the API, on PostgreSQL | Yes, each its own | Nothing |
+| Several processes that serve the API, on SQLite | Yes, each its own | Restart each process that did not run the erase |
 | `MEMORY_ROLE` `worker` | No | Nothing |
 | The warm local service, `memtrunk mcp` and the hook commands | No | Nothing |
-| Your own program that calls `memtrunk_memory.api` | Yes, when it calls the recall or hop functions with a pin key | Restart each process that did not run the erase |
+| Your own program that calls `memtrunk_memory.api` | Yes, when it calls the recall or hop functions with a pin key | On PostgreSQL nothing. On SQLite, restart each process that did not run the erase |
 
-An erase can also run in a process that does not serve recall, such as an admin script. In that case,
-restart each process that serves recall.
+An erase can also run in a process that does not serve recall, such as an admin script. On PostgreSQL
+its mark reaches the processes that serve recall. On SQLite, restart each of them.
 
 If your program runs a hop itself, pass a new `RowSources` object for each hop to `run_hop`. Give the
 same object to `append_hop_entry`. Without it, a hop shows no agent report, and a save is refused while
 report recall is on or if an erase ran in the last 10 minutes. A block saved without it is cleared by
 each later erase. With auth on, such a block is not sent again, because nothing can check its pool.
-The next request drops the saved blocks of the session and runs its own recall. For another way to
-delete rows, call `reset_owner(user_id=...)` after the commit.
+On PostgreSQL it is not sent again either, because it holds no erase marks. The next request drops
+the saved blocks of the session and runs its own recall.
 
 ## Facts and sessions
 

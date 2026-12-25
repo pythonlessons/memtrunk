@@ -63,8 +63,8 @@ curl http://127.0.0.1:8084/healthz
 [memory/.env.example](../memory/.env.example) lists the memory settings. The file
 [.env.example](../.env.example) holds the Docker Compose keys.
 
-An erase clears saved recall blocks only in the process that runs it. If you run several processes
-that serve the API, restart the other processes after an erase. See
+On PostgreSQL an erase reaches the saved recall blocks of each process that serves the API. On
+SQLite it clears them only in the process that runs it. See
 [Saved recall blocks and erases](../memory/README.md#saved-recall-blocks-and-erases).
 
 These settings have a full rule in [memory/README.md](../memory/README.md):
