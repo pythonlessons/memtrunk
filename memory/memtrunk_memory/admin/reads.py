@@ -22,6 +22,7 @@ from ..shared.platform.engine import get_memory_sessionmaker
 from ..shared.platform.vector_type import VECTOR_DIM
 from ..clients.embedder_client import current_embedder_model
 from ..ingestion.enrichment import effective_min_content_chars, memory_enrichment_enabled
+from ..ingestion.consolidation_memory_gate import DeepScope
 from ..ingestion.enrichment_backlog_cache import get_enrichment_backlog
 from ..ingestion.llm_endpoint_status import NO_ENDPOINT_WARNING, llm_endpoint_status
 from ..ingestion.summarizer import effective_summarizer_provider
@@ -95,7 +96,7 @@ from ..shared.models import MemoryRecallTotal
 from ..shared.runtime_config import low_confidence_floor_default
 from ..shared.platform.logs import logger
 from ..shared.memory_state import FeatureState, blocks_consolidation, deep_root_default, deep_state
-from ..shared.project_scope import deep_state_for_project, expand_project_scope
+from ..shared.project_scope import expand_project_scope
 from ..shared.runtime_config import get_settings as memory_env_settings
 from ..shared.runtime_config import int_setting
 from .envelope import AdminCall, AdminResult, AuditEvent, MemoryActor, MemoryAdminError
@@ -407,6 +408,7 @@ async def overview(actor: MemoryActor, call: AdminCall) -> AdminResult:
             if actor.auth_enabled
             else None
         )
+        links = await principals.get_links(session, subject_id)
     deep = deep_state(deep_gate) if deep_gate is not None else None
     memory_off = deep is not None and blocks_consolidation(deep)
     root_default = deep is not None and deep_root_default(deep)
@@ -463,12 +465,9 @@ async def overview(actor: MemoryActor, call: AdminCall) -> AdminResult:
     )
     eligible = gated = None
     if awaiting_consolidation is not None:
+        worker = DeepScope(deep_enabled, deep_disabled, root_default, memory_off, links)
         eligible = {
-            k: v
-            for k, v in awaiting_consolidation.items()
-            if not memory_off
-            and k != NO_PROJECT
-            and deep_state_for_project(k, deep_enabled, deep_disabled, root_default=root_default)
+            k: v for k, v in awaiting_consolidation.items() if k != NO_PROJECT and worker.allows(k)
         }
         gated = {k: v for k, v in awaiting_consolidation.items() if k not in eligible}
     body = {
