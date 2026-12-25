@@ -89,11 +89,9 @@ def smoke(preset: str, root: Path) -> Path:
 
 @pytest.fixture(scope="module")
 def smoked(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
-    """One offline smoke run of three presets, kept for the whole module."""
+    """One offline smoke run of a retrieval preset and a QA preset, kept for the whole module."""
     root = tmp_path_factory.mktemp("lme")
-    return {
-        preset: smoke(preset, root) for preset in ("retrieval-gate-on", "retrieval-gate-off", "raw")
-    }
+    return {preset: smoke(preset, root) for preset in ("retrieval-gate-on", "raw")}
 
 
 def metrics_of(directory: Path) -> dict[str, Any]:
@@ -394,15 +392,17 @@ def test_a_table_cell_that_differs_from_the_rows_is_refused(
 
 
 def test_a_paired_comparison_has_the_answerable_scope(
-    smoked: dict[str, Path], capsys: pytest.CaptureFixture[str]
+    smoked: dict[str, Path], tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    on, off = smoked["retrieval-gate-on"], smoked["retrieval-gate-off"]
-    assert compare.main([str(on), str(off), "--benchmark", "longmemeval"]) == 0
-    printed = capsys.readouterr().out
-    assert "all" in printed and "multi-session" in printed
-    a, b = (stats.load_questions(d) for d in (on, off))
-    scopes = stats.paired_scopes(a, b, None, LME)
-    assert scopes["all"].gained == scopes["all"].lost == 0
+    rows = read_rows(smoked["raw"] / "questions.jsonl")
+    (row,) = (r for r in rows if r["category"] == LME.abstention_bucket)
+    row["correct"] = not row["correct"]
+    (tmp_path / "questions.jsonl").write_text("".join(f"{json.dumps(r)}\n" for r in rows))
+    assert compare.main([str(smoked["raw"]), str(tmp_path), "--benchmark", "longmemeval"]) == 0
+    assert "answerable" in (printed := capsys.readouterr().out) and "multi-session" in printed
+    scopes = stats.paired_scopes(*map(stats.load_questions, (smoked["raw"], tmp_path)), None, LME)
+    assert scopes["all"].gained + scopes["all"].lost == 1
+    assert scopes["answerable"].gained == scopes["answerable"].lost == 0
     assert "dev" not in scopes and "held-out" not in scopes
 
 

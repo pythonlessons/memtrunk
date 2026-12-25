@@ -22,6 +22,7 @@ import pytest
 
 from memtrunk_memory.shared.platform.engine import reset_memory_engine_for_testing
 from tests import locomo_benchmark_support as support
+from tests.launcher_process_support import late_supervisors, supervisors_end  # noqa: F401
 from tests.settings_support import reset_settings_caches
 
 pytest.importorskip(
@@ -49,7 +50,8 @@ SPEC = qa_bench.SPECS["longmemeval"]
 QUESTIONS = 7
 
 # The module fixture runs the whole benchmark smoke once. It needs more than the 120 s default on a loaded runner.
-pytestmark = pytest.mark.timeout(300)
+# ``supervisors_end`` keeps the folder of a test until the detached processes of the launcher end.
+pytestmark = [pytest.mark.timeout(300), pytest.mark.usefixtures("supervisors_end")]
 _ENV_PREFIXES = ("MEMORY_", "MEMTRUNK_")
 ISOLATION_KEYS = (
     "MEMTRUNK_CONFIG_DIR",
@@ -1189,21 +1191,6 @@ def test_a_new_start_removes_the_refused_marker_of_an_earlier_start(tmp_path: Pa
         assert not (logs / "shard-1.refused").exists()
     finally:
         (logs / "STOP").write_text("stop\n")
-
-
-def late_supervisors(tmp_path: Path, behaviour: str, only: str = "") -> dict[str, str]:
-    """An environment whose ``bash`` delays or drops a supervisor start, like a loaded host.
-
-    ``only`` is the shard index and a space, for example ``"1 "``. It limits the shim to that shard.
-    """
-    real_bash = shutil.which("bash")
-    shim = tmp_path / "shim"
-    shim.mkdir()
-    (shim / "bash").write_text(
-        f'#!/bin/sh\ncase " $* " in *" --supervise {only}"*) {behaviour} ;; esac\nexec {real_bash} "$@"\n'
-    )
-    (shim / "bash").chmod(0o755)
-    return {**os.environ, "PATH": f"{shim}{os.pathsep}{os.environ['PATH']}"}
 
 
 def start_smoke_stub(
