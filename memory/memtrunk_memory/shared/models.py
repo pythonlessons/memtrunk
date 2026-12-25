@@ -1535,7 +1535,7 @@ class ConsolidationJob(MemoryBase):
     claimedAt: Mapped[str | None] = mapped_column(String, nullable=True)  # ISO
     claimedBy: Mapped[str | None] = mapped_column(
         String, nullable=True
-    )  # instance tag (observability)
+    )  # instance tag of the claim
     createdAt: Mapped[str] = mapped_column(String, nullable=False)  # ISO (store.now_iso())
     updatedAt: Mapped[str] = mapped_column(String, nullable=False)  # ISO (store.now_iso())
 

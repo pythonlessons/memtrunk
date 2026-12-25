@@ -1,4 +1,5 @@
-"""The daily spend of the mining stage, which extracts facts and procedures from old digests.
+"""The batch and the daily spend of the mining stage, which extracts facts and procedures from
+old digests.
 
 Each group of one user and one project records its extraction calls in its own meter and is charged
 one time, after the calls. The adjudicator of the plans charges its own calls under its own meter.
@@ -20,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from ..repositories import digest_spend, session_memory
 from ..shared.platform.logs import logger
 from .adjudicator import effective_daily_digest_cap_usd
+from .consolidation_memory_gate import DeepGateCache, deep_memory_enabled_for, memory_off_verdict
 from .spend_meter import SpendMeter, spend_meter_scope
 from .summarizer import Summarizer
 from .summarizer_resolution import (
@@ -77,22 +79,44 @@ def by_group(digests: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
     return list(groups.values())
 
 
-async def uncapped_digests(
+async def minable_digests(
     sm: async_sessionmaker[AsyncSession], *, limit: int
 ) -> list[dict[str, Any]]:
-    """The oldest unconsumed digests of users below both caps, at most *limit*.
+    """The oldest unconsumed digests that the stage may mine now, at most *limit*.
 
-    A user at a cap keeps the digests for a later run, with no limit of attempts. They take no
-    place in the batch, so they do not hold back the digests of other users."""
-    capped: set[str] = set()
-    while digests := await session_memory.get_unconsumed_digests(
-        sm, limit=limit, without_users=capped
+    A digest is held back when its user is at a cap or has memory hard off, or when Deep memory is
+    off for its project. It stays unmarked for a later run, with no limit of attempts. It takes no
+    place in the batch, so the read goes on until the batch is full or no digest is left. A failed
+    memory-off lookup mines nothing. A failed Deep switch read holds its user back for this call.
+    A new digest is consumed when it is made, so in practice few digests reach this read.
+    """
+    batch: list[dict[str, Any]] = []
+    checked: set[str] = set()
+    held: set[str] = set()
+    gate_cache: DeepGateCache = {}
+    after: tuple[str, int] | None = None
+    while len(batch) < limit and (
+        page := await session_memory.get_unconsumed_digests(
+            sm, limit=limit, without_users=held, after=after
+        )
     ):
-        users = {digest["userId"] for digest in digests}
-        if not (over := {user_id for user_id in users if await at_a_cap(sm, user_id)}):
-            break
-        capped |= over
-    return digests
+        after = page[-1]["ts"], page[-1]["id"]
+        if users := {digest["userId"] for digest in page} - checked:
+            checked |= users
+            memory_off, error = await memory_off_verdict(sm, users)
+            if error is not None:
+                return []
+            held |= memory_off
+            held |= {user_id for user_id in users - memory_off if await at_a_cap(sm, user_id)}
+        for digest in page:
+            user_id, project = digest["userId"], digest.get("project")
+            if user_id in held:
+                continue
+            if await deep_memory_enabled_for(sm, user_id, project, gate_cache):
+                batch.append(digest)
+            elif project is not None and user_id not in gate_cache:
+                held.add(user_id)  # The switch read failed. Do not repeat it for each digest.
+    return batch[:limit]
 
 
 @asynccontextmanager

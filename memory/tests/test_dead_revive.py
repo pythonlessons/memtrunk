@@ -48,6 +48,11 @@ async def _row(sm: Sessionmaker, session_id: str = ERASED, **fields: Any) -> int
         return job.id
 
 
+def _unclaimed(job_id: int) -> dict[str, Any]:
+    """The claim of a row that ``_row`` wrote with no claim time and no claimer."""
+    return {"id": job_id, "claimedAt": None, "claimedBy": None}
+
+
 async def _due(sm: Sessionmaker) -> None:
     """End the delay of every job: of its next attempt and of its next chance."""
     async with sm() as session, session.begin():
@@ -87,7 +92,7 @@ async def test_the_delay_doubles_with_each_revive_up_to_one_day(
 
     assert await consolidation_jobs.fail(
         sm,
-        job_id,
+        _unclaimed(job_id),
         "Boom",
         backoff_base=1,
         backoff_max=1,
@@ -104,7 +109,7 @@ async def test_a_revived_job_dies_at_its_first_failure_also_under_a_higher_thres
     job_id = await _row(sm, status="claimed", attempts=THRESHOLD, reviveCount=1)
 
     assert await consolidation_jobs.fail(
-        sm, job_id, "Boom", backoff_base=1, backoff_max=1, dead_threshold=THRESHOLD + 50
+        sm, _unclaimed(job_id), "Boom", backoff_base=1, backoff_max=1, dead_threshold=THRESHOLD + 50
     )
 
     assert (await _job(sm)).status == "dead"
@@ -301,7 +306,7 @@ async def test_the_releases_after_a_paid_call_share_one_streak(
     job_id = await _row(sm, status="claimed", lastDeferReason=previous, deferrals=3)
 
     assert _defer_streak({"lastDeferReason": previous, "deferrals": 3}, reason) == streak
-    await consolidation_jobs.release(sm, job_id, reason=reason)
+    await consolidation_jobs.release(sm, _unclaimed(job_id), reason=reason)
 
     assert (await _job(sm)).deferrals == (4 if streak else 1)
 
@@ -318,7 +323,7 @@ async def test_a_gate_release_changes_the_project_only_when_the_caller_names_one
 ) -> None:
     job_id = await _row(sm, status="claimed", project="/p/stored", attempts=attempts)
 
-    await consolidation_jobs.release(sm, job_id, reason="gate_off", **named)
+    await consolidation_jobs.release(sm, _unclaimed(job_id), reason="gate_off", **named)
 
     assert (await _job(sm)).project == stored
 
