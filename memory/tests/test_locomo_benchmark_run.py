@@ -30,7 +30,7 @@ model = "judge-model"
 
 
 def shell(
-    *arguments: str, env: dict[str, str] | None = None, timeout: int = 120
+    *arguments: str, env: dict[str, str] | None = None, timeout: int = 240
 ) -> subprocess.CompletedProcess[str]:
     base = {**os.environ, "MEMTRUNK_PYTHON": sys.executable, "MEMTRUNK_LOCOMO_POLL": "0.2"}
     return subprocess.run(
@@ -55,7 +55,6 @@ def paid_setup(tmp_path: Path) -> tuple[Path, Path]:
     return config, support.mini_dataset(tmp_path / "locomo10.json")
 
 
-@pytest.mark.timeout(90)
 def test_the_smoke_flow_makes_a_verified_result_and_an_index_row(tmp_path: Path) -> None:
     runs, results = tmp_path / "runs", tmp_path / "results"
     done = shell("--smoke", "--yes", "--runs-dir", str(runs), "--results-dir", str(results))

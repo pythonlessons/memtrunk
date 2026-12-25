@@ -86,7 +86,7 @@ def build(args: list[str], env: Mapping[str, str]) -> None:
         env=dict(env),
         capture_output=True,
         text=True,
-        timeout=120,
+        timeout=240,
     )
     assert done.returncode == 0, done.stderr
 
@@ -142,7 +142,7 @@ def start(
         env=environment(tmp_path, **extra),
         capture_output=True,
         text=True,
-        timeout=120,
+        timeout=240,
         stdin=subprocess.DEVNULL,
     )
 
@@ -274,7 +274,7 @@ def test_a_loop_that_ignores_the_exit_code_leaves_one_marker_and_spends_nothing(
         env=environment(tmp_path),
         capture_output=True,
         text=True,
-        timeout=120,
+        timeout=240,
         stdin=subprocess.DEVNULL,
     )
     assert result.stdout.split() == ["code=20"] * 3

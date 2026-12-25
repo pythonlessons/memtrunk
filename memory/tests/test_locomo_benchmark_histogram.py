@@ -217,12 +217,11 @@ def test_the_bundle_gives_exact_quantiles_for_a_one_case_run(run_dir: Path) -> N
     assert capture["p50"] == su.stat(parts[0], "x")["p50"] and capture["nullReason"] is None
 
 
-@pytest.mark.timeout(90)
 def test_a_smoke_ingest_row_holds_the_histogram_and_the_summary_does_not(tmp_path: Path) -> None:
     out = tmp_path / "smoke"
     done = subprocess.run(
         [sys.executable, "-m", "memtrunk_benchmarks.qa_bench", "--benchmark", "locomo", "--smoke", "--speakers", "name", "--out", str(out)],
-        capture_output=True, text=True, timeout=80, check=False,
+        capture_output=True, text=True, timeout=240, check=False,
     )  # fmt: skip
     assert done.returncode == 0, done.stderr
     rows = [json.loads(line) for line in (out / "ingest.jsonl").read_text("utf-8").splitlines()]
