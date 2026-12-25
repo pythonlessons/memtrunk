@@ -95,6 +95,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - A kept entity takes the first and last seen times of the memories that still mention it. Its name and type stay ([issue 90](https://github.com/pythonlessons/memtrunk/issues/90)).
   - On PostgreSQL, the graph lock now covers one user. A wait for it, and the wait of a delete for the erase lock, can take 30 seconds. The enrichment writes entities in short transactions, and it runs a failed one again, three attempts in all ([issue 89](https://github.com/pythonlessons/memtrunk/issues/89)). Stop each old process before you start the new version.
   - The new command `memtrunk-memory entities prune` counts the graph rows that no stored memory supports. With `--delete`, it removes them. Rows that an earlier delete left stay until you run it ([issue 91](https://github.com/pythonlessons/memtrunk/issues/91)).
+- The Docker Compose steps now say what to do when the embedder does not become healthy and its log shows no error. They check for a container that restarts and for a download that still runs. See [Docker Compose](docs/self-hosting.md#docker-compose).
 - A user purge now also deletes the add-on rows that a hook stored from a turn, a memory or an injection event while the purge ran. On SQLite, a new memory no longer gets the id of a deleted memory.
   - The purge calls `erase_user` of the erasure provider three times, so a provider must be safe to repeat. A turn, a memory or an event that arrives after the purge drained its table stays until the next purge.
   - Each batch of memories deletes its chunks, concepts and entity mentions in the same transaction.
@@ -151,6 +152,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The test that expects no push without an embedder endpoint now fails when an endpoint is configured. ([#198](https://github.com/pythonlessons/memtrunk/issues/198))
 - A test of the reranker switch push can now fail. It checks that an empty embedder URL sends no request. Before, it also passed with a real URL.
 - The memory service records no outage alert for an embedder with `MEMORY_EMBEDDING_PROVIDER=none`. Before, such an embedder raised one as if it had failed. This needs an embedder service of version 1.13.0 or newer ([issue 165](https://github.com/pythonlessons/memtrunk/issues/165)).
+- The hygiene guard now fails on a web link to an issue or a pull request of another repository of the same owner. Five table rows with such links are gone from the completion reports. ([#170](https://github.com/pythonlessons/memtrunk/issues/170))
 
 ## [0.9.1] - 2026-12-23
 
