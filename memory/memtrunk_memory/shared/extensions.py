@@ -156,12 +156,13 @@ class ErasureProvider(Protocol):
         """Runs before core deletes the project's memory rows. Returns the count of excerpts."""
 
     async def erase_user(self, session: AsyncSession, *, user_id: str) -> None:
-        """Delete every add-on row of *user_id*. A user purge calls this under the erase lock of
-        the user, in the transaction that deletes the last rows of ``memory_capture_turn``, of
-        ``session_memory`` and of ``memory_injection_event``, each time before the delete. It also
-        calls it for a table with no row of the user. So one purge calls it three times, and the
-        method must be safe to repeat. An exception rolls that transaction back and stops the purge
-        with ``MemoryPurgeError``."""
+        """Delete the rows that the add-on holds for *user_id*. A user purge calls this under the
+        erase lock of the user, in the transaction that deletes the last rows of
+        ``memory_capture_turn``, of ``session_memory`` and of ``memory_injection_event``, each time
+        before the delete. It also calls it for a table with no row of the user. So one purge calls
+        it three times, and the method must be safe to repeat. An exception rolls that transaction
+        back and stops the purge with ``MemoryPurgeError``. ``repositories.principals`` calls it
+        too, for a removed user and for a withdrawal of the usefulness judge consent."""
 
 
 @dataclass(frozen=True, slots=True)

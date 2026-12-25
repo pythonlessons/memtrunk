@@ -193,8 +193,8 @@ def _named_id(conn: sqlite3.Connection) -> int:
     selects = [f'SELECT "{column}" AS v FROM {table}' for table, column in _ID_COLUMNS]
     selects += [
         # json_tree fails on text that is not JSON, so such a value reads as an empty list.
-        f"""SELECT e.value AS v FROM {table} AS t, json_tree(CASE WHEN typeof(t."{column}") = 'text'
-        AND json_valid(t."{column}") THEN t."{column}" ELSE '[]' END, '{path}') AS e"""
+        f"""SELECT e.value AS v FROM {table} AS t, json_tree(CASE WHEN json_valid(t."{column}")
+        THEN t."{column}" ELSE '[]' END, '{path}') AS e"""
         for table, column, path in _ID_LISTS
     ]
     selects.append(_LABEL_KEYS)

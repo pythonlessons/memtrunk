@@ -63,7 +63,7 @@ def test_a_new_file_needs_no_rebuild(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("MEMORY_DATABASE_URL", f"sqlite+aiosqlite:///{file}")
     monkeypatch.delenv("MEMORY_DATABASE_DIRECT_URL", raising=False)
     reset_settings_caches()
-    monkeypatch.setattr(sqlite_ids, "_replace_table", pytest.fail)
+    monkeypatch.setattr(sqlite_ids, "_replace_table", lambda _: pytest.fail("a rebuild ran"))
     run_memory_migrations_upgrade_head()
     assert _is_rebuilt(file)
     top = add_memory(file)
@@ -411,6 +411,6 @@ def test_a_database_in_memory_has_no_file_to_rebuild(monkeypatch) -> None:
     monkeypatch.setenv("MEMORY_DATABASE_URL", "sqlite+aiosqlite:///:memory:")
     monkeypatch.delenv("MEMORY_DATABASE_DIRECT_URL", raising=False)
     reset_settings_caches()
-    monkeypatch.setattr(sqlite_ids, "_rebuild", pytest.fail)
+    monkeypatch.setattr(sqlite_ids, "_rebuild", lambda *_: pytest.fail("a rebuild ran"))
 
     run_memory_migrations_upgrade_head(rebuild_any_size=True)

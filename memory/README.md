@@ -409,7 +409,7 @@ directory. On PostgreSQL, set `MEMORY_DATABASE_URL`. Behind PgBouncer, also set
 `MEMORY_DATABASE_DIRECT_URL`. Some [optional settings](https://github.com/pythonlessons/memtrunk/blob/main/docs/how-it-works.md#optional-settings-for-the-blocks) change the recall and live-sessions blocks.
 
 On SQLite, a new memory never gets the id of a deleted memory. A file from an older release gets
-this by a rebuild of its memory table. See the [upgrade notes](../docs/upgrading.md#upgrade-notes).
+this by a rebuild of its memory table. See the [upgrade notes](https://github.com/pythonlessons/memtrunk/blob/main/docs/upgrading.md#upgrade-notes).
 
 The service has no embedder until you set one, so its recall is lexical only. Dense recall needs
 a model. The setting `MEMORY_EMBEDDING_PROVIDER` takes one of four values. Any other value is a
