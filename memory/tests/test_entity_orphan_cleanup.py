@@ -248,7 +248,9 @@ async def test_the_graph_lock_of_a_user_has_a_time_limit_of_its_own_on_postgresq
         return SimpleNamespace(one=lambda: (f"{previous}ms", previous))
 
     bind = SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
-    session: Any = SimpleNamespace(bind=bind, execute=execute)
+    transaction = SimpleNamespace(parent=None)
+    sync = SimpleNamespace(get_nested_transaction=lambda: None, get_transaction=lambda: transaction)
+    session: Any = SimpleNamespace(bind=bind, execute=execute, info={}, sync_session=sync)
 
     await graph.lock_entity_graph(session, "a", exclusive=exclusive)
 

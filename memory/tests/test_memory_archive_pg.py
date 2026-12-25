@@ -32,7 +32,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from memtrunk_memory.admin import projects as admin_projects
 from memtrunk_memory.admin.envelope import AdminCall
 from memtrunk_memory.ingestion import enrichment, mention_pass
-from memtrunk_memory.repositories import graph, session_memory
+from memtrunk_memory.repositories import graph, lock_wait, session_memory
 from memtrunk_memory.shared import extensions
 from memtrunk_memory.shared.extensions import MemoryExtension
 from memtrunk_memory.shared.models import (
@@ -269,7 +269,7 @@ async def _stored(user: str, count: int) -> list[dict[str, Any]]:
 async def test_a_mention_pass_that_times_out_once_writes_in_the_second_attempt(
     pg_sessionmaker, short_timeout, monkeypatch, deleted
 ):
-    monkeypatch.setattr(graph, "_LOCK_WAIT_MS", 0)  # the lock wait ends with the default timeout
+    monkeypatch.setattr(lock_wait, "LOCK_WAIT_MS", 0)  # the lock wait ends with the default timeout
     user = new_user()
     rows = await _stored(user, 2)
     attempts: list[str] = []

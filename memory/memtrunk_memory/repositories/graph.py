@@ -12,7 +12,7 @@ repository).
 Lock order on PostgreSQL. One advisory lock covers the graph of one user. ``upsert_entities``
 takes it shared. ``release_relations``, ``delete_relations`` and ``reconcile_entities`` take it
 exclusive. A transaction holds it until it ends. The wait for it has a time limit of its own,
-``_LOCK_WAIT_MS``. Three rules prevent a deadlock, and the caller must obey them:
+see ``lock_wait``. Three rules prevent a deadlock, and the caller must obey them:
 
 * After ``upsert_entities``, a writer writes only graph rows (entity, mention, relation).
 * A delete transaction deletes and updates all its other rows first. It calls ``close_delete``
@@ -55,48 +55,55 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import SessionTransaction
 
 from ..shared.models import MemoryEntity, MemoryEntityMention, MemoryRelation, SessionMemory
 from ..shared.entities import normalize_entity
 from ..shared.text_scrub import is_only_redaction
 from .id_sets import id_select, list_pages, naming
+from .lock_wait import wait_for_lock
 
 _ID_CHUNK = 500  # asyncpg limits the bind parameters of one statement
 # A capture key is "userId:sessionId", so its text can equal the text of a graph key. The graph
 # lock has a hash seed of its own, so it never shares a lock with a capture session or an erase.
 _LOCK_SEED: Final = 1
-_LOCK_WAIT_MS: Final = 30_000  # a large delete or digest write can take longer than one statement
-_READ_TIMEOUT: Final = text(
-    "SELECT current_setting('statement_timeout'), "
-    "extract(epoch FROM current_setting('statement_timeout')::interval) * 1000"
-)
-_SET_TIMEOUT: Final = text("SELECT set_config('statement_timeout', :value, true)")
+_HELD: Final = "memory-graph-lock"  # the notes of this module in ``Session.info``
 # The column default. A relation keeps the highest weight of its sources, so the weight of the
 # sources that remain after an erase is not known.
 _DEFAULT_WEIGHT: Final = 0.5
+
+
+def _open_transaction(session: AsyncSession) -> SessionTransaction | None:
+    """The innermost transaction of *session*: a savepoint, or else the transaction itself."""
+    sync = session.sync_session
+    return sync.get_nested_transaction() or sync.get_transaction()
+
+
+def _holds(session: AsyncSession, note: tuple[str, str, bool]) -> bool:
+    """True when the transaction that took the lock of *note* is still open. PostgreSQL releases
+    the lock of a savepoint that rolls back, and such a savepoint is not open any more. After a
+    savepoint is released, the next call takes the lock again, which changes nothing."""
+    noted, transaction = session.info.get(note), _open_transaction(session)
+    while transaction is not None and transaction is not noted:
+        transaction = transaction.parent
+    return transaction is not None
 
 
 async def lock_entity_graph(
     session: AsyncSession, user_id: str, *, exclusive: bool = False
 ) -> None:
     """Lock the graph of *user_id* until the transaction ends. SQLite has one writer and takes no
-    lock.
-
-    The wait counts against ``statement_timeout``, so a shorter limit is raised for this one
-    statement. A limit of 0 means no limit.
+    lock. A transaction that holds the lock sends no statement for it again.
     """
     if session.bind.dialect.name != "postgresql":
         return
-    previous, milliseconds = (await session.execute(_READ_TIMEOUT)).one()
-    if raised := 0 < milliseconds < _LOCK_WAIT_MS:
-        await session.execute(_SET_TIMEOUT, {"value": str(_LOCK_WAIT_MS)})
+    note = (_HELD, user_id, exclusive)
+    if _holds(session, note):
+        return
     function = "pg_advisory_xact_lock" if exclusive else "pg_advisory_xact_lock_shared"
     statement = text(f"SELECT {function}(hashtextextended(:key, {_LOCK_SEED}))")
-    await session.execute(statement, {"key": f"memory-entity-graph:{user_id}"})
-    # A failed lock statement skips this. The rollback of the transaction or of the savepoint
-    # then restores the value.
-    if raised:
-        await session.execute(_SET_TIMEOUT, {"value": previous})
+    await wait_for_lock(session, statement, {"key": f"memory-entity-graph:{user_id}"})
+    session.info[note] = _open_transaction(session)
 
 
 async def upsert_entities(

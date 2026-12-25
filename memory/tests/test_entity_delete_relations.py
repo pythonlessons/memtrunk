@@ -335,6 +335,23 @@ async def test_the_mention_pass_checks_the_sources_again_in_each_attempt(
     assert {name for _, name in await _entities()} == {"name1"}
 
 
+async def test_the_mention_pass_locks_the_graph_only_when_a_row_is_left(db_engine, monkeypatch):
+    locked: list[str] = []
+
+    async def lock(session: AsyncSession, user_id: str) -> None:
+        locked.append(user_id)
+
+    monkeypatch.setattr(mention_pass, "lock_entity_graph", lock)
+    rows = await _rows("a", "b")
+    async with get_memory_sessionmaker()() as session, session.begin():
+        gone = SessionMemory.id == rows[0]["id"]
+        await session.execute(SessionMemory.__table__.delete().where(gone))
+
+    await mention_pass.link_batch_mentions(get_memory_sessionmaker(), rows)
+
+    assert locked == ["b"]
+
+
 async def test_one_mention_transaction_covers_one_user_and_a_few_memories(db_engine, monkeypatch):
     monkeypatch.setattr(mention_pass, "_GROUP", 2)
     written: list[tuple[str, int]] = []

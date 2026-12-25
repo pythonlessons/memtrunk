@@ -329,8 +329,10 @@ equal, for example `ß` and `ss`. For a name of more than 200 characters, memory
 first 200.
 
 On PostgreSQL, one lock for each user covers the graph of that user. A delete and an entity writer
-of the same user take turns, and two users do not wait for each other. A wait for this lock can take
-30 seconds, or the statement timeout when that is longer. The enrichment writes the entities of at
+of the same user take turns, and two users do not wait for each other. A project delete, a session
+erase and a user purge also wait for the erase lock of the user. A writer of derived rows holds it
+until its commit. A wait for one of these two locks can take 30 seconds, or the statement timeout
+when that is longer. The enrichment writes the entities of at
 most 10 memories of one user in one transaction. When a lock, a time limit or a deadlock ends such a
 transaction, it runs again, three attempts in all. A memory that the enrichment handles while an
 erase of its user runs gets no entity.

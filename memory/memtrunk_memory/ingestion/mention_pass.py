@@ -20,7 +20,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..repositories.erase_guard import begin_write, surviving
-from ..repositories.graph import link_mentions, upsert_entities
+from ..repositories.graph import link_mentions, lock_entity_graph, upsert_entities
 from ..shared.entities import extract_entity_mentions
 from ..shared.models import SessionMemory
 from ..shared.platform.logs import logger
@@ -88,6 +88,9 @@ async def _write(
         # commit and sees the mentions. A row that such a delete removed first is not returned.
         held = select(SessionMemory.id).where(SessionMemory.id.in_(alive))
         alive = set(await session.scalars(held.with_for_update(read=True, key_share=True)))
+        # Before the savepoints, so that the transaction takes the graph lock one time only.
+        if alive:
+            await lock_entity_graph(session, user_id)
         for row, names in group:
             if row["id"] not in alive:
                 continue

@@ -5,7 +5,9 @@ Runs only when MEMTRUNK_TEST_PG_DIRECT_URL is set. SQLite has no advisory locks.
 * While the lock is held, its connection is idle, has no open transaction and holds no snapshot.
 * Another connection cannot take the lock until the block ends, also after an error or a cancel.
 * A failed release closes the connection, so the lock does not stay on a pooled connection.
-* A wait for the graph lock has a time limit of its own, and it leaves the statement timeout.
+* A wait for the graph lock or the erase lock has a time limit of its own, and it leaves the
+  statement timeout.
+* A transaction takes the graph lock of a user one time, also after a savepoint rollback.
 * ``entities prune`` waits for a writer of the graph, and it skips a user whose erase runs.
 """
 
@@ -22,8 +24,11 @@ from sqlalchemy import event, func, select, text
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
+from memtrunk_memory.admin import projects as admin_projects
+from memtrunk_memory.admin.envelope import AdminCall
+from memtrunk_memory.ingestion import mention_pass
 from memtrunk_memory.ingestion.statement_timeout import apply_worker_statement_timeout
-from memtrunk_memory.repositories import entity_cleanup, erase_guard, graph
+from memtrunk_memory.repositories import entity_cleanup, erase_guard, graph, lock_wait
 from memtrunk_memory.shared.models import MemoryEntity
 from memtrunk_memory.shared.platform import engine as db_engine
 from memtrunk_memory.shared.platform import locks
@@ -37,7 +42,15 @@ from tests.graph_pg_support import (  # noqa: F401 (fixtures)
     seed,
     short_timeout,
 )
-from tests.test_entity_orphan_cleanup import _entity, _memory, _mention, _relation, _store
+from tests.session_erase_support import actor
+from tests.test_entity_orphan_cleanup import (
+    _PROJECT,
+    _entity,
+    _memory,
+    _mention,
+    _relation,
+    _store,
+)
 from tests.test_nearest_semantic_facts_pg import (  # noqa: F401 (fixtures)
     migrated_url,
     pg_sessionmaker,
@@ -248,7 +261,7 @@ async def test_the_lock_keeps_a_higher_statement_timeout(pg_sessionmaker):
 async def test_a_failed_lock_in_a_savepoint_leaves_the_statement_timeout(
     pg_sessionmaker, short_timeout, monkeypatch
 ):
-    monkeypatch.setattr(graph, "_LOCK_WAIT_MS", 1200)
+    monkeypatch.setattr(lock_wait, "LOCK_WAIT_MS", 1200)
     user = new_user()
     async with get_memory_sessionmaker()() as holder, holder.begin():
         await graph.lock_entity_graph(holder, user, exclusive=True)
@@ -328,3 +341,101 @@ async def test_the_cleanup_skips_a_user_while_an_erase_runs(pg_sessionmaker):
     async with get_memory_sessionmaker()() as session:
         count = select(func.count()).where(MemoryEntity.userId == user)
         assert await session.scalar(count) == 1
+
+
+async def test_a_project_delete_waits_past_the_statement_timeout_for_a_writer(
+    pg_sessionmaker, short_timeout
+):
+    user = new_user()
+    await seed(user)
+
+    async with get_memory_sessionmaker()() as writer, writer.begin():
+        assert await erase_guard.try_writer_lock(writer, user)
+        call = AdminCall(body={"project": _PROJECT})
+        task = asyncio.create_task(admin_projects.delete_project(actor(user), call))
+        assert await waits_for_a_lock(pg_sessionmaker, task)
+        await asyncio.wait({task}, timeout=1.5)
+        assert not task.done()
+
+    assert (await task).body["deletedMemories"] == 1
+
+
+async def test_the_erase_lock_leaves_the_statement_timeout(pg_sessionmaker, short_timeout):
+    async with get_memory_sessionmaker()() as session, session.begin():
+        await erase_guard.lock_for_erase(session, new_user())
+        assert await session.scalar(text("SHOW statement_timeout")) == "1s"
+
+
+@pytest.fixture
+def lock_statements(pg_sessionmaker) -> list[str]:
+    """Each statement of the engine that takes an advisory lock."""
+    seen: list[str] = []
+
+    def record(conn, cursor, statement, *_args) -> None:
+        if "pg_advisory_xact_lock" in statement:
+            seen.append(statement)
+
+    event.listen(pg_sessionmaker.kw["bind"].sync_engine, "before_cursor_execute", record)
+    return seen
+
+
+async def test_a_transaction_takes_the_graph_lock_of_a_user_one_time(
+    pg_sessionmaker, lock_statements
+):
+    user = new_user()
+
+    async with get_memory_sessionmaker()() as session:
+        for name in ("one", "two"):
+            await graph.upsert_entities(session, user_id=user, names=[name], ts_iso=TS)
+        async with session.begin_nested():
+            await graph.lock_entity_graph(session, user)
+        assert len(lock_statements) == 1
+        await graph.lock_entity_graph(session, user, exclusive=True)
+        await graph.lock_entity_graph(session, new_user())
+        assert len(lock_statements) == 3
+        await session.commit()
+        await graph.lock_entity_graph(session, user)
+
+    assert len(lock_statements) == 4
+
+
+async def test_a_mention_transaction_takes_the_graph_lock_one_time(
+    pg_sessionmaker, lock_statements
+):
+    user = new_user()
+    memories = [_memory(userId=user, content=f"We use Name{n} here.") for n in range(3)]
+    await _store(*memories)
+    names = ("id", "userId", "content", "ts", "enrichedAt", "role", "project", "sessionId")
+    rows = [{name: getattr(row, name) for name in names} for row in memories]
+
+    await mention_pass.link_batch_mentions(get_memory_sessionmaker(), rows)
+
+    # The erase lock has the seed 0, so only the graph lock has this seed.
+    graph_locks = [s for s in lock_statements if f", {graph._LOCK_SEED}))" in s]
+    assert len(graph_locks) == 1
+    assert len((await graph_state(user))[1]) == 3
+
+
+async def test_a_savepoint_rollback_releases_the_lock_and_the_next_call_takes_it_again(
+    pg_sessionmaker, lock_statements
+):
+    user = new_user()
+
+    async with get_memory_sessionmaker()() as session, session.begin():
+        await session.execute(text("SELECT 1"))
+        with pytest.raises(LookupError):
+            async with session.begin_nested():
+                await graph.lock_entity_graph(session, user, exclusive=True)
+                raise LookupError
+        await graph.lock_entity_graph(session, user, exclusive=True)
+        assert len(lock_statements) == 2
+        # PostgreSQL holds it: a writer of the same user waits.
+        writer = asyncio.create_task(_lock_shared(user))
+        assert await waits_for_a_lock(pg_sessionmaker, writer)
+
+    await writer
+
+
+async def _lock_shared(user: str) -> None:
+    async with get_memory_sessionmaker()() as session, session.begin():
+        await graph.lock_entity_graph(session, user)

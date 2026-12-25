@@ -4,9 +4,10 @@ A worker reads source rows, calls a model and then writes derived rows. An erase
 between. So each erase takes a lock of the user first, and each such writer checks its sources
 under that lock in its write transaction, after its last slow call.
 
-* ``lock_for_erase`` is the first statement of each erase transaction. On PostgreSQL it takes an
-  exclusive advisory lock of the user. It waits for the writers that passed their check, and its
-  next statement sees their rows.
+* ``lock_for_erase`` is the first call of each erase transaction. On PostgreSQL it takes an
+  exclusive advisory lock of the user. It waits for the writers that passed their check, and the
+  next statement sees their rows. The wait has a time limit of its own (``lock_wait``). Before
+  the lock, the call reads and sets only that limit, and no table.
 * A writer takes the same lock in shared mode and never waits. A failed try means that an erase
   holds or waits for the lock, so the writer discards its rows.
 * The lock and the read are separate statements, so under READ COMMITTED the read has a new
@@ -29,12 +30,13 @@ from collections.abc import Awaitable, Callable, Coroutine, Iterable, Mapping, S
 from itertools import batched
 from typing import Any, Final, ParamSpec, TypeVar
 
-from sqlalchemy import select, text
+from sqlalchemy import TextClause, select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..shared.models import MemoryCaptureTurn, SessionMemory
 from ..shared.platform.logs import logger
+from .lock_wait import wait_for_lock
 from .session_memory import not_subagent_hidden
 
 P = ParamSpec("P")
@@ -103,9 +105,9 @@ async def begin_write(session: AsyncSession) -> None:
         await connection.exec_driver_sql("BEGIN IMMEDIATE")
 
 
-async def _advisory_lock(session: AsyncSession, function: str, user_id: str) -> Any:
+def _erase_lock(function: str, user_id: str) -> tuple[TextClause, dict[str, str]]:
     statement = text(f"SELECT {function}(hashtextextended(:key, 0))")
-    return await session.scalar(statement, {"key": f"memory-erase:{user_id}"})
+    return statement, {"key": f"memory-erase:{user_id}"}
 
 
 async def lock_for_erase(session: AsyncSession, user_id: str) -> None:
@@ -113,7 +115,7 @@ async def lock_for_erase(session: AsyncSession, user_id: str) -> None:
     if session.get_bind().dialect.name != "postgresql":
         await begin_write(session)
         return
-    await _advisory_lock(session, "pg_advisory_xact_lock", user_id)
+    await wait_for_lock(session, *_erase_lock("pg_advisory_xact_lock", user_id))
 
 
 async def try_writer_lock(session: AsyncSession, user_id: str) -> bool:
@@ -123,7 +125,8 @@ async def try_writer_lock(session: AsyncSession, user_id: str) -> bool:
     if session.get_bind().dialect.name != "postgresql":
         await begin_write(session)
         return True
-    return bool(await _advisory_lock(session, "pg_try_advisory_xact_lock_shared", user_id))
+    lock = _erase_lock("pg_try_advisory_xact_lock_shared", user_id)
+    return bool(await session.scalar(*lock))
 
 
 async def require_no_erase(session: AsyncSession, user_id: str) -> None:
