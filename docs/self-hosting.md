@@ -175,12 +175,14 @@ only after the same wait, and the log holds the error.
 If the log shows no error, run `docker compose ps`. If `memtrunk-embedder` is `healthy`, do step 4.
 If it is not, check for restarts and then for a download:
 
-- Run `docker inspect --format '{{.RestartCount}}' $(docker compose ps -a -q memtrunk-embedder)`.
-  A number above `0` means that Docker restarted the embedder. A lack of memory is one possible
-  cause, but nobody tested it with the embedder. If Docker or the host is low on memory, give it
-  more.
-- Run `docker compose exec memtrunk-embedder du -sk /data/model-cache` two times, a few minutes
-  apart. If the size grows, the download still runs. Wait, then do these checks again.
+- Run `docker inspect --format '{{.RestartCount}}' $(docker compose ps -a -q memtrunk-embedder)`
+  two times, about 10 minutes apart. If the number rises, the embedder still restarts. A lack of
+  memory is one possible cause, but nobody tested it with the embedder. If Docker or the host is low
+  on memory, give it more. Then recreate the embedder. Skip the next two checks, because
+  `docker compose exec` can fail during a restart.
+- If the number does not rise, run `docker compose exec memtrunk-embedder du -sk /data/model-cache`
+  two times, a few minutes apart. If the size grows, the download still runs. Wait, then do these
+  checks again.
 - If the size does not grow, the model can still load. Wait a few minutes and run
   `docker compose ps`. If `memtrunk-embedder` is `healthy`, do step 4. If it is not, recreate the
   embedder.
