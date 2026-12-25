@@ -35,7 +35,7 @@ Both findings of the issue are fixed.
 
 **Test results**
 
-- Full memory suite in six chunks: 17623 passed, 627 skipped.
+- Full memory suite in six chunks, on the last local merge of `develop`: 17742 passed, 628 skipped.
 - PostgreSQL files of CI plus `test_digest_queue_pg.py`, on a local PostgreSQL 16: 494 passed.
 - `ruff check` and `mypy`: passed.
 - Each new guard has a negative control.
