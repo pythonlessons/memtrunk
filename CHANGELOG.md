@@ -92,6 +92,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - A late cancel or error of a consolidation worker no longer frees or fails the claim that another worker holds. For code that imports the package: `consolidation_jobs.release` and `fail` take the claimed job dict in place of the job id.
 - Digests of a memory-off user or of a project with Deep memory off no longer fill the mining batch. Before, they could hold back the digests of other users for ever. They stay unmined until the switch opens.
+- Cancelled model calls no longer block later model calls over TLS. The shared HTTP client of the memory service now uses HTTP/1.1. Over HTTP/2, each cancelled call kept a part of the connection receive window. After about 16 MiB of unread bytes, later calls on that connection ended in a read timeout ([#138](https://github.com/pythonlessons/memtrunk/issues/138)).
 - A delete now removes the graph rows that only the deleted memories support. See [The entity graph](memory/README.md#the-entity-graph).
   - A project delete now removes the relations of the deleted digests, as the session erase does. The retention sweep, the sync of a knowledge document and the purge of hidden rows follow the same rule ([issue 88](https://github.com/pythonlessons/memtrunk/issues/88)).
   - A kept entity takes the first and last seen times of the memories that still mention it. Its name and type stay ([issue 90](https://github.com/pythonlessons/memtrunk/issues/90)).
