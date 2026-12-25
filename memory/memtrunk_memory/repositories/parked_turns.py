@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import random
 import time
-from collections import defaultdict
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from functools import partial
@@ -46,11 +45,13 @@ class ParkedJob:
 
 @dataclass(frozen=True, slots=True)
 class OldTurns:
-    """The old unread turns of one project in the session of a parked job."""
+    """The old unread turns of one project in the session of a parked job. With *loose* they are the
+    turns with no project, before a read gave the project that they belong to."""
 
     job: ParkedJob
     project: str | None
     oldest_ts: str
+    loose: bool = False
 
 
 def _capture_turn_exists() -> ColumnElement[bool]:
@@ -66,28 +67,21 @@ def _log_failed_read(exc: Exception) -> None:
 
 
 async def _each_user(
-    user_ids: Sequence[str],
-    read: Callable[[str], Awaitable[_T]],
-    *,
-    deadline: float,
-    failed: bool,
-    failures: list[Exception],
+    user_ids: Sequence[str], read: Callable[[str], Awaitable[_T]], *, deadline: float
 ) -> list[_T]:
-    """Run *read* for each user. A failed read skips that user and goes to *failures*. The reads
-    end after ``_FAILURES_IN_A_ROW`` failures in a row, and at *deadline* once a read has failed.
-    The order is random, so the same failing users do not end the reads of the others in each
-    sweep."""
+    """Run *read* for each user. A failed read skips that user. The reads end after
+    ``_FAILURES_IN_A_ROW`` failures in a row, and at *deadline*. The order is random, so the same
+    failing users do not end the reads of the others in each sweep."""
     results: list[_T] = []
     in_a_row = 0
     for user_id in random.sample(user_ids, len(user_ids)):
-        if in_a_row >= _FAILURES_IN_A_ROW or (failed and time.monotonic() >= deadline):
+        if in_a_row >= _FAILURES_IN_A_ROW or time.monotonic() >= deadline:
             break
         try:
             results.append(await read(user_id))
         except Exception as exc:  # noqa: BLE001 - a failed read expires nothing
             _log_failed_read(exc)
-            failures.append(exc)
-            in_a_row, failed = in_a_row + 1, True
+            in_a_row += 1
         else:
             in_a_row = 0
     return results
@@ -125,21 +119,24 @@ async def _rows_of_all(
         failures.append(first)
         return []
     read = partial(_old_rows, sm, stmt)
-    found = await _each_user(user_ids, read, deadline=deadline, failed=True, failures=[])
+    found = await _each_user(user_ids, read, deadline=deadline)
     if len(found) < len(user_ids):
         failures.append(first)
     return [row for rows in found for row in rows]
 
 
+def _old_expiry(cutoff_iso: str, grace_cutoff_iso: str | None) -> ColumnElement[bool]:
+    return and_(_expiry_clause(cutoff_iso, grace_cutoff_iso), ~_capture_turn_exists())
+
+
 async def _old_loose(
     sm: async_sessionmaker[AsyncSession],
-    loose: dict[str, dict[str, ParkedJob]],
+    jobs: dict[str, ParkedJob],
     expires: ColumnElement[bool],
     user_id: str,
-) -> dict[tuple[ParkedJob, str | None], str]:
-    """The oldest old turn with no project of one user, by job and the project that it belongs
-    to."""
-    jobs = loose[user_id]
+) -> list[OldTurns]:
+    """The old turns with no project of one user, by job and the project that each belongs to.
+    *jobs* are the parked jobs of the user by session."""
     oldest: dict[tuple[ParkedJob, str | None], str] = {}
     async with sm() as session:
         for chunk in batched(jobs, SESSIONS_PER_STATEMENT):
@@ -151,7 +148,41 @@ async def _old_loose(
             for turn_id, session_id, ts in await session.execute(stmt):
                 key = jobs[session_id], placed.get(turn_id)
                 oldest[key] = min(ts, oldest.get(key, ts))
-    return oldest
+    return [OldTurns(job, project, ts) for (job, project), ts in oldest.items()]
+
+
+@dataclass(slots=True)
+class LooseReads:
+    """The reads of one sweep that place the turns with no project, one user at a time. The error
+    of a failed one goes to *failures*. After ``_FAILURES_IN_A_ROW`` failures in a row the reads
+    have ``ended``, and the caller starts no more."""
+
+    sm: async_sessionmaker[AsyncSession]
+    cutoff_iso: str
+    grace_cutoff_iso: str | None
+    failures: list[Exception]
+    in_a_row: int = 0
+
+    @property
+    def ended(self) -> bool:
+        return self.in_a_row >= _FAILURES_IN_A_ROW
+
+    async def of_user(self, user_id: str, jobs: Sequence[ParkedJob]) -> tuple[list[OldTurns], bool]:
+        """The old turns with no project of the parked *jobs* of one user, by the project that
+        each belongs to. The second value is True when the read failed."""
+        if not jobs:
+            return [], False
+        by_session = {job.sessionId: job for job in jobs}
+        expires = _old_expiry(self.cutoff_iso, self.grace_cutoff_iso)
+        try:
+            found = await _old_loose(self.sm, by_session, expires, user_id)
+        except Exception as exc:  # noqa: BLE001 - a failed read expires nothing
+            _log_failed_read(exc)
+            self.failures.append(exc)
+            self.in_a_row += 1
+            return [], True
+        self.in_a_row = 0
+        return found, False
 
 
 async def old_parked_turns(
@@ -166,13 +197,13 @@ async def old_parked_turns(
     jobs of one user together. A sweep with nothing old runs one statement and reads no gate.
 
     *cutoff_iso* is the latest cutoff of any scope. The caller applies the cutoff of each scope to
-    ``oldest_ts``. The project of a turn is the one that it belongs to. Only the sessions with an
-    old turn that has no project need the pass that places it (``unread_turns.loose_places``).
+    ``oldest_ts``. The turns with no project of a session are one entry with ``loose``, and
+    ``LooseReads`` gives their projects.
 
-    A failed read leaves out its user, and its error goes to *failures*. After a failure, the
-    reads end at *deadline*, a time of ``time.monotonic``.
+    A failed read leaves out its user, and its error goes to *failures*. The reads of one user
+    each end at *deadline*, a time of ``time.monotonic``.
     """
-    expires = and_(_expiry_clause(cutoff_iso, grace_cutoff_iso), ~_capture_turn_exists())
+    expires = _old_expiry(cutoff_iso, grace_cutoff_iso)
     stmt = (
         select(
             ConsolidationJob.id,
@@ -198,20 +229,10 @@ async def old_parked_turns(
         .group_by(ConsolidationJob.id, SessionMemory.project)
         .order_by(ConsolidationJob.userId, ConsolidationJob.id)
     )
-    oldest: dict[tuple[ParkedJob, str | None], str] = {}
-    loose: dict[str, dict[str, ParkedJob]] = defaultdict(dict)
-    for row in await _rows_of_all(sm, stmt, deadline=deadline, failures=failures):
-        job = ParkedJob(row[0], row[1], row[2], row[3])
-        if row[4] is None:
-            loose[job.userId][job.sessionId] = job
-        else:
-            oldest[job, row[4]] = row[5]
-    read = partial(_old_loose, sm, loose, expires)
-    for found in await _each_user(
-        list(loose), read, deadline=deadline, failed=False, failures=failures
-    ):
-        oldest.update(found)
-    turns = [OldTurns(job, project, ts) for (job, project), ts in oldest.items()]
+    turns = [
+        OldTurns(ParkedJob(row[0], row[1], row[2], row[3]), row[4], row[5], loose=row[4] is None)
+        for row in await _rows_of_all(sm, stmt, deadline=deadline, failures=failures)
+    ]
     return sorted(turns, key=lambda old: (old.job.userId, old.job.id))
 
 

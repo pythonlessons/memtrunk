@@ -525,6 +525,17 @@ expires too. In a session of several projects, one sweep expires the old turns o
 A failed read or delete for one user keeps the turns of that user, and the sweep goes on with the
 other users. It stops the reads after 5 failures in a row, and the next sweep tries again. The sweep
 then raises the first error, so the worker counts the failed tick.
+
+**The order of the users.** One sweep has a budget of deleted rows and of time, so it can end before
+it reaches each user. A batch that deletes few rows takes only those rows from the budget. The user
+with the oldest old turn goes first. Before the next user runs, one user deletes at most 10 full
+batches of rows, and starts no batch after 10 seconds. A user with more turns goes to the end of the
+list. The sweep finds the project of a turn with no project when the user of that turn runs, and not
+before. In two cases a user goes behind the other users in the next sweep. A read or a delete of that
+user failed. Or the sweep ended the work of that user, and its oldest old turn is still there. A user
+that used all of its 10 seconds also goes behind, when the sweep ends before that user is done. The
+service keeps these users in memory only.
+
 These turns stay:
 
 - A turn whose job waits for another reason, such as no summarizer, a spend cap or a fault.

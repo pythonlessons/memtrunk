@@ -317,7 +317,7 @@ async def test_a_sweep_stops_with_the_error_and_commits_nothing_when_the_archive
             session, _stamp(5), limit=10, grace_cutoff_iso=_stamp(5), archive=True
         )
 
-    budget = enrichment._SweepBudget(5, float("inf"))
+    budget = enrichment._SweepBudget(5 * enrichment._SWEEP_BATCH, float("inf"))
     with pytest.raises(ZeroDivisionError):
         await enrichment._drain_batches(get_memory_sessionmaker(), budget, batch)
 

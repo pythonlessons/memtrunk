@@ -15,7 +15,6 @@ import asyncio
 import hashlib
 import itertools
 import time
-from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -72,7 +71,7 @@ from ..shared.runtime_config import (
 )
 from ..shared.text_scrub import scrub_secrets_text
 from . import backlog_cursor
-from .parked_expiry import CutoffOf, expire_parked_turns
+from .parked_expiry import CutoffOf, DeleteBatch, Share, expire_parked_turns
 from .backlog_cursor import _cascade_disabled_pairs
 from .concepts import extract_concepts
 from .importance import score_importance
@@ -1231,40 +1230,40 @@ _SWEEP_MAX_SECONDS = 60.0
 
 @dataclass(slots=True)
 class _SweepBudget:
-    """What one retention sweep may still spend: batches and wall-clock time, shared by every
-    scope the sweep visits."""
+    """What one retention sweep may still spend: deleted rows and wall-clock time, shared by
+    every scope the sweep visits."""
 
-    batches: int
+    rows: int
     deadline: float
 
-    def take(self) -> bool:
-        """Spend one batch. False once no batch is left or the deadline has passed."""
-        if self.batches <= 0 or time.monotonic() >= self.deadline:
-            return False
-        self.batches -= 1
-        return True
+    def allows_batch(self) -> bool:
+        """Whether the rows left hold a full batch and the deadline has not passed."""
+        return self.rows >= _SWEEP_BATCH and time.monotonic() < self.deadline
 
 
 async def _drain_batches(
     sm: async_sessionmaker[AsyncSession],
     budget: _SweepBudget,
-    delete_batch: Callable[[AsyncSession], Awaitable[int]],
+    delete_batch: DeleteBatch,
+    share: Share | None = None,
 ) -> tuple[int, bool]:
-    """Run *delete_batch* in one committed session per batch while *budget* lasts.
+    """Run *delete_batch* in one committed session per batch while *budget* and *share* last.
 
-    Return the rows deleted and whether the work is drained. A batch that deletes fewer than
-    ``_SWEEP_BATCH`` rows drained it. A budget that ran out first leaves it undrained. A commit
-    per batch keeps each statement short of the memory pool's statement timeout and keeps the
-    progress of an interrupted sweep. The heartbeat restamp keeps the watchdog from judging a
-    long sweep a stalled tick.
+    Return the rows deleted and whether the work is drained: a batch under ``_SWEEP_BATCH`` rows
+    drains it. A batch costs the rows that it deletes. A commit per batch keeps each statement short
+    of the memory pool's statement timeout and keeps the progress of an interrupted sweep. The
+    heartbeat restamp keeps the watchdog from judging a long sweep a stalled tick.
     """
     total = 0
-    while budget.take():
+    while (share is None or share.allows_batch(_SWEEP_BATCH)) and budget.allows_batch():
         async with sm() as session:
             deleted = await delete_batch(session)
             await session.commit()
         total += deleted
         touch_heartbeat(_WORKER_NAME)
+        budget.rows -= deleted
+        if share is not None:
+            share.rows -= deleted
         if deleted < _SWEEP_BATCH:
             return total, True
     return total, False
@@ -1283,7 +1282,7 @@ async def _sweep_archive(sm: async_sessionmaker[AsyncSession]) -> int:
     cutoff_iso = (datetime.now(UTC) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
     deleted, _drained = await _drain_batches(
         sm,
-        _SweepBudget(_SWEEP_MAX_BATCHES, time.monotonic() + _SWEEP_MAX_SECONDS),
+        _SweepBudget(_SWEEP_MAX_BATCHES * _SWEEP_BATCH, time.monotonic() + _SWEEP_MAX_SECONDS),
         partial(
             session_memory_archive.delete_older_than, cutoff_iso=cutoff_iso, limit=_SWEEP_BATCH
         ),
@@ -1325,9 +1324,9 @@ async def _sweep_live_memory(sm: async_sessionmaker[AsyncSession]) -> int:
     Both modes: derived/knowledge tiers are never touched, and rows recalled
     within the window survive (access grace via lastAccessedAt).
 
-    The sweep deletes in committed batches of ``_SWEEP_BATCH`` rows. It stops after
-    ``_SWEEP_MAX_BATCHES`` batches or ``_SWEEP_MAX_SECONDS`` seconds, and the next sweep
-    continues from what is left.
+    The sweep deletes in committed batches of ``_SWEEP_BATCH`` rows, at most
+    ``_SWEEP_MAX_BATCHES`` full batches of rows. It starts no batch after ``_SWEEP_MAX_SECONDS``
+    seconds. The next sweep continues from what is left.
     """
     from ..repositories.session_memory import (  # noqa: PLC0415
         activity_cutoffs,
@@ -1363,7 +1362,8 @@ async def _sweep_live_memory(sm: async_sessionmaker[AsyncSession]) -> int:
     # nothing ever expires, so it tracks the consolidation switch.
     require_digest = server.get("memoryConsolidationEnabled") is True
     archive = retention_action() == "retain-inactive"
-    budget = _SweepBudget(_SWEEP_MAX_BATCHES, time.monotonic() + _SWEEP_MAX_SECONDS)
+    rows = _SWEEP_MAX_BATCHES * _SWEEP_BATCH
+    budget = _SweepBudget(rows, time.monotonic() + _SWEEP_MAX_SECONDS)
     options: dict[str, Any] = {"grace_cutoff_iso": access_iso, "archive": archive}
     gated: dict[str, Any] = {**options, "limit": _SWEEP_BATCH, "require_digest": require_digest}
     deleted, drained = 0, True

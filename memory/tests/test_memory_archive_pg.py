@@ -8,9 +8,9 @@ show that on asyncpg:
 * a failing archive write rolls the parent delete back with the rest of the batch;
 * the all-or-none content check lets an owner without consent keep ids and metadata only.
 
-The second part of the file proves three more things on PostgreSQL: the erase of loose turns, the
-retention rule of enrichment and a failed read of a sweep or a count. Its cases use the ``sm``
-fixture, and the archive cases do not request it.
+The second part of the file proves four more things on PostgreSQL: the erase of loose turns, the
+retention rule of enrichment, a failed read of a sweep or a count, and the plan of the first read
+of the parked sweep. Its cases use the ``sm`` fixture, and the archive cases do not request it.
 """
 
 # ruff: noqa: F401, F811 -- the imported tests and fixtures are collected and requested by name
@@ -30,7 +30,7 @@ from sqlalchemy import event, func, select, text
 from sqlalchemy.exc import DBAPIError
 
 from memtrunk_memory import api
-from memtrunk_memory.repositories import graph, session_memory, stats
+from memtrunk_memory.repositories import graph, parked_turns, session_memory, stats
 from memtrunk_memory.repositories.erase_guard import try_writer_lock
 from memtrunk_memory.shared import extensions
 from memtrunk_memory.shared.extensions import MemoryExtension
@@ -76,6 +76,7 @@ from tests.test_erase_of_waiting_turns import (
     test_a_turn_that_only_the_stored_rows_put_in_the_project_moves,
     test_an_archived_turn_with_no_project_is_erased,
 )
+from tests.test_hidden_row_counts_pg import _node_types, _plans, _statements
 from tests.test_memory_archive_batch import (
     _delete_old,
     _principal,
@@ -471,3 +472,44 @@ async def test_a_writer_that_asks_for_the_graph_lock_meets_no_deadlock_in_a_swee
     assert [_sqlstate(result) for result in results if isinstance(result, BaseException)] == []
     assert results[0] == 2
     assert await parked.kept(sm, [own, follower]) == []
+
+
+# 500 users with one parked session each, among 20,000 sessions of 5 turns in 3 projects.
+_PARKED_JOBS = """
+INSERT INTO consolidation_job
+    ("userId", "sessionId", status, "lastDeferReason", deferrals, "nextAttemptAt", "createdAt",
+     "updatedAt")
+SELECT 'u' || n, 's-' || n, 'pending', 'gate_off', 3, '2999-01-01T00:00:00.000Z',
+    '2020-01-01T00:00:00.000Z', '2020-01-01T00:00:00.000Z'
+FROM generate_series(0, 499) AS n
+"""
+_TURNS = """
+INSERT INTO session_memory
+    ("userId", "sessionId", project, ts, role, tier, content, "enrichedAt")
+SELECT 'u' || (n % 20000 % 500), 's-' || (n % 20000), '/w/p' || (n % 3),
+    '2020-01-01T00:00:00.000Z', 'user', 'working', 'turn ' || n, '2020-01-01T00:00:00.000Z'
+FROM generate_series(0, 99999) AS n
+"""
+
+
+async def test_the_first_read_of_old_parked_turns_reads_the_memories_through_an_index(
+    sm, migrated_url
+) -> None:
+    async with sm() as session, session.begin():
+        for statement in (_PARKED_JOBS, _TURNS):
+            await session.execute(text(statement))
+        for table in ("consolidation_job", "session_memory"):
+            await session.execute(text(f"ANALYZE {table}"))
+
+    def read() -> Any:
+        return parked_turns.old_parked_turns(
+            sm, cutoff_iso=parked.NEWER, grace_cutoff_iso=None, deadline=0.0, failures=[]
+        )
+
+    (statement,) = await _statements(read, sm)
+    (plan,) = await _plans(migrated_url, [statement])
+
+    kinds = _node_types(plan)
+    assert ("Seq Scan", "session_memory") not in kinds, kinds
+    assert any(name and name.startswith("ix_session_memory_") for _, name in kinds), kinds
+    assert len(await read()) == 1500

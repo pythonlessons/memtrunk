@@ -463,7 +463,7 @@ async def test_turns_with_no_project_expire_in_many_parked_sessions(sm, monkeypa
 async def test_with_no_time_left_in_the_budget_the_parked_turns_wait(sm, monkeypatch) -> None:
     ids = await _closed_session(sm)
     await parked.settings()
-    monkeypatch.setattr(enrichment, "_SWEEP_MAX_BATCHES", 1)
+    monkeypatch.setattr(enrichment, "_SWEEP_MAX_SECONDS", 0.0)
 
     assert await parked.sweep(sm) == 0
 
