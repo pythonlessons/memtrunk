@@ -279,33 +279,42 @@ async def delete_parked_turns(
     user_id: str,
     session_ids: Sequence[str],
     project: str | None,
+    loose: bool,
     cutoff_iso: str,
     grace_cutoff_iso: str | None,
     limit: int,
     archive: bool,
 ) -> int:
-    """Delete at most *limit* expired turns of at most ``SESSIONS_PER_STATEMENT`` parked sessions.
+    """Delete at most *limit* expired turns of at most ``SESSIONS_PER_STATEMENT`` parked sessions:
+    with *loose* the turns with no project that belong to *project*, else the turns of *project*.
     With *archive* each one first goes to the archive. Returns the rows deleted. The caller
     commits.
 
-    The turns with no project go first. A turn of *project* stays while such a turn of its session
-    still belongs to the project through it. Else that turn would pass to an earlier project.
+    The caller drains the turns with no project first. A turn of *project* stays while such a turn
+    of its session still belongs to the project through it. Else that turn would pass to an earlier
+    project.
+
+    A call deletes one batch, and a transaction holds one call. The batch delete takes the graph
+    lock at its end, and no delete may follow that lock (``repositories/graph.py``).
     """
     clause = _expired(
         user_id, session_ids, cutoff_iso=cutoff_iso, grace_cutoff_iso=grace_cutoff_iso
     )
     places = await loose_places(session, user_id=user_id, session_ids=session_ids)
-    deleted = 0
-    loose = [turn_id for turn_id, _, owner in places if owner == project]
-    for chunk in batched(loose, IDS_PER_STATEMENT):
-        chosen = and_(clause, SessionMemory.id.in_(chunk))
-        deleted += await _delete_doomed_batch(session, chosen, limit - deleted, archive=archive)
-        if deleted >= limit:
-            return deleted
-    if project is None:
-        return deleted
-    if deleted:
-        places = await loose_places(session, user_id=user_id, session_ids=session_ids)
-    needed = {session_id for _, session_id, owner in places if owner == project}
-    own = and_(clause, SessionMemory.project == project, SessionMemory.sessionId.not_in(needed))
-    return deleted + await _delete_doomed_batch(session, own, limit - deleted, archive=archive)
+    owned = [(turn_id, session_id) for turn_id, session_id, owner in places if owner == project]
+    if loose:
+        # The ids of each chunk come first, so that the one batch takes them all.
+        chosen: list[int] = []
+        for chunk in batched(owned, IDS_PER_STATEMENT):
+            ids = [turn_id for turn_id, _ in chunk]
+            found = select(SessionMemory.id).where(clause, SessionMemory.id.in_(ids))
+            chosen += await session.scalars(found.limit(limit - len(chosen)))
+            if len(chosen) >= limit:
+                break
+        batch = and_(clause, SessionMemory.id.in_(chosen))
+    else:
+        needed = {session_id for _, session_id in owned}
+        batch = and_(
+            clause, SessionMemory.project == project, SessionMemory.sessionId.not_in(needed)
+        )
+    return await _delete_doomed_batch(session, batch, limit, archive=archive)

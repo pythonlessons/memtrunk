@@ -592,7 +592,8 @@ async def test_each_scope_applies_its_own_cutoff(sm, monkeypatch, older_day: boo
     assert await parked.sweep(sm) == int(older_day)
 
     assert await parked.kept(sm, ids) == ids[:2]
-    assert len(reads) == (2 if older_day else 0)
+    # One read for the wake step, and one for each of the two delete transactions.
+    assert len(reads) == (3 if older_day else 0)
 
 
 async def test_the_read_of_old_turns_returns_only_what_the_delete_would_take(sm) -> None:

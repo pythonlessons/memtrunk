@@ -19,7 +19,9 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 from collections.abc import Iterator
+from typing import Any
 
 import asyncpg
 import pytest
@@ -28,7 +30,7 @@ from sqlalchemy import event, func, select, text
 from sqlalchemy.exc import DBAPIError
 
 from memtrunk_memory import api
-from memtrunk_memory.repositories import session_memory, stats
+from memtrunk_memory.repositories import graph, session_memory, stats
 from memtrunk_memory.repositories.erase_guard import try_writer_lock
 from memtrunk_memory.shared import extensions
 from memtrunk_memory.shared.extensions import MemoryExtension
@@ -357,3 +359,59 @@ async def test_a_real_sql_error_in_the_placing_read_keeps_the_stored_project_cou
     assert counts == {loose.B: 1, "(none)": 1}
     assert any("waiting turns not counted" in line for line in warnings)
     assert not any("division" in line for line in warnings)
+
+
+@pytest.fixture
+def transactions(sm) -> Iterator[list[list[tuple[str, Any]]]]:
+    """The statements and parameters of each transaction that ends, in the order that they ran."""
+    engine = get_memory_engine().sync_engine
+    running: dict[Any, list[tuple[str, Any]]] = {}
+    ended: list[list[tuple[str, Any]]] = []
+
+    def record(conn, _cursor, statement, parameters, _context, _many) -> None:
+        running.setdefault(conn, []).append((statement, parameters))
+
+    def end(conn) -> None:
+        ended.append(running.pop(conn, []))
+
+    event.listen(engine, "before_cursor_execute", record)
+    event.listen(engine, "commit", end)
+    event.listen(engine, "rollback", end)
+    yield ended
+    event.remove(engine, "before_cursor_execute", record)
+    event.remove(engine, "commit", end)
+    event.remove(engine, "rollback", end)
+
+
+def _takes_the_graph_lock(statement: str, parameters: Any) -> bool:
+    return "pg_advisory_xact_lock(" in statement and "memory-entity-graph" in tuple(parameters)
+
+
+async def test_no_memory_delete_follows_the_graph_lock_in_a_sweep(sm, transactions) -> None:
+    """A delete after the graph lock can deadlock with a writer of entities."""
+    await parked.switch(sm, on=False)
+    ids = [await parked.turn(sm), await parked.turn(sm, project=None, ts=parked.NEWER)]
+    await parked.park(sm)
+    await parked.settings()
+    async with sm() as session, session.begin():
+        names = await graph.upsert_entities(
+            session, user_id=USER, names=["Invoice Service"], ts_iso=parked.OLD
+        )
+        for memory_id in ids:
+            await graph.link_mentions(
+                session, user_id=USER, entity_ids=list(names.values()), memory_id=memory_id
+            )
+    transactions.clear()
+
+    assert await parked.sweep(sm) == 2
+
+    deletes = locks = 0
+    for statements in transactions:
+        locked = False
+        for statement, parameters in statements:
+            locked = locked or _takes_the_graph_lock(statement, parameters)
+            if re.match(r"DELETE FROM session_memory\s", statement):
+                assert not locked
+                deletes += 1
+        locks += locked
+    assert (deletes, locks) == (2, 2)

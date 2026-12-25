@@ -103,6 +103,12 @@ def _history(user_id: str, session_ids: Sequence[str]) -> Subquery:
     return union_all(*legs).subquery()
 
 
+def _in_time(deadline: float | None) -> None:
+    """Raise ``TimeoutError`` after *deadline*, a time of ``time.monotonic``."""
+    if deadline is not None and time.monotonic() >= deadline:
+        raise TimeoutError
+
+
 async def _sessions(
     session: AsyncSession,
     user_id: str,
@@ -110,6 +116,7 @@ async def _sessions(
     *,
     copies: bool,
     session_ids: Collection[str] | None,
+    deadline: float | None = None,
 ) -> list[str]:
     """The sessions, of *session_ids* or of all, that hold a waiting turn with no project and a
     row of *project*, or of any project. With *copies* an archive row and a captured turn with no
@@ -124,7 +131,9 @@ async def _sessions(
         ]
     waiting: Any = union(
         *(
-            select(model.sessionId).where(
+            select(model.sessionId)
+            .distinct()
+            .where(
                 model.userId == user_id,
                 model.project.is_(None),
                 model.sessionId.is_not(None),
@@ -136,6 +145,7 @@ async def _sessions(
     )
     found: set[str] = set()
     for chunk in batched(await session.scalars(waiting), SESSIONS_PER_STATEMENT):
+        _in_time(deadline)
         holds = [
             select(model.sessionId).where(
                 model.userId == user_id,
@@ -152,12 +162,10 @@ async def _places(
     session: AsyncSession, user_id: str, session_ids: Sequence[str], deadline: float | None = None
 ) -> dict[Any, set[Place]]:
     """The waiting turns with no project of the sessions, placed by the history, by the table that
-    holds each. After *deadline*, a time of ``time.monotonic``, it raises ``TimeoutError`` before
-    the next pass."""
+    holds each. After *deadline* it raises ``TimeoutError`` before the next pass."""
     places: dict[Any, set[Place]] = defaultdict(set)
     for chunk in batched(session_ids, SESSIONS_PER_PASS):
-        if deadline is not None and time.monotonic() >= deadline:
-            raise TimeoutError
+        _in_time(deadline)
         turns = placed_turns(user_id, chunk, history=_history(user_id, chunk).c)
         statement = select(turns.c.id, turns.c.session_id, turns.c.placed).where(
             turns.c.project.is_(None), turns.c.placed.is_not(None)
@@ -234,7 +242,12 @@ async def loose_rows(
         async with session.begin_nested():
             deadline = time.monotonic() + _COUNT_SECONDS
             sessions = await _sessions(
-                session, user_id, project, copies=False, session_ids=session_ids
+                session,
+                user_id,
+                project,
+                copies=False,
+                session_ids=session_ids,
+                deadline=deadline,
             )
             found = (await _places(session, user_id, sessions, deadline))[SessionMemory]
     except Exception as exc:  # noqa: BLE001 - the stored counts stay

@@ -329,6 +329,7 @@ CLASSIFIED: dict[str, dict[str, tuple[str, ...]]] = {
     f"{REPOS}parked_turns.py": {
         "old_parked_turns": _VECTORS,
         "_old_loose": _VECTORS,
+        "delete_parked_turns": _VECTORS,
         "_capture_turn_exists": _VECTORS,
         "_expired": _PURGE,
     },

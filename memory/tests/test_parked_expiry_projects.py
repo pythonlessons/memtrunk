@@ -7,7 +7,7 @@ from __future__ import annotations
 import pytest
 
 from memtrunk_memory.ingestion import enrichment
-from memtrunk_memory.repositories import unread_turns
+from memtrunk_memory.repositories import parked_turns, unread_turns
 from tests import parked_expiry_support as parked
 from tests import test_digest_chunk_coverage as coverage
 from tests.erase_race_support import ERASED, OTHER_PROJECT, PROJECT, USER, Sessionmaker
@@ -68,3 +68,39 @@ async def test_a_sweep_that_ends_between_two_projects_moves_no_turn(
 
     after = await _places(sm)
     assert after == {turn_id: before[turn_id] for turn_id in after}
+
+
+async def test_the_turns_with_no_project_expire_over_several_reads(sm, monkeypatch) -> None:
+    """The first reads find turns that a recent recall keeps. The later ones still count."""
+    await _closed(sm)
+    monkeypatch.setattr(parked_turns, "IDS_PER_STATEMENT", 2)
+    monkeypatch.setattr(enrichment, "_SWEEP_BATCH", 3)
+    own = await parked.turn(sm, ts=_ts(1))
+    recalled = {"lastAccessedAt": "2999-01-01T00:00:00.000Z"}
+    kept = [await parked.turn(sm, ts=_ts(n), project=None, **recalled) for n in (2, 3, 4)]
+    old = [await parked.turn(sm, ts=_ts(n), project=None) for n in range(5, 10)]
+    await parked.park(sm, project=PROJECT)
+    await parked.settings()
+
+    assert await parked.sweep(sm) == 5
+
+    assert await parked.kept(sm, [own, *kept, *old]) == [own, *kept]
+
+
+async def test_a_budget_that_ends_between_the_two_steps_keeps_the_turns_of_the_project(
+    sm, monkeypatch
+) -> None:
+    await _closed(sm)
+    own = await parked.turn(sm, ts=_ts(1))
+    follower = await parked.turn(sm, ts=_ts(2), project=None)
+    await parked.park(sm, project=PROJECT)
+    await parked.settings()
+    # The normal sweep takes one batch, and the step of the turns with no project the other.
+    monkeypatch.setattr(enrichment, "_SWEEP_MAX_BATCHES", 2)
+
+    assert await parked.sweep(sm) == 1
+
+    assert await parked.kept(sm, [own, follower]) == [own]
+    monkeypatch.undo()
+    assert await parked.sweep(sm) == 1
+    assert await parked.kept(sm, [own]) == []

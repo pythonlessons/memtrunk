@@ -17,7 +17,7 @@ raises the first error of a failed read or delete. A failed read of a gate is on
 A session can hold turns of several projects. One sweep expires the old turns of each closed one.
 A turn with no project expires with the project that it belongs to
 (``repositories/unread_turns.py``). One that belongs to none is closed, because no digest can read
-it.
+it. The turns with no project of a project expire first, in their own transactions.
 
 Turns expire only for a switch of the project, or for the default that a project starts with. A
 memory switch of the whole user, of the org or an admin forbid never expires a turn. With auth on,
@@ -115,14 +115,18 @@ async def _delete_batch(
     user_id: str,
     session_ids: Sequence[str],
     project: str | None,
+    loose: bool,
     cutoff_iso: str,
     expiry: _Expiry,
+    unread: list[Exception],
 ) -> int:
-    """One delete batch in the transaction of *session*, after a locked read of the gate."""
+    """One delete batch in the transaction of *session*, after a locked read of the gate. The
+    error of a failed read goes to *unread*."""
     try:
         scope = await read_expiry_scope(session, user_id)
     except Exception as exc:  # noqa: BLE001 - an unread gate expires nothing
         logger.warn(f"[MemoryEnrichment] parked turns kept, gate unread: {type(exc).__name__}")
+        unread.append(exc)
         await session.rollback()
         return 0
     if scope is None or not scope.expires(project):
@@ -132,6 +136,7 @@ async def _delete_batch(
         user_id=user_id,
         session_ids=session_ids,
         project=project,
+        loose=loose,
         cutoff_iso=cutoff_iso,
         grace_cutoff_iso=expiry.grace_cutoff_iso,
         limit=expiry.limit,
@@ -146,23 +151,31 @@ async def _expire_of_user(
     drain: Drain,
 ) -> tuple[int, bool]:
     total = 0
+    unread: list[Exception] = []
     for project, session_ids in closed.items():
         # A project is here only when a turn of it is older than the cutoff of its scope.
         cutoff_iso = cast(str, expiry.cutoff_of((user_id, project)))
+        # The group with no project has no turn of its own project.
+        steps = (True,) if project is None else (True, False)
         for chunk in batched(session_ids, parked_turns.SESSIONS_PER_STATEMENT):
-            deleted, drained = await drain(
-                partial(
-                    _delete_batch,
-                    user_id=user_id,
-                    session_ids=chunk,
-                    project=project,
-                    cutoff_iso=cutoff_iso,
-                    expiry=expiry,
+            for loose in steps:
+                deleted, drained = await drain(
+                    partial(
+                        _delete_batch,
+                        user_id=user_id,
+                        session_ids=chunk,
+                        project=project,
+                        loose=loose,
+                        cutoff_iso=cutoff_iso,
+                        expiry=expiry,
+                        unread=unread,
+                    )
                 )
-            )
-            total += deleted
-            if not drained:
-                return total, False
+                total += deleted
+                if not drained:
+                    return total, False
+                if unread:  # An unread gate ends the work of this user.
+                    return total, True
     return total, True
 
 
