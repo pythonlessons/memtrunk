@@ -179,6 +179,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The memory service records no outage alert for an embedder with `MEMORY_EMBEDDING_PROVIDER=none`. Before, such an embedder raised one as if it had failed. This needs an embedder service of version 1.13.0 or newer ([issue 165](https://github.com/pythonlessons/memtrunk/issues/165)).
 - The hygiene guard now fails on a web link to an issue or a pull request of another repository of the same owner. Five table rows with such links are gone from the completion reports. ([#170](https://github.com/pythonlessons/memtrunk/issues/170))
 - A worker that lost its claim on a consolidation job can no longer write the progress heartbeat of that job. The stale claim reaper now frees a job only when its claim is still stale at the update. On PostgreSQL it also locks the job from its check to its commit, and it never waits for a row lock. For code that imports the package: `consolidation_jobs.upsert_progress` takes the claimed job dict in place of the job id and `claimed_by`. ([#228](https://github.com/pythonlessons/memtrunk/issues/228), [#229](https://github.com/pythonlessons/memtrunk/issues/229))
+- The test of the place wait against the maximum time of a recall no longer depends on the speed of the runner. It controls its clocks. ([#243](https://github.com/pythonlessons/memtrunk/issues/243))
 
 ## [0.9.1] - 2026-12-23
 
