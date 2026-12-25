@@ -496,12 +496,12 @@ def test_no_symlink_under_memory_leaves_it() -> None:
 
 _WEB_FRAMEWORKS = ("fastapi", "starlette")
 
-# The only modules that may import a web framework: the memory service's own HTTP entrypoint and
-# its credential dependencies.
+# The only modules that may import a web framework: the service's HTTP entrypoint and credentials.
 _HTTP_ENTRYPOINTS = frozenset(
     {
         _PACKAGE_ROOT / "app.py",
         _PACKAGE_ROOT / "auth.py",
+        _PACKAGE_ROOT / "closing_stream.py",
         _PACKAGE_ROOT / "request_body.py",
         _PACKAGE_ROOT / "routes_recall.py",
     }

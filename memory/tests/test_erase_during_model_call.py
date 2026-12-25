@@ -22,7 +22,7 @@ from sqlalchemy import delete, select, update
 from memtrunk_memory import api, hooks_cli
 from memtrunk_memory.clients.embedder_client import current_embedder_model, get_embedder
 from memtrunk_memory.ingestion import agent_report_facts as facts_stage
-from memtrunk_memory.ingestion import consolidation, dedup_sweep, enrichment
+from memtrunk_memory.ingestion import consolidation, dedup_sweep, enrichment, mention_pass
 from memtrunk_memory.ingestion import subagent_turn_facts as turns_stage
 from memtrunk_memory.ingestion.consolidation_throttle import RateLimiter
 from memtrunk_memory.repositories import erase_guard, graph, purge, session_erasure, session_memory
@@ -51,7 +51,6 @@ from tests.erase_race_support import (
     ERASED_TEXT,
     ERASES,
     KEPT,
-    KEPT_BY_A_PROJECT_DELETE,
     KEPT_TEXT,
     OTHER_PROJECT,
     PROJECT,
@@ -146,7 +145,7 @@ async def test_no_erased_text_remains_after_an_erase_inside_the_model_call(
     assert await count(sm, SessionMemory) == 0
 
 
-async def test_a_project_delete_keeps_relation_entities_of_a_committed_digest(
+async def test_a_project_delete_removes_relation_entities_of_a_committed_digest(
     sm, monkeypatch
 ) -> None:
     await seed(sm, "digest")
@@ -154,7 +153,7 @@ async def test_a_project_delete_keeps_relation_entities_of_a_committed_digest(
 
     await erase(sm, "project")
 
-    assert await leaks(sm) == KEPT_BY_A_PROJECT_DELETE
+    assert await leaks(sm) == []
 
 
 async def test_a_batch_stores_the_turns_that_an_erase_left(sm, monkeypatch) -> None:
@@ -229,9 +228,9 @@ async def _unrelated(sm: Sessionmaker, ids: list[int], **fields: Any) -> list[di
         "tier": "working",
         "content": KEPT_TEXT,
     }
-    created = [await add_row(sm, **(values | fields)) for _ in ids]
-    assert created == ids, "SQLite must give the freed ids to the new rows"
-    return [await stored(sm, memory_id) for memory_id in created]
+    for memory_id in ids:
+        await add_row(sm, id=memory_id, **(values | fields))
+    return [await stored(sm, memory_id) for memory_id in ids]
 
 
 async def _assert_unchanged(sm: Sessionmaker, before: list[dict[str, Any]]) -> None:
@@ -681,9 +680,10 @@ async def test_the_source_check_comes_before_the_graph_writes(sm, monkeypatch, w
         order.append("graph")
         return await upsert(*args, **kwargs)
 
-    for owner in (erase_guard, enrichment):
+    for owner in (erase_guard, mention_pass):
         monkeypatch.setattr(owner, "surviving", surviving)
-    monkeypatch.setattr(graph, "upsert_entities", upsert_entities)
+    for owner in (graph, mention_pass):
+        monkeypatch.setattr(owner, "upsert_entities", upsert_entities)
     await seed(sm, worker)
 
     await run(sm, monkeypatch, worker, _nothing)

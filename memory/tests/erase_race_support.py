@@ -74,9 +74,6 @@ NEUTRAL_REPLY = (
     f'<fact type="architecture" confidence="0.8">{NEUTRAL_FACT}</fact></digest>'
 )
 
-# A project delete keeps the relations and the entities that they name, also with no race.
-KEPT_BY_A_PROJECT_DELETE = ["memory_entity.name", "memory_entity.normalizedName"]
-
 Hook = Callable[[], Awaitable[None]]
 Sessionmaker = async_sessionmaker[AsyncSession]
 
@@ -505,12 +502,11 @@ async def writer_between_two_tables(
     writer, release = await start_held(lambda hold: run(sm, monkeypatch, worker, hold))
     real = purge._drain
 
-    async def drain(sessions: Any, model: Any, user_id: str, batch: int) -> int:
-        deleted = await real(sessions, model, user_id, batch)
+    async def drain(sessions: Any, model: Any, *args: Any) -> None:
+        await real(sessions, model, *args)
         if model.__tablename__ == table:
             release.set()
             await writer
-        return deleted
 
     monkeypatch.setattr(purge, "_drain", drain)
     await erase(sm, "purge")

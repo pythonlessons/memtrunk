@@ -94,6 +94,23 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Cancelled model calls no longer block later model calls over TLS. The shared HTTP client of the memory service now uses HTTP/1.1. Over HTTP/2, each cancelled call kept a part of the connection receive window. After about 16 MiB of unread bytes, later calls on that connection ended in a read timeout ([#138](https://github.com/pythonlessons/memtrunk/issues/138)).
+- A delete now removes the graph rows that only the deleted memories support. See [The entity graph](memory/README.md#the-entity-graph).
+  - A project delete now removes the relations of the deleted digests, as the session erase does. The retention sweep, the sync of a knowledge document and the purge of hidden rows follow the same rule ([issue 88](https://github.com/pythonlessons/memtrunk/issues/88)).
+  - A kept entity takes the first and last seen times of the memories that still mention it. Its name and type stay ([issue 90](https://github.com/pythonlessons/memtrunk/issues/90)).
+  - On PostgreSQL, the graph lock now covers one user. A wait for it, and the wait of a delete for the erase lock, can take 30 seconds. The enrichment writes entities in short transactions, and it runs a failed one again, three attempts in all ([issue 89](https://github.com/pythonlessons/memtrunk/issues/89)). Stop each old process before you start the new version.
+  - The new command `memtrunk-memory entities prune` counts the graph rows that no stored memory supports. With `--delete`, it removes them. Rows that an earlier delete left stay until you run it ([issue 91](https://github.com/pythonlessons/memtrunk/issues/91)).
+- A client that leaves an admin stream early no longer leaves its source open. This covers the embedder log stream and the archive export. The memory service now closes the source and frees what the stream holds before the request ends ([#199](https://github.com/pythonlessons/memtrunk/issues/199)).
+- The erase and the retention of waiting turns now do what the settings say. **An erase of a project now deletes more.**
+  - A project delete and a session removal also delete the waiting turns with no project that belong to the project, also a turn that a digest withheld and a turn in the archive. Before, such a turn passed to an earlier project, and a digest could read it there. A turn that a newer captured turn puts in another project stays, and it now carries that project. The session list and the project counts include these turns before the erase. See [The digest queue](memory/README.md#the-digest-queue).
+  - One retention sweep now expires the old turns of each closed project of a session. Before, the later projects waited for the oldest one.
+  - Enrichment no longer makes a memory row again after retention deleted it. This happened with a `memoryRetentionDays` below `memoryCaptureRetentionDays`. See [The enrichment tick](memory/README.md#the-enrichment-tick).
+  - A failed read or delete for one user no longer stops the expiry of parked turns for all users. The tick still counts as failed.
+- The Docker Compose steps now say what to do when the embedder does not become healthy and its log shows no error. They check for a container that restarts and for a download that still runs. See [Docker Compose](docs/self-hosting.md#docker-compose).
+- A user purge now also deletes the add-on rows that a hook stored from a turn, a memory or an injection event while the purge ran. On SQLite, a new memory no longer gets the id of a deleted memory.
+  - The purge calls `erase_user` of the erasure provider three times, so a provider must be safe to repeat. A turn, a memory or an event that arrives after the purge drained its table stays until the next purge.
+  - Each batch of memories deletes its chunks, concepts and entity mentions in the same transaction.
+  - An existing SQLite file gets a rebuilt memory table. A start does it for a database of 4 MB or less, and a larger one needs `db upgrade`. See the [upgrade notes](docs/upgrading.md#upgrade-notes).
 - On PostgreSQL an erase now reaches the saved recall blocks of each process, not only of the process that runs it. The erase stores a mark, and a process reads the marks before it sends a saved block again. A host that deletes memory rows itself calls `clear_saved_blocks_on_commit`. SQLite does not change. See [Saved recall blocks and erases](memory/README.md#saved-recall-blocks-and-erases).
   - A host that calls `run_hop` itself: on PostgreSQL, pass the `sources` object of `run_hop` to `append_hop_entry`. A hop that is saved without it makes the next request of the session drop its saved blocks and run its own recall. See the [upgrade notes](docs/upgrading.md#upgrade-notes).
 - The scale benchmark now stops with a clear error when the embedder `/healthz` answer is not a JSON object. Before, it stopped with an `AttributeError` traceback.
@@ -111,7 +128,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - A fact that another writer strengthens during the calls keeps that change. A fact that another writer closes keeps its successor, and the new claim is stored beside it.
 - An erase of a session no longer refuses because another session restated one of its facts. The oldest restatement takes the place of the fact, with the wording of its own session. Rows from before the upgrade do not change, so a fact that already has sources of two sessions still refuses.
 - A session erase now works for large sessions, shared graph relations and deadlocks.
-  - A session of more than 5000 rows, 5000 relations or 20000 source ids no longer refuses. One call now takes up to 200,000 memory rows ([issue 69](https://github.com/pythonlessons/memtrunk/issues/69)).
+  - A session of more than 5000 rows, 5000 relations or 20000 source ids no longer refuses. One call now takes up to 100,000 memory rows ([issue 69](https://github.com/pythonlessons/memtrunk/issues/69)).
   - A graph relation that another session also states no longer makes the erase refuse. The relation keeps the sources that still exist, and its weight returns to 0.5 ([issue 122](https://github.com/pythonlessons/memtrunk/issues/122)).
   - A session erase and a project delete that PostgreSQL ends because of a deadlock run again, three attempts in all ([issue 134](https://github.com/pythonlessons/memtrunk/issues/134)).
 - A claim that folds into a stored fact is no longer lost when an erase removes that fact during the model call. When a row that a claim folds into or retires is gone at the check before the commit, the writer stores nothing. A discarded digest runs again, and the stage that mines old digests keeps them for a later run. A discarded report or subagent run stores no facts.
@@ -136,7 +153,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The scrub also finds a secret after an escaped line break or tab.
 - The scrub also hides a PGP private key block.
 - The tests that use two slow benchmark smoke fixtures (`smoked` and `launched`) now have a time limit of 300 seconds. Before, the setup could pass the limit of 120 seconds and fail all their users.
+- The digest queue and its cost:
+  - A project whose digest always fails no longer holds back the other projects of its session. It still ends in the dead state.
+  - The fact and procedure calls of the stage that mines old digests now count for the daily spend. The stage starts no new group of digests for a user at the daily cap, or when the cap of the fallback summarizer leaves the user with no model. These digests wait. Before, the stage marked them as mined at the fallback cap, with no facts and no procedures from a model.
+  - A cancel during the charge of a discarded digest now releases the job. Before, the job waited until its claim ran out.
 - A slow first model load no longer fails the first `docker compose up`. The healthcheck of `memtrunk-embedder` now has a `start_period` of 600 seconds, not 120. A failed load that leaves the embedder unhealthy is now reported later, after about 11 minutes and not about 3. See [Docker Compose](docs/self-hosting.md#docker-compose).
+- The image healthcheck of the embedder now has a start period of 600 seconds, not 120. This applies to a container that does not override the healthcheck, such as one from `docker run`. A failed load that leaves such a container unhealthy is now reported later, after about 11 minutes and not about 3.
+- A scrub or filter run time test with a ratio of 8.0 or more now gets more rounds, at most 12, before it fails. The limit of 8.0 stays. ([#201](https://github.com/pythonlessons/memtrunk/issues/201))
+- The test that expects no push without an embedder endpoint now fails when an endpoint is configured. ([#198](https://github.com/pythonlessons/memtrunk/issues/198))
+- A test of the reranker switch push can now fail. It checks that an empty embedder URL sends no request. Before, it also passed with a real URL.
+- The memory service records no outage alert for an embedder with `MEMORY_EMBEDDING_PROVIDER=none`. Before, such an embedder raised one as if it had failed. This needs an embedder service of version 1.13.0 or newer ([issue 165](https://github.com/pythonlessons/memtrunk/issues/165)).
+- The hygiene guard now fails on a web link to an issue or a pull request of another repository of the same owner. Five table rows with such links are gone from the completion reports. ([#170](https://github.com/pythonlessons/memtrunk/issues/170))
 
 ## [0.9.1] - 2026-12-23
 

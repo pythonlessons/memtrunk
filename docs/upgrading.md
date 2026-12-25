@@ -10,6 +10,22 @@ This page lists the changes that need action when you upgrade.
 
 ## Memory service and database
 
+- **A deleted memory id is not used again on SQLite.** Before, SQLite could give the id of a deleted
+  memory to a new row. A new file no longer does that. An existing file needs a rebuild of its
+  memory table. The rebuild runs in one transaction. It keeps each row, column, index, trigger and
+  search result of the table.
+  - For a database of 4 MB or less, no action is necessary. The next hook or `memtrunk mcp` start
+    rebuilds the table.
+  - For a larger database, a start changes nothing and logs one warning. Stop the memory service and run
+    `memtrunk service stop`. Copy the file. Then run
+    `MEMTRUNK_CONFIG_DIR=~/.memtrunk memtrunk db upgrade`.
+  - The HTTP service does not rebuild at its start. Run `memtrunk-memory db upgrade` before you
+    start it.
+  - `db upgrade` also converts JSON vectors, and that change is one-way. See below.
+  - Keep free disk space of about three times the size of the database file. The file stays about
+    twice as large until `VACUUM` runs.
+  - An id that SQLite used two times before the rebuild stays as it is.
+
 - **Project sharing is off by default.** `memoryProjectSharingEnabled` was on by default. An
   install with a stored value of this setting sees no change. To keep sharing on, a master admin
   stores it with `PUT /v1/admin/settings` and the body
@@ -30,6 +46,15 @@ This page lists the changes that need action when you upgrade.
   memory with each other. The manual join answers them with status 400, so a program that shows a
   sharing switch must show the error text or hide the switch. See
   [Project sharing](../memory/README.md#project-sharing). No migration is necessary.
+- **Each delete now changes the entity graph.** A project delete now removes the relations of the
+  deleted digests, as the session erase does. The retention sweep, the sync of a knowledge document
+  and the purge of hidden rows follow the same rule. A kept entity takes the times of its remaining
+  memories. See [The entity graph](../memory/README.md#the-entity-graph). No migration is necessary.
+  - Rows that an earlier delete left stay. To count them, run `memtrunk-memory entities prune`. Add
+    `--delete` to remove them. See [Remove old graph rows](../memory/README.md#remove-old-graph-rows).
+- **The graph lock of PostgreSQL covers one user.** An old process and a new process use different
+  lock keys, so they do not wait for each other. Stop each old process before you start the new
+  version.
 - **A restated fact of another session is a row of its own.** The row has the new tier `restated`.
   No migration is necessary, and rows that exist do not change. See
   [Facts and sessions](../memory/README.md#facts-and-sessions).
@@ -154,6 +179,9 @@ This page lists the changes that need action when you upgrade.
 - **The secret scrub covers more text.** New digests, facts, procedures, roll-ups, agent reports and
   graph names can show `***redacted***`. Rows that are already stored do not change. See
   [Secrets in stored memories](how-it-works.md#secrets-in-stored-memories).
+- **A replayed turn with an encoded secret can be stored a second time.** A turn without a `turn_id`
+  that holds a secret behind an encoded border gets a new dedup key, because the key hashes the
+  scrubbed text. A replay of such a turn from before the upgrade is stored a second time.
 
 ## Local engine and hooks
 

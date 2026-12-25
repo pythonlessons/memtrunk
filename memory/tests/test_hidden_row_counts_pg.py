@@ -185,10 +185,11 @@ async def _statements(read: Callable[[], Coroutine[Any, Any, Any]], sm: Any) -> 
         await read()
     finally:
         event.remove(engine, "before_execute", _on)
-    return [
+    statements = [
         str(item.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
         for item in seen
     ]
+    return [statement for statement in statements if "SAVEPOINT" not in statement]
 
 
 async def _plans(url: str, statements: list[str]) -> list[Any]:
@@ -228,8 +229,10 @@ async def test_each_count_reads_the_user_through_an_index_and_the_hidden_rows_th
         assert not [kind for kind, relation in kinds if kind == "Seq Scan"], (name, kinds)
         assert any("Index" in kind or "Bitmap" in kind for kind, _ in kinds), (name, kinds)
     if name != "embedding":
-        # The third statement counts the restatements, which the count also leaves out.
-        total, hidden, restated = (_node_types(plan) for plan in plans)
+        # The third statement counts the restatements, which the count also leaves out. The project
+        # count then reads if a turn with no project waits.
+        total, hidden, restated, *waiting = (_node_types(plan) for plan in plans)
+        assert len(waiting) == (name == "project")
         assert "Index Only Scan" in {kind for kind, _ in total}, (name, total)
         assert HIDDEN_INDEX in {relation for _, relation in hidden}, (name, hidden)
         assert HIDDEN_INDEX not in {relation for _, relation in [*total, *restated]}

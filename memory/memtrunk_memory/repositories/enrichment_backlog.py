@@ -93,6 +93,7 @@ async def first_enrichable_turn_id(
     upto_id: int,
     exclude_pairs: Collection[tuple[str, str]] | None = None,
     min_content_chars: int = 0,
+    skip: ColumnElement[bool] | None = None,
 ) -> int | None:
     """The lowest id in ``(after_id, upto_id]`` that :func:`get_unenriched` can select.
 
@@ -104,7 +105,7 @@ async def first_enrichable_turn_id(
         .where(
             _id_above(after_id),
             MemoryCaptureTurn.id <= literal(upto_id, literal_execute=True),
-            *_unenriched_conditions(exclude_pairs, min_content_chars),
+            *_unenriched_conditions(exclude_pairs, min_content_chars, skip),
         )
         .order_by(MemoryCaptureTurn.id.asc())
         .limit(1)
@@ -176,6 +177,7 @@ _ARCHIVED_TURN = (
 def _unenriched_conditions(
     exclude_pairs: Collection[tuple[str, str]] | None,
     min_content_chars: int = 0,
+    skip: ColumnElement[bool] | None = None,
 ) -> list[ColumnElement[bool]]:
     """The enrichment-eligibility predicate shared by both selection legs.
 
@@ -184,13 +186,14 @@ def _unenriched_conditions(
     """
     return [
         SessionMemory.id.is_(None),
-        *_enrichable_turn_conditions(exclude_pairs, min_content_chars),
+        *_enrichable_turn_conditions(exclude_pairs, min_content_chars, skip),
     ]
 
 
 def _enrichable_turn_conditions(
     exclude_pairs: Collection[tuple[str, str]] | None,
     min_content_chars: int = 0,
+    skip: ColumnElement[bool] | None = None,
 ) -> list[ColumnElement[bool]]:
     """The eligibility rules of a capture turn, without the "has no memory row yet" rule.
 
@@ -206,6 +209,8 @@ def _enrichable_turn_conditions(
     a usable memory. It is a PARAMETER rather than a constant read here because the floor is
     memory-domain policy and this repository layer may import only ``shared`` — same
     arrangement as *exclude_pairs*, which the caller likewise resolves and hands down.
+    *skip* is the condition of ``retention_skip.deleted_by_retention``, and a turn that meets it
+    is not enrichable.
     Filtering in the QUERY is load-bearing, not a style choice: eligibility is an anti-join
     on "has no SessionMemory row yet", so a worker-side skip would leave every short row unenriched
     forever, re-selected on every tick and permanently occupying the batch limit — the same
@@ -221,6 +226,8 @@ def _enrichable_turn_conditions(
         .exists()
     )
     conditions: list[ColumnElement[bool]] = [~_ARCHIVED_TURN, ~disabled_project]
+    if skip is not None:
+        conditions.append(~skip)
     if min_content_chars > 0:
         conditions.append(_content_floor(min_content_chars))
     if exclude_pairs:
@@ -245,6 +252,7 @@ async def get_unenriched(
     exclude_pairs: Collection[tuple[str, str]] | None = None,
     min_content_chars: int = 0,
     after_id: int = 0,
+    skip: ColumnElement[bool] | None = None,
 ) -> list[dict[str, Any]]:
     """Oldest-first page of MemoryCaptureTurn rows with no matching SessionMemory yet,
     excluding rows whose (userId, project) the user has disabled memory for
@@ -271,7 +279,7 @@ async def get_unenriched(
     stmt = (
         select(MemoryCaptureTurn)
         .outerjoin(SessionMemory, SessionMemory.sessionContentId == MemoryCaptureTurn.id)
-        .where(*_unenriched_conditions(exclude_pairs, min_content_chars))
+        .where(*_unenriched_conditions(exclude_pairs, min_content_chars, skip))
         .order_by(MemoryCaptureTurn.ts.asc(), MemoryCaptureTurn.id.asc())
         .limit(limit)
     )
@@ -304,6 +312,7 @@ async def get_unenriched_for_sessions(
     exclude_pairs: Collection[tuple[str, str]] | None = None,
     min_content_chars: int = 0,
     captured_since: str | None = None,
+    skip: ColumnElement[bool] | None = None,
 ) -> list[dict[str, Any]]:
     """The enrichment worker's PRIORITY lane: up to *limit* unenriched rows
     belonging to the currently-live *session_ids*, interleaved round-robin across them.
@@ -356,7 +365,7 @@ async def get_unenriched_for_sessions(
             .label("rn"),
         )
         .outerjoin(SessionMemory, SessionMemory.sessionContentId == MemoryCaptureTurn.id)
-        .where(*session_conditions, *_unenriched_conditions(exclude_pairs, min_content_chars))
+        .where(*session_conditions, *_unenriched_conditions(exclude_pairs, min_content_chars, skip))
         .subquery()
     )
     stmt = (

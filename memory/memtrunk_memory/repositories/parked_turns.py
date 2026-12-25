@@ -7,15 +7,20 @@ while the switch is closed, so retention expires them on their age alone
 
 from __future__ import annotations
 
+import random
+import time
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
+from functools import partial
 from itertools import batched
+from typing import Any, Final, TypeVar
 
-from sqlalchemy import ColumnElement, and_, func, select, update
+from sqlalchemy import ColumnElement, Select, and_, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..shared.models import ConsolidationJob, MemoryCaptureTurn, SessionMemory
+from ..shared.platform.logs import logger
 from .session_memory import _delete_doomed_batch, _expiry_clause
 from .unread_turns import (
     IDS_PER_STATEMENT,
@@ -25,6 +30,10 @@ from .unread_turns import (
 )
 
 _PARKED = and_(ConsolidationJob.status == "pending", ConsolidationJob.lastDeferReason == "gate_off")
+# A database that is down fails each read, and each one can wait for the statement timeout.
+_FAILURES_IN_A_ROW: Final = 5
+
+_T = TypeVar("_T")
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,8 +61,106 @@ def _capture_turn_exists() -> ColumnElement[bool]:
     )
 
 
+def _log_failed_read(exc: Exception) -> None:
+    logger.warn(f"[MemoryEnrichment] parked turns kept, read failed: {type(exc).__name__}")
+
+
+async def _each_user(
+    user_ids: Sequence[str],
+    read: Callable[[str], Awaitable[_T]],
+    *,
+    deadline: float,
+    failed: bool,
+    failures: list[Exception],
+) -> list[_T]:
+    """Run *read* for each user. A failed read skips that user and goes to *failures*. The reads
+    end after ``_FAILURES_IN_A_ROW`` failures in a row, and at *deadline* once a read has failed.
+    The order is random, so the same failing users do not end the reads of the others in each
+    sweep."""
+    results: list[_T] = []
+    in_a_row = 0
+    for user_id in random.sample(user_ids, len(user_ids)):
+        if in_a_row >= _FAILURES_IN_A_ROW or (failed and time.monotonic() >= deadline):
+            break
+        try:
+            results.append(await read(user_id))
+        except Exception as exc:  # noqa: BLE001 - a failed read expires nothing
+            _log_failed_read(exc)
+            failures.append(exc)
+            in_a_row, failed = in_a_row + 1, True
+        else:
+            in_a_row = 0
+    return results
+
+
+async def _old_rows(
+    sm: async_sessionmaker[AsyncSession], stmt: Select[Any], user_id: str | None = None
+) -> Sequence[Any]:
+    if user_id is not None:
+        stmt = stmt.where(ConsolidationJob.userId == user_id)
+    async with sm() as session:
+        return (await session.execute(stmt)).all()
+
+
+async def _rows_of_all(
+    sm: async_sessionmaker[AsyncSession],
+    stmt: Select[Any],
+    *,
+    deadline: float,
+    failures: list[Exception],
+) -> list[Any]:
+    """The rows of *stmt* for each user. When one statement for all users fails, it runs for one
+    user at a time. Its error goes to *failures* when a user stays unread."""
+    try:
+        return list(await _old_rows(sm, stmt))
+    except Exception as exc:  # noqa: BLE001 - the reads of one user each follow
+        _log_failed_read(exc)
+        first = exc
+    try:
+        async with sm() as session:
+            users = select(ConsolidationJob.userId).where(_PARKED).distinct()
+            user_ids = list(await session.scalars(users))
+    except Exception as exc:  # noqa: BLE001 - a failed read expires nothing
+        _log_failed_read(exc)
+        failures.append(first)
+        return []
+    read = partial(_old_rows, sm, stmt)
+    found = await _each_user(user_ids, read, deadline=deadline, failed=True, failures=[])
+    if len(found) < len(user_ids):
+        failures.append(first)
+    return [row for rows in found for row in rows]
+
+
+async def _old_loose(
+    sm: async_sessionmaker[AsyncSession],
+    loose: dict[str, dict[str, ParkedJob]],
+    expires: ColumnElement[bool],
+    user_id: str,
+) -> dict[tuple[ParkedJob, str | None], str]:
+    """The oldest old turn with no project of one user, by job and the project that it belongs
+    to."""
+    jobs = loose[user_id]
+    oldest: dict[tuple[ParkedJob, str | None], str] = {}
+    async with sm() as session:
+        for chunk in batched(jobs, SESSIONS_PER_STATEMENT):
+            places = await loose_places(session, user_id=user_id, session_ids=chunk)
+            placed = {turn_id: owner for turn_id, _, owner in places}
+            stmt = select(SessionMemory.id, SessionMemory.sessionId, SessionMemory.ts).where(
+                unread_turns(user_id, chunk), SessionMemory.project.is_(None), expires
+            )
+            for turn_id, session_id, ts in await session.execute(stmt):
+                key = jobs[session_id], placed.get(turn_id)
+                oldest[key] = min(ts, oldest.get(key, ts))
+    return oldest
+
+
 async def old_parked_turns(
-    sm: async_sessionmaker[AsyncSession], *, cutoff_iso: str, grace_cutoff_iso: str | None
+    sm: async_sessionmaker[AsyncSession],
+    *,
+    cutoff_iso: str,
+    grace_cutoff_iso: str | None,
+    deadline: float,
+    failures: list[Exception],
 ) -> list[OldTurns]:
     """Each parked session that holds a turn which expires before *cutoff_iso*, by project, the
     jobs of one user together. A sweep with nothing old runs one statement and reads no gate.
@@ -61,6 +168,9 @@ async def old_parked_turns(
     *cutoff_iso* is the latest cutoff of any scope. The caller applies the cutoff of each scope to
     ``oldest_ts``. The project of a turn is the one that it belongs to. Only the sessions with an
     old turn that has no project need the pass that places it (``unread_turns.loose_places``).
+
+    A failed read leaves out its user, and its error goes to *failures*. After a failure, the
+    reads end at *deadline*, a time of ``time.monotonic``.
     """
     expires = and_(_expiry_clause(cutoff_iso, grace_cutoff_iso), ~_capture_turn_exists())
     stmt = (
@@ -90,24 +200,19 @@ async def old_parked_turns(
     )
     oldest: dict[tuple[ParkedJob, str | None], str] = {}
     loose: dict[str, dict[str, ParkedJob]] = defaultdict(dict)
-    async with sm() as session:
-        for row in await session.execute(stmt):
-            job = ParkedJob(row[0], row[1], row[2], row[3])
-            if row[4] is None:
-                loose[job.userId][job.sessionId] = job
-            else:
-                oldest[job, row[4]] = row[5]
-        for user_id, jobs in loose.items():
-            for chunk in batched(jobs, SESSIONS_PER_STATEMENT):
-                places = await loose_places(session, user_id=user_id, session_ids=chunk)
-                placed = {turn_id: owner for turn_id, _, owner in places}
-                stmt_old = select(
-                    SessionMemory.id, SessionMemory.sessionId, SessionMemory.ts
-                ).where(unread_turns(user_id, chunk), SessionMemory.project.is_(None), expires)
-                for turn_id, session_id, ts in await session.execute(stmt_old):
-                    key = jobs[session_id], placed.get(turn_id)
-                    oldest[key] = min(ts, oldest.get(key, ts))
-    return [OldTurns(job, project, ts) for (job, project), ts in oldest.items()]
+    for row in await _rows_of_all(sm, stmt, deadline=deadline, failures=failures):
+        job = ParkedJob(row[0], row[1], row[2], row[3])
+        if row[4] is None:
+            loose[job.userId][job.sessionId] = job
+        else:
+            oldest[job, row[4]] = row[5]
+    read = partial(_old_loose, sm, loose, expires)
+    for found in await _each_user(
+        list(loose), read, deadline=deadline, failed=False, failures=failures
+    ):
+        oldest.update(found)
+    turns = [OldTurns(job, project, ts) for (job, project), ts in oldest.items()]
+    return sorted(turns, key=lambda old: (old.job.userId, old.job.id))
 
 
 async def wake(session: AsyncSession, job_ids: Sequence[int], *, now: str) -> None:
@@ -129,11 +234,12 @@ async def wake(session: AsyncSession, job_ids: Sequence[int], *, now: str) -> No
 async def store_project(
     session: AsyncSession, job_ids: Sequence[int], *, project: str | None
 ) -> None:
-    """Store the gated project on the parked jobs of *job_ids*. The caller commits."""
+    """Store the gated project on the parked jobs of *job_ids* that have no counted failure. On the
+    others, ``project`` names the failing project. The caller commits."""
     for chunk in batched(job_ids, SESSIONS_PER_STATEMENT):
         await session.execute(
             update(ConsolidationJob)
-            .where(ConsolidationJob.id.in_(chunk), _PARKED)
+            .where(ConsolidationJob.id.in_(chunk), _PARKED, ConsolidationJob.attempts == 0)
             .values(project=project)
         )
 
@@ -173,33 +279,42 @@ async def delete_parked_turns(
     user_id: str,
     session_ids: Sequence[str],
     project: str | None,
+    loose: bool,
     cutoff_iso: str,
     grace_cutoff_iso: str | None,
     limit: int,
     archive: bool,
 ) -> int:
-    """Delete at most *limit* expired turns of at most ``SESSIONS_PER_STATEMENT`` parked sessions.
+    """Delete at most *limit* expired turns of at most ``SESSIONS_PER_STATEMENT`` parked sessions:
+    with *loose* the turns with no project that belong to *project*, else the turns of *project*.
     With *archive* each one first goes to the archive. Returns the rows deleted. The caller
     commits.
 
-    The turns with no project go first. A turn of *project* stays while such a turn of its session
-    still belongs to the project through it. Else that turn would pass to an earlier project.
+    The caller drains the turns with no project first. A turn of *project* stays while such a turn
+    of its session still belongs to the project through it. Else that turn would pass to an earlier
+    project.
+
+    A call deletes one batch, and a transaction holds one call. The batch delete takes the graph
+    lock at its end, and no delete may follow that lock (``repositories/graph.py``).
     """
     clause = _expired(
         user_id, session_ids, cutoff_iso=cutoff_iso, grace_cutoff_iso=grace_cutoff_iso
     )
     places = await loose_places(session, user_id=user_id, session_ids=session_ids)
-    deleted = 0
-    loose = [turn_id for turn_id, _, owner in places if owner == project]
-    for chunk in batched(loose, IDS_PER_STATEMENT):
-        chosen = and_(clause, SessionMemory.id.in_(chunk))
-        deleted += await _delete_doomed_batch(session, chosen, limit - deleted, archive=archive)
-        if deleted >= limit:
-            return deleted
-    if project is None:
-        return deleted
-    if deleted:
-        places = await loose_places(session, user_id=user_id, session_ids=session_ids)
-    needed = {session_id for _, session_id, owner in places if owner == project}
-    own = and_(clause, SessionMemory.project == project, SessionMemory.sessionId.not_in(needed))
-    return deleted + await _delete_doomed_batch(session, own, limit - deleted, archive=archive)
+    owned = [(turn_id, session_id) for turn_id, session_id, owner in places if owner == project]
+    if loose:
+        # The ids of each chunk come first, so that the one batch takes them all.
+        chosen: list[int] = []
+        for chunk in batched(owned, IDS_PER_STATEMENT):
+            ids = [turn_id for turn_id, _ in chunk]
+            found = select(SessionMemory.id).where(clause, SessionMemory.id.in_(ids))
+            chosen += await session.scalars(found.limit(limit - len(chosen)))
+            if len(chosen) >= limit:
+                break
+        batch = and_(clause, SessionMemory.id.in_(chosen))
+    else:
+        needed = {session_id for _, session_id in owned}
+        batch = and_(
+            clause, SessionMemory.project == project, SessionMemory.sessionId.not_in(needed)
+        )
+    return await _delete_doomed_batch(session, batch, limit, archive=archive)

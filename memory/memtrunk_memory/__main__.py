@@ -13,6 +13,7 @@ Usage:
   python -m memtrunk_memory keys revoke ID
   python -m memtrunk_memory subagent-turn-facts purge [--user-id U ...] [--approve HASH]
   python -m memtrunk_memory subagent-turn-facts backfill [--user-id U ...] [--max-runs N] [--approve HASH]
+  python -m memtrunk_memory entities prune [--user ID ...] [--delete]
   python -m memtrunk_memory migrate-from-gateway [--dry-run | --apply | --verify | --finalize]
                                                  [--source-url URL] [--target-url URL] [--yes]
 
@@ -26,6 +27,7 @@ import argparse
 import asyncio
 import logging
 import os
+import sqlite3
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -63,6 +65,7 @@ from .auth import (
     list_service_api_keys,
     revoke_service_api_key,
 )
+from .ingestion import entity_cleanup
 from .ingestion.subagent_turn_facts_backfill import BackfillError, run_backfill, warm_caches
 from .ingestion.subagent_turn_facts_purge import PurgeError, run_purge
 from .shared import extensions
@@ -136,7 +139,13 @@ def _db(args: argparse.Namespace) -> int:
         except Exception as exc:  # noqa: BLE001 - any failed check refuses the upgrade, by type name only
             raise CommandError(f"configuration check failed ({type(exc).__name__})") from exc
         ensure_memory_database()
-        run_memory_migrations_upgrade_head()
+        try:
+            run_memory_migrations_upgrade_head(rebuild_any_size=True)
+        except sqlite3.Error as exc:
+            raise CommandError(
+                f"the SQLite file could not be rebuilt ({type(exc).__name__}). Stop each process "
+                "that uses it, and check the free disk space. Then run db upgrade again"
+            ) from exc
         print(f"memory: {memory_current_revision()}")
         converted = convert_sqlite_vectors()
         if count := sum(converted.values()):
@@ -221,6 +230,27 @@ def _turn_facts(args: argparse.Namespace) -> int:
         )
         return 2
     return 0
+
+
+async def _entities_async(args: argparse.Namespace) -> int:
+    await init_memory_engine()
+    try:
+        results = await entity_cleanup.prune(
+            get_memory_sessionmaker(), users=args.users, delete=args.delete
+        )
+    finally:
+        await dispose_memory_engine()
+    print(entity_cleanup.render(results, delete=args.delete))
+    return 2 if any(result.skipped for result in results) else 0
+
+
+def _entities(args: argparse.Namespace) -> int:
+    """``entities prune``: exit 0 ok, 2 a failed run or a skipped user. A second run goes on."""
+    try:
+        return asyncio.run(_entities_async(args))
+    except (OSError, asyncpg.PostgresError, SQLAlchemyError) as exc:
+        print(f"entities {args.entities_command}: {type(exc).__name__}", file=sys.stderr)
+        return 2
 
 
 async def _source_head(source_url: str) -> str:
@@ -388,6 +418,17 @@ def _parser() -> argparse.ArgumentParser:
         "--approve", metavar="HASH", help="mine the runs of the plan with this hash"
     )
 
+    entities = commands.add_parser("entities", help="tools for the memory graph")
+    entity_commands = entities.add_subparsers(dest="entities_command", required=True)
+    prune = entity_commands.add_parser(
+        "prune",
+        help="remove graph rows that no stored memory supports (counts only without --delete)",
+    )
+    prune.add_argument(
+        "--user", action="append", dest="users", help="only this user id, repeatable"
+    )
+    prune.add_argument("--delete", action="store_true", help="delete the rows")
+
     hooks_cli.add_commands(commands)
 
     migrate = commands.add_parser(
@@ -420,6 +461,8 @@ def main(argv: Sequence[str] | None = None) -> None:
                 sys.exit(_keys(args))
             case "subagent-turn-facts":
                 sys.exit(_turn_facts(args))
+            case "entities":
+                sys.exit(_entities(args))
             case "migrate-from-gateway":
                 sys.exit(_migrate(args))
             case "mcp" if (args.http or not args.url) and (problem := hooks_cli.settings_problem()):

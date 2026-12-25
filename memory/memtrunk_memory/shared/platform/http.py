@@ -2,6 +2,11 @@
 
 Never construct per-call clients; call ``get_http_client()`` instead. The host closes both
 clients at shutdown through ``aclose_http_clients``.
+
+Both clients use HTTP/1.1. Do not turn on HTTP/2. After a cancelled call, httpcore keeps an HTTP/2
+connection and never returns the receive window of the unread bytes. After about 16 MiB of them,
+later calls on that connection get no answer body and end in a read timeout. HTTP/1.1 closes the
+connection of a cancelled call.
 """
 
 from __future__ import annotations
@@ -21,7 +26,9 @@ def get_http_client() -> httpx.AsyncClient:
     if _client is None:
         settings = get_memory_settings()
         _client = httpx.AsyncClient(
-            http2=True,
+            limits=httpx.Limits(
+                max_connections=100, max_keepalive_connections=20, keepalive_expiry=5.0
+            ),
             timeout=httpx.Timeout(
                 connect=settings.memory_http_connect_timeout_sec,
                 read=settings.memory_http_read_timeout_sec,
