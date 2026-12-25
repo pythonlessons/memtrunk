@@ -59,6 +59,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - On PostgreSQL, a dense search with a full connection pool now fails after one wait. Before, it could wait a second time and then answer. That recall then returns no memories.
 - With project sharing, a shared item of `memory_recall` names the project of the request. A `knowledgeType` of a shared row that is not a known type is left out. See [Project sharing](memory/README.md#project-sharing).
 - The health probe of memory now returns `embedderState`, as the embedder sends it, or `None` when there is none. While the state is `loading`, the embedder alert needs 10 failed checks in a row, or `embedderHealthMinConsecutiveFailures` if that value is higher. Before, a retry of the model load alerted at the knob value. The first load at embedder startup alerts as before, because `/healthz` does not answer until it ends. The probe status does not change.
+- The embedder outage alert now says `A model load still runs.` when the embedder reports `loading`. A long first load gives no answer, so the alert treats it as an outage. See [A long first load](embedder/README.md#a-long-first-load).
 
 ### Added
 
@@ -85,7 +86,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `memoryLiveSessionsSameProject` lists only live activity in the project of the request, and `memoryLiveSessionsShortPath` shows only the last part of a workspace path.
 - The embedder `/healthz` answer has the new field `embedderState`: `loaded`, `loading`, `failed` or `disabled`. The other fields do not change. The embedder service version is 1.13.0.
 - The scale benchmark waits up to 120 seconds while the embedder service loads its model or tries a failed load again.
-- The embedder outage alert now says `A model load still runs.` when the embedder reports `loading`. A long first load gives no answer, so the alert treats it as an outage. See [A long first load](embedder/README.md#a-long-first-load).
 
 ### Fixed
 
