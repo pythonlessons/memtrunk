@@ -26,6 +26,9 @@ renders 120000 as ``2min``, so an assertion on it would compare formatting, not 
 
 The module also proves the queue statements of a failing project and the charge of the mining stage.
 Those cases run on a migrated scratch database with fixtures of their own.
+
+So do the cases of the store of an early digest call (``consolidationLookahead``): its transaction
+reads the known facts of now, and an erase that starts during that read waits for the store.
 """
 
 # ruff: noqa: F811 -- the imported fixtures are requested by name
@@ -38,9 +41,10 @@ from typing import Any
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import event, func, select, text
+from sqlalchemy import delete, event, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
+from memtrunk_memory import api
 from memtrunk_memory.admin import projects as admin_projects
 from memtrunk_memory.admin.envelope import AdminCall
 from memtrunk_memory.ingestion import consolidation, entity_cleanup, mention_pass, mining_spend
@@ -51,11 +55,23 @@ from memtrunk_memory.repositories import (
     graph,
     lock_wait,
     parked_turns,
+    session_memory,
 )
-from memtrunk_memory.shared.models import ConsolidationJob, MemoryEntity
+from memtrunk_memory.shared import knob_store
+from memtrunk_memory.shared.models import ConsolidationJob, MemoryEntity, SessionMemory
 from memtrunk_memory.shared.platform import clock
 from memtrunk_memory.shared.platform.engine import get_memory_sessionmaker
-from tests.erase_race_support import USER, configure, waits_for_a_lock
+from tests.erase_race_support import (
+    PROJECT,
+    USER,
+    Model,
+    allow_deep,
+    configure,
+    erase,
+    install,
+    seed_turns,
+    waits_for_a_lock,
+)
 from tests.graph_pg_support import (  # noqa: F401 (fixtures)
     TS,
     graph_state,
@@ -63,6 +79,7 @@ from tests.graph_pg_support import (  # noqa: F401 (fixtures)
     seed,
     short_timeout,
 )
+from tests.restated_support import fact
 from tests.session_erase_support import actor
 from tests.test_digest_queue_pg import PAST, _jobs, queue  # noqa: F401 (fixtures)
 from tests.test_entity_orphan_cleanup import (
@@ -497,3 +514,141 @@ async def test_the_mining_stage_charges_its_calls_and_skips_a_capped_user(
     assert server.calls == ["facts", "procedures"]
     assert await stored_spend(queue) == (DIGEST_COST + PROCEDURE_COST, 2)
     assert await _unmined(queue) == [capped]
+
+
+class _Prompts(Model):
+    """A digest model that keeps the session and the known facts of each call. Its digest has no
+    graph data, because an erase refuses a relation with sources of two sessions."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.prompts: list[tuple[str, list[str]]] = []
+
+    async def digest_session(
+        self,
+        turns: list[dict[str, Any]],
+        *,
+        known_facts: list[str] | None = None,
+        progress: Any = None,
+    ) -> dict[str, Any]:
+        session_id = str(turns[0]["content"]).split()[0]
+        self.prompts.append((session_id, list(known_facts or [])))
+        return {"title": session_id, "summary": f"The user worked on {session_id}."}
+
+
+async def _two_sessions(sm, monkeypatch) -> tuple[_Prompts, dict[str, int], list[str]]:
+    """Two sessions of one user, each with a stored fact, and a lookahead of 2. The last list
+    holds the session whose call starts early."""
+    configure(monkeypatch)
+    await api.set_memory_settings(
+        {
+            "consolidationLookahead": 2,
+            "consolidationMaxConcurrency": 1,
+            "consolidationMaxRequestsPerMinute": 0.0,
+        }
+    )
+    facts = {}
+    for session_id in ("s-a", "s-b"):
+        await seed_turns(sm, session_id=session_id, text=session_id)
+        content = f"The billing service of {session_id} keeps its invoices in the north vault."
+        facts[session_id] = await fact(
+            sm, content, userId=USER, sessionId=session_id, project=PROJECT
+        )
+    await allow_deep(sm)
+    model = _Prompts()
+    install(monkeypatch, model, "digest")
+    early: list[str] = []
+    real = consolidation._start_digest_prefetch
+
+    def start(item: Any, *args: Any) -> Any:
+        early.append(item.job["sessionId"])
+        return real(item, *args)
+
+    monkeypatch.setattr(consolidation, "_start_digest_prefetch", start)
+    return model, facts, early
+
+
+@pytest.fixture
+def fresh_knobs():
+    yield
+    knob_store.reset_for_testing()
+
+
+async def test_the_store_transaction_reads_the_facts_of_now(
+    queue, fresh_knobs, monkeypatch
+) -> None:
+    model, facts, early = await _two_sessions(queue, monkeypatch)
+    real = consolidation.plan_tiers
+    deleted: list[str] = []
+
+    async def plan(*args: Any, **kwargs: Any) -> Any:
+        plans = await real(*args, **kwargs)
+        if (session_id := kwargs["source_session_id"]) in early and not deleted:
+            deleted.append(session_id)
+            async with queue() as session, session.begin():
+                await session.execute(
+                    delete(SessionMemory).where(SessionMemory.id == facts[session_id])
+                )
+        return plans
+
+    monkeypatch.setattr(consolidation, "plan_tiers", plan)
+
+    assert await consolidation.consolidate_working_to_episodic(queue) == 2
+
+    (session_id,) = early
+    first, second = [known for session, known in model.prompts if session == session_id]
+    assert deleted == early and first and second == []
+
+
+async def test_an_erase_waits_for_the_store_of_an_early_result(
+    queue, fresh_knobs, monkeypatch
+) -> None:
+    _, _, early = await _two_sessions(queue, monkeypatch)
+    real = session_memory.top_known_facts
+    erasing: list[asyncio.Task[None]] = []
+    waited: list[bool] = []
+
+    async def top(sm: Any, **kwargs: Any) -> Any:
+        # Only the read of the store transaction brings its session.
+        if kwargs.get("session") is not None and not erasing:
+            erased = erase(queue, "session", session_id=kwargs["session_id"])
+            erasing.append(asyncio.ensure_future(erased))
+            waited.append(await waits_for_a_lock(queue, erasing[0]))
+        return await real(sm, **kwargs)
+
+    monkeypatch.setattr(session_memory, "top_known_facts", top)
+
+    assert await consolidation.consolidate_working_to_episodic(queue) == 2
+    await erasing[0]
+
+    assert waited == [True]
+    async with queue() as session:
+        statement = select(SessionMemory.id).where(SessionMemory.sessionId == early[0])
+        assert list(await session.scalars(statement)) == []
+
+
+async def test_an_sql_error_in_the_store_read_drops_the_result_and_calls_again(
+    queue, fresh_knobs, monkeypatch
+) -> None:
+    model, _, early = await _two_sessions(queue, monkeypatch)
+    real = session_memory.top_known_facts
+    failed: list[str] = []
+
+    async def top(sm: Any, **kwargs: Any) -> Any:
+        # Only the read of the store transaction brings its session.
+        if (session := kwargs.get("session")) is not None and not failed:
+            failed.append(kwargs["session_id"])
+            await session.execute(text("SELECT 1 / 0"))
+        return await real(sm, **kwargs)
+
+    monkeypatch.setattr(session_memory, "top_known_facts", top)
+
+    assert await consolidation.consolidate_working_to_episodic(queue) == 2
+
+    assert failed == early
+    assert len([1 for session_id, _ in model.prompts if session_id == early[0]]) == 2
+    statement = select(SessionMemory.id).where(
+        SessionMemory.sessionId == early[0], SessionMemory.role == "summary"
+    )
+    async with queue() as session:
+        assert len(list(await session.scalars(statement))) == 1
