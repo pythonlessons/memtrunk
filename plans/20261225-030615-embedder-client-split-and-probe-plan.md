@@ -45,7 +45,7 @@ Split the oversized embedder client module by responsibility. Then make the heal
     - **Parallel-safe:** no, phase 2 depends on it
     - **Leaves system working:** YES
     - **Acceptance criteria:**
-        - Each file in the list has 500 lines or fewer.
+        - Each file that the split creates or shrinks has 500 lines or fewer.
         - Each name that the old module offered still imports from it. CHECK: compare the top-level names before and after. EXPECT: no missing name that code or a test imports.
         - The same test ids exist before and after, apart from the file that holds them.
         - CHECK: the covering tests, run in `memory/`. EXPECT: the same pass and skip counts as before the split.
