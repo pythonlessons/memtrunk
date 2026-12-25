@@ -69,6 +69,7 @@ from memtrunk_memory.shared.settings import get_memory_settings
 from tests import erase_race_support as race
 from tests import test_failed_digest_spend as spend
 from tests.capture_support import insert_capture_turns
+from tests.retention_measure_pg_cases import test_measure_the_retention_sweep_on_postgresql  # noqa: F401
 from tests.test_memory_retention_batches import (
     MODES,
     _configure,
