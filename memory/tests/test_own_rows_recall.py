@@ -97,7 +97,9 @@ async def test_a_saved_block_of_own_rows_is_sent_again(db_session, monkeypatch):
 
 async def test_a_block_with_unknown_owners_is_not_sent_with_the_option(db_session):
     await setup(db_session)
-    await ask(own_rows_only=True)
+    # Without a pool, the block of this request is open to a request with the option.
+    await knob_store.set_knobs({"memoryProjectSharingEnabled": False})
+    await ask()
     assert ledger_module.append_hop_entry(
         user_id=BOB, pin_key="pin", turn_index=0, messages=[FIRST], text="zq-theirs"
     )
