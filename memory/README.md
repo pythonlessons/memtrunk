@@ -137,17 +137,19 @@ rest of the shared text do not change.
 
 - Other paths stay, for example `/srv/home/<name>`, a network path and the path of a web address
   with a host. `/Users/Shared` and `C:\Users\Public` stay, because they belong to no person.
-- A path with forward slashes that follows `}`, `)`, `]` or `%` stays, because a variable or an
+- A path that starts with a slash and follows `}`, `)`, `]` or `%` stays, because a variable or an
   expression can name its start.
   A variable in place of the name stays too, such as `$USER` or `%USERNAME%`.
 - A web path without a host, such as `/home/feed`, reads like a folder, so it is shortened too. The
-  folder of a service account, such as `/home/<service>`, is shortened too.
+  folder of a service account, such as `/home/<service>`, is shortened too. The same applies to
+  `/home` behind another sign, for example in `src/**/home/index.ts` or `'@/home/Card'`.
 - A Windows name with a space is shortened as a whole when a separator follows it, or the quote
   that closes the path. Else only its first word becomes `~`.
 - Some names stay in part. A Windows name with a comma keeps the text from the comma. A Unix name
   with a space keeps the text from the space. A Windows name of more than four words keeps all but
   its first word.
-- A path that is joined to a longer option stays, such as `-isystem/home/<name>`.
+- A path that is joined to a longer option stays, such as `-isystem/home/<name>`. JSON text that
+  escapes its slashes stays too, such as `\/home\/<name>`.
 - A name that stands elsewhere in the text stays.
 
 A host that stores recall results can tell its own rows from the rows of other members:
@@ -212,6 +214,8 @@ Limits:
 - Under REPEATABLE READ or SERIALIZABLE, an erase can fail with a serialization error. This happens
   when another erase with the same mark number commits after your transaction started to read. Run
   your erase again.
+- The sessions of the host must use the engine that you gave to `use_memory_engine`, or a copy of it
+  from `execution_options`. An erase through another engine stores no mark.
 - The marks need a connection that reads its own writes. Do not send the reads of memory to a replica
   that lags behind.
 - A session that joins a transaction of your connection keeps its mark rows locked until you commit
