@@ -316,7 +316,7 @@ CLASSIFIED: dict[str, dict[str, tuple[str, ...]]] = {
     f"{REPOS}recall_entities.py": {
         "_closed_projects": _VECTORS,
         "_open_mentions": _VECTORS,
-        "recall_subgraph": _VECTORS,
+        "_open_edges": _VECTORS,
     },
     f"{REPOS}session_scan.py": {
         "get_idle_working_sessions": _WORKING,

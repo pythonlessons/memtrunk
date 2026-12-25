@@ -7,34 +7,47 @@ project. A count holds those notes only. With no project off, these reads are th
 
 from __future__ import annotations
 
-from collections.abc import Collection
+import json
+from collections.abc import Collection, Sequence
 from typing import Any
 
-from sqlalchemy import ColumnElement, Select, func, or_, select
+from sqlalchemy import ColumnElement, Select, String, bindparam, cast, func, or_, select
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..shared.entities import normalize_entity
+from ..shared.linked_sets import excluded_projects
 from ..shared.models import MemoryEntity, MemoryEntityMention, MemoryRelation, SessionMemory
 from ..shared.project_scope import ProjectInjectScope
 from .graph import _row_ids
 from .id_sets import id_select, plan_with_values
 from .stats import _entity_ids_in_project, browse_entities, entity_subgraph
 
+# The relations of one read of ``_open_edges``.
+_EDGE_PAGE = 200
+
+
+def _name_select(session: AsyncSession, names: Collection[str]) -> Select[tuple[str]]:
+    """Select each of *names*. The whole set is one bind parameter, as with ``id_sets``."""
+    if session.get_bind().dialect.name == "postgresql":
+        array = cast(bindparam(None, list(names), type_=ARRAY(String)), ARRAY(String))
+        return select(func.unnest(array).column_valued())
+    return select(func.json_each(json.dumps(list(names))).table_valued("value").c.value)
+
 
 async def _closed_projects(
     session: AsyncSession, user_id: str, scope: ProjectInjectScope
-) -> list[str]:
-    """The projects of the rows of *user_id* that have recall off."""
+) -> Select[tuple[str]]:
+    """Select the projects of the rows of *user_id* that have recall off."""
     stmt = select(SessionMemory.project).where(SessionMemory.userId == user_id).distinct()
-    projects = await session.scalars(stmt)
-    return [name for name in projects if name is not None and scope.is_excluded(name)]
+    return _name_select(session, excluded_projects(scope, await session.scalars(stmt)))
 
 
-def _open_row(closed: Collection[str]) -> ColumnElement[bool]:
+def _open_row(closed: Select[tuple[str]]) -> ColumnElement[bool]:
     return or_(SessionMemory.project.is_(None), SessionMemory.project.not_in(closed))
 
 
-def _open_mentions(user_id: str, closed: Collection[str]) -> Select[Any]:
+def _open_mentions(user_id: str, closed: Select[tuple[str]]) -> Select[Any]:
     """For each entity of *user_id*: how many rows of an open project mention it, and the first
     and the last time of those rows."""
     seen = func.coalesce(SessionMemory.enrichedAt, SessionMemory.ts)
@@ -110,6 +123,46 @@ async def recall_entities(
     ]
 
 
+async def _open_edges(
+    session: AsyncSession,
+    user_id: str,
+    closed: Select[tuple[str]],
+    where: Sequence[ColumnElement[bool]],
+    limit: int,
+) -> tuple[list[MemoryRelation], dict[int, int]]:
+    """The first *limit* relations of *where*, by id, that have an open note and two open ends.
+    Also the open mention count of each end that has one."""
+    edges: list[MemoryRelation] = []
+    counts: dict[int, int] = {}
+    after = 0
+    while len(edges) < limit:
+        stmt = select(MemoryRelation).where(*where, MemoryRelation.id > after)
+        page = (await session.scalars(stmt.order_by(MemoryRelation.id).limit(_EDGE_PAGE))).all()
+        sources = {edge.id: _row_ids(edge.sourceMemoryIds) for edge in page}
+        named = select(SessionMemory.id).where(
+            SessionMemory.userId == user_id,
+            SessionMemory.id.in_(id_select(session, set().union(*sources.values()))),
+            _open_row(closed),
+        )
+        open_sources = set(await session.scalars(named))
+        ends = {e.sourceEntityId for e in page} | {e.targetEntityId for e in page}
+        mentioned = _open_mentions(user_id, closed).where(
+            MemoryEntityMention.entityId.in_(id_select(session, ends))
+        )
+        counts |= {row.entityId: row.mentions for row in await session.execute(mentioned)}
+        edges += [
+            edge
+            for edge in page
+            if sources[edge.id] & open_sources
+            and edge.sourceEntityId in counts
+            and edge.targetEntityId in counts
+        ]
+        if len(page) < _EDGE_PAGE:
+            break
+        after = page[-1].id
+    return edges[:limit], counts
+
+
 async def recall_subgraph(
     sm: async_sessionmaker[AsyncSession],
     *,
@@ -148,27 +201,8 @@ async def recall_subgraph(
             return {"nodes": [], "edges": []}
         center = min(row.entityId for row in found)
         ends = or_(MemoryRelation.sourceEntityId == center, MemoryRelation.targetEntityId == center)
-        stmt = select(MemoryRelation).where(*edge_where, ends).order_by(MemoryRelation.id)
-        edges = (await session.scalars(stmt)).all()
-        sources = {edge.id: _row_ids(edge.sourceMemoryIds) for edge in edges}
-        stmt = select(SessionMemory.id).where(
-            SessionMemory.userId == user_id,
-            SessionMemory.id.in_(id_select(session, set().union(*sources.values()))),
-            _open_row(closed),
-        )
-        open_sources = set(await session.scalars(stmt))
-        ids = {center} | {e.sourceEntityId for e in edges} | {e.targetEntityId for e in edges}
-        stmt = _open_mentions(user_id, closed).where(
-            MemoryEntityMention.entityId.in_(id_select(session, ids))
-        )
-        counts = {row.entityId: row.mentions for row in await session.execute(stmt)}
-        edges = [
-            edge
-            for edge in edges
-            if sources[edge.id] & open_sources
-            and edge.sourceEntityId in counts
-            and edge.targetEntityId in counts
-        ][:limit]
+        edges, counts = await _open_edges(session, user_id, closed, [*edge_where, ends], limit)
+        counts |= {row.entityId: row.mentions for row in found}
         shown = {center} | {e.sourceEntityId for e in edges} | {e.targetEntityId for e in edges}
         stmt = select(MemoryEntity).where(
             MemoryEntity.userId == user_id, MemoryEntity.id.in_(id_select(session, shown))

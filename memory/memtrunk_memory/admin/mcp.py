@@ -54,6 +54,7 @@ from ..repositories.stats import (
     tier_counts as stats_tier_counts,
 )
 from ..shared.memory_service_wire import IngestServiceRequest
+from ..shared.linked_sets import resolve_linked_sets
 from ..shared.platform.clock import now_iso
 from ..shared.project_scope import ProjectInjectScope
 from ..shared.runtime_config import get_settings
@@ -427,9 +428,14 @@ async def consolidate_tool(actor: MemoryActor, call: AdminCall) -> AdminResult:
 
 
 async def _inject_scope(user_id: str) -> ProjectInjectScope:
+    """The recall switches of *user_id*. With no setting off, the links change no answer."""
     async with get_memory_sessionmaker()() as session:
-        links = {user_id: await principals.get_links(session, user_id)}
-        return (await principals.load_inject_scopes(session, links))[user_id]
+        scope = (await principals.load_inject_scopes(session, {user_id: {}}))[user_id]
+        if not scope.explicit_off:
+            return scope
+        links = await principals.get_links(session, user_id)
+    on, off = resolve_linked_sets(links, scope.explicit_on, scope.explicit_off, root_default=True)
+    return ProjectInjectScope(frozenset(on), frozenset(off))
 
 
 async def entities_tool(actor: MemoryActor, call: AdminCall) -> AdminResult:

@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any
 
 from ..shared import knob_store, settings_store
 from ..shared.knob_defaults import all_knob_defaults
-from ..shared.linked_sets import switch_reader
+from ..shared.linked_sets import excluded_projects
 from ..shared.platform.engine import get_memory_sessionmaker
 from ..shared.platform.logs import logger
 from ..shared.project_scope import ProjectInjectScope
@@ -127,18 +127,18 @@ def _unmarked(user_id: str, ledger: SessionLedger, now: erase_marks.Marks | None
 
 
 def _switched_on(ledger: SessionLedger, scope: ProjectInjectScope) -> bool:
-    """Whether recall is on for each project of the rows of *ledger*, by the rule of
-    ``scope.is_excluded``. With unknown projects, no project may be off."""
+    """Whether recall is on for each project of the rows of *ledger*, and for the project of each
+    pool that gave a row of another person. With unknown projects, no project may be off."""
     if not scope.explicit_off:
         return True
     if ledger.unknown_projects:
         return False
-    # The reader costs the settings one time, also for a block with rows of many projects.
-    read = switch_reader(scope.explicit_on, scope.explicit_off)
-    return all(read(project, True)[0] for project in ledger.projects)
+    # A row of another person can be under a key that the switches of this caller do not reach.
+    pools = {share.pool_project for share in ledger.shares}
+    return not excluded_projects(scope, ledger.projects | pools)
 
 
-def covered(ctx: _LedgerContext, ledger: SessionLedger, scope: ProjectInjectScope) -> bool:
+def covered(ctx: _LedgerContext, ledger: SessionLedger, *, scope: ProjectInjectScope) -> bool:
     """Whether the checks of this request cover all that *ledger* holds now. Another request can
     save into it while this one waits."""
     if not (_accounted(ctx.user_id, ledger) and _unmarked(ctx.user_id, ledger, ctx.marks)):
@@ -147,7 +147,7 @@ def covered(ctx: _LedgerContext, ledger: SessionLedger, scope: ProjectInjectScop
 
 
 async def checked_entries(
-    user_id: str, ledger: SessionLedger, scope: ProjectInjectScope
+    user_id: str, ledger: SessionLedger, *, scope: ProjectInjectScope
 ) -> tuple[LedgerEntry, ...]:
     """The entries of *ledger* that may go out now: all of them or none. Writes nothing."""
     now = await erase_marks.read()
@@ -168,7 +168,7 @@ def _dropped(ctx: _LedgerContext) -> _LedgerContext:
 
 
 async def checked_context(
-    request: RequestStateCarrier, ctx: _LedgerContext | None, scope: ProjectInjectScope
+    request: RequestStateCarrier, ctx: _LedgerContext | None, *, scope: ProjectInjectScope
 ) -> _LedgerContext | None:
     """*ctx* with the erase marks of the request and its saved block checked. A block that fails
     is dropped, so the request runs its own recall. None when the marks cannot be read, so that

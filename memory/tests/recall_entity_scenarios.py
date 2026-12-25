@@ -54,6 +54,35 @@ async def note(
     return memory_id
 
 
+async def seed_many_projects() -> None:
+    """One note of BOB in each of 500 projects, and two entities of open notes."""
+    rows = [_row("note", user_id=BOB, project=f"/apps/p{number}") for number in range(500)]
+    async with get_memory_sessionmaker()() as session, session.begin():
+        await insert_memories(session, rows)
+    await note("/apps/p1", "hub", "gone", relations=[("hub", "gone")])
+    await note(OTHER, "hub", "kept", relations=[("hub", "kept")])
+
+
+async def read_with_many_off() -> None:
+    """Both entity reads, with 200 of the projects off."""
+    scope = ProjectInjectScope(frozenset(), frozenset(f"/apps/p{n}" for n in range(200)))
+    sm = get_memory_sessionmaker()
+    rows = await recall_entities(
+        sm,
+        scope=scope,
+        user_id=BOB,
+        entity_type=None,
+        q=None,
+        limit=50,
+        project=None,
+    )
+    assert {row["name"] for row in rows} == {"hub", "kept"}
+    graph = await recall_subgraph(
+        sm, scope=scope, user_id=BOB, entity_name="hub", limit=60, project=None
+    )
+    assert {node["name"] for node in graph["nodes"]} == {"hub", "kept"}
+
+
 MENTIONS = 20_000
 _ENTITIES = 400
 
@@ -128,6 +157,8 @@ async def the_entity_reads_stay_linear() -> None:
     finally:
         event.remove(engine, "before_cursor_execute", record)
     assert len(page) == 50 and graph["edges"]
+    # Each entity is in 25 notes of each project.
+    assert {row["mentionCount"] for row in page} == {25}
 
     # The id sets of the graph read need a plan with their values.
     assert any("plan_cache_mode" in sql for sql, _ in seen)

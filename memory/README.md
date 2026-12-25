@@ -225,13 +225,18 @@ Limits:
 ### The recall switches and a saved block
 
 A saved block records the project of each of its rows. This covers your own rows, the rows of other
-members, the rows that a hop added and the rows that a subagent copied. Before the block goes out
-again, memory checks each of these projects with the recall switches of the request.
+members, the rows that a hop added and the rows that a subagent copied. A row of another member can
+be under a project key that your switches do not cover. So for such a row, memory also checks the
+project of the pool. Before the block goes out again, memory checks each of these projects with the
+recall switches of the request.
 
-- When recall is off for one project, the whole saved block is dropped. The request then runs its own
-  recall. A side request sends no saved block and writes nothing.
+- When recall is off for one of these projects, memory sends no part of the saved block.
+- A normal request then drops the block, unless recall is off for the project of the request. If it
+  has a query, it runs its own recall.
+- A side request sends no saved block and writes nothing.
+- A request for a project with recall off gets no memory, as before.
 - A row with no project needs no record.
-- A block with unknown projects is dropped while recall is off for any of your projects.
+- Memory does not send a block with unknown projects while recall is off for any of your projects.
   `append_hop_entry` without `sources` saves such a block.
 - The check runs no statement, because the request reads the switches already.
 

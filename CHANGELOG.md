@@ -8,7 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
-- A saved recall block is no longer sent when recall is now off for the project of one of its rows. The request then runs its own recall. This holds also when the session goes on in another project or with no project. See [the recall switches and a saved block](memory/README.md#the-recall-switches-and-a-saved-block) ([issue 181](https://github.com/pythonlessons/memtrunk/issues/181)).
+- A saved recall block is no longer sent when recall is now off for the project of one of its rows. For a row of another member, this also covers the project of the pool. This holds also when the session goes on in another project or with no project. A normal request with a query then runs its own recall, unless recall is off for its project. See [the recall switches and a saved block](memory/README.md#the-recall-switches-and-a-saved-block) ([issue 181](https://github.com/pythonlessons/memtrunk/issues/181)).
   - With auth off, a block that `append_hop_entry` saved without `sources` is not sent while recall is off for any of your projects.
 - `memory_entities` and `memory_graph` leave out an entity or a relation that only projects with recall off gave. A count holds the notes of the other projects only. See [the entity tools](memory/README.md#the-entity-tools) ([issue 182](https://github.com/pythonlessons/memtrunk/issues/182)).
 - A direct write follows the recall switch of parent folders and project links. Before, it read the key of the project alone ([issue 183](https://github.com/pythonlessons/memtrunk/issues/183)).

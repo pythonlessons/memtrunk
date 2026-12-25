@@ -7,16 +7,18 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import event, select, update
 
+from memtrunk_memory.repositories import recall_entities as entity_reads
 from memtrunk_memory.repositories import stats
 from memtrunk_memory.repositories.recall_entities import recall_entities, recall_subgraph
+from memtrunk_memory.shared import linked_sets, project_scope
 from memtrunk_memory.shared.models import MemoryEntity, MemoryRelation
-from memtrunk_memory.shared.platform.engine import get_memory_sessionmaker
+from memtrunk_memory.shared.platform.engine import get_memory_engine, get_memory_sessionmaker
 from memtrunk_memory.shared.project_scope import ProjectInjectScope
 from tests.linked_recall_scenarios import SUB, _tool, switches
 from tests.project_pool_support import ANN, BOB, GIT, setup
-from tests.recall_entity_scenarios import OTHER, note
+from tests.recall_entity_scenarios import OTHER, note, read_with_many_off, seed_many_projects
 from tests.settings_support import reset_settings_caches
 from tests.test_recall_loop_scope import PROJECT, providers  # noqa: F401
 from tests.test_saved_block_switch import _statements
@@ -375,3 +377,101 @@ async def test_the_console_reads_ignore_the_switches(pool) -> None:
         limit=500,
         project=None,
     )
+
+
+@ON_AUTH
+async def test_the_relations_are_read_in_pages(pool, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The first page holds no open relation. The answer keeps the order of the ids."""
+    monkeypatch.setattr(entity_reads, "_EDGE_PAGE", 2)
+    projects = (PROJECT, PROJECT, PROJECT, OTHER, PROJECT, OTHER, OTHER)
+    for number, project in enumerate(projects):
+        await note(project, "hub", f"n{number}", relations=[("hub", f"n{number}")])
+
+    await switches(BOB, off=(PROJECT,), links={})
+
+    assert (await _around("hub", limit=2))[1] == [("hub", "n3"), ("hub", "n5")]
+    assert (await _around("hub"))[1] == [("hub", "n3"), ("hub", "n5"), ("hub", "n6")]
+
+
+@ON_AUTH
+async def test_the_relations_come_in_the_order_of_their_ids(pool) -> None:
+    await note(OTHER, "hub", "into", relations=[("into", "hub")])
+    await note(OTHER, "hub", "from", relations=[("hub", "from")])
+
+    await switches(BOB, off=(PROJECT,), links={})
+
+    assert (await _around("hub", limit=1))[1] == [("into", "hub")]
+
+
+@ON_AUTH
+async def test_a_full_limit_stops_the_relation_reads(pool, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(entity_reads, "_EDGE_PAGE", 2)
+    for number in range(8):
+        await note(OTHER, "hub", f"n{number}", relations=[("hub", f"n{number}")])
+    await switches(BOB, off=(PROJECT,), links={})
+    loaded: list[int] = []
+
+    def record(relation: MemoryRelation, _context: Any) -> None:
+        loaded.append(relation.id)
+
+    event.listen(MemoryRelation, "load", record)
+    try:
+        _, edges = await _around("hub", limit=3)
+    finally:
+        event.remove(MemoryRelation, "load", record)
+
+    assert edges == [("hub", "n0"), ("hub", "n1"), ("hub", "n2")]
+    assert len(loaded) == 4
+
+
+@pytest.fixture
+async def many_projects(db_engine) -> None:
+    await seed_many_projects()
+
+
+async def test_the_closed_projects_cost_each_setting_and_each_project_one_time(
+    many_projects, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    read: list[str] = []
+    split = project_scope.path_segments
+
+    def counted(path: str) -> list[str]:
+        read.append(path)
+        return split(path)
+
+    monkeypatch.setattr(project_scope, "path_segments", counted)
+    monkeypatch.setattr(linked_sets, "path_segments", counted)
+
+    await read_with_many_off()
+
+    # Two reads, each with 200 settings and the 501 projects of the rows.
+    assert len(read) == 2 * (200 + 501)
+
+
+async def test_the_closed_projects_are_one_bind_parameter(many_projects) -> None:
+    bound: list[int] = []
+
+    def record(conn: Any, cursor: Any, statement: str, parameters: Any, *args: Any) -> None:
+        bound.append(len(parameters))
+
+    engine = get_memory_engine().sync_engine
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        await read_with_many_off()
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+
+    assert bound and max(bound) < 20
+
+
+@ON_AUTH
+@pytest.mark.parametrize(("off", "reads"), [((), 0), ((PROJECT,), 1)], ids=["nothing_off", "off"])
+async def test_the_links_are_read_only_with_a_project_off(pool, off, reads: int) -> None:
+    await note(OTHER, "hub")
+    await switches(BOB, off=off, links={PROJECT: GIT})
+
+    with _statements() as seen:
+        assert await _listed(None) == {"hub": 1}
+
+    assert sum("memory_principal.links" in statement for statement in seen) == reads
+    assert sum("memory_principal_project" in statement for statement in seen) == 1

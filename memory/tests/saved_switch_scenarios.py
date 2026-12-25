@@ -12,7 +12,7 @@ from typing import Any
 from memtrunk_memory.injection import ledger as ledger_module
 from memtrunk_memory.shared import knob_store
 from tests.linked_recall_scenarios import _add_rows, shown, switches
-from tests.project_pool_support import BOB, GIT, ask, saved, sent
+from tests.project_pool_support import ANN, BOB, GIT, ask, saved, sent
 from tests.test_recall_loop_scope import PROJECT, _row
 
 # Outside /work, so that a switch of that folder does not reach it.
@@ -31,6 +31,11 @@ CASES = {
     "linked_key-directory_on": ({PROJECT: GIT, OPEN: GIT}, (GIT,), (OPEN,), OPEN),
 }
 _WAYS = ("main", "side", "child", "child_side")
+# A directory of ANN. No link of BOB names it, and no folder setting of BOB covers it.
+THEIR_PATH = "/copies/alpha"
+THEIR_LINKS = {PROJECT: GIT, THEIR_PATH: GIT}
+# The key that BOB turns off.
+OFF_KEYS = {"git_key": GIT, "path": PROJECT, "parent": "/work"}
 
 
 def ledger_state(pin: str = "pin") -> tuple[Any, ...] | None:
@@ -117,3 +122,32 @@ async def a_row_without_a_project_keeps_the_saved_block() -> None:
 
 async def a_linked_key_that_is_off_drops_a_saved_block() -> None:
     await a_switch_off_drops_a_saved_block("linked_key-other", "main")
+
+
+async def _their_saved_block(way: str, project: str | None) -> None:
+    """A block that holds one row of ANN, under a directory of her own."""
+    await knob_store.set_knobs({"memorySubagentRecallMode": "seed"})
+    await _add_rows(_row("theirs", user_id=ANN, session_id="s-ann", project=THEIR_PATH))
+    await switches(ANN, links=THEIR_LINKS)
+    await switches(BOB)
+    assert _found(sent(await ask())) == {"theirs"}
+    assert ledger_module._ledgers[(BOB, "pin")].projects == {THEIR_PATH}
+    assert await _request(way, project, "child-before") == {"theirs"}
+
+
+async def a_switch_off_drops_a_row_of_another_member(
+    off: str, project: str | None, way: str
+) -> None:
+    await _their_saved_block(way, project)
+
+    await switches(BOB, off=(OFF_KEYS[off],))
+
+    assert await _request(way, project, "child") == set()
+
+
+async def a_row_of_another_member_stays_with_the_switch_on(way: str) -> None:
+    await _their_saved_block(way, APART)
+
+    await switches(BOB, off=(UNUSED,))
+
+    assert await _request(way, APART, "child") == {"theirs"}

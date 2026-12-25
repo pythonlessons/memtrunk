@@ -21,7 +21,7 @@ from memtrunk_memory.shared.platform.engine import get_memory_engine, get_memory
 from memtrunk_memory.shared.project_scope import ProjectInjectScope
 from tests import saved_switch_scenarios as scenarios
 from tests.linked_recall_scenarios import _add_rows, shown, switches
-from tests.project_pool_support import ANN, BOB, FIRST, ask, hop, saved, sent, setup
+from tests.project_pool_support import ANN, BOB, FIRST, GIT, ask, hop, saved, sent, setup
 from tests.saved_switch_scenarios import APART, OPEN, UNUSED
 from tests.settings_support import reset_settings_caches
 from tests.test_recall_loop_scope import PROJECT, QUESTION, _row, providers  # noqa: F401
@@ -60,6 +60,52 @@ async def test_a_switch_of_a_project_without_a_row_keeps_the_saved_block(pool, w
 @AUTH
 async def test_a_row_without_a_project_keeps_the_saved_block(pool) -> None:
     await scenarios.a_row_without_a_project_keeps_the_saved_block()
+
+
+@AUTH
+@pytest.mark.parametrize("project", [APART, None], ids=["other", "none"])
+@pytest.mark.parametrize("off", scenarios.OFF_KEYS)
+@pytest.mark.parametrize("way", ["main", "side"])
+async def test_a_switch_off_drops_a_row_of_another_member(
+    empty_pool, off: str, project: str | None, way: str
+) -> None:
+    await scenarios.a_switch_off_drops_a_row_of_another_member(off, project, way)
+
+
+@AUTH
+@pytest.mark.parametrize("way", ["child", "child_side"])
+async def test_a_switch_off_drops_a_copied_row_of_another_member(empty_pool, way: str) -> None:
+    await scenarios.a_switch_off_drops_a_row_of_another_member("git_key", APART, way)
+
+
+@AUTH
+@WAYS
+async def test_a_row_of_another_member_stays_with_the_switch_on(empty_pool, way: str) -> None:
+    await scenarios.a_row_of_another_member_stays_with_the_switch_on(way)
+
+
+@AUTH
+@pytest.mark.parametrize("side", [False, True], ids=["main", "side"])
+async def test_a_row_of_another_member_that_a_hop_saved_is_dropped(empty_pool, side: bool) -> None:
+    await switches(ANN, links=scenarios.THEIR_LINKS)
+    await switches(BOB)
+    first = await ask()
+    await _add_rows(_row("theirs", user_id=ANN, session_id="s-ann", project=scenarios.THEIR_PATH))
+    await hop(first)
+    assert shown(saved()) == {"theirs"}
+
+    await switches(BOB, off=(GIT,))
+    reply = await ask(later=True, is_side_request=side, project=APART)
+
+    assert shown(sent(reply)) == set()
+
+
+async def test_the_bucket_of_no_project_is_never_off(db_engine) -> None:
+    entry = ledger_module.LedgerEntry(turn_index=0, role="user", turn_hash="h", text="note")
+    held = ledger_module.SessionLedger(entries=[entry], projects={"(none)"})
+    scope = ProjectInjectScope(frozenset(), frozenset({"/"}))
+
+    assert await share_check.checked_entries(BOB, held, scope=scope) == (entry,)
 
 
 async def _service_hop(reply: Any) -> None:
@@ -291,6 +337,6 @@ async def test_the_check_grows_linearly(db_engine, monkeypatch, off: int, steps:
 
     monkeypatch.setattr(linked_sets, "path_segments", counted)
 
-    await share_check.checked_entries(BOB, held, scope)
+    await share_check.checked_entries(BOB, held, scope=scope)
 
     assert len(read) == steps

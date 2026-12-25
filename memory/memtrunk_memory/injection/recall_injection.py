@@ -210,10 +210,9 @@ async def _inject_scope(request: RequestStateCarrier, user_id: str) -> ProjectIn
     loaded once per request with the principal and cached on request.state. Two sets rather
     than one because the state of a project with no row of its own is decided by its NEAREST
     explicitly-set ancestor across both, so an exact-key OFF set alone cannot tell an
-    inherited-OFF descendant from an untouched one.
+    inherited-OFF descendant from an untouched one. Reached ONLY after the master gate passes.
 
-    The own-project gate, the check of a saved block and the recall-scope exclusion share it,
-    also for a None project. Reached ONLY after the master gate passes.
+    The own-project gate, the saved-block check and the recall scope use it, also with no project.
     """
     scope = getattr(request.state, "_memory_inject_scope", None)
     if scope is None:
@@ -621,12 +620,12 @@ async def _side_request_replay(
             return ()
         ledger = peek_ledger(user_id=user_id, pin_key=pin_key)
         if ledger and validate_ledger(ledger, messages) and replayable(ledger, policy):
-            return await checked_entries(user_id, ledger, switches)
+            return await checked_entries(user_id, ledger, scope=switches)
         if parent_pin_key is None or parent_pin_key == pin_key:
             return ()
         parent = peek_ledger(user_id=user_id, pin_key=parent_pin_key)
         if parent and validate_ledger(parent, messages) and replayable(parent, policy):
-            return await checked_entries(user_id, parent, switches)
+            return await checked_entries(user_id, parent, scope=switches)
         return ()
     except Exception as exc:  # noqa: BLE001 — a fork degrades to no replay, never raises
         logger.warn(
@@ -753,7 +752,7 @@ def _ledger_memory(
             recall_metrics.record_empty_recall_latch(user_id=ctx.user_id)
     # A request that started before the consent or the pool changed can save here meanwhile.
     if ledger is not None and not (
-        replayable(ledger, scope.agent_policy) and covered(ctx, ledger, scope.inject_scope)
+        replayable(ledger, scope.agent_policy) and covered(ctx, ledger, scope=scope.inject_scope)
     ):
         reset_ledger(user_id=ctx.user_id, pin_key=ctx.pin_key)
         ledger, ephemeral = None, block
@@ -1471,7 +1470,8 @@ async def _build_recalled_memory(
         messages=messages,
         policy=await request_agent_policy(request, user_id),
     )
-    ledger_ctx = await checked_context(request, ledger_ctx, await _inject_scope(request, user_id))
+    switches = await _inject_scope(request, user_id)
+    ledger_ctx = await checked_context(request, ledger_ctx, scope=switches)
     raw_query = get_query_text()
     if not raw_query and ledger_ctx is None and not mechanism_note_armed():
         return None
