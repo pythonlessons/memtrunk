@@ -169,9 +169,9 @@ def _after_the_read(monkeypatch: pytest.MonkeyPatch, change: Any) -> None:
     monkeypatch.setattr(AsyncSession, "scalars", patched)
 
 
-async def reaper_keeps_a_claim_made_after_its_read(
-    sm: Sessionmaker, monkeypatch: pytest.MonkeyPatch, *, beat: bool = True
-) -> None:
+# SQLite has no row locks, so here only the staleness term of the update keeps the new claim.
+@pytest.mark.parametrize("beat", [True, False], ids=["with-heartbeat", "no-heartbeat"])
+async def test_the_reaper_keeps_a_claim_made_after_its_read(sm, monkeypatch, beat: bool) -> None:
     (job_id,) = await _jobs(sm)
     old = await _claim(sm)
     await _beat(sm, old)
@@ -190,11 +190,6 @@ async def reaper_keeps_a_claim_made_after_its_read(
     # With no heartbeat of its own, the new claim leaves the old row in place.
     holder, stamp = ("w2", NOW) if beat else ("w1", BEAT)
     assert await _beats(sm) == {job_id: (holder, stamp, "digest", 0, stamp)}
-
-
-@pytest.mark.parametrize("beat", [True, False], ids=["with-heartbeat", "no-heartbeat"])
-async def test_the_reaper_keeps_a_claim_made_after_its_read(sm, monkeypatch, beat: bool) -> None:
-    await reaper_keeps_a_claim_made_after_its_read(sm, monkeypatch, beat=beat)
 
 
 async def test_the_reaper_keeps_a_claim_that_beats_after_its_read(sm, monkeypatch) -> None:
@@ -258,9 +253,87 @@ async def heartbeat_and_reaper_follow_the_claim(sm: Sessionmaker, _: pytest.Monk
     assert await _beats(sm) == {job_id: ("w2", NOW, "digest", 0, NOW)}
 
 
+async def a_new_claim_waits_for_the_reaper(
+    sm: Sessionmaker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The reaper holds the job from its read, so the claim changes only after its commit."""
+    (job_id,) = await _jobs(sm)
+    await _beat(sm, await _claim(sm))
+    changes: list[asyncio.Task[None]] = []
+
+    async def claim_again() -> None:
+        await _release(sm, job_id)
+        await _beat(sm, await _claim(sm, NOW, "w2"), NOW)
+
+    async def start_the_change() -> None:
+        changes.append(asyncio.create_task(claim_again()))
+        assert await waits_for_a_lock(sm, changes[0])
+
+    _after_the_read(monkeypatch, start_the_change)
+
+    assert await _reclaim(sm) == 1
+    await asyncio.wait_for(changes[0], timeout=10)
+
+    assert await _claim_of(sm, job_id) == ("claimed", "w2", NOW)
+    assert await _beats(sm) == {job_id: ("w2", NOW, "digest", 0, NOW)}
+
+
+async def reaper_leaves_a_job_whose_heartbeat_is_in_flight(
+    sm: Sessionmaker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (job_id,) = await _jobs(sm)
+    job = await _claim(sm)
+    await _beat(sm, job)
+    reapers: list[asyncio.Task[int]] = []
+    real = AsyncSession.commit
+
+    async def reap_then_commit(self: AsyncSession) -> None:
+        monkeypatch.setattr(AsyncSession, "commit", real)
+        reapers.append(asyncio.create_task(_reclaim(sm)))
+        # A reaper that waits for the job row goes on only after this commit.
+        await waits_for_a_lock(sm, reapers[0])
+        await real(self)
+
+    monkeypatch.setattr(AsyncSession, "commit", reap_then_commit)
+    await _beat(sm, job, NOW)
+
+    assert await asyncio.wait_for(reapers[0], timeout=10) == 0
+    assert await _claim_of(sm, job_id) == ("claimed", "w1", FIRST)
+    assert await _beats(sm) == {job_id: ("w1", NOW, "digest", 0, NOW)}
+
+
+async def reaper_never_waits_for_an_erase(sm: Sessionmaker, _: pytest.MonkeyPatch) -> None:
+    """The erase holds the progress row and then wants the job row, which the reaper locks."""
+    (job_id,) = await _jobs(sm)
+    await _beat(sm, await _claim(sm))
+    progress = ConsolidationJobProgress
+
+    async with sm() as session, session.begin():
+        await session.execute(delete(progress).where(progress.jobId == job_id))
+        assert await asyncio.wait_for(_reclaim(sm), timeout=10) == 1
+        await session.execute(delete(ConsolidationJob).where(ConsolidationJob.id == job_id))
+
+    assert await _beats(sm) == {}
+
+
+async def reaper_skips_a_job_that_a_writer_holds(sm: Sessionmaker, _: pytest.MonkeyPatch) -> None:
+    """``complete`` holds the job row until the digest commits, so the reaper does not wait."""
+    (job_id,) = await _jobs(sm)
+    await _beat(sm, await _claim(sm))
+
+    async with sm() as session, session.begin():
+        await consolidation_jobs.complete(sm, job_id, session=session)
+        assert await asyncio.wait_for(_reclaim(sm), timeout=10) == 0
+
+    assert (await _claim_of(sm, job_id))[0] == "done"
+
+
 PG_SCENARIOS = (
     heartbeat_does_not_wait_for_an_open_completion,
     heartbeat_does_not_deadlock_with_an_erase,
     heartbeat_and_reaper_follow_the_claim,
-    reaper_keeps_a_claim_made_after_its_read,
+    a_new_claim_waits_for_the_reaper,
+    reaper_leaves_a_job_whose_heartbeat_is_in_flight,
+    reaper_never_waits_for_an_erase,
+    reaper_skips_a_job_that_a_writer_holds,
 )

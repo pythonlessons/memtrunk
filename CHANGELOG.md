@@ -166,7 +166,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A test of the reranker switch push can now fail. It checks that an empty embedder URL sends no request. Before, it also passed with a real URL.
 - The memory service records no outage alert for an embedder with `MEMORY_EMBEDDING_PROVIDER=none`. Before, such an embedder raised one as if it had failed. This needs an embedder service of version 1.13.0 or newer ([issue 165](https://github.com/pythonlessons/memtrunk/issues/165)).
 - The hygiene guard now fails on a web link to an issue or a pull request of another repository of the same owner. Five table rows with such links are gone from the completion reports. ([#170](https://github.com/pythonlessons/memtrunk/issues/170))
-- A worker that lost its claim on a consolidation job can no longer write the progress heartbeat of that job. The stale claim reaper now frees a job only when its claim is still stale at the update, so it keeps a claim that another worker made after its read. ([#228](https://github.com/pythonlessons/memtrunk/issues/228), [#229](https://github.com/pythonlessons/memtrunk/issues/229))
+- A worker that lost its claim on a consolidation job can no longer write the progress heartbeat of that job. The stale claim reaper now frees a job only when its claim is still stale at the update. On PostgreSQL it also locks the job from its check to its commit, and it never waits for a row lock. ([#228](https://github.com/pythonlessons/memtrunk/issues/228), [#229](https://github.com/pythonlessons/memtrunk/issues/229))
 
 ## [0.9.1] - 2026-12-23
 

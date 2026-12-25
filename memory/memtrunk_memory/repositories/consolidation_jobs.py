@@ -101,7 +101,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..shared.platform import clock
 from ..shared.models import ConsolidationJob, ConsolidationJobProgress
-from .consolidation_progress import upsert_progress
+from .consolidation_progress import _own_claim, upsert_progress
 from .consolidation_revive import NO_REVIVES, requeue
 from .consolidation_views import DEFER_KIND, consolidation_gate_health, list_dead, status_counts
 
@@ -349,17 +349,6 @@ async def complete(
         await owned.commit()
 
 
-def _own_claim(job: Mapping[str, Any]) -> tuple[ColumnElement[bool], ...]:
-    """The terms that match the claim in *job*, not a later claim of the row. ``claimedBy``
-    names a process, not a claim, so ``claimedAt`` must match too."""
-    return (
-        ConsolidationJob.id == job["id"],
-        ConsolidationJob.status == "claimed",
-        ConsolidationJob.claimedBy == job["claimedBy"],
-        ConsolidationJob.claimedAt == job["claimedAt"],
-    )
-
-
 async def fail(
     sm: async_sessionmaker[AsyncSession],
     job: Mapping[str, Any],
@@ -602,12 +591,14 @@ async def reclaim_stale_claimed(
     Shape: SELECT the stale ids, UPDATE them, DELETE their now-meaningless progress rows,
     all in ONE session and ONE commit. The ids are read first because the progress rows to
     drop are exactly the ones reclaimed and ``UPDATE ... RETURNING`` is PostgreSQL-shaped
-    (this module keeps to constructs that render on both dialects). The UPDATE re-checks the
-    staleness predicate, so a claim that completed, beat again, or was made anew (also after a
-    sibling instance's reaper got there first) between the SELECT and the UPDATE is neither
-    yanked out of its new state nor double-counted in the returned rowcount — and the
-    DELETE has a status guard (it drops only ids that no longer hold a live claim), so
-    such a row keeps the heartbeat its new claim depends on.
+    (this module keeps to constructs that render on both dialects).
+
+    On PostgreSQL the SELECT takes ``FOR UPDATE SKIP LOCKED``, so the reaper holds the job rows
+    until its commit, and it leaves a row that a heartbeat or another writer holds. The UPDATE
+    still re-checks the staleness predicate: a heartbeat can commit between the snapshot of the
+    SELECT and its lock, and SQLite has no row locks. The DELETE drops only ids with no live
+    claim. It also skips a held progress row, because an erase locks that row before the job
+    row. So the reaper never waits for a row lock.
 
     Unlike :func:`list_stale_claimed` this takes no ``limit``: reclaiming every orphan it
     finds is the point, and the reaper is the only thing that clears them. The working set
@@ -621,7 +612,8 @@ async def reclaim_stale_claimed(
         stale = _stale_claimed_predicate(
             claim_cutoff_iso=claim_cutoff_iso, heartbeat_cutoff_iso=heartbeat_cutoff_iso
         )
-        job_ids = list((await session.scalars(select(ConsolidationJob.id).where(stale))).all())
+        locked = select(ConsolidationJob.id).where(stale).with_for_update(skip_locked=True)
+        job_ids = list((await session.scalars(locked)).all())
         if not job_ids:
             return 0
         result = await session.execute(
@@ -629,9 +621,14 @@ async def reclaim_stale_claimed(
             .where(ConsolidationJob.id.in_(job_ids), stale)
             .values(status="pending", claimedAt=None, claimedBy=None, updatedAt=now_iso)
         )
+        rows = select(ConsolidationJobProgress.jobId).where(
+            ConsolidationJobProgress.jobId.in_(job_ids)
+        )
         await session.execute(
             delete(ConsolidationJobProgress).where(
-                ConsolidationJobProgress.jobId.in_(job_ids),
+                ConsolidationJobProgress.jobId.in_(
+                    rows.with_for_update(skip_locked=True).correlate(None)
+                ),
                 ConsolidationJobProgress.jobId.not_in(
                     select(ConsolidationJob.id).where(ConsolidationJob.status == "claimed")
                 ),

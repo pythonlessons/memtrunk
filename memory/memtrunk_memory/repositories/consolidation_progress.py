@@ -1,6 +1,6 @@
-"""The progress heartbeat write of an in-flight consolidation claim.
+"""The terms that match one consolidation claim, and the progress heartbeat write of a claim.
 
-``consolidation_jobs`` re-exports ``upsert_progress``.
+``consolidation_jobs`` uses ``_own_claim`` and re-exports ``upsert_progress``.
 """
 
 from __future__ import annotations
@@ -8,7 +8,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from sqlalchemy import String, literal, select
+from sqlalchemy import ColumnElement, String, literal, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -19,6 +19,17 @@ from ..shared.models import ConsolidationJob, ConsolidationJobProgress
 # excluded — a progress report always replaces the prior one (mirrors
 # embedder_health.upsert_by_url's full-overwrite shape, never UsageStat's additive one).
 _PROGRESS_UPSERT_COLS = ("claimedBy", "heartbeatAt", "phase", "units", "updatedAt")
+
+
+def _own_claim(job: Mapping[str, Any]) -> tuple[ColumnElement[bool], ...]:
+    """The terms that match the claim in *job*, not a later claim of the row. ``claimedBy``
+    names a process, not a claim, so ``claimedAt`` must match too."""
+    return (
+        ConsolidationJob.id == job["id"],
+        ConsolidationJob.status == "claimed",
+        ConsolidationJob.claimedBy == job["claimedBy"],
+        ConsolidationJob.claimedAt == job["claimedAt"],
+    )
 
 
 async def upsert_progress(
@@ -58,12 +69,7 @@ async def upsert_progress(
             literal(units),
             literal(now),
         )
-        .where(
-            ConsolidationJob.id == job["id"],
-            ConsolidationJob.status == "claimed",
-            ConsolidationJob.claimedBy == job["claimedBy"],
-            ConsolidationJob.claimedAt == job["claimedAt"],
-        )
+        .where(*_own_claim(job))
         .with_for_update(read=True, skip_locked=True)
     )
     own_row = select(ConsolidationJobProgress.jobId).where(

@@ -1318,8 +1318,8 @@ async def _digest_and_store(
             failed_next=failed_next,
         )
         if digest_id is not None:
-            # The graph writes stay last (lock order: repositories/graph.py). The heartbeat
-            # goes first, because it writes on another connection.
+            # The graph writes stay last (lock order: repositories/graph.py). This report restarts
+            # the stall timer. On PostgreSQL it writes no heartbeat, as complete() holds the job row.
             await _step("graph")
             await _ingest_graph(
                 sm, user_id=user_id, memory_id=digest_id, ts_iso=stamp, session=session,
