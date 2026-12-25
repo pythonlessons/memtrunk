@@ -3,6 +3,8 @@
 Runs ONLY against a live Postgres bed, skipped unless MEMTRUNK_TEST_PG_DIRECT_URL is set (the
 switch of test_migration_revisions_pg.py). SQLite tests cannot show how PostgreSQL evaluates
 ``NOT (marker)`` over a NULL ``originClass``, nor the ``ON CONFLICT`` rowcount of the ledger.
+The hidden-row delete and each other delete path also clear the memory graph here, with id sets
+that go to asyncpg as one parameter.
 Every test seeds its own rows under a fresh random owner and deletes them afterwards.
 """
 
@@ -15,13 +17,33 @@ from typing import Any
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import delete, select
+from sqlalchemy import delete, insert, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from memtrunk_memory.repositories import session_memory as repo
 from memtrunk_memory.repositories import subagent_turn_fact_run as ledger
-from memtrunk_memory.shared.models import MemoryConcept, SessionMemory, SubagentTurnFactRun
+from memtrunk_memory.repositories import entity_values, graph
+from memtrunk_memory.shared.models import (
+    MemoryConcept,
+    MemoryEntity,
+    MemoryRelation,
+    SessionMemory,
+    SubagentTurnFactRun,
+)
 from memtrunk_memory.shared.platform import engine as db_engine
+from memtrunk_memory.shared.platform.engine import get_memory_sessionmaker
 from memtrunk_memory.shared.settings import get_memory_settings
+from tests.graph_pg_support import delete_project, graph_state, new_user
+from tests.test_entity_orphan_cleanup import (
+    _PATHS,
+    _PROJECT,
+    _entity,
+    _memory,
+    _mention,
+    _relation,
+    _run,
+    _store,
+)
 from tests.test_migration_revisions_pg import _execute, _migrate, _url
 
 _DIRECT_URL = os.environ.get("MEMTRUNK_TEST_PG_DIRECT_URL")
@@ -144,3 +166,77 @@ async def test_the_ledger_insert_reports_a_duplicate_on_postgresql(pg_sessionmak
         assert await ledger.cost_stats(session, owner, "shadow") == (1, 0.0)
         assert await ledger.delete_hidden_runs(session, owner, [910_001]) == 1
         await session.commit()
+
+
+@pytest.mark.parametrize("path", _PATHS)
+async def test_each_delete_path_clears_the_graph_on_postgresql(pg_sessionmaker, path):
+    columns, delete_path = _PATHS[path]
+    # The paths of the shared table use the user "a".
+    doomed, kept = await _store(
+        _memory(**columns), _memory(project="/other", sessionId="s2", content="kept")
+    )
+    source, target, one, two = await _store(
+        *(_entity(f"{path}-{name}") for name in ("s", "t", "one", "two"))
+    )
+    both = _relation(one, two, doomed)
+    both.sourceMemoryIds = [doomed, kept]
+    await _store(_relation(source, target, doomed), both, _mention(source, doomed))
+    if path == "hidden_rows":
+
+        def delete_path(session: AsyncSession) -> Any:
+            return repo.delete_subagent_hidden_rows(session, user_id="a", ids=[doomed])
+
+    await _run(delete_path)
+
+    entities, mentions, sources = await graph_state("a")
+    assert set(entities) == {f"{path}-one", f"{path}-two"}
+    assert doomed not in mentions
+    assert sources == [[kept]]
+    async with get_memory_sessionmaker()() as session, session.begin():
+        for model in (MemoryRelation, MemoryEntity, SessionMemory):
+            await session.execute(model.__table__.delete().where(model.userId == "a"))
+
+
+async def test_a_project_delete_of_more_rows_than_a_statement_can_bind(pg_sessionmaker):
+    user = new_user()
+    row = {
+        "userId": user,
+        "project": _PROJECT,
+        "ts": TS,
+        "role": "summary",
+        "tier": "episodic",
+        "content": "text",
+        "enrichedAt": TS,
+    }
+    async with get_memory_sessionmaker()() as session, session.begin():
+        ids = list(
+            await session.scalars(insert(SessionMemory).returning(SessionMemory.id), [row] * 33_000)
+        )
+    one, two = await _store(_entity("one", user_id=user), _entity("two", user_id=user))
+    relation = _relation(one, two, ids[0], user_id=user)
+    relation.sourceMemoryIds = ids
+    await _store(relation)
+
+    assert await delete_project(user) == 33_000
+
+    assert await graph_state(user) == ({}, set(), [])
+
+
+@pytest.mark.parametrize("group_mentions", [50_000, 1], ids=["grouped", "walked"])
+async def test_the_values_of_an_entity_above_the_group_limit_on_postgresql(
+    pg_sessionmaker, monkeypatch, group_mentions
+):
+    monkeypatch.setattr(entity_values, "_GROUP_MENTIONS", group_mentions)
+    user = new_user()
+    days = [f"2026-01-0{day}T00:00:00Z" for day in (1, 2, 3)]
+    memories = await _store(*(_memory(userId=user, ts=day) for day in days))
+    (entity,) = await _store(_entity("many", user_id=user))
+    mentioned = (*memories, max(memories) + 1_000_000)
+    await _store(*(_mention(entity, memory_id, user_id=user) for memory_id in mentioned))
+
+    await _run(lambda s: graph.reconcile_entities(s, {(user, entity)}))
+
+    async with get_memory_sessionmaker()() as session:
+        row = await session.get(MemoryEntity, entity)
+        assert row is not None
+        assert (row.mentionCount, row.firstSeenTs, row.lastSeenTs) == (4, days[0], days[2])

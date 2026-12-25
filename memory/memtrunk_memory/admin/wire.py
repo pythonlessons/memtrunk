@@ -281,6 +281,7 @@ class McpRecallArgs(BaseModel):
     k: int | None = Field(default=None, ge=1, le=200)
     max_chars: int | None = Field(default=None, ge=200, le=8000)
     session_id: str | None = None
+    own_rows_only: bool = False
 
     @field_validator("k")
     @classmethod

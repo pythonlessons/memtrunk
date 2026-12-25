@@ -92,6 +92,8 @@ class SessionLedger:
     agent_starts: set[str | None] = field(default_factory=set)
     # The erase marks of the reads that gave the rows of the entries. None means no read.
     marks: erase_marks.Marks | None = None
+    # The own_rows_only values of the requests that must not use the ledger, see RowSources.
+    closed_to: set[bool] = field(default_factory=set)
     updated_at: float = field(default_factory=time.monotonic)
 
 
@@ -283,6 +285,7 @@ def append_entry(
         ledger = ensure_ledger(user_id=user_id, pin_key=pin_key, marks=sources.marks)
         ledger.marks = erase_marks.merged(ledger.marks, sources.marks)
         ledger.entries.append(entry)
+        ledger.closed_to.update(sources.closed_to)
         # An owner without a record in this save is unknown, also when an older record names them.
         recorded = {user_id, *(share.member for share in sources.shares)}
         if sources.owners is None or not recorded.issuperset(sources.owners):
@@ -404,7 +407,9 @@ def append_remote_hop_entry(
             anchor_hash=anchor_hash,
             sources=sources,
         )
-        ensure_ledger(user_id=user_id, pin_key=pin_key).seen_ids.update(new_ids)
+        ledger = ensure_ledger(user_id=user_id, pin_key=pin_key)
+        ledger.closed_to.update(sources.closed_to)
+        ledger.seen_ids.update(new_ids)
         return appended
 
 
@@ -458,6 +463,7 @@ def seed_from_parent(
             parent.agent_starts,
             parent.shares,
             parent.marks,
+            closed_to=parent.closed_to,
         ),
     ):
         return None

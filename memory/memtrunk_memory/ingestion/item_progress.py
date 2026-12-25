@@ -17,8 +17,8 @@ from ..shared.platform.clock import now_iso
 from ..shared.platform.logs import logger
 from ..shared.platform.periodic import touch_heartbeat
 
-# Instance tag persisted in ConsolidationJob.claimedBy (observability only — NOT a
-# correctness input; the atomic claim, not this tag, guarantees single-ownership).
+# Instance tag persisted in ConsolidationJob.claimedBy. It names a process, not a claim. The
+# release and fail of a job match it together with claimedAt.
 _INSTANCE_TAG = f"{socket.gethostname()}:{os.getpid()}"
 
 # Heartbeat write cadence ceiling: at most one persisted progress row UPDATE per
