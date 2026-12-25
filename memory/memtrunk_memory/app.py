@@ -34,10 +34,9 @@ from typing import Annotated, Any, Final
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ValidationError
 from sqlalchemy.exc import IntegrityError
-from starlette.background import BackgroundTask
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -104,6 +103,7 @@ from .api import (
     upsert_project_source_declaration,
 )
 from .auth import USER_HEADER, Caller, ingest_caller, mcp_caller, require_service_token
+from .closing_stream import ClosingStreamingResponse
 from .observability import recall_totals
 from .request_body import decode, json_body, parse_wire
 from .roles import runs_workers, serves_api
@@ -251,13 +251,8 @@ def _admin_endpoint(op: AdminOp) -> Callable[[Request], Any]:
                         if stream.release is not None:
                             stream.release()
                         raise
-                    return StreamingResponse(
-                        stream.chunks,
-                        media_type=stream.media_type,
-                        headers=headers,
-                        background=None
-                        if stream.release is None
-                        else BackgroundTask(stream.release),
+                    return ClosingStreamingResponse(
+                        stream.chunks, stream.release, media_type=stream.media_type, headers=headers
                     )
         except MemoryAdminError as exc:
             raise HTTPException(exc.status_code, exc.detail, exc.headers) from exc
