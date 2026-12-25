@@ -5,8 +5,9 @@ the switch of its project is closed. So the retention sweep handles these parked
 
 An installation can hold many parked sessions, and most sweeps expire none of them. So one read
 first finds the parked sessions that hold an old enough turn. The sweep reads the gate only for
-those, one time for each user. A second read gives the projects of the turns with no project. It runs
-for one user, directly before the gate read of that user, so a sweep with many users deletes soon.
+those, one time for each user. A second read gives the projects of the turns with no project. It
+runs for one user, directly before the gate read of that user, so a sweep with many users deletes
+soon.
 
 A job keeps the reason ``gate_off`` until its next claim, so a person can open the switch before
 that. The sweep reads the gate again and wakes each of those jobs that can run a project now. A job
@@ -16,20 +17,26 @@ of that user in this sweep, and the other users go on. The sweep then raises the
 failed read of the turns or delete. A failed read of a gate is only logged.
 
 The budget of one sweep can end before each user had a turn. So the users wait in a line that the
-process keeps (``_line``). The sweep takes the users by the number of the sweep in which they started
-to wait, then by their oldest due turn (``_UserTurns.oldest_ts``). So a new user joins at the end.
-A user leaves the line when the sweep takes it, also when a read or a delete of it then fails. In
-the first sweep of a process the order is random, so restarts do not give the same users each sweep.
+process keeps (``_line``). The sweep takes the users by the number of the sweep in which they
+started to wait, then by their oldest due turn (``_UserTurns.oldest_ts``). So a new user joins at
+the end. A user leaves the line when the sweep takes it, also when a read or a delete of it then
+fails. In the first sweep of a process the order is random, so restarts do not give the same users
+each sweep.
 
-A user in a line of N users is taken within ceil(N / min(m, 5)) sweeps, when each of those sweeps
-takes at least m users from the line, m at least 1. The 5 is the number of failed placing reads in a
-row that ends these reads. With a restart before each sweep there is no fixed bound, but each user
-has the same chance for each place.
+A user in a line of N users is taken within ceil(N / min(m, 5)) sweeps. This holds when each of
+those sweeps takes at least m users from the line, m at least 1, and its first read finds the user.
+The 5 is the number of failed placing reads in a row that ends these reads. With a restart before
+each sweep there is no fixed bound, but each user has the same chance for each place.
 
-In its turn a user deletes at most ``_USER_BATCHES`` full batches of rows, and starts no batch
-``_USER_SECONDS`` after its turn began. Both times, its own and that of the sweep, stop a turn only
-after it deleted a row. So each taken user runs its delete steps, also after slow reads. A user that
-is not done goes to the end of the list of this sweep.
+The delete work of a user is a list of pairs: the turns with no project and then the turns of the
+project, for one project and one chunk of sessions. A turn of a user always starts one pair, also
+when slow reads used its time. Each of the two steps gets a batch, but a full batch of the first step
+ends the turn when the time is over. After the pair, both time limits apply, its own of
+``_USER_SECONDS`` and that of the sweep, also when the turn deleted no row. So past its time limit,
+a sweep ends the reads of one user and runs one pair of that user at most. A turn deletes at most
+``_USER_BATCHES`` full batches of rows. A user that is not done goes to the end of the list of this
+sweep. The order of the pairs is random, so a user whose first pairs delete nothing reaches each
+pair at some time.
 
 A session can hold turns of several projects. One sweep expires the old turns of each closed one.
 A turn with no project expires with the project that it belongs to
@@ -77,20 +84,24 @@ class Share:
 
     rows: int
     ends_at: float
-    deleted: int = 0
+    # The next batch runs also when the time of the turn or of the sweep has passed.
+    owed: bool = False
 
     def allows_batch(self, limit: int) -> bool:
-        """Whether the rows left hold a full batch of *limit* rows and the turn has time."""
-        if self.rows - self.deleted < limit:
-            return False
-        return not self.deleted or time.monotonic() < self.ends_at
+        """Whether the rows left hold a full batch of *limit* rows and the turn may start it."""
+        return self.rows >= limit and (self.owed or time.monotonic() < self.ends_at)
+
+    def spend(self, rows: int) -> None:
+        self.rows -= rows
+        self.owed = False
 
 
 # Runs a batch statement in committed transactions while the budget of the sweep and the share
 # last. It returns the rows deleted and whether the work is drained.
 Drain = Callable[[DeleteBatch, Share], Awaitable[tuple[int, bool]]]
-# One delete step: a project, its sessions, and whether it takes the turns with no project.
-_Step = tuple[str | None, Sequence[str], bool]
+# A project, a chunk of its sessions, and the delete steps that are left for them. A step is True
+# when it takes the turns with no project.
+_Pair = tuple[str | None, Sequence[str], deque[bool]]
 # The retention cutoff of one (userId, project) scope, or None when nothing expires there.
 CutoffOf = Callable[[tuple[str, str | None]], str | None]
 
@@ -115,8 +126,8 @@ class _UserTurns:
     jobs: dict[parked_turns.ParkedJob, set[str | None]] = field(default_factory=dict)
     # The jobs with old turns with no project, which no read placed yet.
     loose: list[parked_turns.ParkedJob] = field(default_factory=list)
-    # None until the wake step, then the delete steps that are left.
-    steps: deque[_Step] | None = None
+    # None until the wake step, then the pairs that are left.
+    pairs: deque[_Pair] | None = None
     logged: bool = False
 
     @property
@@ -264,46 +275,53 @@ async def _delete_batch(
     )
 
 
-def _steps(closed: Mapping[str | None, list[str]]) -> deque[_Step]:
+def _pairs(closed: Mapping[str | None, list[str]]) -> deque[_Pair]:
     # The group with no project has no turn of its own project.
-    return deque(
-        (project, chunk, loose)
+    pairs = [
+        (project, chunk, deque((True,) if project is None else (True, False)))
         for project, session_ids in closed.items()
         for chunk in batched(session_ids, parked_turns.SESSIONS_PER_STATEMENT)
-        for loose in ((True,) if project is None else (True, False))
-    )
+    ]
+    _random.shuffle(pairs)
+    return deque(pairs)
 
 
 async def _expire_of_user(
     work: _UserTurns, share: Share, expiry: _Expiry, drain: Drain, unread: list[Exception]
 ) -> tuple[int, bool]:
-    """Run the delete steps of one user while its share lasts. Return the rows deleted and whether
-    the budget of the sweep lasts. ``work.steps`` keeps the work that is left. The error of a failed
-    read of the gate goes to *unread*."""
-    steps = cast(deque[_Step], work.steps)
-    total = 0
-    while steps and share.allows_batch(expiry.limit):
-        project, chunk, loose = steps[0]
+    """Run the pairs of one user while its share lasts, and one pair in each case. Return the rows
+    deleted and whether the budget of the sweep lasts. ``work.pairs`` keeps the work that is left.
+    The error of a failed read of the gate goes to *unread*."""
+    pairs = cast(deque[_Pair], work.pairs)
+    total, first = 0, True
+    while pairs:
+        project, chunk, steps = pairs[0]
         # A project is here only when a turn of it is older than the cutoff of its scope.
         cutoff_iso = cast(str, expiry.cutoff_of((work.user_id, project)))
-        batch = partial(
-            _delete_batch,
-            user_id=work.user_id,
-            session_ids=chunk,
-            project=project,
-            loose=loose,
-            cutoff_iso=cutoff_iso,
-            expiry=expiry,
-            unread=unread,
-        )
-        deleted, drained = await drain(batch, share)
-        total += deleted
-        if unread:  # An unread gate ends the work of this user.
-            steps.clear()
-        elif drained:
+        while steps:
+            share.owed = first
+            if not share.allows_batch(expiry.limit):
+                return total, True
+            batch = partial(
+                _delete_batch,
+                user_id=work.user_id,
+                session_ids=chunk,
+                project=project,
+                loose=steps[0],
+                cutoff_iso=cutoff_iso,
+                expiry=expiry,
+                unread=unread,
+            )
+            deleted, drained = await drain(batch, share)
+            total += deleted
+            if unread:  # An unread gate ends the work of this user.
+                pairs.clear()
+                return total, True
+            if not drained:  # Else the share still allows a batch, and the budget ended it.
+                return total, not share.allows_batch(expiry.limit)
             steps.popleft()
-        elif share.allows_batch(expiry.limit):
-            return total, False
+        pairs.popleft()
+        first = False
     return total, True
 
 
@@ -349,14 +367,14 @@ async def expire_parked_turns(
             break
         work = queue.popleft()
         share = Share(_USER_BATCHES * limit, time.monotonic() + _USER_SECONDS)
-        if work.steps is None:
+        if work.pairs is None:
             # The reads had ended, so a user with turns that no read placed keeps its number.
             if not (work.loose and reads.ended):
                 _waiting.pop(work.user_id, None)
                 await _place(reads, work, cutoff_of)
             try:
                 closed = await _wake_open(sm, work.user_id, work.jobs) if work.jobs else {}
-                work.steps = _steps(closed)
+                work.pairs = _pairs(closed)
             except Exception as exc:  # noqa: BLE001 - an unread gate expires nothing
                 work.log_kept("gate unread", exc)
                 continue
@@ -372,7 +390,7 @@ async def expire_parked_turns(
             work.log_kept("gate unread", unread[0])
         if not drained:
             break
-        if work.steps:
+        if work.pairs:
             queue.append(work)
     if failures:
         raise failures[0]

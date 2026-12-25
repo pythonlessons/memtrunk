@@ -1214,7 +1214,7 @@ async def _drain_batches(
     """
     total = 0
     while (share is None or share.allows_batch(_SWEEP_BATCH)) and budget.allows_batch(
-        late=share is not None and not share.deleted
+        late=share is not None and share.owed
     ):
         async with sm() as session:
             deleted = await delete_batch(session)
@@ -1223,7 +1223,7 @@ async def _drain_batches(
         touch_heartbeat(_WORKER_NAME)
         budget.rows -= deleted
         if share is not None:
-            share.deleted += deleted
+            share.spend(deleted)
         if deleted < _SWEEP_BATCH:
             return total, True
     return total, False
@@ -1286,7 +1286,8 @@ async def _sweep_live_memory(sm: async_sessionmaker[AsyncSession]) -> int:
 
     The sweep deletes in committed batches of ``_SWEEP_BATCH`` rows, at most
     ``_SWEEP_MAX_BATCHES`` full batches of rows. It starts no batch after ``_SWEEP_MAX_SECONDS``
-    seconds. The next sweep continues from what is left.
+    seconds, except the two batches of the pair that a parked turn always runs
+    (``parked_expiry.py``). The next sweep continues from what is left.
     """
     from ..repositories.session_memory import (  # noqa: PLC0415
         activity_cutoffs,

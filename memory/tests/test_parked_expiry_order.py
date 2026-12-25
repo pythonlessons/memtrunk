@@ -8,6 +8,7 @@ every turn is old enough to expire. A turn of an earlier day is the older one.
 
 from __future__ import annotations
 
+import random
 from types import SimpleNamespace
 from typing import Any
 
@@ -370,8 +371,9 @@ async def test_a_batch_costs_only_the_rows_that_it_deletes(sm, monkeypatch) -> N
 
 
 async def test_a_slow_user_does_not_use_the_whole_time_of_a_sweep(sm, monkeypatch, stops) -> None:
-    """Each delete call of *slow* takes 30 seconds of the 60 of a sweep. Its share ends after the
-    first one, and the others run in the same sweep and in the next one."""
+    """Each delete call of *slow* takes 20 of the 60 seconds of a sweep. Its turn has two calls: the
+    first one takes no row, and the second one takes a row. Then its share has no time left, and the
+    others run in the same sweep and in the next one."""
     first = await _parked_user(sm, "slow", 1)
     backlog = [await _turn(sm, "slow", 1) for _ in range(5)]
     others = [await _parked_user(sm, "u1", 2), await _parked_user(sm, "u2", 3)]
@@ -383,16 +385,16 @@ async def test_a_slow_user_does_not_use_the_whole_time_of_a_sweep(sm, monkeypatc
 
     async def delete(session, *, user_id: str, **kwargs: Any) -> int:
         calls.append(user_id)
-        now[0] += 30.0 if user_id == "slow" else 0.0
+        now[0] += 20.0 if user_id == "slow" else 0.0
         return await real(session, user_id=user_id, **kwargs)
 
     monkeypatch.setattr(parked_turns, "delete_parked_turns", delete)
 
-    assert await parked.sweep(sm) == 3
+    assert await parked.sweep(sm) == 4
 
     assert list(dict.fromkeys(calls)) == ["slow", "u1", "u2"]
     assert await parked.kept(sm, others) == []
-    assert len(await parked.kept(sm, [first, *backlog])) == 5
+    assert len(await parked.kept(sm, [first, *backlog])) == 4
     assert len(stops) == 1
     others = [await _turn(sm, "u1", 4), await _turn(sm, "u2", 5)]
     calls.clear()
@@ -455,28 +457,27 @@ async def test_the_time_of_a_share_starts_before_the_placing_read(sm, monkeypatc
     assert [user for user, _, rows in deletes if rows] == ["slow", "u1", "slow", "slow"]
 
 
-async def test_a_turn_past_its_time_goes_on_until_a_batch_deletes_a_row(
-    sm, monkeypatch, deletes
-) -> None:
+async def test_a_turn_past_its_time_still_runs_one_pair(sm, monkeypatch, deletes) -> None:
     """The delete step of the turns with no project of *slow* takes no row. The reads of *slow*
-    used the time of its share, and its turn still deletes the turn of its project."""
+    used the time of its share, and its turn still deletes the turn of its project, before *u1*
+    runs."""
     await _parked_user(sm, "slow", 1)
-    await _turn(sm, "slow", 2, sessionId="s-loose", project=None, ts=NEVER_OLD)
-    await parked.park(sm, "s-loose", userId="slow")
+    await _parked_user(sm, "u1", 2)
     await parked.settings()
     now = _clock(monkeypatch)
     real = parked_expiry._wake_open
 
-    async def wake(*args: Any) -> Any:
-        closed = await real(*args)
-        now[0] += 15.0
+    async def wake(sessionmaker: Any, user_id: str, jobs: Any) -> Any:
+        closed = await real(sessionmaker, user_id, jobs)
+        now[0] += 15.0 if user_id == "slow" else 0.0
         return closed
 
     monkeypatch.setattr(parked_expiry, "_wake_open", wake)
 
-    assert await parked.sweep(sm) == 1
+    assert await parked.sweep(sm) == 2
 
-    assert [call for call in deletes] == [("slow", False, 1)]
+    assert deletes[:2] == [("slow", True, 0), ("slow", False, 1)]
+    assert [user for user, _, rows in deletes if rows] == ["slow", "u1"]
 
 
 async def test_the_row_budget_ends_with_a_share_and_the_next_user_keeps_its_place(
@@ -521,3 +522,133 @@ async def test_a_taken_user_deletes_one_batch_after_the_time_of_the_sweep_ended(
 
     assert await parked.kept(sm, [waits]) == [waits]
     assert len(stops) == 1
+
+
+async def _stays(sm: Sessionmaker, user: str, number: int) -> list[int]:
+    """One project of *user* whose old turn stays, because a newer turn with no project needs it.
+    Its pair deletes no row."""
+    project, session_id = f"/w/p{number}", f"s-{user}-{number}"
+    await parked.switch(sm, on=False, user=user, project=project)
+    values: dict[str, Any] = {"project": project, "sessionId": session_id}
+    old = await _turn(sm, user, **values)
+    loose = await _turn(sm, user, ts=NEVER_OLD, sessionId=session_id, project=None)
+    await parked.park(sm, session_id, userId=user)
+    return [old, loose]
+
+
+def _slow_deletes(monkeypatch, slow: str, seconds: float) -> list[tuple[str, str | None, bool]]:
+    """Each delete call of a user whose name starts with *slow* takes *seconds*. Return the user,
+    the project and the step of each call."""
+    now = _clock(monkeypatch)
+    calls: list[tuple[str, str | None, bool]] = []
+    real = parked_turns.delete_parked_turns
+
+    async def delete(session, *, user_id: str, project: str | None, loose: bool, **kwargs: Any):
+        calls.append((user_id, project, loose))
+        now[0] += seconds if user_id.startswith(slow) else 0.0
+        return await real(session, user_id=user_id, project=project, loose=loose, **kwargs)
+
+    monkeypatch.setattr(parked_turns, "delete_parked_turns", delete)
+    return calls
+
+
+async def test_a_turn_of_many_empty_pairs_ends_after_one_pair(sm, monkeypatch) -> None:
+    """A pair of *slow* takes 16 seconds and deletes no row, and a share has 10. So a turn of *slow*
+    is one pair, and *u1* and *u2* run after the first one."""
+    stays = [turn_id for n in range(5) for turn_id in await _stays(sm, "slow", n)]
+    others = [await _parked_user(sm, "u1", 2), await _parked_user(sm, "u2", 3)]
+    await parked.settings()
+    calls = _slow_deletes(monkeypatch, "slow", 8.0)
+
+    assert await parked.sweep(sm) == 2
+
+    users = [user for user, _, _ in calls]
+    assert users[:3] == ["slow", "slow", "u1"]
+    assert users.index("u2") < users.index("slow", 2)
+    assert await parked.kept(sm, others) == []
+    assert await parked.kept(sm, stays) == stays
+
+
+async def test_the_pair_that_can_delete_is_reached_after_some_sweeps(sm, monkeypatch) -> None:
+    """Each pair takes a whole sweep. Five pairs of *slow* delete nothing, and the last one in
+    the order of the projects can delete."""
+    stays = [turn_id for n in range(5) for turn_id in await _stays(sm, "slow", n)]
+    await parked.switch(sm, on=False, user="slow", project="/w/p9")
+    old = await _turn(sm, "slow", sessionId="s-slow-9", project="/w/p9")
+    await parked.park(sm, "s-slow-9", userId="slow")
+    await parked.settings()
+    monkeypatch.setattr(parked_expiry, "_random", random.Random(3))
+    calls = _slow_deletes(monkeypatch, "slow", 30.0)
+    sweeps = 0
+
+    while await parked.kept(sm, [old]):
+        calls.clear()
+        await parked.sweep(sm)
+        sweeps += 1
+        assert len(calls) == 2 and calls[0][1] == calls[1][1]
+        assert sweeps < 40
+
+    assert sweeps > 1
+    assert await parked.kept(sm, stays) == stays
+
+
+@pytest.mark.parametrize("backwards", [False, True], ids=["in_order", "backwards"])
+async def test_the_pairs_of_a_user_give_the_same_end_in_each_order(
+    sm, monkeypatch, backwards: bool
+) -> None:
+    """Two closed projects in one session, each with a turn that has no project behind it. A recall
+    keeps the last one, so the older turn of its project stays too."""
+    await parked.switch(sm, on=False, user="a", project="/w/p1")
+    await parked.switch(sm, on=False, user="a", project="/w/p2")
+    recalled = {"lastAccessedAt": NEVER_OLD}
+    rows: list[dict[str, Any]] = [
+        {"project": "/w/p1"},
+        {"project": None},
+        {"project": "/w/p2"},
+        {"project": None},
+        {"project": "/w/p2"},
+        {"project": "/w/p1"},
+        {"project": None, **recalled},
+    ]
+    ids = [await _turn(sm, "a", day, **fields) for day, fields in enumerate(rows, 1)]
+    await parked.park(sm, "s-a", userId="a")
+    await parked.settings()
+    shuffle = SimpleNamespace(
+        shuffle=lambda pairs: pairs.sort(key=lambda pair: str(pair[0]), reverse=backwards),
+        random=lambda: 0.0,
+    )
+    monkeypatch.setattr(parked_expiry, "_random", shuffle)
+    calls = _slow_deletes(monkeypatch, "nobody", 0.0)
+
+    assert await parked.sweep(sm) == 4
+
+    order = list(dict.fromkeys(project for _, project, _ in calls))
+    assert order == (["/w/p2", "/w/p1"] if backwards else ["/w/p1", "/w/p2"])
+    # The recalled turn belongs to /w/p1, so the two turns of /w/p1 stay with it.
+    assert await parked.kept(sm, ids) == [ids[0], ids[5], ids[6]]
+
+
+async def test_many_users_whose_steps_all_delete_nothing_do_not_stop_the_users_behind(
+    sm, monkeypatch, stops
+) -> None:
+    """Eight users have 2 pairs each that delete no row, and a pair takes 24 of the 60 seconds. So
+    each turn is one pair, a sweep starts 3 turns and passes its limit by 12 seconds, and the third
+    sweep reaches *u1*."""
+    for n in range(8):
+        await _stays(sm, f"s{n}", 1)
+        await _stays(sm, f"s{n}", 2)
+    waits = await _parked_user(sm, "u1", 2)
+    await parked.settings()
+    calls = _slow_deletes(monkeypatch, "s", 12.0)
+
+    for first in (0, 3):
+        calls.clear()
+        assert await parked.sweep(sm) == 0
+        assert [user for user, _, _ in calls] == [
+            f"s{n}" for n in range(first, first + 3) for _ in "ab"
+        ]
+
+    assert await parked.kept(sm, [waits]) == [waits]
+    assert await parked.sweep(sm) == 1
+    assert await parked.kept(sm, [waits]) == []
+    assert len(stops) == 3
