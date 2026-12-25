@@ -69,6 +69,10 @@ from memtrunk_memory.shared.settings import get_memory_settings
 from tests import erase_race_support as race
 from tests import test_failed_digest_spend as spend
 from tests.capture_support import insert_capture_turns
+from tests.scope_expiry_pg_cases import (  # noqa: F401
+    test_one_read_of_the_switches_takes_two_statements_after_the_locks_on_postgresql,
+    test_the_pairs_take_turns_over_two_sweeps_on_postgresql,
+)
 from tests.test_memory_retention_batches import (
     MODES,
     _configure,

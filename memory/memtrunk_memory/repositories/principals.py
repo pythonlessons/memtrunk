@@ -310,7 +310,8 @@ async def get_gate_inputs(
     session: AsyncSession, user_ids: Collection[str]
 ) -> dict[str, dict[str, Any]]:
     """Each mirrored user's gate inputs, in the shape ``memory_state.deep_state`` reads: the user
-    mapping, ``org_memory_ok`` / ``org_active`` and the org's raw defaults.
+    mapping, ``org_memory_ok`` / ``org_active`` and the org's raw defaults. ``links`` is the path
+    key to git key map of the user, so a caller does not read the row again for it.
 
     A user with no mirror row is ABSENT, never defaulted. A member of an org with no mirror row is
     CLOSED on both org terms (a consent gate must not widen on a row it cannot see)."""
@@ -328,6 +329,7 @@ async def get_gate_inputs(
             "org_memory_ok": principal.orgId is None or (org is not None and org.memoryEnabled),
             "org_active": principal.orgId is None or (org is not None and org.active),
             "org_defaults": (org.memoryDefaults or {}) if org is not None else {},
+            "links": principal.links or {},
         }
         for principal, org in rows.all()
     }
@@ -540,6 +542,33 @@ async def get_deep_memory_disabled_projects(session: AsyncSession, user_id: str)
             )
         )
     )
+
+
+async def get_deep_memory_switches(
+    session: AsyncSession, user_id: str
+) -> tuple[set[str], set[str]]:
+    """The projects that the user set Deep memory on for, and those set off, in one statement."""
+    rows = await session.execute(
+        select(
+            MemoryPrincipalProject.project,
+            MemoryPrincipalProject.deepMemoryEnabled,
+            MemoryPrincipalProject.deepMemoryDisabled,
+        ).where(
+            MemoryPrincipalProject.userId == user_id,
+            or_(
+                MemoryPrincipalProject.deepMemoryEnabled.is_(True),
+                MemoryPrincipalProject.deepMemoryDisabled.is_(True),
+            ),
+        )
+    )
+    enabled: set[str] = set()
+    disabled: set[str] = set()
+    for project, on, off in rows:
+        if on:
+            enabled.add(project)
+        if off:
+            disabled.add(project)
+    return enabled, disabled
 
 
 def _fold_scopes(

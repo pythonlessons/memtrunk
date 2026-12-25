@@ -237,6 +237,32 @@ async def old_parked_turns(
     return sorted(turns, key=lambda old: (old.job.userId, old.job.id))
 
 
+async def left_to_the_normal_expiry(
+    session: AsyncSession,
+    *,
+    user_id: str,
+    session_ids: Sequence[str],
+    cutoff_iso: str,
+    grace_cutoff_iso: str | None,
+) -> list[tuple[str, str, str]]:
+    """(session, project, oldest ts) of the turns of a project in the sessions that the normal
+    expiry deletes, with consolidation on, before *cutoff_iso*."""
+    found: list[tuple[str, str, str]] = []
+    for chunk in batched(session_ids, SESSIONS_PER_STATEMENT):
+        stmt = (
+            select(SessionMemory.sessionId, SessionMemory.project, func.min(SessionMemory.ts))
+            .where(
+                SessionMemory.userId == user_id,
+                SessionMemory.sessionId.in_(chunk),
+                SessionMemory.project.is_not(None),
+                _expiry_clause(cutoff_iso, grace_cutoff_iso, require_digest=True),
+            )
+            .group_by(SessionMemory.sessionId, SessionMemory.project)
+        )
+        found += [(row[0], row[1], row[2]) for row in await session.execute(stmt)]
+    return found
+
+
 async def wake(session: AsyncSession, job_ids: Sequence[int], *, now: str) -> None:
     """Make the parked jobs of *job_ids* due, with no reason. The caller commits."""
     for chunk in batched(job_ids, SESSIONS_PER_STATEMENT):

@@ -144,7 +144,8 @@ def _isolate_settings_cache() -> Iterator[None]:
     - the injection-signal scorer's adaptive batch size and quarantine tracking
     - the unflushed recall totals
     - the rows that the daily access write knows as stamped
-    - the line of the users that wait for the parked retention sweep
+    - the lines of the users and of the pairs that wait for the retention sweep, and the plan of
+      an early sweep
     - the standalone-service flag and the service's last embedder-dimension verdict
     - the enrichment worker's adaptive batch size, so no test starts at a size that an earlier
       test shrank
@@ -155,9 +156,11 @@ def _isolate_settings_cache() -> Iterator[None]:
     from memtrunk_memory.ingestion import (
         backlog_cursor,
         consolidation_throttle,
+        early_sweep,
         enrichment,
         enrichment_backlog_cache,
         parked_expiry,
+        scope_expiry,
     )
     from memtrunk_memory.injection import live_sessions, local_selection
     from memtrunk_memory.observability import injection_signal_worker, recall_totals
@@ -185,6 +188,8 @@ def _isolate_settings_cache() -> Iterator[None]:
         backlog_cursor.reset()
         retention_skip.forget()
         parked_expiry.reset_for_testing()
+        scope_expiry.reset_for_testing()
+        early_sweep.reset_for_testing()
         live_sessions._reset_state()
         local_selection.reset_for_testing()
         selection_health.reset_for_testing()
