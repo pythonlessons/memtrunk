@@ -1,7 +1,7 @@
 """Shared per-turn ``<recalled_memory>`` block placement primitive.
 
 Extracted out of ``injection.inject_memory`` so the
-ledger's multi-entry replay (``ledger.replay_entries``) and the single-block
+ledger's multi-entry replay (``replay_entries``) and the single-block
 path place a block identically BY CONSTRUCTION — both delegate to
 ``place_block`` below instead of reimplementing the str-prepend / list-append
 branch independently.
@@ -24,7 +24,12 @@ already there.
 
 from __future__ import annotations
 
-from typing import Any
+from collections.abc import Sequence
+from dataclasses import replace
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .ledger import LedgerEntry
 
 
 def tail_user_index(messages: list[Any]) -> int | None:
@@ -110,4 +115,60 @@ def place_system_note(out: dict[str, Any], note: str) -> bool:
     return True
 
 
-__all__ = ["place_block", "place_system_note", "tail_user_index"]
+def replay_entries(out: dict[str, Any], entries: Sequence[LedgerEntry]) -> int:
+    """Replay every *entries* into *out*, each at its own pinned ``turn_index``,
+    in ledger order. Return how many were placed.
+
+    Unlike ``inject_memory``, this carries NO marker-idempotence guard: a
+    session may legitimately accumulate more than one ``<recalled_memory>``
+    block across its ledger, so skipping a "duplicate" marker here would
+    silently drop every entry after the first. Entries pinned at the SAME
+    ``turn_index`` apply sequentially, each re-evaluating the str/list
+    placement branch against that turn's CURRENT state — so a ``str`` turn
+    becomes list-shaped after its first entry lands, and the second entry's
+    placement takes the list/APPEND branch.
+
+    Each entry is emitted as ``text + directive`` — its two frozen segments
+    concatenated, never re-rendered. An entry whose segments are both empty is
+    skipped: that happens only to a directive-only entry whose directive was
+    stripped (``strip_directives``), and Anthropic rejects an empty text block
+    outright.
+
+    Delegates the actual per-turn placement to ``place_block``, the
+    same primitive ``inject_memory`` uses, so both paths place identically by
+    construction. A no-op (per-entry skip, never a raise) for a non-list
+    ``out["messages"]``, an out-of-range ``turn_index``, or a non-dict
+    message at that index — this must never break the request hot path on a
+    malformed body.
+    """
+    messages = out.get("messages")
+    if not isinstance(messages, list):
+        return 0
+    return sum(
+        place_block(messages, entry.turn_index, block)
+        for entry in entries
+        if (block := entry.text + entry.directive)
+    )
+
+
+def strip_directives(entries: Sequence[LedgerEntry]) -> tuple[LedgerEntry, ...]:
+    """*entries* with every frozen loop directive dropped — what replays for a request
+    whose loop interception is NOT armed.
+
+    Only the directive segment goes; each entry's ``text`` still replays byte for byte,
+    so the recalled memory itself survives a gate flip and only the instruction that
+    invites a ``<memory_search>`` reply disappears. The bytes of an affected entry do
+    change relative to the armed requests around it (unavoidable — that IS the fix), so
+    a flip costs one cache miss on the turns it touches; a leaked sentinel costs the
+    user their answer.
+    """
+    return tuple(replace(e, directive="") if e.directive else e for e in entries)
+
+
+__all__ = [
+    "place_block",
+    "place_system_note",
+    "replay_entries",
+    "strip_directives",
+    "tail_user_index",
+]

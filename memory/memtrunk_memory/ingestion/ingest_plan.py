@@ -413,8 +413,9 @@ async def plan_ingest(
             staged.append((new_row, by_ref))
 
         matched = [*verbatim_folds, *(row for _, by_ref in staged for row in by_ref.values())]
-        # SQLite can give the id of an erased row to a new row between two reads. A target whose
-        # reads disagree about its text is gone, and None stands for it.
+        # A SQLite file with no table rebuild yet (shared/platform/sqlite_ids.py) can give the id of
+        # an erased row to a new row between two reads. A target whose reads disagree about its text
+        # is gone, and None stands for it.
         texts_read: dict[int, str | None] = {}
         for row in matched:
             if (row_id := row.get("id")) and row_id > 0:

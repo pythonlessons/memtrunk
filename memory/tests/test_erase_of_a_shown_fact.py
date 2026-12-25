@@ -54,6 +54,7 @@ from tests.erase_race_support import (
     stored,
 )
 from tests.restated_support import fact
+from tests.sqlite_old_file_support import keep_reusing_ids
 from tests.test_erase_during_model_call import db_path, sm  # noqa: F401 (fixtures)
 
 WRITERS = ("digest", "report", "turns")
@@ -554,8 +555,13 @@ async def test_a_discarded_run_keeps_its_reservation_and_makes_no_second_call(
     assert await _spend(sm) == reserved
 
 
+@pytest.fixture
+def old_large_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    keep_reusing_ids(monkeypatch)
+
+
 async def test_a_new_row_with_the_id_and_text_of_a_shown_fact_does_not_pass(
-    sm, monkeypatch
+    old_large_file, sm, monkeypatch
 ) -> None:
     """SQLite gives the freed id to the fact that the same digest inserts. That row then equals
     the erased one in every column that a source turn is compared by."""
@@ -578,7 +584,7 @@ async def test_a_new_row_with_the_id_of_the_erased_report_does_not_pass(sm, monk
 
     async def replace_the_report() -> None:
         await erase(sm, "session", session_id=KEPT)
-        await fact(sm, later, sessionId=KEPT)
+        await fact(sm, later, id=writer.job.report_id, sessionId=KEPT)
 
     during(monkeypatch, session_memory, "top_known_facts", replace_the_report, before=True)
     model = PromptModel()

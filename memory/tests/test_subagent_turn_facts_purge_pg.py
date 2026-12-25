@@ -1,9 +1,14 @@
-"""Live-PostgreSQL proof of the hidden-row purge: batch deletes, id windows and the marker.
+"""Live-PostgreSQL proof of two purges.
+
+The hidden-row purge: batch deletes, id windows and the marker. SQLite tests cannot show how
+PostgreSQL evaluates the hidden marker over a closed row with NULL ``originClass`` or
+``sessionKind``. These tests seed their rows under a fresh random owner and delete them afterwards.
+
+The user purge: the add-on rows that a hook stores while it runs, its erase lock and its child
+rows. The scenarios are in user_purge_support.py. These tests empty every table afterwards.
 
 Runs ONLY against a live Postgres bed, skipped unless MEMTRUNK_TEST_PG_DIRECT_URL is set (the
-switch of test_migration_revisions_pg.py). SQLite tests cannot show how PostgreSQL evaluates the
-hidden marker over a closed row with NULL ``originClass`` or ``sessionKind``. Every test seeds its
-own rows under a fresh random owner and deletes them afterwards.
+switch of test_migration_revisions_pg.py).
 """
 
 from __future__ import annotations
@@ -15,13 +20,30 @@ from typing import Any
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, text
 
 from memtrunk_memory.ingestion import subagent_turn_facts_purge as purge
-from memtrunk_memory.shared.models import MemoryConcept, SessionMemory, SubagentTurnFactRun
+from memtrunk_memory.repositories import purge as user_purge
+from memtrunk_memory.repositories.erase_guard import try_writer_lock
+from memtrunk_memory.shared.models import (
+    MemoryBase,
+    MemoryConcept,
+    SessionMemory,
+    SubagentTurnFactRun,
+)
 from memtrunk_memory.shared.platform import engine as db_engine
 from memtrunk_memory.shared.settings import get_memory_settings
 from tests.test_migration_revisions_pg import _execute, _migrate, _url
+from tests.user_purge_support import (
+    NOTES,
+    SOURCES,
+    USER,
+    Sessionmaker,
+    check_a_hook_row_goes,
+    check_a_stopped_purge_leaves_no_child,
+    register,
+    seed_sources,
+)
 
 _DIRECT_URL = os.environ.get("MEMTRUNK_TEST_PG_DIRECT_URL")
 
@@ -181,3 +203,54 @@ async def test_the_purge_finds_hidden_rows_across_id_windows(
         survivors = {report.id, *(row.id for row in rows[1::2])}
     assert "purged hidden_rows=30 ledger_rows=1" in await _purge(pg_sessionmaker, owner, capsys)
     assert await _remaining(pg_sessionmaker, owner) == survivors
+
+
+async def _empty(sm: Sessionmaker) -> None:
+    async with sm() as session, session.begin():
+        for table in [NOTES, *reversed(MemoryBase.metadata.sorted_tables)]:
+            await session.execute(table.delete())
+
+
+@pytest_asyncio.fixture
+async def user_bed(pg_sessionmaker):
+    """The database with the table of the add-on, emptied after the test."""
+    async with pg_sessionmaker() as session, session.begin():
+        await session.execute(
+            text(
+                "CREATE TABLE IF NOT EXISTS addon_purge_note "
+                '(id serial PRIMARY KEY, "userId" text NOT NULL)'
+            )
+        )
+    yield pg_sessionmaker
+    await _empty(pg_sessionmaker)
+
+
+@pytest.mark.parametrize("source", SOURCES, ids=lambda m: m.__tablename__)
+async def test_a_row_that_a_hook_stored_during_a_user_purge_goes_with_its_source(
+    user_bed, monkeypatch, source: Any
+) -> None:
+    await check_a_hook_row_goes(user_bed, monkeypatch, source, stops=True)
+
+
+async def test_the_erasure_provider_runs_under_the_erase_lock_of_the_user(
+    user_bed, monkeypatch
+) -> None:
+    addon = register(monkeypatch)
+    await seed_sources(user_bed)
+    writers: list[bool] = []
+
+    async def writer() -> None:
+        async with user_bed() as session, session.begin():
+            writers.append(await try_writer_lock(session, USER))
+
+    addon.inside = writer
+
+    await user_purge.delete_by_user(user_bed, USER)
+
+    assert writers == [False, False, False]
+
+
+async def test_a_user_purge_that_stops_after_any_batch_leaves_no_child_row(
+    user_bed, monkeypatch
+) -> None:
+    await check_a_stopped_purge_leaves_no_child(user_bed, monkeypatch, lambda: _empty(user_bed))

@@ -1,7 +1,8 @@
 """What a pooled recall shows of a row of another member.
 
 A shared item names the project of the request. A ``knowledgeType`` of another member stays only
-when it is a known type, in the item and in each line that names the speaker.
+when it is a known type, in the item and in each line that names the speaker. Its ``content`` shows
+``~`` in place of each home folder (test_home_paths.py).
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from memtrunk_memory.ingestion import summarizer
 from memtrunk_memory.injection import recall_injection
 from memtrunk_memory.retrieval import recall as recall_module
 from memtrunk_memory.retrieval.shared_rows import pooled_rows
+from memtrunk_memory.shared.home_paths import shorten_home
 from memtrunk_memory.shared.models import SessionMemory
 from memtrunk_memory.shared.platform.clock import now_iso
 from memtrunk_memory.shared.platform.engine import get_memory_sessionmaker
@@ -46,6 +48,8 @@ FREE = "handover list"
 OWN_FREE = "my checklist"
 KNOWN = "decision"
 KNOWN_ONE = "known"
+# The roots are parts, so that no line of this file holds the path of a home folder.
+HOME = "/home"
 
 # Each field of a shared item, with the value that the item holds. The arguments are the stored row,
 # the row that recall returned and the project of the request. A new field needs a decision here.
@@ -54,7 +58,7 @@ _SHARED_FIELDS: dict[str, Callable[[SessionMemory, dict[str, Any], str], Any]] =
     "ts": lambda stored, _found, _asked: stored.ts,
     "tier": lambda stored, _found, _asked: stored.tier,
     "role": lambda stored, _found, _asked: stored.role,
-    "content": lambda stored, _found, _asked: stored.content,
+    "content": lambda stored, _found, _asked: shorten_home(stored.content),
     "score": lambda _stored, found, _asked: found["score"],
     "project": lambda _stored, _found, asked: asked,
     "knowledgeType": lambda stored, _found, _asked: stored.knowledgeType,
@@ -81,7 +85,8 @@ async def test_each_field_of_a_shared_item_has_a_decision(db_session, monkeypatc
     await link_keys(db_session)
     await _seed(
         db_session,
-        _labelled(THEIRS, ANN, KNOWN, project=filed),
+        _labelled(THEIRS, ANN, KNOWN, project=filed)
+        | {"content": f"{HOME}/ann/work {QUESTION} note zq-{THEIRS}"},
         _labelled(MINE, BOB, OWN_FREE, project=filed),
     )
     found: dict[int, dict[str, Any]] = {}
@@ -106,6 +111,7 @@ async def test_each_field_of_a_shared_item_has_a_decision(db_session, monkeypatc
     assert not undecided, f"each field of a shared item needs a decision: {sorted(undecided)}"
     for field, decided in _SHARED_FIELDS.items():
         assert theirs_item[field] == decided(stored, found[stored.id], asked), field
+    assert theirs_item["content"].startswith("~/work ") and "/home/ann" in stored.content
     assert theirs_item["project"] == result["project"]
     assert (mine_item["project"], mine_item["sessionId"]) == (filed, f"s-{BOB}")
     assert (mine_item["knowledgeType"], mine_item["shared"]) == (OWN_FREE, False)
