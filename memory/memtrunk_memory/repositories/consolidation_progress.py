@@ -5,11 +5,15 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from typing import Any
+
+from sqlalchemy import String, literal, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from ..shared.models import ConsolidationJobProgress
+from ..shared.models import ConsolidationJob, ConsolidationJobProgress
 
 # Heartbeat UPSERT: every column except the jobId PK is overwritten from
 # excluded — a progress report always replaces the prior one (mirrors
@@ -19,14 +23,16 @@ _PROGRESS_UPSERT_COLS = ("claimedBy", "heartbeatAt", "phase", "units", "updatedA
 
 async def upsert_progress(
     sm: async_sessionmaker[AsyncSession],
-    job_id: int,
+    job: Mapping[str, Any],
     *,
-    claimed_by: str | None,
     phase: str | None,
     units: int,
     now: str,
 ) -> None:
-    """UPSERT the in-flight progress heartbeat for *job_id*.
+    """UPSERT the in-flight progress heartbeat of the claim in *job*, a row of ``claim_batch``.
+
+    Only that claim writes: the job is ``claimed``, with the ``claimedBy`` and ``claimedAt`` of
+    *job*. A caller that lost its claim changes nothing.
 
     Full overwrite on the ``jobId`` PK (``SET col = excluded.col``, not additive — the
     caller owns the unit count), so it is idempotent: the worker writes the row once at
@@ -36,21 +42,41 @@ async def upsert_progress(
     transaction: a heartbeat must land (and be readable by another process) while that
     transaction is still open, and must survive its rollback — a heartbeat enrolled in the
     digest transaction would be invisible exactly when the reaper needs it and would
-    disappear on the failure it is meant to explain. Writing a table the digest
-    transaction never touches is what makes that safe (see
-    :class:`~memtrunk_memory.shared.models.ConsolidationJobProgress`).
+    disappear on the failure it is meant to explain.
+
+    On PostgreSQL the claim check takes ``FOR SHARE SKIP LOCKED`` on the job row. No release
+    and new claim can then commit before the heartbeat does. It never waits for that row:
+    ``complete`` holds it until the digest commits, while the digest still reports. A heartbeat
+    that meets any other writer of the row is skipped, and the next report writes again.
     """
-    values = {
-        "jobId": job_id,
-        "claimedBy": claimed_by,
-        "heartbeatAt": now,
-        "phase": phase,
-        "units": units,
-        "updatedAt": now,
-    }
+    claim = (
+        select(
+            ConsolidationJob.id,
+            ConsolidationJob.claimedBy,
+            literal(now),
+            literal(phase, String),
+            literal(units),
+            literal(now),
+        )
+        .where(
+            ConsolidationJob.id == job["id"],
+            ConsolidationJob.status == "claimed",
+            ConsolidationJob.claimedBy == job["claimedBy"],
+            ConsolidationJob.claimedAt == job["claimedAt"],
+        )
+        .with_for_update(read=True, skip_locked=True)
+    )
+    own_row = select(ConsolidationJobProgress.jobId).where(
+        ConsolidationJobProgress.jobId == job["id"]
+    )
     async with sm() as session:
+        # An erase deletes the progress row and then the job row. Lock the rows in that order,
+        # or the two transactions can deadlock.
+        await session.execute(own_row.with_for_update())
         insert = pg_insert if session.bind.dialect.name == "postgresql" else sqlite_insert
-        stmt = insert(ConsolidationJobProgress).values(**values)
+        stmt = insert(ConsolidationJobProgress).from_select(
+            ["jobId", *_PROGRESS_UPSERT_COLS], claim
+        )
         stmt = stmt.on_conflict_do_update(
             index_elements=[ConsolidationJobProgress.jobId],
             set_={col: stmt.excluded[col] for col in _PROGRESS_UPSERT_COLS},

@@ -10,6 +10,8 @@ import asyncio
 import contextlib
 import os
 import socket
+from collections.abc import Mapping
+from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -69,20 +71,20 @@ class _ItemProgress:
     The persisted write always uses ``upsert_progress``'s OWN short session — NEVER the
     digest transaction, whose entire point is to stay uncommitted until the end. A
     heartbeat enrolled there would be invisible to the reaper exactly while it is needed,
-    and would vanish on the very rollback it exists to explain. Writing a table that
-    transaction never touches is also what makes the write free of lock contention with it.
+    and would vanish on the very rollback it exists to explain. It writes only for the claim of
+    *job*, and it never waits for the job row, which that transaction updates.
     """
 
     def __init__(
         self,
         sm: async_sessionmaker[AsyncSession],
         *,
-        job_id: int,
+        job: Mapping[str, Any],
         stall_sec: float,
         deadline: asyncio.Timeout,
     ) -> None:
         self._sm = sm
-        self._job_id = job_id
+        self._job = job
         self._stall_sec = stall_sec
         self._deadline = deadline
         self._write_interval = min(_PROGRESS_WRITE_MAX_INTERVAL_SEC, stall_sec / 3.0)
@@ -118,8 +120,7 @@ class _ItemProgress:
         try:
             await consolidation_jobs.upsert_progress(
                 self._sm,
-                self._job_id,
-                claimed_by=_INSTANCE_TAG,
+                self._job,
                 phase=phase,
                 units=self._units,
                 now=now_iso(),
@@ -137,6 +138,6 @@ class _ItemProgress:
             emit = logger.debug if self._warned else logger.warn
             self._warned = True
             emit(
-                f"[MemoryConsolidation] progress heartbeat failed for job={self._job_id}: "
+                f"[MemoryConsolidation] progress heartbeat failed for job={self._job['id']}: "
                 f"{type(exc).__name__}"
             )

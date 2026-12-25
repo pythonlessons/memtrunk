@@ -181,7 +181,7 @@ _CLAIM_SQL_PG = f"""
         FOR UPDATE SKIP LOCKED
     )
     RETURNING id, "userId", "sessionId", project, attempts, deferrals, "lastDeferReason",
-        "reviveCount"
+        "reviveCount", "claimedAt", "claimedBy"
 """
 
 # SQLite (test engine): no SKIP LOCKED. The single atomic UPDATE + the status re-check
@@ -192,7 +192,7 @@ _CLAIM_SQL_SQLITE = f"""
     SET status = 'claimed', "claimedAt" = :now, "claimedBy" = :claimed_by, "updatedAt" = :now
     WHERE id IN ({_CANDIDATE_CTE})
     RETURNING id, "userId", "sessionId", project, attempts, deferrals, "lastDeferReason",
-        "reviveCount"
+        "reviveCount", "claimedAt", "claimedBy"
 """
 
 
@@ -268,11 +268,11 @@ async def claim_batch(
     """Atomically claim up to *limit* claimable jobs (round-robin fair across users).
 
     Returns the claimed jobs as dicts (id, userId, sessionId, project, attempts,
-    deferrals, lastDeferReason, reviveCount). ``deferrals`` and ``lastDeferReason`` travel
-    together on purpose. With a reason, ``deferrals`` is a per-reason CONSECUTIVE streak, so a
-    caller deriving fault backoff must compare ``lastDeferReason`` against the reason it is
-    about to defer on, and treat a mismatch as a streak of 0. With no reason, a value above 0
-    is the mark of :func:`complete` with ``failed_next`` True.
+    deferrals, lastDeferReason, reviveCount, claimedAt, claimedBy). ``deferrals`` and
+    ``lastDeferReason`` travel together on purpose. With a reason, ``deferrals`` is a per-reason
+    CONSECUTIVE streak, so a caller deriving fault backoff must compare ``lastDeferReason`` against
+    the reason it is about to defer on, and treat a mismatch as a streak of 0. With no reason, a
+    value above 0 is the mark of :func:`complete` with ``failed_next`` True.
 
     The select-and-update is ONE statement in ONE transaction so a concurrent claimer
     can never claim the same row (see module docstring for the per-dialect mechanism).
@@ -605,11 +605,11 @@ async def reclaim_stale_claimed(
     Shape: SELECT the stale ids, UPDATE them, DELETE their now-meaningless progress rows,
     all in ONE session and ONE commit. The ids are read first because the progress rows to
     drop are exactly the ones reclaimed and ``UPDATE ... RETURNING`` is PostgreSQL-shaped
-    (this module keeps to constructs that render on both dialects). The UPDATE re-checks
-    ``status = 'claimed'`` so a claim that legitimately completed, or was re-claimed after a
-    sibling instance's reaper got there first, between the SELECT and the UPDATE is neither
-    yanked out of its new status nor double-counted in the returned rowcount — and the
-    DELETE carries the same guard (it drops only ids that no longer hold a live claim), so
+    (this module keeps to constructs that render on both dialects). The UPDATE re-checks the
+    staleness predicate, so a claim that completed, beat again, or was made anew (also after a
+    sibling instance's reaper got there first) between the SELECT and the UPDATE is neither
+    yanked out of its new state nor double-counted in the returned rowcount — and the
+    DELETE has a status guard (it drops only ids that no longer hold a live claim), so
     such a row keeps the heartbeat its new claim depends on.
 
     Unlike :func:`list_stale_claimed` this takes no ``limit``: reclaiming every orphan it
@@ -629,7 +629,7 @@ async def reclaim_stale_claimed(
             return 0
         result = await session.execute(
             update(ConsolidationJob)
-            .where(ConsolidationJob.id.in_(job_ids), ConsolidationJob.status == "claimed")
+            .where(ConsolidationJob.id.in_(job_ids), stale)
             .values(status="pending", claimedAt=None, claimedBy=None, updatedAt=now_iso)
         )
         await session.execute(

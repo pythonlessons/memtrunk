@@ -15,6 +15,8 @@ session_erase_support.py.
 
 The tests in between run how an erase writes its marks (erase_mark_scenarios.py). An erase locks
 the mark rows after its advisory lock of the user, so they are the last lock of the same transaction.
+
+The last test runs the claim guards of the consolidation queue (test_claim_lease_races.py).
 """
 
 # ruff: noqa: F811 -- the imported fixtures are requested by name
@@ -50,6 +52,7 @@ from memtrunk_memory.shared.platform import locks
 from memtrunk_memory.shared.platform.engine import get_memory_sessionmaker
 from memtrunk_memory.shared.settings import get_memory_settings
 from tests import session_erase_support as support
+from tests import test_claim_lease_races as claim_races
 from tests.capture_support import capture_turn
 from tests.erase_mark_scenarios import WRITE_CASES, mark, statements  # noqa: F401
 from tests.erase_race_support import waits_for_a_lock
@@ -479,3 +482,8 @@ async def test_an_erase_that_a_real_deadlock_ends_runs_again(
         assert result.body["deletedMemories"] == 1
     assert await support.memory_ids(user) == set()
     assert await mark(user) is not None
+
+
+@pytest.mark.parametrize("scenario", claim_races.PG_SCENARIOS)
+async def test_the_queue_writes_keep_to_their_claim(pg_sessionmaker, monkeypatch, scenario) -> None:
+    await scenario(pg_sessionmaker, monkeypatch)

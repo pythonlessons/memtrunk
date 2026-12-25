@@ -1741,7 +1741,7 @@ async def _process_claimed_job(
         stall_sec = float(cfg["consolidationStallTimeoutSec"])
         ceiling_cm = asyncio.timeout(float(cfg["consolidationItemDeadlineMaxSec"]))
         stall_cm = asyncio.timeout(stall_sec)
-        progress = _ItemProgress(sm, job_id=job["id"], stall_sec=stall_sec, deadline=stall_cm)
+        progress = _ItemProgress(sm, job=job, stall_sec=stall_sec, deadline=stall_cm)
         discarded: MemoryGateDiscard | SourceErasedError | None = None
         try:
             try:
