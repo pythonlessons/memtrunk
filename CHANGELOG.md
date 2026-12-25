@@ -130,6 +130,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The scrub also hides a PGP private key block.
 - The tests that use two slow benchmark smoke fixtures (`smoked` and `launched`) now have a time limit of 300 seconds. Before, the setup could pass the limit of 120 seconds and fail all their users.
 - A slow first model load no longer fails the first `docker compose up`. The healthcheck of `memtrunk-embedder` now has a `start_period` of 600 seconds, not 120. A failed load that leaves the embedder unhealthy is now reported later, after about 11 minutes and not about 3. See [Docker Compose](docs/self-hosting.md#docker-compose).
+- The image healthcheck of the embedder now has a start period of 600 seconds, not 120. This applies to a container that does not override the healthcheck, such as one from `docker run`. A failed load that leaves such a container unhealthy is now reported later, after about 11 minutes and not about 3.
 - A test of the reranker switch push can now fail. It checks that an empty embedder URL sends no request. Before, it also passed with a real URL.
 
 ## [0.9.1] - 2026-12-23
