@@ -18,7 +18,7 @@ Raise the image healthcheck start period of the embedder from 120 to 600 seconds
     - **Risk:** LOW
     - **Files-touched:**
         - `embedder/Dockerfile` (85 lines)
-        - `memory/tests/test_service_cli.py` (426 lines)
+        - `memory/tests/test_service_cli.py` (434 lines before the change)
         - `CHANGELOG.md`
     - **Parallel-safe:** yes
     - **Leaves system working:** YES
