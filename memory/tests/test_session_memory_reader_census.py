@@ -204,12 +204,21 @@ CLASSIFIED: dict[str, dict[str, tuple[str, ...]]] = {
             "archive-or-purge",
             "erasure counts; hidden rows are erased with their source",
         ),
-        "_closure": (
+        "_other_project_sessions": ("archive-or-purge", "erasure scope check"),
+        "remove": ("archive-or-purge", "erasure by lineage closure"),
+    },
+    f"{REPOS}session_lineage.py": {
+        "closure": (
             "archive-or-purge",
             "erasure lineage; hidden rows hold the report id as source",
         ),
-        "_other_project_sessions": ("archive-or-purge", "erasure scope check"),
-        "remove": ("archive-or-purge", "erasure by lineage closure"),
+        "_check_parents": ("archive-or-purge", "erasure check of source ids, no text"),
+    },
+    f"{REPOS}graph.py": {
+        "release_relations": (
+            "archive-or-purge",
+            "the remaining sources of a relation after an erase, no text",
+        ),
     },
     SCOPE: {
         "_capped_count_sql": ("counter-or-admin", "a row count that picks a scan plan"),

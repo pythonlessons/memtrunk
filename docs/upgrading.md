@@ -34,6 +34,10 @@ This page lists the changes that need action when you upgrade.
     not send that tier, because the ingest API refuses it.
   - An erase of a session can make a closed row of another session the latest fact.
   - Fewer erases refuse. A fact that already has sources of two sessions still refuses.
+- **A session erase keeps a graph relation that another session also states.** Before, the erase
+  refused. It now takes the erased sources out of the relation, and the relation returns to the
+  default weight. No migration is necessary. See
+  [Facts and sessions](../memory/README.md#facts-and-sessions).
 - **The digest prompts show facts of the same session only.** The settings of the known facts keep
   their names, defaults and bounds. The first digest of a session shows none. A correction across
   sessions now depends on the duplicate check. See
