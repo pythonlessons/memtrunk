@@ -80,7 +80,9 @@ class RowSources:
     no number. ``agent_starts`` holds the consent start of each agent report in the block.
     ``shares`` holds a record for each row of another person. ``marks`` holds the erase marks from
     before the first read, and None means no read. ``saves`` False means that no block is saved.
-    ``projects`` holds the project of each row that has one. None means unknown."""
+    ``projects`` holds the project of each row that has one. None means unknown.
+    ``closed_to`` holds the ``own_rows_only`` values of the requests that must not use the block. A
+    writer that does not say is counted as a search over the pool."""
 
     owners: Collection[str] | None = None
     since: int | None = None
@@ -89,6 +91,15 @@ class RowSources:
     marks: erase_marks.Marks | None = None
     saves: bool = True
     projects: Collection[str] | None = None
+    closed_to: Collection[bool] = (True,)
+
+
+def closed_by(scope_user_id: str | list[str], *, own_rows_only: bool = False) -> tuple[bool, ...]:
+    """The ``closed_to`` of a search over *scope_user_id*. A request without ``own_rows_only`` must
+    not take the smaller block of a request with it, and the other way round after a pool."""
+    if own_rows_only:
+        return (False,)
+    return () if isinstance(scope_user_id, str) else (True,)
 
 
 def locked(func: Callable[P, R]) -> Callable[P, R]:
@@ -160,7 +171,7 @@ def row_projects(rows: Iterable[Mapping[str, Any]]) -> set[str]:
 
 def no_rows() -> RowSources:
     """The sources of an entry that holds no rows, such as a directive alone."""
-    return RowSources((), erase_number(), projects=())
+    return RowSources((), erase_number(), projects=(), closed_to=())
 
 
 def block_rows(
@@ -216,6 +227,7 @@ def admit_hop(
         return False
     if sources is not None:
         sources.owners, sources.since, sources.shares = owners, since, shares
+        sources.closed_to = closed_by(scope_user_id)
     return True
 
 

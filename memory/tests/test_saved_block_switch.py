@@ -105,7 +105,9 @@ async def test_the_bucket_of_no_project_is_never_off(db_engine) -> None:
     held = ledger_module.SessionLedger(entries=[entry], projects={"(none)"})
     scope = ProjectInjectScope(frozenset(), frozenset({"/"}))
 
-    assert await share_check.checked_entries(BOB, held, scope=scope) == (entry,)
+    assert await share_check.checked_entries(BOB, held, own_rows_only=False, scope=scope) == (
+        entry,
+    )
 
 
 async def _service_hop(reply: Any) -> None:
@@ -337,6 +339,6 @@ async def test_the_check_grows_linearly(db_engine, monkeypatch, off: int, steps:
 
     monkeypatch.setattr(linked_sets, "path_segments", counted)
 
-    await share_check.checked_entries(BOB, held, scope=scope)
+    await share_check.checked_entries(BOB, held, own_rows_only=False, scope=scope)
 
     assert len(read) == steps

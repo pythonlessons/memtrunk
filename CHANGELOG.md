@@ -12,6 +12,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - With auth off, a block that `append_hop_entry` saved without `sources` is not sent while recall is off for any of your projects.
 - `memory_entities` and `memory_graph` leave out an entity or a relation that only projects with recall off gave. A count holds the notes of the other projects only. See [the entity tools](memory/README.md#the-entity-tools) ([issue 182](https://github.com/pythonlessons/memtrunk/issues/182)).
 - A direct write follows the recall switch of parent folders and project links. Before, it read the key of the project alone ([issue 183](https://github.com/pythonlessons/memtrunk/issues/183)).
+- `POST /v1/recall` refuses a field that it does not know, with status 422. Before, it ignored the field. Check the fields that your client sends before you update the service. See the [upgrade notes](docs/upgrading.md#upgrade-notes).
 - With project sharing, a note of another member shows `~` in place of a home folder path such as `/home/<name>`, `/Users/<name>` or `C:\Users\<name>`. A note of your own and the stored text do not change. See [Project sharing](memory/README.md#project-sharing).
 - Project sharing is off by default. `memoryProjectSharingEnabled` was on by default. A stored value keeps its effect, on or off. See the [upgrade notes](docs/upgrading.md#upgrade-notes).
 - Memory applies the pool rule each time it sends shared memory. A check that fails drops the block. See [Saved recall blocks and erases](memory/README.md#saved-recall-blocks-and-erases).
@@ -68,6 +69,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- A recall can ask for the rows of the caller only. `POST /v1/recall` takes `own_rows_only`, and the tool `memory_recall` takes the argument `own_rows_only`. The reply then holds `own_rows_only: true`, and the tool result holds `ownRowsOnly: true`. See [Project sharing](memory/README.md#project-sharing).
 - Each item of `memory_recall` has the boolean field `shared`. It is true for a row of another member of the project pool. No item names that member, and `sessionId` of such an item is `null`. A client that does not know the field can ignore it.
 - `POST /v1/admin/memories/owned` takes 1 to 200 memory ids and returns those that the actor owns now. See [Project sharing](memory/README.md#project-sharing).
 - The settings `consolidationMaxChunksPerRun` (default 12, from 0 to 100, 0 is no limit), `consolidationDeadReviveMax` (default 5, from 0 to 50, 0 turns it off) and `consolidationDeadReviveBackoffSec` (default 3600, from 60 to 86400).

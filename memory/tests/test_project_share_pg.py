@@ -48,6 +48,7 @@ from memtrunk_memory.shared.settings import get_memory_settings
 from tests import awaiting_consolidation_scenarios as awaiting
 from tests import erase_mark_scenarios as marks
 from tests import linked_recall_scenarios as linked
+from tests import own_rows_scenarios as own_rows
 from tests import recall_entity_scenarios as entities
 from tests import saved_switch_scenarios as saved_switch
 from tests.erase_mark_scenarios import elsewhere, mark, side, statements  # noqa: F401
@@ -449,6 +450,8 @@ async def test_a_failed_mark_read_sends_and_saves_no_block(processes, monkeypatc
         linked.a_reader_with_the_git_key_off_shares_nothing_of_the_directory,
         linked.a_link_added_or_removed_counts_from_the_next_request,
         awaiting.the_view_splits_the_waiting_turns_as_the_worker_does,
+        saved_switch.a_linked_key_that_is_off_drops_a_saved_block,
+        entities.the_entity_reads_stay_linear,
     ],
     ids=[
         "directory",
@@ -459,6 +462,8 @@ async def test_a_failed_mark_read_sends_and_saves_no_block(processes, monkeypatc
         "reader",
         "link_change",
         "waiting",
+        "saved_block",
+        "entity_reads",
     ],
 )
 async def test_the_recall_switch_and_the_waiting_view_hold_for_linked_keys(
@@ -470,19 +475,5 @@ async def test_the_recall_switch_and_the_waiting_view_hold_for_linked_keys(
     await scenario()
 
 
-@pytest.mark.parametrize("auth", ["true", "false"], ids=["auth_on", "auth_off"])
-@pytest.mark.parametrize(
-    "scenario",
-    [
-        saved_switch.a_linked_key_that_is_off_drops_a_saved_block,
-        entities.the_entity_reads_stay_linear,
-    ],
-    ids=["saved_block", "entity_reads"],
-)
-async def test_the_recall_switch_holds_for_saved_data(
-    processes, monkeypatch: pytest.MonkeyPatch, auth: str, scenario
-) -> None:
-    monkeypatch.setenv("AUTH_ENABLED", auth)
-    reset_settings_caches()
-
-    await scenario()
+async def test_an_own_rows_recall_equals_one_outside_a_pool(processes, monkeypatch) -> None:
+    await own_rows.an_own_rows_recall_equals_one_outside_a_pool(monkeypatch)

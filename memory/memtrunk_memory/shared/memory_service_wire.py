@@ -5,17 +5,21 @@ modules that serialize/rebuild these shapes and the gateway's router that
 carries them) share one definition of what crosses the process boundary. Every payload is a
 JSON-safe dict built by ``to_wire_dict`` and read back by ``from_wire_dict``, which ignores
 unknown keys (a newer peer may send more) and rejects a missing required key with
-``WireFormatError`` so the HTTP edge can answer 422 instead of a 500.
+``WireFormatError`` so the HTTP edge can answer 422 instead of a 500. ``RecallServiceRequest``
+alone refuses an unknown key, because a service that ignores an option of a recall answers with
+more than its client asked for.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import MISSING, dataclass, field, fields
 from typing import Any, ClassVar, Final, Self
 
 REQUEST_ID_HEADER: Final = "X-Request-ID"
 NOTE_ARMS = ("off", "note_system", "note_turn")
+_MAX_NAMED_KEYS: Final = 10
+_MAX_KEY_TEXT: Final = 64
 
 _Check = Callable[[Any], bool]
 
@@ -71,6 +75,14 @@ def wire_str_set(data: Mapping[str, Any], key: str) -> frozenset[str]:
     if not _is_str_list(items := data.get(key, [])):
         raise WireFormatError(f"{key!r} must be a list of strings")
     return frozenset(items)
+
+
+def _key_names(keys: Iterable[str]) -> str:
+    """*keys* for an error message. A client chooses them, so each one is escaped and cut, and
+    their number is limited."""
+    names = sorted(ascii(key)[:_MAX_KEY_TEXT] for key in keys)
+    hidden = len(names) - _MAX_NAMED_KEYS
+    return ", ".join(names[:_MAX_NAMED_KEYS]) + (f" and {hidden} more" if hidden > 0 else "")
 
 
 _STR, _INT, _BOOL = (lambda v: isinstance(v, str)), _is_int, (lambda v: isinstance(v, bool))
@@ -145,6 +157,7 @@ class WireModel:
     __slots__ = ()
 
     _CHECKS: ClassVar[Mapping[str, _Check]] = {}
+    _REFUSES_UNKNOWN_KEYS: ClassVar[bool] = False
 
     def to_wire_dict(self) -> dict[str, Any]:
         return {f.name: getattr(self, f.name) for f in fields(self)}  # type: ignore[arg-type]
@@ -158,6 +171,8 @@ class WireModel:
             raise WireFormatError(f"{cls.__name__} missing required key(s): {', '.join(missing)}")
         if invalid := [n for n, check in cls._CHECKS.items() if n in data and not check(data[n])]:
             raise WireFormatError(f"{cls.__name__} has invalid value(s) for: {', '.join(invalid)}")
+        if cls._REFUSES_UNKNOWN_KEYS and (unknown := data.keys() - {f.name for f in spec}):
+            raise WireFormatError(f"{cls.__name__} has unknown key(s): {_key_names(unknown)}")
         return cls(**{f.name: data[f.name] for f in spec if f.name in data})
 
 
@@ -182,6 +197,16 @@ class RecallServiceRequest(WireModel):
     capture_unattributed_enabled: bool = True
     is_side_request: bool = False
     recall_query_consent: bool = False
+    own_rows_only: bool = False
+
+    _REFUSES_UNKNOWN_KEYS: ClassVar[bool] = True
+
+    def to_wire_dict(self) -> dict[str, Any]:
+        """``own_rows_only`` travels only when it is true."""
+        data = WireModel.to_wire_dict(self)
+        if not self.own_rows_only:
+            del data["own_rows_only"]
+        return data
 
     _CHECKS: ClassVar[Mapping[str, _Check]] = {
         "user_id": _STR,
@@ -199,6 +224,7 @@ class RecallServiceRequest(WireModel):
         "capture_unattributed_enabled": _BOOL,
         "is_side_request": _BOOL,
         "recall_query_consent": _BOOL,
+        "own_rows_only": _BOOL,
     }
 
 
@@ -215,7 +241,8 @@ class RecallServiceResponse(WireModel):
     ledger: None | {user_id, pin_key, turn_index}}``.
     ``inject_scope`` is the caller's resolved
     ``{explicit_on, explicit_off}``. A following live-sessions call can send it back, where it
-    only narrows what the stored switches allow.
+    only narrows what the stored switches allow. ``own_rows_only`` is true when the request asked
+    for the rows of the caller only, and travels only then.
     """
 
     block: str | None = None
@@ -225,6 +252,13 @@ class RecallServiceResponse(WireModel):
     tool_armed: bool = False
     shed: bool = False
     inject_scope: dict[str, list[str]] | None = None
+    own_rows_only: bool = False
+
+    def to_wire_dict(self) -> dict[str, Any]:
+        data = WireModel.to_wire_dict(self)
+        if not self.own_rows_only:
+            del data["own_rows_only"]
+        return data
 
     _CHECKS: ClassVar[Mapping[str, _Check]] = {
         "block": _OPT_STR,
@@ -234,6 +268,7 @@ class RecallServiceResponse(WireModel):
         "tool_armed": _BOOL,
         "shed": _BOOL,
         "inject_scope": _opt(_is_str_list_map),
+        "own_rows_only": _BOOL,
     }
 
 

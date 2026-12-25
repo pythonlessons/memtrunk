@@ -103,6 +103,7 @@ _TOOLS: list[dict[str, Any]] = [
                     "description": "Restrict the search to these memory tiers.",
                 },
                 "k": {},
+                "own_rows_only": {"type": "boolean", "description": "Your own memories only."},
                 "max_chars": {
                     "type": "integer",
                     "minimum": 200,
@@ -301,6 +302,7 @@ async def recall_tool(actor: MemoryActor, call: AdminCall) -> AdminResult:
         k=args["k"],
         max_chars=args["max_chars"],
         session_id=args["session_id"],
+        own_rows_only=args["own_rows_only"],
     )
     if result["scopeBlocked"]:
         text = "Memory is disabled for this project, so nothing was recalled."
