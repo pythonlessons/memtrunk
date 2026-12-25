@@ -10,6 +10,14 @@ This page lists the changes that need action when you upgrade.
 
 ## Memory service and database
 
+- **`POST /v1/recall` refuses a field that it does not know.** Before you update the service, check
+  the fields that your own client sends. The service accepts the fields of `RecallServiceRequest`.
+  A field that the old service ignored makes the new service refuse each recall of that client with
+  status 422. The other routes still ignore a field that they do not know.
+- **Update the service before your host sends `own_rows_only`.** A service that does not know the
+  field ignores it, and can answer with rows of other members. So check that the reply holds
+  `own_rows_only: true`. The same order applies to each later field, because the service now
+  refuses a field that it does not know. See [Project sharing](../memory/README.md#project-sharing).
 - **A deleted memory id is not used again on SQLite.** Before, SQLite could give the id of a deleted
   memory to a new row. A new file no longer does that. An existing file needs a rebuild of its
   memory table. The rebuild runs in one transaction. It keeps each row, column, index, trigger and

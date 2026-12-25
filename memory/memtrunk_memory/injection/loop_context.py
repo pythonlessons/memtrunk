@@ -146,7 +146,7 @@ def build_loop_context(
         suppress_scope=scope.suppress_scope,
         ledger=ledger,
         agent_reports=scope.agent_policy.include,
-        pool_project=scope.effective_project,
+        pool_project=None if scope.own_rows_only else scope.effective_project,
     )
 
 

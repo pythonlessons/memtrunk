@@ -167,6 +167,33 @@ A host that stores recall results can tell its own rows from the rows of other m
   also for an actor with `can_read_all`. An unknown id, a deleted id, an id of another person and a
   hidden row are all left out.
 
+A client can ask for its own rows only:
+
+- Send `own_rows_only: true` to `POST /v1/recall`, or pass the argument `own_rows_only` to the tool
+  `memory_recall`. The default is false. An in-process host passes `own_rows_only=True` to
+  `build_recalled_memory_deadlined` or `execute_mcp_recall`.
+- The search, the ranking and the character budget of that recall then read only rows of the caller.
+  A hop with the loop context of that recall does too.
+- The reply holds `own_rows_only: true`, and the tool result holds `ownRowsOnly: true`, also when
+  the recall returns nothing. That is how a client sees that the service knows the option. A service
+  without it does not add the field.
+- With `memoryLedgerEnabled` on, recall saves its blocks, see
+  [Saved recall blocks and erases](#saved-recall-blocks-and-erases). A saved block of a recall over
+  the pool is not sent with the option, also when it shows only your own rows. The same applies to
+  the saved blocks of a session after a hop over the pool, and after a request without the option
+  that can run one. It also applies to a block that a host saved without `sources`.
+- A request without the option does not use the saved blocks of a session that a recall with the
+  option wrote, also without a pool.
+- A request drops the saved blocks that it cannot use, and runs its own recall when it has a query.
+  A side request sends no saved block then, and drops nothing. The copy of a parent block to a
+  subagent follows the same rule. This rule drops no block between two requests of the same kind,
+  except after a hop that a host saved without `sources`.
+- A hop does not tell if its request had the option. So when a request with the option ran no recall
+  of its own, a request without it can send the block that such a hop saved. It also runs its own
+  recall when it has a query and the session has had none.
+- `POST /v1/recall` refuses a field that it does not know, with status 422. The error names the
+  fields. The tool `memory_recall` ignores an argument that it does not know.
+
 ## Saved recall blocks and erases
 
 With the setting `memoryLedgerEnabled` on, recall saves each recalled block in process memory. Later
