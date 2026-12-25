@@ -16,8 +16,8 @@
 
 - A recall with the option equals the same recall outside a pool: the reply, the block ids and the order. The review found the same for the tool with `k`, `max_chars` and `tiers`.
 - The CI ran all test files on SQLite. On PostgreSQL it ran its fixed list of files, and the main case of this change is in one of them.
-- Each guard has a mutant that makes a test fail. One more mutant changes nothing, because two lines of one step record the same mark. The reviews removed 18 guards of their own choice, and a test failed each time.
-- A probe of the review ran 320 random sequences of 6 requests under 8 settings. No request got a block that is closed to it.
+- Each guard has a mutant that makes a test fail. One more mutant changes nothing, because two lines of one step record the same mark. The reviews ran 21 mutants of their own choice, and a test failed for each one.
+- A probe of the review ran 320 random sequences of 6 steps under 8 settings. No own-rows request got text or ids of the pool. No main request with a query and without the option used an own-rows block.
 - The review sent 100,000 unknown fields and a field name of 1 MB. The answers had 153 and 125 bytes.
 - Test gate: targeted, full suite left to the pipeline of the pull request.
 
