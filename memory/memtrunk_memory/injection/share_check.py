@@ -109,10 +109,10 @@ async def shares_hold(
 
 
 def _accounted(user_id: str, ledger: SessionLedger, own_rows_only: bool) -> bool:
-    """False when *ledger* can hold a row of another person that no record covers. Without auth
-    there is one user, so unknown owners are that user. With *own_rows_only*, also False when *ledger*
-    holds a record or unknown owners."""
-    if own_rows_only and (ledger.shares or ledger.unknown_owners):
+    """False when *ledger* is closed to a request with this *own_rows_only*, or when it can hold a
+    row of another person that no record covers. Without auth there is one user, so unknown owners
+    are that user."""
+    if own_rows_only in ledger.closed_to:
         return False
     if ledger.unknown_owners and get_settings().auth_enabled:
         return False

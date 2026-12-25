@@ -78,9 +78,9 @@ async def test_a_saved_shared_block_is_not_sent_with_the_option(db_session):
 
     assert mine(sent(own)) and mine(saved())
     assert not theirs(sent(own) + saved())
-    # A later request without the option sends the saved block of own rows.
+    # A later request without the option drops the block of own rows and reads the pool again.
     after = await ask(later=True)
-    assert sent(after) == sent(own)
+    assert theirs(sent(after))
 
 
 async def _no_search(*_args: Any, **_kwargs: Any) -> None:

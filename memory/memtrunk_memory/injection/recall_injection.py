@@ -93,7 +93,7 @@ from .ledger import (
     seed_from_parent,
     validate_ledger,
 )
-from .ledger_erase import RowSources, ShareRecord
+from .ledger_erase import RowSources, ShareRecord, closed_by
 from .local_selection import LocalSelectionProvider, local_selection_provider
 from .loop_reading import (
     arm_mechanism_note,
@@ -622,7 +622,9 @@ def _ledger_append(
         messages_len=len(messages),
         anchor_hash=canonical_turn_hash(messages[0]),
         # Without *sources* the entry is the directive alone, which holds no rows.
-        sources=replace(sources or RowSources((), ledger_erase.erase_number()), marks=ctx.marks),
+        sources=replace(
+            sources or RowSources((), ledger_erase.erase_number(), closed_to=()), marks=ctx.marks
+        ),
     )
     return ensure_ledger(user_id=ctx.user_id, pin_key=ctx.pin_key) if appended else None
 
@@ -711,6 +713,10 @@ def _ledger_memory(
         )
         if not block:
             recall_metrics.record_empty_recall_latch(user_id=ctx.user_id)
+    # A latch has no sources, and a hop of this request can add ids with no save.
+    pooled = not isinstance(scope.scoped_user_id, str)
+    if ledger is not None and (recall_completed or loop_on and pooled):
+        ledger.closed_to.update(closed_by(scope.scoped_user_id, own_rows_only=scope.own_rows_only))
     # A request that started before the consent or the pool changed can save here meanwhile.
     if ledger is not None and not (replayable(ledger, scope.agent_policy) and covered(ctx, ledger)):
         reset_ledger(user_id=ctx.user_id, pin_key=ctx.pin_key)
@@ -1181,7 +1187,8 @@ def _record_and_schedule_recall_persistence(
         scope_user_id=scope.scoped_user_id,
     )
     starts = block_starts(scope.agent_policy, selection.delivery_rows, selection.rendered_ids)
-    sources = RowSources(owners, since, starts, shares)
+    closed_to = closed_by(scope.scoped_user_id, own_rows_only=scope.own_rows_only)
+    sources = RowSources(owners, since, starts, shares, closed_to=closed_to)
     if not pool_holds:
         # The event of a block that a pool change refused keeps no id of any recalled row.
         recall_result = replace(recall_result, rows=[], pool_ids=[], top_relevance=None)
