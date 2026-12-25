@@ -212,7 +212,6 @@ async def _inject_scope(request: RequestStateCarrier, user_id: str) -> ProjectIn
     than one because the state of a project with no row of its own is decided by its NEAREST
     explicitly-set ancestor across both, so an exact-key OFF set alone cannot tell an
     inherited-OFF descendant from an untouched one. Reached ONLY after the master gate passes.
-
     The own-project gate, the saved-block check and the recall scope use it, also with no project.
     """
     scope = getattr(request.state, "_memory_inject_scope", None)
