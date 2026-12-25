@@ -363,7 +363,8 @@ that member. These limits apply:
   project or to no project, also when recall of the project of its rows is off now. The same holds
   for a directory with its own setting on. A new session does not have this limit.
 - `memory_entities` and `memory_graph` check the switch of the project that the call names. A call
-  with no project or with another project does not filter the entities by the switches.
+  with no project or with another project does not filter the entities and relations by
+  the switches.
 - A hop takes the recall switches of the caller from its recall. So a later change counts from the
   next recall. A hop reads the switches of the other members again.
 - The enrichment of new turns reads each project key alone. So it can still store and embed a turn
