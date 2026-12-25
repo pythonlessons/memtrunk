@@ -301,13 +301,17 @@ async def test_only_the_first_sweep_of_a_process_orders_the_line_at_random(sm, m
     assert parked_expiry._restarted
     old = [await _parked_user(sm, f"u{n}", n + 1) for n in range(6)]
     monkeypatch.setattr(enrichment, "_SWEEP_MAX_BATCHES", 1)
-    # With this seed the first place goes to a user that does not have the oldest turn.
-    monkeypatch.setattr(parked_expiry, "_random", random.Random(1))
+    # The smallest of the first 6 numbers of this seed is the fourth one, so *u3* goes first.
+    monkeypatch.setattr(parked_expiry, "_random", random.Random(0))
 
     await parked.sweep(sm)
 
-    assert old[0] in await parked.kept(sm, old)
+    assert await parked.kept(sm, old) == old[:3] + old[4:]
     assert not parked_expiry._restarted
+
+    await parked.sweep(sm)
+
+    assert await parked.kept(sm, old) == old[1:3] + old[4:]
 
 
 @pytest.mark.parametrize("seed", range(3))
@@ -319,8 +323,8 @@ async def test_each_user_is_taken_within_the_bound_of_the_line(
     part gets new old turns before each sweep. The healthy users do not hold the oldest turns.
 
     A sweep has a budget of 6 rows and 60 seconds. A turn takes at most 2 rows. A slow gate read
-    and a failing delete take 25 seconds each. So each sweep takes at least m = 3 users. The line has at most N = 15 users.
-    So a user in the line is taken within ceil(15 / 3) = 5 sweeps."""
+    and a failing delete take 25 seconds each. So each sweep takes at least m = 3 users. The line
+    has at most N = 15 users. So a user in the line is taken within ceil(15 / 3) = 5 sweeps."""
     rng = random.Random(seed)
     kinds = ["healthy"] * 5 + ["failing"] * 3 + ["slow"] * 3 + ["stuck"] * 2 + ["dormant"] * 2
     rng.shuffle(kinds)
