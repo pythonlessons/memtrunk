@@ -465,8 +465,8 @@ async def close_delete(
         await lock_entity_graph(session, user_id, exclusive=True)
     removed = 0
     for user_id in sorted(users):
-        if ids := gone.get(user_id):
-            count, endpoints = await _release(session, user_id, ids)
+        if deleted := gone.get(user_id):
+            count, endpoints = await _release(session, user_id, deleted)
             removed += count
             pending |= endpoints
     # After the relations, so that a deleted relation does not keep its endpoints.
