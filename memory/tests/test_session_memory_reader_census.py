@@ -300,6 +300,7 @@ CLASSIFIED: dict[str, dict[str, tuple[str, ...]]] = {
         "unreconstructable_pending_ids": _PENDING,
         "count_pending_agent_turns": _PENDING,
     },
+    f"{REPOS}digest_backlog.py": {"count_awaiting_consolidation": _WORKING},
     f"{REPOS}unread_turns.py": {
         "placed_turns": _VECTORS,
         "loose_places": _VECTORS,
@@ -326,7 +327,6 @@ CLASSIFIED: dict[str, dict[str, tuple[str, ...]]] = {
             "_KNOWLEDGE_TIER",
         ),
         "embed_backlog": ("counter-or-admin", "global worker backlog, not user data"),
-        "awaiting_consolidation_by_project": _WORKING,
         "_entity_ids_in_project": ("counter-or-admin", "entity ids; a hidden row owns no mention"),
     },
     "memtrunk_benchmarks/_common.py": {
