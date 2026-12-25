@@ -124,7 +124,7 @@ from .share_check import (
     shares_of,
 )
 from .seeded_event import _persist_seeded_event
-from .share_scope import _expand_share_scope, asks_own_rows
+from .share_scope import _expand_share_scope
 from .subagent_recall import SubagentRecall, resolve_subagent_recall
 
 
@@ -377,7 +377,7 @@ class _RecallScope(NamedTuple):
 
 
 async def _recall_scope(
-    request: RequestStateCarrier, user_id: str, project: str | None
+    request: RequestStateCarrier, user_id: str, project: str | None, own_rows_only: bool = False
 ) -> _RecallScope:
     """Resolve this request's recall scope. Every branch is fail-open.
 
@@ -418,8 +418,10 @@ async def _recall_scope(
         request, user_id, link_expanded, effective_project=effective_project
     )
     share_authorized: dict[str, frozenset[str]] = {}
-    scoped_user_id = await _expand_share_scope(
-        request, user_id, effective_project, share_authorized
+    scoped_user_id = (
+        user_id
+        if own_rows_only
+        else await _expand_share_scope(request, user_id, effective_project, share_authorized)
     )
     if share_authorized:
         own_keys = frozenset(
@@ -438,7 +440,7 @@ async def _recall_scope(
         await _suppression_scope(request, user_id),
         share_authorized,
         await request_agent_policy(request, user_id),
-        asks_own_rows(request),
+        own_rows_only,
     )
 
 
@@ -721,6 +723,8 @@ def _ledger_memory(
         return None
     if seen_ids is None:
         seen_ids = ledger.seen_ids if ledger is not None else set(result_ids)
+    # Another request of the session can add ids of other members to the set of the ledger.
+    seen_ids = set(seen_ids) if scope.own_rows_only else seen_ids
     loop = (
         build_loop_context(
             scope,
@@ -862,7 +866,6 @@ async def _check_recall_gates_and_fork_replay(
     arm_memory_search_tool(eligible=False, loop_reading_on=False)
     # A host can build twice on one request, and the pool can change between the two.
     request.state._memory_share_scope = None
-    request.state._memory_own_rows_only = own_rows_only
     if not (memory_injection_enabled() and user_id and _memory_opt_in(request)):
         return False, None
     if await open_principal(request, user_id, local_fail_open=True) is None:
@@ -1431,7 +1434,7 @@ async def _build_recalled_memory(
         messages=messages,
         policy=await request_agent_policy(request, user_id),
     )
-    ledger_ctx = await checked_context(request, ledger_ctx)
+    ledger_ctx = await checked_context(request, ledger_ctx, own_rows_only)
     raw_query = get_query_text()
     if not raw_query and ledger_ctx is None and not mechanism_note_armed():
         return None
@@ -1445,12 +1448,12 @@ async def _build_recalled_memory(
                 if not mechanism_note_armed():
                     return None
                 return _note_only_memory(
-                    await _recall_scope(request, user_id, project),
+                    await _recall_scope(request, user_id, project, own_rows_only),
                     exclude_session_id=attribution_session_id,
                     requester_agent_id=requester_agent_id,
                     agent_scoped_readmit=_agent_scoped_readmit(requester_agent_id, subagent_recall),
                 )
-            replay_scope = await _recall_scope(request, user_id, project)
+            replay_scope = await _recall_scope(request, user_id, project, own_rows_only)
             if (
                 ledger_ctx.seeded
                 and (seeded_ledger := ledger_ctx.ledger) is not None
@@ -1486,7 +1489,7 @@ async def _build_recalled_memory(
                 recall_completed=False,
             )
         with recall_timing.stage(recall_timing.SCOPE):
-            scope = await _recall_scope(request, user_id, project)
+            scope = await _recall_scope(request, user_id, project, own_rows_only)
         start = time.perf_counter()
         request_now = now_iso()
         outcome = await _execute_scoped_recall(
@@ -1869,7 +1872,6 @@ async def execute_mcp_recall(
     """
     since = ledger_erase.erase_number()
     carrier = SimpleNamespace(state=SimpleNamespace(proxy_user_id=user_id))
-    carrier.state._memory_own_rows_only = own_rows_only
     empty = _mcp_empty(project=project, own_rows_only=own_rows_only)
     if await open_principal(carrier, user_id, local_fail_open=True) is None:
         return empty
@@ -1878,7 +1880,7 @@ async def execute_mcp_recall(
     query_text, question_type = build_recall_query(query)
     if not query_text:
         return empty
-    scope = await _recall_scope(carrier, user_id, project)
+    scope = await _recall_scope(carrier, user_id, project, own_rows_only)
     request_now = now_iso()
     kept: list[dict[str, Any]] | None = None
     pack_order = False

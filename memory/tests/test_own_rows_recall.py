@@ -18,8 +18,8 @@ from sqlalchemy import event
 
 from memtrunk_memory import api, mcp_server
 from memtrunk_memory.admin import mcp
+from memtrunk_memory.injection import erase_marks, recall_injection
 from memtrunk_memory.injection import ledger as ledger_module
-from memtrunk_memory.injection import recall_injection
 from memtrunk_memory.shared import knob_store
 from memtrunk_memory.shared.memory_service_wire import RecallServiceResponse
 from tests import own_rows_scenarios
@@ -29,6 +29,7 @@ from tests.project_pool_support import (
     FIRST,
     ask,
     hop,
+    ids_of,
     layout,  # noqa: F401
     mine,
     saved,
@@ -38,6 +39,7 @@ from tests.project_pool_support import (
     tool_recall,
     tool_text,
 )
+from tests.test_ledger_erase_forms import _Gate
 from tests.test_recall_loop_scope import PROJECT, QUESTION, providers  # noqa: F401
 
 # A test with this mark runs with one project key and with two linked keys.
@@ -308,6 +310,72 @@ def test_the_tool_lists_the_option():
     (recall,) = [tool for tool in mcp.tool_definitions() if tool["name"] == "memory_recall"]
 
     assert recall["inputSchema"]["properties"]["own_rows_only"]["type"] == "boolean"
+
+
+# Two builds of one request.
+
+
+def _text(built: Any) -> str:
+    return (built.block or "") + "".join(entry.text for entry in built.replay)
+
+
+# Where the first build waits. Without a pin there is no ledger. With one, the first build must
+# already hold its ledger context, or the second one finds the saved block of the first.
+_HOLDS = {
+    "no-ledger": (None, recall_injection, "_check_recall_gates_and_fork_replay"),
+    "ledger": ("pin", erase_marks, "read"),
+}
+
+
+@pytest.mark.parametrize("own_first", [True, False], ids=["own_waits", "pooled_waits"])
+@pytest.mark.parametrize("hold", _HOLDS)
+async def test_two_builds_of_one_request_keep_their_own_option(
+    db_session, monkeypatch, hold, own_first
+):
+    await setup(db_session)
+    pin_key, module, name = _HOLDS[hold]
+    real = getattr(module, name)
+    gate = _Gate(monkeypatch, module, name)
+    carrier, second = _carrier(), []
+
+    async def run_second() -> None:
+        monkeypatch.setattr(module, name, real)
+        second.append(await _build(carrier, pin_key=pin_key, own_rows_only=not own_first))
+
+    first = await gate.run(_build(carrier, pin_key=pin_key, own_rows_only=own_first), run_second)
+    own, pooled = (first, second[0]) if own_first else (second[0], first)
+
+    assert mine(_text(own)) and not theirs(_text(own))
+    assert own.loop.user_id == BOB and own.loop.pool_project is None
+    assert own.loop.seen_ids and not own.loop.seen_ids & await ids_of(ANN)
+    assert theirs(_text(pooled))
+    assert pooled.loop.user_id == [BOB, ANN] and pooled.loop.pool_project == PROJECT
+
+
+async def test_only_a_pooled_build_shares_the_seen_ids_of_the_ledger(db_session):
+    await setup(db_session)
+
+    own = await _build(_carrier(), pin_key="own", own_rows_only=True)
+    pooled = await _build(_carrier(), pin_key="pooled")
+
+    # A hop of an in-process host records its ids by growing this set.
+    assert pooled.loop.seen_ids is ledger_module.peek_ledger(user_id=BOB, pin_key="pooled").seen_ids
+    stored = ledger_module.peek_ledger(user_id=BOB, pin_key="own").seen_ids
+    assert own.loop.seen_ids == stored and own.loop.seen_ids is not stored
+
+
+@pytest.mark.parametrize("request_over", [{}, {"pin_key": None}], ids=["ledger", "no-ledger"])
+async def test_a_request_with_no_search_keeps_the_hop_of_its_own_rows(db_session, request_over):
+    await setup(db_session)
+
+    own = await ask(query_text="", own_rows_only=True, **request_over)
+    pooled = await ask(pin="other", query_text="", **request_over)
+
+    assert own.loop is not None and pooled.loop is not None
+    assert own.loop["user_id"] == BOB and "pool_project" not in own.loop
+    assert pooled.loop["user_id"] == [BOB, ANN]
+    rendered = (await hop(own, pin=None)).rendered or ""
+    assert mine(rendered) and not theirs(rendered)
 
 
 # The database statements.

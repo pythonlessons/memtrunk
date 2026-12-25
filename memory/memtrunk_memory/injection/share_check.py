@@ -21,7 +21,7 @@ from ..shared.runtime_config import bool_setting, get_settings
 from . import erase_marks
 from .ledger import LedgerEntry, SessionLedger, reset_ledger
 from .ledger_erase import ShareRecord, block_rows, row_users
-from .share_scope import _expand_share_scope, asks_own_rows
+from .share_scope import _expand_share_scope
 
 if TYPE_CHECKING:
     from .recall_injection import _LedgerContext, _RecallScope, _RenderedSelection
@@ -153,14 +153,14 @@ def _dropped(ctx: _LedgerContext) -> _LedgerContext:
 
 
 async def checked_context(
-    request: RequestStateCarrier, ctx: _LedgerContext | None
+    request: RequestStateCarrier, ctx: _LedgerContext | None, own_rows_only: bool
 ) -> _LedgerContext | None:
     """*ctx* with the erase marks of the request and its saved block checked. A block that fails
     is dropped, so the request runs its own recall. None when the marks cannot be read, so that
     the request saves no block. Call it before the first read of memory rows."""
     if ctx is None:
         return None
-    ctx = replace(ctx, marks=await erase_marks.read(), own_rows_only=asks_own_rows(request))
+    ctx = replace(ctx, marks=await erase_marks.read(), own_rows_only=own_rows_only)
     if ctx.marks == erase_marks.FAILED:
         _dropped(ctx)
         return None

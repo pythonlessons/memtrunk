@@ -32,7 +32,7 @@ def _long_row(marker: str, *, user_id: str, match: int, age_seconds: int) -> dic
     return row | {"content": f"{f'{QUESTION} ' * match}note zq-{marker} {_PADDING}"}
 
 
-async def _seed_pool() -> None:
+async def seed_pool() -> None:
     rows = [_long_row(m, user_id=ANN, match=4, age_seconds=-60) for m in sorted(THEIR_ROWS)]
     rows += [_long_row(m, user_id=BOB, match=1, age_seconds=-86400) for m in sorted(OWN_ROWS)]
     async with get_memory_sessionmaker()() as session:
@@ -52,7 +52,7 @@ async def _block_recall(**request: Any) -> tuple[dict[str, Any], list[int]]:
 
 
 async def an_own_rows_recall_equals_one_outside_a_pool(monkeypatch: pytest.MonkeyPatch) -> None:
-    await _seed_pool()
+    await seed_pool()
     now = iso_after_seconds(0)
     monkeypatch.setattr(recall_injection, "now_iso", lambda: now)
 
