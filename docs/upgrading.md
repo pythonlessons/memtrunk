@@ -54,6 +54,15 @@ This page lists the changes that need action when you upgrade.
   memory with each other. The manual join answers them with status 400, so a program that shows a
   sharing switch must show the error text or hide the switch. See
   [Project sharing](../memory/README.md#project-sharing). No migration is necessary.
+- **Each delete now changes the entity graph.** A project delete now removes the relations of the
+  deleted digests, as the session erase does. The retention sweep, the sync of a knowledge document
+  and the purge of hidden rows follow the same rule. A kept entity takes the times of its remaining
+  memories. See [The entity graph](../memory/README.md#the-entity-graph). No migration is necessary.
+  - Rows that an earlier delete left stay. To count them, run `memtrunk-memory entities prune`. Add
+    `--delete` to remove them. See [Remove old graph rows](../memory/README.md#remove-old-graph-rows).
+- **The graph lock of PostgreSQL covers one user.** An old process and a new process use different
+  lock keys, so they do not wait for each other. Stop each old process before you start the new
+  version.
 - **A restated fact of another session is a row of its own.** The row has the new tier `restated`.
   No migration is necessary, and rows that exist do not change. See
   [Facts and sessions](../memory/README.md#facts-and-sessions).
@@ -178,6 +187,9 @@ This page lists the changes that need action when you upgrade.
 - **The secret scrub covers more text.** New digests, facts, procedures, roll-ups, agent reports and
   graph names can show `***redacted***`. Rows that are already stored do not change. See
   [Secrets in stored memories](how-it-works.md#secrets-in-stored-memories).
+- **A replayed turn with an encoded secret can be stored a second time.** A turn without a `turn_id`
+  that holds a secret behind an encoded border gets a new dedup key, because the key hashes the
+  scrubbed text. A replay of such a turn from before the upgrade is stored a second time.
 
 ## Local engine and hooks
 

@@ -29,7 +29,7 @@ from ..shared.models import (
 )
 from . import agent_report, memory_injection_query, restatement, subagent_turn_fact_run
 from .erase_guard import lock_for_erase
-from .graph import delete_mentions, reconcile_entities, release_relations
+from .graph import close_delete, delete_mentions
 from .id_sets import id_select, plan_with_values
 from .label_stat import MEMORY_SCOPE_KINDS
 from .session_lineage import SessionErasureConflict, closure
@@ -350,8 +350,7 @@ async def remove(
     )
     if extensions.get_erasure() is not None:
         counts[UsefulnessToolExcerpt.__tablename__] = excerpts
-    # Last, because both graph steps take the exclusive graph lock. See repositories/graph.py.
-    counts["memory_relation"], endpoints = await release_relations(session, user_id, doomed)
-    # After the relations, so that a deleted relation does not keep its endpoints.
-    await reconcile_entities(session, touched | endpoints)
+    # Last, because it takes the exclusive graph lock. See repositories/graph.py. No call to the
+    # erasure provider may come after it, so that no add-on code runs while the lock is held.
+    counts["memory_relation"] = await close_delete(session, {user_id: doomed}, touched)
     return counts

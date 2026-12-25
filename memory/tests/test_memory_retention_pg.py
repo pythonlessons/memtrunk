@@ -520,8 +520,7 @@ async def test_an_erase_waits_for_a_writer_that_checked_its_sources_on_postgresq
 
     assert waited == [True]
     assert stored > 0
-    kept = (worker, kind) == ("digest", "project")
-    assert await race.leaks(erase_bed) == (race.KEPT_BY_A_PROJECT_DELETE if kept else [])
+    assert await race.leaks(erase_bed) == []
     assert await _count(erase_bed, SessionMemory) == 0
 
 
