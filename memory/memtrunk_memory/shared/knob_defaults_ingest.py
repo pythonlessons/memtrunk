@@ -75,7 +75,7 @@ ENRICHMENT_KNOB_DEFAULTS: dict[str, Any] = {
     "memoryEmbedderAuthToken": "",
     # N-endpoint priority failover: ordered [{"url": ..., "authToken": ...}, ...].
     # Empty (default) falls back to memoryEmbedderUrl/-AuthToken above plus the numbered
-    # MEMORY_EMBEDDER_URL_2/_3 env vars (memory/clients/embedder_client.py:
+    # MEMORY_EMBEDDER_URL_2/_3 env vars (memory/clients/embedder_endpoints.py:
     # effective_embedder_endpoints()). A non-empty array here WINS OUTRIGHT, verbatim, in
     # order — index 0 becomes the new primary, superseding memoryEmbedderUrl entirely
     # rather than merging with it.
@@ -106,7 +106,7 @@ DOC_CAPTURE_AND_LANE_KNOB_DEFAULTS: dict[str, Any] = {
     # `if threshold > 0`, so a stored 0 is a real "never warn"). memoryEmbedderEnabled is
     # the same bool-over-str-env shape as memoryRerankerEnabled: the stored bool
     # gates and promotes the str env field it shadows, not a field of its own. Resolved
-    # at the read sites (memory/ingestion/enrichment.py, memory/clients/embedder_client.py).
+    # at the read sites (memory/ingestion/enrichment.py, memory/clients/embedder_endpoints.py).
     "memoryReembedStallWarnTicks": None,
     "memoryEmbedderEnabled": None,
     # The enrichment priority lane, same tri-state None (inherit
@@ -123,7 +123,7 @@ DOC_CAPTURE_AND_LANE_KNOB_DEFAULTS: dict[str, Any] = {
 EMBEDDER_PUSH_KNOB_DEFAULTS: dict[str, Any] = {
     # The embedder-onnx-batch-admin knob (with a [1, 8] ceiling): the
     # EMBEDDER's own internal ONNX forward-pass sub-batch size, admin-pushed to
-    # the embedder's POST/DELETE /config (memory/clients/embedder_client.py) —
+    # the embedder's POST/DELETE /config (memory/clients/embedder_control.py) —
     # NOT resolved here at all. Deliberately absent from MEMORY_ENV_SEEDED and outside
     # the knob registry: the real env default (EMBEDDER_ONNX_BATCH_SIZE)
     # lives in the EMBEDDER's own process, invisible to this gateway, so there is

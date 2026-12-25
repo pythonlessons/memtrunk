@@ -12,7 +12,7 @@ from httpx import ConnectError, Response
 
 from memtrunk_memory.clients.embedder_client import probe_embedder_health
 from memtrunk_memory.shared import knob_store
-from tests.test_embedder_health_alert import (  # noqa: F401 (fixtures)
+from tests.embedder_health_alert_support import (  # noqa: F401 (fixtures)
     MIN_KEY,
     URL,
     _events,
