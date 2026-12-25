@@ -34,7 +34,13 @@ Test gate: targeted (2 tests), full suite left to the MR pipeline
 
 **Lesson candidate:** a tracked file must not name a plan file by its path. The hygiene test `test_public_surface_hygiene.py` fails on it. The test gate selection does not pick that test for a change in a Markdown file. The first pipeline run failed on this report, and a later commit fixed it.
 
+**Pipeline record:**
+- One run failed on the hygiene test, because this report named plan files by path.
+- One run failed in `wheel dense smoke` with an empty recall. The cause is not known, and issue 252 records it.
+- This report commit starts a new run. The merge needs every check of that run to pass.
+
 **Follow-ups:**
 | Title | Type | Risk | Autonomy | Evidence (`path:line`) | Dedupe key | Issue |
 |---|---|---|---|---|---|---|
 | The caller deadline test of a waiting recall can fail on a slow runner | debt | LOW | guarded | `memory/tests/test_recall_places.py:386` | `ghcp-dedupe-3256c7a19116` | https://github.com/pythonlessons/memtrunk/issues/247 |
+| The wheel dense smoke can fail with an empty recall | bug | LOW | guarded | `scripts/wheel_smoke.sh:263` | `ghcp-dedupe-410c8cb1b17e` | https://github.com/pythonlessons/memtrunk/issues/252 |
