@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- The storage scrub masks every dot part of a `ghs_` token and some dot parts of other tokens, the rest of a masked value of a key or header, and a long URL password. See [Secrets in stored memories](docs/how-it-works.md#secrets-in-stored-memories).
 - With project sharing, a note of another member shows `~` in place of a home folder path such as `/home/<name>`, `/Users/<name>` or `C:\Users\<name>`. A note of your own and the stored text do not change. See [Project sharing](memory/README.md#project-sharing).
 - Project sharing is off by default. `memoryProjectSharingEnabled` was on by default. A stored value keeps its effect, on or off. See the [upgrade notes](docs/upgrading.md#upgrade-notes).
 - Memory applies the pool rule each time it sends shared memory. A check that fails drops the block. See [Saved recall blocks and erases](memory/README.md#saved-recall-blocks-and-erases).

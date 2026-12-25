@@ -175,7 +175,8 @@ def scrub_secrets_text(text: str) -> str:
 # follows it, so a failed match never backtracks one character at a time. The quoted value is
 # possessive and stops at the next quote of its kind, so no character is in more than one value of
 # that kind. The vendor body is unbounded but its left boundary stops a restart inside the same
-# token run. All stay linear.
+# token run or behind one of its dots. A URL password is unbounded too, and it stops at the "/" of a
+# next URL. All stay linear.
 _HEX32 = rf"(?=[0-9a-fA-F])(?:(?<![0-9a-fA-F])|{_AFTER_ESCAPE})[0-9a-fA-F]{{32}}(?![0-9a-fA-F])"
 _B64URL = r"[A-Za-z0-9_\-]"
 _PEM_HEADER = r"-----BEGIN [A-Z ]{0,30}PRIVATE KEY-----"
@@ -196,14 +197,57 @@ _KV_KEY_NAMES = (
     r"PASSWORD|PASSWD|SECRET_ACCESS_KEY|SECRET_KEY|SECRET|TOKEN|API_KEY|APIKEY|AUTH_TOKEN"
     r"|PRIVATE_KEY|ACCESS_KEY"
 )
+# The scan reads a URL password up to 256 characters. _URL_LEFT hides the rest afterwards, so that
+# every other rule reads a longer one first. It reads three forms: a mask that took the scheme with
+# it, a password that holds a mask or is over 256 characters, and such a long one whose "@" a value
+# inside it took. A password over 256 characters stops at a double quote, so that it does not run
+# through the fields of a JSON text. A list behind a port, as "host:8080,...", is no password.
+_URL_USER_PART = r"://[^:@/\s]{1,128}:"
+_URL_PASSWORD = r"[^@/\s]{1,256}+[^@/\s\x22]*+"
+_URL_LEFT = re.compile(
+    rf"({re.escape(REDACTED)}{_URL_USER_PART}){_URL_PASSWORD}@"
+    rf"|({_URL_USER_PART})(?![0-9]{{1,5}}+[,;])"
+    rf"(?:(?=[^@/\s]{{257}}|[^@/\s]{{0,256}}?{re.escape(REDACTED)}){_URL_PASSWORD}@"
+    rf"|(?=[^@/\s]{{257}})[^@/\s\x22]*{re.escape(REDACTED)})"
+)
 # The left border of a key or header name. An underscore can precede a name.
 _KEY_BOUNDARY = rf"(?:(?<![A-Za-z0-9])|{_AFTER_ESCAPE})"
 # The end of a hidden part that a later pattern needs: the first word of a key block header, and a
 # Basic header with no space behind its separator. The header counts where the Basic pattern reads it.
 _KEPT_END = re.compile(rf"(?:-----BEGIN|{_KEY_BOUNDARY}(?i:Authorization)[=:](?i:Basic))\Z")
 _KEPT_END_LEN = len("Authorization=Basic")
+
+
+def _dot_parts(part: str, whole_shape: str = "") -> str:
+    """The further parts of a token, each behind a dot and matched by *part*. A part that names a key
+    or starts a URL belongs to the text behind the token, and so does a part that *whole_shape*
+    declines."""
+    key = rf"(?i:{_KV_KEY_NAMES}|X-API-KEY|Authorization)(?:\\?[\x22'`])?\s{{0,8}}[=:]"
+    scheme = r"[A-Za-z][A-Za-z0-9\-]{0,14}+://"
+    return rf"(?:\.(?!{key}|{scheme}){whole_shape}{part})*+"
+
+
+# A token part that holds a digit.
+_DIGIT_PART = rf"(?=[A-Za-z_\-]*+[0-9]){_B64URL}++"
+# A whole JWT or dotted hex key that starts somewhere in a run of token characters. A token takes it
+# all when it starts in the first run, and each further one that is joined to it. A part behind a dot
+# in which it starts is left to the rule for that shape, which hides all of it, and the token would
+# take its first part only. The match ends before the last part, so that a next shape in that part
+# is found too.
+_SHAPE_START = (
+    rf"{_B64URL}*?(?:eyJ{_B64URL}{{5,500}}+\.{_B64URL}{{8,500}}+\.(?={_B64URL}{{8}})"
+    r"|(?<![0-9a-fA-F])[0-9a-fA-F]{32}\.(?=[A-Za-z0-9]{16}))"
+)
+_NO_SHAPE = rf"(?!{_SHAPE_START})"
+_TOKEN_RUN_OR_SHAPE = rf"(?:(?:{_SHAPE_START})++{_B64URL}*+|{_B64URL}{{16,}}+)"
+# A ghs_ token can end in a JWT, so it takes every part. A routable glpat- token holds short parts
+# with a digit in each. Behind another prefix a part counts only when it is as long as a token body.
+# So a file extension or a host name mostly stays.
 _VENDOR_TOKEN_PATTERN = re.compile(
-    rf"(?=[gx]){_TOKEN_START}(?:ghp_|gho_|ghu_|ghs_|ghr_|github_pat_|glpat-|xox[abpr]-){_B64URL}{{16,}}"
+    rf"(?=[gx]){_TOKEN_START}(?:ghs_{_B64URL}{{16,}}+{_dot_parts(_B64URL + '++')}"
+    rf"|glpat-{_TOKEN_RUN_OR_SHAPE}{_dot_parts(_DIGIT_PART, _NO_SHAPE)}"
+    rf"|(?:ghp_|gho_|ghu_|ghr_|github_pat_|xox[abpr]-){_TOKEN_RUN_OR_SHAPE}"
+    rf"{_dot_parts(_B64URL + '{16,}+', _NO_SHAPE)})"
 )
 _SECRET_SHAPE_PATTERN = re.compile(
     "|".join(
@@ -294,11 +338,42 @@ _NEXT_KEY_REACH = 16
 _READ_KEY = re.compile(
     rf"(?=(?i:[pstax])){_KEY_BOUNDARY}(?:(?i:{_KV_KEY_NAMES})[=:]|(?i:X-API-KEY):)"
 )
-# A redaction that punctuation follows. A later pass keeps it, so it keeps the text behind it too.
+# A redaction that punctuation follows. The gate keeps such a value, so that the scan reads a next
+# key name in it. _drop_behind_masks then hides the rest of the value.
 _REDACTED_HEAD = re.compile(rf"(?:{re.escape(REDACTED)})++(?:\Z|[.,;&\\])")
 # How far behind the bound of a value the scrub looks for a written break. A longer tail is hidden
 # whole, so that the work stays linear.
 _TAIL_REACH = 1024
+# The separator of a key or header name, an opening quote and the marks that start a value.
+_VALUE_SEP = r"(?:\\?[\x22'`])?\s{0,8}[=:]\s{0,8}"
+_OPEN_QUOTE = r"\\?[\x22'`]"
+_MARKS = rf"(?:{re.escape(REDACTED)})++"
+_MASKED_VALUE = re.compile(
+    rf"(?=(?i:[pstax])){_KEY_BOUNDARY}(?P<name>(?i:{_KV_KEY_NAMES}|X-API-KEY|Authorization))"
+    rf"{_VALUE_SEP}(?P<open>{_OPEN_QUOTE})?{_LEADING_BREAKS.pattern}(?P<mark>{_MARKS})"
+)
+# A next name ends the text behind a mark. Each match of _MASKED_VALUE is such a name too, so no
+# character is read for two marks.
+_NEXT_NAME = (
+    rf"(?=(?i:[pstax])){_KEY_BOUNDARY}(?:(?i:{_KV_KEY_NAMES})(?:{_OPEN_QUOTE})?\s{{0,8}}[=:]"
+    rf"|(?i:X-API-KEY)(?:{_OPEN_QUOTE})?\s{{0,8}}:"
+    r"|(?i:Authorization)\s{0,8}[=:]\s{0,8}(?i:Basic)"
+    rf"|(?i:X-API-KEY|Authorization){_VALUE_SEP}(?:{_OPEN_QUOTE})?{_LEADING_BREAKS.pattern}{_MARKS})"
+)
+_NEXT_NAME_AT = re.compile(_NEXT_NAME)
+# The text behind a mark in a quoted or upper-case value, and in another unquoted value, which a
+# bracket ends.
+_WIDE_REST = re.compile(rf"(?:(?!{_NEXT_NAME})[^\s\x22'`])*+")
+_NARROW_REST = re.compile(rf"(?:(?!{_NEXT_NAME})[^\s\x22'`()\[\]{{}}<>])*+")
+# The start of a further name behind a separator, such as "client_" in "&client_secret=". It stays,
+# so that the mark does not touch the name and a second pass reads the same text.
+_NAME_START = re.compile(r"(?<=[^A-Za-z0-9_\-*])[A-Za-z_\-]{0,32}+\Z")
+# Further assignments, as a URL query has them, each with a value too short to be a secret.
+_SHORT_ASSIGNMENTS = re.compile(
+    rf"(?:[&;,][A-Za-z_\-]{{1,32}}+=[^&=;,.\\]{{0,{_MIN_SHORT_LEN - 1}}}+)++"
+)
+# A URL user in front of a password. The "@host" behind a masked password is no part of it.
+_URL_USER = re.compile(r"://[^:@/\s]{1,128}:\Z")
 
 
 def _character_class_count(value: str) -> int:
@@ -598,11 +673,50 @@ def _scan_shapes(text: str) -> str:
     return "".join(parts)
 
 
+def _length_behind_mask(m: re.Match[str]) -> int:
+    """How much of the text behind a mark in a value belongs to that value. Punctuation at its end
+    stays, and so does text behind white space, a written line break or a next name."""
+    text, end = m.string, m.end()
+    mark, name = m.start("mark"), m["name"]
+    if text.startswith("@", end) and _URL_USER.search(text, max(0, mark - 132), mark):
+        return 0
+    wide = m["open"] or name.isupper() or name.upper() == "X-API-KEY"
+    rest = (_WIDE_REST if wide else _NARROW_REST).match(text, end)
+    part = rest[0] if rest else ""
+    if _NEXT_NAME_AT.match(text, end + len(part)):
+        part = _NAME_START.sub("", part)
+    if cut := _line_end(REDACTED + part):
+        part = part[: cut - len(REDACTED)]
+    part = part.rstrip(",;:.&\\")
+    if _SHORT_ASSIGNMENTS.fullmatch(part) or not any(map(str.isalnum, part.replace(REDACTED, ""))):
+        return 0
+    return len(part)
+
+
+def _drop_behind_masks(text: str) -> str:
+    """Remove the text that a value holds behind a mark. The value is one secret, so a mark over its
+    first part must not keep the rest."""
+    parts: list[str] = []
+    done = 0
+    while m := _MASKED_VALUE.search(text, done):
+        parts.append(text[done : m.end()])
+        done = m.end() + _length_behind_mask(m)
+    parts.append(text[done:])
+    return "".join(parts)
+
+
+def _hide_url_password(m: re.Match[str]) -> str:
+    return f"{m[1] or m[2]}{REDACTED}{'@' if m[0].endswith('@') else ''}"
+
+
 def scrub_secret_shapes(text: str) -> str:
     """Mask non-prefix credential shapes: dotted-hex keys, JWTs, AWS AKIA and ASIA key ids, PEM
     and PGP private key blocks, URL userinfo passwords, KEY=value secrets (any key case, also quoted and JSON
     forms), ``X-API-Key`` values, ``Authorization: Basic`` credentials, proxy-token URL segments
     and vendor token prefixes.
+
+    Behind a mark that starts the value of a key or header name, the rest of that value is hidden
+    too.
 
     A written escape such as ``\\n``, a percent-encoded byte and a terminal color code are a
     border. A secret behind it is found. An unquoted value ends at a written control character.
@@ -640,17 +754,27 @@ def scrub_secret_shapes(text: str) -> str:
       a double quote.
     - A token behind ``Bearer\\u00a0``, ``Bearer\\x0b`` or ``Bearer\\u0020``.
     - A secret that the text states without a key name, when it has no known shape.
+    - Text behind ``, ; &`` or a backslash that follows a token or a key block without a key name.
+    - Behind a dot of a token without a key name, a part under 16 characters and all parts behind
+      it. A ``ghs_`` token takes every part, and a ``glpat-`` token stops at a part without a digit.
+    - Text before a token in a value, when only the token holds the digit that the value needs.
+    - A URL password over 256 characters that starts as a port does, with ``,`` or ``;`` behind it,
+      one with a double quote behind its first 256 characters, and the start of one that holds a
+      key name with its value.
     - The text behind a written line break or tab in an unquoted value, when it does not look like
       a secret.
     - A secret behind an octal escape such as ``\\012``, behind a byte that is percent-encoded two
       times, or behind a terminal code that ends in another letter than ``m`` or ``K``.
 
     The scrub can also hide normal text. For example, it hides the value in
-    ``next_token=page2&limit=100``.
+    ``next_token=page2&limit=100``, and ``,status=accepted`` joined to a masked value.
     """
     if not text:
         return text
-    return _scan_shapes(_scan_tokens(text, _VENDOR_TOKEN_PATTERN))
+    masked = _scan_shapes(_scan_tokens(text, _VENDOR_TOKEN_PATTERN))
+    if "://" in masked:
+        masked = _URL_LEFT.sub(_hide_url_password, masked)
+    return _drop_behind_masks(masked) if REDACTED in masked else masked
 
 
 def scrub_for_storage(text: str) -> str:

@@ -363,8 +363,8 @@ def _lines(*lines: str, escape: str = r"\n") -> str:
         ),
         pytest.param(
             f"TOKEN={REDACTED}{REDACTED};Page2",
-            f"TOKEN={REDACTED}{REDACTED};Page2",
-            id="two-marks-stay",
+            f"TOKEN={REDACTED}{REDACTED}",
+            id="two-marks-hide-the-rest",
         ),
         pytest.param(
             "TOKEN=\\u2028" + REDACTED + REDACTED,
