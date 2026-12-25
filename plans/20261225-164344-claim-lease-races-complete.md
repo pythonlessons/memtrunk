@@ -50,7 +50,7 @@ The test run used commit `7586dfb`. A later commit changed only `CHANGELOG.md` a
 | A replaced worker can mark a new claim as done | bug | LOW | guarded | `memory/memtrunk_memory/repositories/consolidation_jobs.py:343` | `memory/memtrunk_memory/repositories/consolidation_jobs.py` | not filed: already tracked in https://github.com/pythonlessons/memtrunk/issues/225 |
 | An erase or purge can leave a progress row until the prune | debt | LOW | guarded | `memory/memtrunk_memory/repositories/session_erasure.py:313` | `memory/memtrunk_memory/repositories/session_erasure.py` | not filed: the prune removes the row |
 
-**`.project/` updates:** none. The project has no `.project/` folder.
+**Knowledge base updates:** none. The project has no knowledge base folder.
 
 **Lessons candidate:** `memory/tests/test_digest_queue_pg.py` does not run in CI. Issue https://github.com/pythonlessons/memtrunk/issues/230 tracks it.
 
