@@ -33,6 +33,8 @@ def _health_after_load(url: str) -> dict[str, Any]:
     deadline, waiting = time.monotonic() + _LOAD_WAIT_LIMIT_SEC, False
     while True:
         health = httpx.get(f"{url}/healthz", timeout=_HTTP_TIMEOUT_SEC).json()
+        if not isinstance(health, dict):
+            raise BenchmarkError("the /healthz answer of the embedder service is not a JSON object")
         state = health.get("embedderState")
         if health.get("embedder") or state not in ("loading", "failed"):
             return health
