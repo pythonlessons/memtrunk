@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from memtrunk_memory.ingestion import enrichment, parked_expiry
+from memtrunk_memory.ingestion import enrichment, parked_expiry, scope_expiry, sweep_line
 from memtrunk_memory.repositories import parked_turns, session_memory
 from memtrunk_memory.shared.platform.logs import logger
 from tests import parked_expiry_support as parked
@@ -57,8 +57,8 @@ def _clock(monkeypatch) -> list[float]:
     """A time that only the test moves, for the sweep and for the shares."""
     now = [0.0]
     fake = SimpleNamespace(monotonic=lambda: now[0])
-    monkeypatch.setattr(enrichment, "time", fake)
-    monkeypatch.setattr(parked_expiry, "time", fake)
+    for module in (enrichment, parked_expiry, scope_expiry, sweep_line):
+        monkeypatch.setattr(module, "time", fake)
     return now
 
 
@@ -303,7 +303,8 @@ async def test_the_deadline_ends_a_sweep_of_batches_that_delete_nothing(
     await parked.settings("active-days")
     ticks = iter(range(0, 10_000, 100))
     monkeypatch.setattr(enrichment, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
-    monkeypatch.setattr(enrichment, "_SWEEP_MAX_SECONDS", 250.0)
+    # One pair runs in the half of the time of the first step, and one in the last step.
+    monkeypatch.setattr(enrichment, "_SWEEP_MAX_SECONDS", 350.0)
     rows = _normal_deletes(monkeypatch)
 
     assert await parked.sweep(sm) == 0

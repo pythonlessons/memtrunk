@@ -15,7 +15,7 @@ from functools import partial
 from types import SimpleNamespace
 from typing import Any
 
-from memtrunk_memory.ingestion import enrichment, parked_expiry
+from memtrunk_memory.ingestion import enrichment, parked_expiry, sweep_line
 from memtrunk_memory.repositories import parked_turns
 
 # How often each kind of user comes. A read or a delete of some kinds fails or is slow.
@@ -63,20 +63,21 @@ class _World:
         self.now = 0.0
         self.born = 0
         self.line: dict[str, int] = {}
-        real_line = parked_expiry._line
+        real_order = parked_expiry._line.order
 
-        def line(users: list[Any], **kwargs: Any) -> Any:
-            queue = real_line(users, **kwargs)
-            self.line = dict(parked_expiry._waiting)
+        def order(ranks: Any, **kwargs: Any) -> Any:
+            queue = real_order(ranks, **kwargs)
+            self.line = dict(parked_expiry._line.waiting)
             return queue
 
         clock = SimpleNamespace(monotonic=lambda: self.now)
         monkeypatch.setattr(enrichment, "time", clock)
         monkeypatch.setattr(parked_expiry, "time", clock)
+        monkeypatch.setattr(sweep_line, "time", clock)
         monkeypatch.setattr(enrichment, "touch_heartbeat", lambda *_args: None)
         monkeypatch.setattr(parked_expiry.logger, "warn", lambda *_args, **_kwargs: None)
         monkeypatch.setattr(parked_expiry, "_USER_BATCHES", 2)
-        monkeypatch.setattr(parked_expiry, "_line", line)
+        monkeypatch.setattr(parked_expiry._line, "order", order)
         monkeypatch.setattr(parked_expiry, "_wake_open", self.wake)
         monkeypatch.setattr(parked_expiry, "read_expiry_scope", self.scope)
         monkeypatch.setattr(parked_turns, "old_parked_turns", self.old_read)
@@ -138,20 +139,21 @@ class _World:
         return taken
 
     async def sweep(self, budget: Any, limit: int) -> None:
-        try:
-            await parked_expiry.expire_parked_turns(
-                _Session,
-                drain=partial(enrichment._drain_batches, _Session, budget),
-                lasts=budget.allows_batch,
-                cutoff_of=lambda scope: None if scope[1] == "/dormant" else "2021",
-                latest_cutoff_iso="2021",
-                grace_cutoff_iso=None,
-                archive=False,
-                limit=limit,
-                deadline=budget.deadline,
-            )
-        except Failure:
-            pass
+        errors: list[Exception] = []
+        await parked_expiry.expire_parked_turns(
+            _Session,
+            drain=partial(enrichment._drain_batches, _Session, budget),
+            lasts=budget.allows_batch,
+            cutoff_of=lambda scope: None if scope[1] == "/dormant" else "2021",
+            latest_cutoff_iso="2021",
+            grace_cutoff_iso=None,
+            archive=False,
+            limit=limit,
+            deadline=budget.deadline,
+            errors=errors,
+            normal_done=True,
+        )
+        assert all(isinstance(error, Failure) for error in errors)
 
 
 async def test_each_user_leaves_the_line_within_the_bound(monkeypatch) -> None:
@@ -161,7 +163,7 @@ async def test_each_user_leaves_the_line_within_the_bound(monkeypatch) -> None:
     for seed in range(12):
         rng = random.Random(seed)
         parked_expiry.reset_for_testing(restarted=rng.random() < 0.3)
-        monkeypatch.setattr(parked_expiry, "_random", random.Random(seed))
+        monkeypatch.setattr(parked_expiry._line, "random", random.Random(seed))
         world.users.clear()
         waiting: dict[str, _Waiter] = {}
         for _ in range(rng.randint(2, 30)):
@@ -182,7 +184,7 @@ async def test_each_user_leaves_the_line_within_the_bound(monkeypatch) -> None:
 
             await world.sweep(budget, limit)
 
-            took = set(world.line) - set(parked_expiry._waiting)
+            took = set(world.line) - set(parked_expiry._line.waiting)
             waiting = {name: entry for name, entry in waiting.items() if name in world.line}
             for user_id in world.line:
                 entry = waiting.setdefault(user_id, _Waiter(len(world.line)))

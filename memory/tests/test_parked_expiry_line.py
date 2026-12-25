@@ -180,14 +180,14 @@ async def test_the_line_holds_no_user_when_nothing_can_expire(sm, monkeypatch) -
     await parked.settings()
     monkeypatch.setattr(enrichment, "_SWEEP_MAX_BATCHES", 1)
     await parked.sweep(sm)
-    assert set(parked_expiry._waiting) == {"b"}
+    assert set(parked_expiry._line.waiting) == {"b"}
     monkeypatch.undo()
     # No scope has two active days, so no scope has a cutoff.
     await parked.settings("active-days")
 
     await parked.sweep(sm)
 
-    assert parked_expiry._waiting == {}
+    assert parked_expiry._line.waiting == {}
 
 
 @pytest.mark.parametrize("broken_count", [5, 9, 10])
@@ -278,7 +278,7 @@ async def test_with_a_restart_before_each_sweep_each_user_still_has_a_chance(
         await _parked_user(sm, user, day)
     await parked.settings()
     monkeypatch.setattr(enrichment, "_SWEEP_MAX_BATCHES", 1)
-    monkeypatch.setattr(parked_expiry, "_random", random.Random(7))
+    monkeypatch.setattr(parked_expiry._line, "random", random.Random(7))
     served: list[str] = []
 
     for number in range(30):
@@ -298,16 +298,16 @@ async def test_only_the_first_sweep_of_a_process_orders_the_line_at_random(sm, m
     await parked.settings()
     parked_expiry.reset_for_testing(restarted=True)
     await parked.sweep(sm)
-    assert parked_expiry._restarted
+    assert parked_expiry._line.restarted
     old = [await _parked_user(sm, f"u{n}", n + 1) for n in range(6)]
     monkeypatch.setattr(enrichment, "_SWEEP_MAX_BATCHES", 1)
     # The smallest of the first 6 numbers of this seed is the fourth one, so *u3* goes first.
-    monkeypatch.setattr(parked_expiry, "_random", random.Random(0))
+    monkeypatch.setattr(parked_expiry._line, "random", random.Random(0))
 
     await parked.sweep(sm)
 
     assert await parked.kept(sm, old) == old[:3] + old[4:]
-    assert not parked_expiry._restarted
+    assert not parked_expiry._line.restarted
 
     await parked.sweep(sm)
 
@@ -335,7 +335,7 @@ async def test_a_first_sweep_with_no_time_leaves_the_random_order_to_the_next_on
         assert await parked.sweep(sm) == 0
     assert await parked.kept(sm, old) == old
     # The smallest of the first 6 numbers of this seed is the fourth one, so *u3* goes first.
-    monkeypatch.setattr(parked_expiry, "_random", random.Random(0))
+    monkeypatch.setattr(parked_expiry._line, "random", random.Random(0))
 
     assert await parked.sweep(sm) == 1
 
@@ -430,11 +430,11 @@ async def test_each_user_is_taken_within_the_bound_of_the_line(
         for user in rng.sample(sorted(users), 6):
             if users[user] != "dormant":
                 await _turn(sm, user, 10 + number)
-        in_line = set(parked_expiry._waiting)
+        in_line = set(parked_expiry._line.waiting)
         taken.clear()
         await _sweep(sm)
         assert len(set(taken)) >= 3
-        in_line |= set(parked_expiry._waiting) | set(taken)
+        in_line |= set(parked_expiry._line.waiting) | set(taken)
         for user in in_line:
             waited[user] = 0 if user in taken else waited.get(user, 0) + 1
             assert waited[user] < 5, (user, users[user], number)

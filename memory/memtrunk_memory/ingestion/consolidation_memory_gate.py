@@ -37,7 +37,12 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..repositories import principals
 from ..repositories.erase_guard import begin_write
-from ..shared.memory_state import admin_value, deep_root_default, deep_state
+from ..shared.memory_state import (
+    admin_value,
+    blocks_consolidation,
+    deep_root_default,
+    deep_state,
+)
 from ..shared.platform.logs import logger
 from ..shared.linked_sets import resolve_linked_sets, switch_reader
 from ..shared.runtime_config import get_settings
@@ -63,7 +68,9 @@ class DeepScope(NamedTuple):
     ADMIN Deep default (the fallback of a project with no explicit ancestor), lowered by the user's
     own global off; ``forbidden`` is an admin Deep FORBID, which overrides even an explicit project
     ON. ``links`` is the path key to git key map of the user. ``self_off_default`` is True when the
-    ADMIN Deep default is ON and the user's own global off lowers it. The defaulted tail keeps a bare
+    ADMIN Deep default is ON and the user's own global off lowers it. ``hard_off`` is True when
+    memory is hard off for the user, an admin Deep FORBID included. ``mirrored`` is True when the
+    scope holds the verdict of a mirror row, so never in local mode. The defaulted tail keeps a bare
     ``(enabled, disabled)`` pair a valid cache entry, so ``DeepScope(*entry)`` reads both."""
 
     enabled: set[str]
@@ -72,6 +79,8 @@ class DeepScope(NamedTuple):
     forbidden: bool = False
     links: Mapping[str, str] = MappingProxyType({})
     self_off_default: bool = False
+    hard_off: bool = False
+    mirrored: bool = False
 
     def expires(self, project: str | None) -> bool:
         """Whether the waiting turns of *project* may expire: the gate is closed, and not only by
@@ -100,21 +109,17 @@ DeepGateCache = dict[str, tuple[Any, ...]]
 
 
 async def load_deep_scope(session: AsyncSession, user_id: str) -> DeepScope:
-    """The user's explicit Deep sets, their links and their user-level Deep verdict, in one session.
+    """The user's explicit Deep sets, their links and their user-level verdict, in one session.
 
-    The links hold in both modes. The verdict is read only in multi-tenant mode and only for a user
-    with a mirror row (the evaluation harness mints ids with none), so local mode and no-row ids
-    see the explicit sets and the links. Only an admin FORBID is carried as ``forbidden``: a
-    platform hard off (org off, admin memory off, ...) is ``memory_off_verdict``'s, released before
-    the project gate runs.
+    It runs two statements. One reads the principal row one time, with its org. The other reads the
+    project switches. The links hold in both modes. The verdict is read only in multi-tenant mode
+    and only for a user with a mirror row (the evaluation harness mints ids with none), so local
+    mode and no-row ids see the explicit sets and the links.
     """
-    enabled = await principals.get_deep_memory_enabled_projects(session, user_id)
-    disabled = await principals.get_deep_memory_disabled_projects(session, user_id)
-    links = await principals.get_links(session, user_id)
-    if (
-        not get_settings().auth_enabled
-        or (gate := (await principals.get_gate_inputs(session, [user_id])).get(user_id)) is None
-    ):
+    gate = (await principals.get_gate_inputs(session, [user_id])).get(user_id)
+    enabled, disabled = await principals.get_deep_memory_switches(session, user_id)
+    links = gate["links"] if gate else {}
+    if gate is None or not get_settings().auth_enabled:
         return DeepScope(enabled, disabled, links=links)
     state = deep_state(gate)
     return DeepScope(
@@ -125,6 +130,8 @@ async def load_deep_scope(session: AsyncSession, user_id: str) -> DeepScope:
         links,
         state.reason == "user_off"
         and admin_value("deep", gate["user"]["memoryGrants"], gate["org_defaults"]).state == "on",
+        hard_off=blocks_consolidation(state),
+        mirrored=True,
     )
 
 
@@ -165,10 +172,8 @@ async def read_deep_scope(
     if lock:
         await begin_write(session)
         await principals.lock_gate_rows(session, user_id)
-    if get_settings().auth_enabled and await principals.hard_off_user_ids(session, [user_id]):
-        return None
     scope = await load_deep_scope(session, user_id)
-    return None if scope.forbidden else scope
+    return None if scope.hard_off else scope
 
 
 async def read_expiry_scope(session: AsyncSession, user_id: str) -> DeepScope | None:
@@ -179,7 +184,7 @@ async def read_expiry_scope(session: AsyncSession, user_id: str) -> DeepScope | 
     scope = await read_deep_scope(session, user_id)
     if scope is None or not get_settings().auth_enabled:
         return scope
-    return scope if await principals.get_gate_inputs(session, [user_id]) else None
+    return scope if scope.mirrored else None
 
 
 async def require_memory_on(

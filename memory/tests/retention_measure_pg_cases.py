@@ -81,18 +81,70 @@ async def test_measure_the_retention_sweep_on_postgresql(pg_sessionmaker, monkey
         }
         return values | extra
 
-    # Part A: 200 pairs whose old turns no digest covers, and 100 pairs whose old turns one does.
-    await configure("active-days")
-    rows = []
-    for number in range(300):
+    def pair_rows(number: int) -> list[dict]:
+        """The turns of pair *number*. From 200 on, a digest covers the old ones."""
         covered = number >= 200
         user, project = f"u{number % 60:02d}", f"/work/project-{number:03d}"
         old = {"tier": "episodic", "consolidatedAt": _stamp(29)} if covered else {}
-        rows += [row(user, f"s{number}-{n % 4}", project, 30 + n % 2, **old) for n in range(40)]
-        rows += [row(user, f"s{number}-new", project, day) for day in range(7)]
+        found = [row(user, f"s{number}-{n % 4}", project, 30 + n % 2, **old) for n in range(40)]
+        found += [row(user, f"s{number}-new", project, day) for day in range(7)]
         if covered:
             digest = {"role": "summary", "tier": "episodic"}
-            rows += [row(user, f"s{number}-{n}", project, 29, **digest) for n in range(4)]
+            found += [row(user, f"s{number}-{n}", project, 29, **digest) for n in range(4)]
+        return found
+
+    def parked_rows(user: str, project: str) -> list[dict]:
+        """Twenty old turns of the parked session of *user*. Half of them have no project."""
+        session_id = f"s-{user}"
+        return [row(user, session_id, project, 31) for _ in range(10)] + [
+            row(user, session_id, None, 30) for _ in range(10)
+        ]
+
+    async def park(projects: dict[str, str]) -> None:
+        """For each user of *projects*, the mirror rows of one org, the closed project and the
+        parked job."""
+        stamp = _stamp(40)
+        async with pg_sessionmaker() as session, session.begin():
+            for model in (
+                ConsolidationJob,
+                MemoryPrincipalProject,
+                MemoryPrincipal,
+                MemoryPrincipalOrg,
+            ):
+                await session.execute(delete(model))
+            session.add(
+                MemoryPrincipalOrg(orgId="org-1", memoryEnabled=True, active=True, syncedAt=stamp)
+            )
+            for user, project in projects.items():
+                session.add(
+                    MemoryPrincipal(
+                        userId=user,
+                        orgId="org-1",
+                        enabled=True,
+                        memoryEnabled=True,
+                        memorySelfEnabled=True,
+                        memoryAdminEnabled=True,
+                        syncedAt=stamp,
+                    )
+                )
+                session.add(
+                    MemoryPrincipalProject(userId=user, project=project, deepMemoryDisabled=True)
+                )
+                session.add(
+                    ConsolidationJob(
+                        userId=user,
+                        sessionId=f"s-{user}",
+                        status="pending",
+                        lastDeferReason="gate_off",
+                        nextAttemptAt="2999-01-01T00:00:00.000Z",
+                        createdAt=stamp,
+                        updatedAt=stamp,
+                    )
+                )
+
+    # Part A: 200 pairs whose old turns no digest covers, and 100 pairs whose old turns one does.
+    await configure("active-days")
+    rows = [turn for number in range(300) for turn in pair_rows(number)]
     await store(rows)
 
     cutoff_reads: list[tuple[int, int, float]] = []
@@ -136,43 +188,8 @@ async def test_measure_the_retention_sweep_on_postgresql(pg_sessionmaker, monkey
     get_memory_settings.cache_clear()
     await configure("calendar-days")
     users = [f"m{n:03d}" for n in range(100)]
-    async with pg_sessionmaker() as session, session.begin():
-        stamp = _stamp(40)
-        session.add(
-            MemoryPrincipalOrg(orgId="org-1", memoryEnabled=True, active=True, syncedAt=stamp)
-        )
-        for user in users:
-            session.add(
-                MemoryPrincipal(
-                    userId=user,
-                    orgId="org-1",
-                    enabled=True,
-                    memoryEnabled=True,
-                    memorySelfEnabled=True,
-                    memoryAdminEnabled=True,
-                    syncedAt=stamp,
-                )
-            )
-            session.add(
-                MemoryPrincipalProject(
-                    userId=user, project="/work/project-a", deepMemoryDisabled=True
-                )
-            )
-            session.add(
-                ConsolidationJob(
-                    userId=user,
-                    sessionId=f"s-{user}",
-                    status="pending",
-                    lastDeferReason="gate_off",
-                    nextAttemptAt="2999-01-01T00:00:00.000Z",
-                    createdAt=stamp,
-                    updatedAt=stamp,
-                )
-            )
-    await store(
-        [row(user, f"s-{user}", "/work/project-a", 31) for user in users for _ in range(10)]
-        + [row(user, f"s-{user}", None, 30) for user in users for _ in range(10)]
-    )
+    await park(dict.fromkeys(users, "/work/project-a"))
+    await store([turn for user in users for turn in parked_rows(user, "/work/project-a")])
 
     steps: dict[str, list[tuple[str, list[str], float]]] = defaultdict(list)
     first_reads: list[tuple[int, float]] = []
@@ -193,17 +210,12 @@ async def test_measure_the_retention_sweep_on_postgresql(pg_sessionmaker, monkey
 
         patch.setattr(parked_expiry, name, wrapper)
 
-    try:
-        with monkeypatch.context() as patch:
-            patch.setattr(parked_turns, "old_parked_turns", first_read)
-            measure(patch, "_place", lambda args: args[1].user_id)
-            measure(patch, "_wake_open", lambda args: args[1])
-            measure(patch, "_expire_of_user", lambda args: args[0].user_id)
-            deleted, seen, ms = await timed(enrichment._sweep_live_memory(pg_sessionmaker))
-    finally:
-        async with pg_sessionmaker() as session, session.begin():
-            await session.execute(delete(MemoryPrincipal))
-            await session.execute(delete(MemoryPrincipalOrg))
+    with monkeypatch.context() as patch:
+        patch.setattr(parked_turns, "old_parked_turns", first_read)
+        measure(patch, "_place", lambda args: args[1].user_id)
+        measure(patch, "_wake_open", lambda args: args[1])
+        measure(patch, "_expire_of_user", lambda args: args[0].user_id)
+        deleted, seen, ms = await timed(enrichment._sweep_live_memory(pg_sessionmaker))
 
     kinds = {
         "statements": lambda s: True,
@@ -234,3 +246,28 @@ async def test_measure_the_retention_sweep_on_postgresql(pg_sessionmaker, monkey
         )
     warnings.warn("\n".join(report), stacklevel=1)
     assert (len(steps), deleted) == (100, 2000)
+
+    # Part C: one sweep with the line and both parts. Pairs 0 to 99 belong to 100 users with a
+    # parked session. Pairs 100 to 199 delete nothing, and pairs 200 to 299 are covered.
+    async with pg_sessionmaker() as session, session.begin():
+        await session.execute(delete(SessionMemory))
+    await configure("active-days")
+    projects = {user: f"/work/project-{number:03d}" for number, user in enumerate(users)}
+    await park(projects)
+    rows = [turn for number in range(100, 300) for turn in pair_rows(number)]
+    for user, project in projects.items():
+        rows += parked_rows(user, project)
+        rows += [row(user, f"s-new-{user}", project, day) for day in range(7)]
+    await store(rows)
+    try:
+        deleted, seen, ms = await timed(enrichment._sweep_live_memory(pg_sessionmaker))
+    finally:
+        async with pg_sessionmaker() as session, session.begin():
+            await session.execute(delete(MemoryPrincipal))
+            await session.execute(delete(MemoryPrincipalOrg))
+    warnings.warn(
+        f"RETENTION-MEASURE C: 300 pairs and 100 parked users, {len(rows)} rows, {deleted} rows "
+        f"deleted, one sweep {ms:.0f} ms and {len(seen)} statements",
+        stacklevel=1,
+    )
+    assert deleted == 6000

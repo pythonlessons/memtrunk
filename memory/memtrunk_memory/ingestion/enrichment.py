@@ -68,8 +68,9 @@ from ..shared.runtime_config import (
     server_settings,
 )
 from ..shared.text_scrub import scrub_secrets_text
-from . import backlog_cursor
-from .parked_expiry import CutoffOf, DeleteBatch, Share, expire_parked_turns
+from . import backlog_cursor, early_sweep, parked_expiry, scope_expiry
+from .parked_expiry import CutoffOf, expire_parked_turns
+from .sweep_line import DeleteBatch, Share
 from .backlog_cursor import _cascade_disabled_pairs
 from .concepts import extract_concepts
 from .importance import score_importance
@@ -1250,24 +1251,25 @@ async def _sweep_archive(sm: async_sessionmaker[AsyncSession]) -> int:
     return deleted
 
 
-async def run_memory_sweep(sm: async_sessionmaker[AsyncSession]) -> int:
+async def run_memory_sweep(sm: async_sessionmaker[AsyncSession], *, early: bool = False) -> int:
     """Retention sweep over VERBATIM memory rows; returns the deleted count.
 
     Also sweeps the capture inbox and the archive first (their own windows, not counted in the
     return value). With ``memoryRetentionAction`` set to ``retain-inactive`` each deleted row
-    first goes to the archive in the same transaction.
+    first goes to the archive in the same transaction. An *early* sweep runs the live sweep alone.
 
     An archive sweep error does not skip the live-memory sweep. The error is raised after that
     sweep, so the tick still fails in ``run_periodic`` and the failure counter keeps rising.
     """
-    await _sweep_capture_inbox(sm)
     archive_error: Exception | None = None
+    if not early:
+        await _sweep_capture_inbox(sm)
+        try:
+            await _sweep_archive(sm)
+        except Exception as exc:  # noqa: BLE001 - re-raised below, once the live sweep has run
+            archive_error = exc
     try:
-        await _sweep_archive(sm)
-    except Exception as exc:  # noqa: BLE001 - re-raised below, once the live sweep has run
-        archive_error = exc
-    try:
-        deleted = await _sweep_live_memory(sm)
+        deleted = await _sweep_live_memory(sm, early=early)
     finally:
         retention_skip.forget()
     if archive_error is not None:
@@ -1275,7 +1277,7 @@ async def run_memory_sweep(sm: async_sessionmaker[AsyncSession]) -> int:
     return deleted
 
 
-async def _sweep_live_memory(sm: async_sessionmaker[AsyncSession]) -> int:
+async def _sweep_live_memory(sm: async_sessionmaker[AsyncSession], *, early: bool = False) -> int:
     """Delete expired VERBATIM memory rows, archiving each first when the action asks for it.
 
     Default mode "active-days" — each (user, project) scope's retention
@@ -1286,8 +1288,9 @@ async def _sweep_live_memory(sm: async_sessionmaker[AsyncSession]) -> int:
 
     The sweep deletes in committed batches of ``_SWEEP_BATCH`` rows, at most
     ``_SWEEP_MAX_BATCHES`` full batches of rows. It starts no batch after ``_SWEEP_MAX_SECONDS``
-    seconds, except the two batches of the pair that a parked turn always runs
-    (``parked_expiry.py``). The next sweep continues from what is left.
+    seconds, except the first batch of a taken pair and the two batches of a taken user with
+    parked turns (``scope_expiry.py``, ``parked_expiry.py``). The first error of a failed delete is
+    raised at the end. The next sweep continues from what is left, maybe early (``early_sweep.py``).
     """
     from ..repositories.session_memory import (  # noqa: PLC0415
         activity_cutoffs,
@@ -1295,6 +1298,7 @@ async def _sweep_live_memory(sm: async_sessionmaker[AsyncSession]) -> int:
         delete_old,
     )
 
+    early_sweep.started()
     server = server_settings()
     days = server.get("memoryRetentionDays")
     # Rows stored before the PUT bound existed may hold 0, a negative, None or junk: 0 or a
@@ -1308,8 +1312,7 @@ async def _sweep_live_memory(sm: async_sessionmaker[AsyncSession]) -> int:
         return 0
     # Access grace: a recent recall keeps a row, whatever the creation date of the row.
     grace_iso, access_iso = access_grace_cutoffs(days)
-    mode = server.get("memoryRetentionMode")
-    if mode is None:
+    if (mode := server.get("memoryRetentionMode")) is None:
         mode = "active-days"
     if mode not in ("active-days", "calendar-days"):
         logger.warn(
@@ -1317,22 +1320,20 @@ async def _sweep_live_memory(sm: async_sessionmaker[AsyncSession]) -> int:
             "or calendar-days; re-save a valid value to resume sweeping"
         )
         return 0
-    # Digest-gated expiry: with consolidation ON, a verbatim
-    # turn may only expire once its session's digest exists — forgetting is
-    # compression, never loss. With consolidation OFF the gate would mean
-    # nothing ever expires, so it tracks the consolidation switch.
+    # With consolidation on, a turn expires only after a digest of its session covers it, so
+    # nothing is lost. With consolidation off no digest comes, so the rule follows that switch.
     require_digest = server.get("memoryConsolidationEnabled") is True
     archive = retention_action() == "retain-inactive"
-    rows = _SWEEP_MAX_BATCHES * _SWEEP_BATCH
-    budget = _SweepBudget(rows, time.monotonic() + _SWEEP_MAX_SECONDS)
+    started_at = time.monotonic()
+    budget = _SweepBudget(_SWEEP_MAX_BATCHES * _SWEEP_BATCH, started_at + _SWEEP_MAX_SECONDS)
     options: dict[str, Any] = {"grace_cutoff_iso": access_iso, "archive": archive}
     gated: dict[str, Any] = {**options, "limit": _SWEEP_BATCH, "require_digest": require_digest}
-    deleted, drained = 0, True
+    errors: list[Exception] = []
     cutoff_of: CutoffOf = lambda _scope: grace_iso  # noqa: E731
     latest_cutoff: str | None = grace_iso
     if mode == "calendar-days":
         batch = partial(delete_old, cutoff_iso=grace_iso, **gated)
-        deleted, drained = await _drain_batches(sm, budget, batch)
+        normal = scope_expiry.of_one_statement(batch, errors)
     else:
         # active-days (default): a cutoff of a scope advances only on days that the scope was used,
         # so a dormant project keeps its memory. One read gives all cutoffs, because it groups every
@@ -1341,35 +1342,33 @@ async def _sweep_live_memory(sm: async_sessionmaker[AsyncSession]) -> int:
             cutoffs = await activity_cutoffs(session, active_days=days)
         cutoff_of = {(user, project): cutoff for user, project, cutoff in cutoffs}.get
         latest_cutoff = max((cutoff for _user, _project, cutoff in cutoffs), default=None)
-        for user_id, project, cutoff_iso in cutoffs:
-            scope: dict[str, Any] = {
-                "user_id": user_id,
-                "project": project,
-                "cutoff_iso": cutoff_iso,
-            }
-            batch = partial(delete_expired_in_scope, **scope, **gated)
-            scope_deleted, drained = await _drain_batches(sm, budget, batch)
-            deleted += scope_deleted
-            if not drained:
-                break
-    if require_digest and drained:  # No digest covers a turn behind a closed switch.
-        drain = partial(_drain_batches, sm, budget)
-        parked, drained = await expire_parked_turns(
+        normal = scope_expiry.of_pairs(cutoffs, partial(delete_expired_in_scope, **gated), errors)
+    half, parked = None, None
+    if require_digest:  # No digest covers a turn behind a closed switch.
+        batches = (_SWEEP_MAX_BATCHES + 1) // 2
+        half = _SweepBudget(batches * _SWEEP_BATCH, started_at + _SWEEP_MAX_SECONDS / 2)
+        parked = partial(
+            expire_parked_turns,
             sm,
-            drain=drain,
-            lasts=budget.allows_batch,
             cutoff_of=cutoff_of,
             latest_cutoff_iso=latest_cutoff,
             limit=_SWEEP_BATCH,
             deadline=budget.deadline,
+            errors=errors,
             **options,
         )
-        deleted += parked
+    deleted, drained = await scope_expiry.in_steps(
+        normal, partial(_drain_batches, sm), budget, half=half, parked=parked, limit=_SWEEP_BATCH
+    )
+    waiting = scope_expiry.waiting() | (parked_expiry.waiting() if require_digest else set())
+    early_sweep.finished(early=early, waiting=waiting, work_left=not drained, deleted=deleted)
     if not drained:
         logger.info(
             f"[MemoryEnrichment] retention sweep stopped at its budget after {deleted} row(s); "
             "the next sweep continues"
         )
+    if errors:
+        raise errors[0]
     return deleted
 
 
@@ -1473,8 +1472,9 @@ async def run_memory_enrichment_tick(sm: async_sessionmaker[AsyncSession]) -> No
     reembedded = await reembed_batch(sm)
     await _persist_worker_state(sm, enriched + reembedded)
     _tick_count += 1
-    if _tick_count % sweep_every_n == 0:
-        await run_memory_sweep(sm)
+    early = _tick_count % sweep_every_n != 0
+    if not early or early_sweep.due():
+        await run_memory_sweep(sm, early=early)
 
 
 async def _tick() -> None:

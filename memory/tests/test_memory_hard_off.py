@@ -229,6 +229,7 @@ async def test_a_lookup_error_is_returned_not_raised_and_not_read_as_on(
         raise RuntimeError("gate store down")
 
     monkeypatch.setattr(principals, "hard_off_user_ids", boom)
+    monkeypatch.setattr(principals, "get_gate_inputs", boom)
 
     off, error = await consolidation_memory_gate.memory_off_verdict(
         get_memory_sessionmaker(), {"u1"}
