@@ -130,6 +130,30 @@ A change applies from the next time memory is sent. A memory that a member alrea
 stay in the memory of that member. A saved reply can repeat it, and project sharing can pass that
 copy on. A leave, a consent change or an erase of the first owner does not remove the copy.
 
+The path of a home folder holds the name of an account. So a memory of another member shows `~` in
+place of a home folder at the start of a path, in the item, the recalled block and a hop. This covers
+`/home/<name>`, `/Users/<name>` and `C:\Users\<name>`, also as a `file://` path and as the Windows
+folder in WSL or Git Bash. A path also starts after a one-letter option, as in `-I/home/<name>`, and
+after a `\n`, `\r` or `\t` that is written as two characters. Your own memory, the stored text and the
+rest of the shared text do not change.
+
+- Other paths stay, for example `/srv/home/<name>`, a network path and the path of a web address
+  with a host. `/Users/Shared` and `C:\Users\Public` stay, because they belong to no person.
+- A path that starts with a slash and follows `}`, `)`, `]` or `%` stays, because a variable or an
+  expression can name its start.
+  A variable in place of the name stays too, such as `$USER` or `%USERNAME%`.
+- A web path without a host, such as `/home/feed`, reads like a folder, so it is shortened too. The
+  folder of a service account, such as `/home/<service>`, is shortened too. The same applies to
+  `/home` behind another sign, for example in `src/**/home/index.ts` or `'@/home/Card'`.
+- A Windows name with a space is shortened as a whole when a separator follows it, or the quote
+  that closes the path. Else only its first word becomes `~`.
+- Some names stay in part. A Windows name with a comma keeps the text from the comma. A Unix name
+  with a space keeps the text from the space. A Windows name of more than four words keeps all but
+  its first word.
+- A path that is joined to a longer option stays, such as `-isystem/home/<name>`. JSON text that
+  escapes its slashes stays too, such as `\/home\/<name>`.
+- A name that stands elsewhere in the text stays.
+
 A host that stores recall results can tell its own rows from the rows of other members:
 
 - Each item of `memory_recall` has the boolean field `shared`. It is true when the row is of another
@@ -150,8 +174,9 @@ requests of the same session send that block again. With project sharing, one bl
 more than one user. A block with an agent report also has a [consent rule](https://github.com/pythonlessons/memtrunk/blob/main/docs/how-it-works.md#optional-settings-for-the-blocks).
 
 An erase of a user clears each saved block that holds rows of that user. Other blocks stay. The clear
-runs when the erase ends. A recall or a hop that is still running at that time sends and saves
-nothing of these rows.
+runs when the erase ends. A recall or a hop that is still running in the same process at that time
+sends and saves nothing of these rows. [Erases and other processes](#erases-and-other-processes)
+states what the other processes do.
 
 - Session removal, project delete, user purge, principal delete and principal prune clear. A dry run
   of the purge clears nothing.
@@ -159,10 +184,45 @@ nothing of these rows.
   longer shares with the old pool members.
 - The same functions of `memtrunk_memory.api` clear too. A function that takes your database session
   clears after your outer commit. If your session joins a transaction that you commit on the
-  connection, call `reset_owner(user_id=...)` after that commit.
+  connection, commit the session and then the connection. On SQLite, call
+  `reset_owner(user_id=...)` after that commit too.
 - The retention sweep, the archive sweep and the document sync do not clear saved blocks.
 
-The clear works in one process only.
+### Erases and other processes
+
+On PostgreSQL an erase reaches each process of the database. The transaction that erases also stores
+an erase mark for the user. A request that uses saved blocks reads the marks before it reads memory
+rows. When the mark of an owner of a saved block changed, the request drops the block and runs its
+own recall. A side request then sends no saved block and writes nothing. A failed read of the marks
+has the same effect, and that request saves no block.
+
+- A mark is a row of the table `memory_setting` with the key `memoryEraseMark.<number>`. The number
+  is from 0 to 63 and comes from a hash of the user id. Two users can share a number. An erase of
+  one then also costs the other one a new recall.
+- A block with unknown owners is dropped after each erase.
+- The read is one statement in each request that uses saved blocks, in a transaction of its own.
+
+Limits:
+
+- A recall that reads its rows before another process commits the erase can send that block one
+  time. The next request drops it.
+- A process with an older version writes no mark and reads none. While such a process runs, restart
+  each process that serves recall after an erase.
+- SQLite has no marks. The clear works in the process that runs the erase only.
+- A host that deletes memory rows in its own way must call
+  `clear_saved_blocks_on_commit(session, user_id)` of `memtrunk_memory.api`, and then commit that
+  session. Call it in the transaction that deletes, so that both commit together.
+  `reset_owner(user_id=...)` works in one process only.
+- Under REPEATABLE READ or SERIALIZABLE, an erase can fail with a serialization error. This happens
+  when another erase with the same mark number commits after your transaction started to read. Run
+  your erase again.
+- The sessions of the host must use the engine that you gave to `use_memory_engine`, or a copy of it
+  from `execution_options`. An erase through another engine stores no mark.
+- The marks need a connection that reads its own writes. Do not send the reads of memory to a replica
+  that lags behind.
+- A session that joins a transaction of your connection keeps its mark rows locked until you commit
+  that transaction. Commit soon after the erase. Until then, another erase with the same number
+  waits, and it can reach its statement timeout.
 
 ### The pool check
 
@@ -189,21 +249,34 @@ no event, so it also sees a change that another process committed.
 
 | How you run memtrunk | Saves blocks | What you do after an erase |
 |---|---|---|
-| One HTTP service process, `MEMORY_ROLE` `all` or `api` | Yes | Nothing, when this process runs the erase. The service refuses more than one worker |
-| Several processes that serve the API | Yes, each its own | Restart each process that did not run the erase |
+| One HTTP service process, `MEMORY_ROLE` `all` or `api` | Yes | Nothing. The service refuses more than one worker |
+| Several processes that serve the API, on PostgreSQL | Yes, each its own | Nothing |
+| Several processes that serve the API, on SQLite | Yes, each its own | Restart each process that did not run the erase |
 | `MEMORY_ROLE` `worker` | No | Nothing |
 | The warm local service, `memtrunk mcp` and the hook commands | No | Nothing |
-| Your own program that calls `memtrunk_memory.api` | Yes, when it calls the recall or hop functions with a pin key | Restart each process that did not run the erase |
+| Your own program that calls `memtrunk_memory.api` | Yes, when it calls the recall or hop functions with a pin key | On PostgreSQL nothing. On SQLite, restart each process that did not run the erase |
 
-An erase can also run in a process that does not serve recall, such as an admin script. In that case,
-restart each process that serves recall.
+An erase can also run in a process that does not serve recall, such as an admin script. On PostgreSQL
+its mark reaches the processes that serve recall. On SQLite, restart each of them.
 
 If your program runs a hop itself, pass a new `RowSources` object for each hop to `run_hop`. Give the
 same object to `append_hop_entry`. Without it, a hop shows no agent report, and a save is refused while
 report recall is on or if an erase ran in the last 10 minutes. A block saved without it is cleared by
 each later erase. With auth on, such a block is not sent again, because nothing can check its pool.
-The next request drops the saved blocks of the session and runs its own recall. For another way to
-delete rows, call `reset_owner(user_id=...)` after the commit.
+On PostgreSQL it is not sent again either, because it holds no erase marks. The next request drops
+the saved blocks of the session and runs its own recall.
+
+### A user purge in batches
+
+A user purge deletes in batches, and each batch commits on its own. The chunks, concepts and entity
+mentions of a memory go in the transaction that deletes the memory. So a purge that stops part-way
+leaves none of them behind. Run it again to delete the rest.
+
+An add-on can store rows of its own from the captured turns, the memories and the injection events.
+The purge calls `erase_user` of its erasure provider in the transaction that deletes the last rows
+of each of these three tables. A purge does not stop capture or recall. A turn, a memory or an event
+that a live writer adds after the purge drained its table stays. A count after the purge shows it.
+A second purge deletes it and calls `erase_user` again.
 
 ## Facts and sessions
 
@@ -403,6 +476,8 @@ and it goes with the runs of that project. So a turn that follows the text of on
 go into the digest of another. A turn of a subagent places no other turn, because it can run in
 another project. A turn with no project and no such earlier turn belongs to none. No digest reads
 it, for example each turn of a session with no project at all.
+The overview of the waiting work counts each turn under the same project, and it splits the counts
+by the same Deep memory rule.
 
 The worker finds the earlier turn among the stored turns and digests. So a turn with no project can
 move to the project before it when the rows of its project are gone. An erase of that project does
@@ -422,19 +497,36 @@ turns, for example helper prompts and continuation texts. The digest does not re
 stays stored and searchable, and retention can expire it. The answers of the assistant are still
 digested. A turn that a person typed and that starts like such a text is not digested either.
 
-**A Deep memory switch holds for linked projects.** The project links of a user map a path to a git
-key, so one repository can have several project keys. A subfolder of a linked directory belongs to
-the same repository. The linked directory of a project is the project itself, or its nearest parent
-folder that has a link. The worker decides in this order:
+**A Deep memory switch and a recall switch hold for linked projects.** The project links of a user
+map a path to a git key, so one repository can have several project keys. A subfolder of a linked
+directory belongs to the same repository. The linked directory of a project is the project itself,
+or its nearest parent folder that has a link. Each switch follows this order:
 
 1. A setting that is at least as near as the linked directory wins, on or off. This is a setting of
    the project, or of a parent folder at or below the linked directory.
 2. A key that is linked through that directory and that is off, by its own setting or by a parent
    folder, turns the project off. A setting of a subfolder of such a key does not count.
-3. Else the nearest parent folder decides, then the default of the admin.
+3. Else the nearest parent folder decides, then the default. The default of recall is on. The
+   default of Deep memory is the default of the admin, and off without one.
 
 A linked key that is on turns nothing on. An admin forbid stays above all. The local engine has no
-project links. Capture and recall have their own switches, and this rule does not change them.
+project links. Capture has its own switch, and this rule does not change it.
+
+A recalled block, `memory_recall`, an evidence hop, live sessions and `memory_status` follow this
+rule for the project of the request. In a shared project, the rule uses the links of each member for
+that member. These limits apply:
+
+- A saved block of a session stays in use when the next request of that session belongs to another
+  project or to no project, also when recall of the project of its rows is off now. The same holds
+  for a directory with its own setting on. A new session does not have this limit.
+- `memory_entities` and `memory_graph` check the switch of the project that the call names. A call
+  with no project or with another project does not filter the entities and relations by
+  the switches.
+- A hop takes the recall switches of the caller from its recall. So a later change counts from the
+  next recall. A hop reads the switches of the other members again.
+- The enrichment of new turns reads each project key alone. So it can still store and embed a turn
+  of a project that this rule turns off. A new recall leaves that project out. The
+  `awaitingEmbedding` counts of the overview follow the enrichment.
 
 **A turn behind a closed switch expires.** With consolidation on, a turn expires only when a digest
 covers it. A turn of a project with Deep memory off never gets a digest. It now expires by
@@ -479,6 +571,9 @@ in the section "Run and test".
 each one. The database defaults to SQLite under `./data`. `MEMTRUNK_CONFIG_DIR` moves that
 directory. On PostgreSQL, set `MEMORY_DATABASE_URL`. Behind PgBouncer, also set
 `MEMORY_DATABASE_DIRECT_URL`. Some [optional settings](https://github.com/pythonlessons/memtrunk/blob/main/docs/how-it-works.md#optional-settings-for-the-blocks) change the recall and live-sessions blocks.
+
+On SQLite, a new memory never gets the id of a deleted memory. A file from an older release gets
+this by a rebuild of its memory table. See the [upgrade notes](https://github.com/pythonlessons/memtrunk/blob/main/docs/upgrading.md#upgrade-notes).
 
 The service has no embedder until you set one, so its recall is lexical only. Dense recall needs
 a model. The setting `MEMORY_EMBEDDING_PROVIDER` takes one of four values. Any other value is a

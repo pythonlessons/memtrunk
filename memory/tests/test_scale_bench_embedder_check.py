@@ -105,6 +105,39 @@ def test_check_does_not_wait_when_no_load_is_pending(
     assert reads.call_count == 1 and clock.sleeps == []
 
 
+@pytest.mark.parametrize("value", [None, "false", "", 0, 41999, [], ["body-text"], {}])
+@respx.mock
+def test_embedder_field_that_is_not_a_boolean_gives_a_clear_error(
+    clock: _FakeClock, value: Any
+) -> None:
+    _health_reads(itertools.repeat({"embedder": value, "model": "embed-m"}))
+    with pytest.raises(_embedder_check.BenchmarkError) as refused:
+        _embedder_check.check_embedder_service(reranker=False)
+    message = str(refused.value)
+    assert "/healthz" in message and "embedder field that is not a boolean" in message
+    assert "body-text" not in message and "41999" not in message
+
+
+@pytest.mark.parametrize("state", ["loading", "failed"])
+@pytest.mark.parametrize("value", [None, "false", 0])
+@respx.mock
+def test_embedder_field_that_is_not_a_boolean_is_refused_without_a_wait(
+    clock: _FakeClock, value: Any, state: str
+) -> None:
+    reads = _health_reads(itertools.repeat({"embedder": value, "embedderState": state}))
+    with pytest.raises(_embedder_check.BenchmarkError, match="not a boolean"):
+        _embedder_check.check_embedder_service(reranker=False)
+    assert reads.call_count == 1 and clock.sleeps == []
+
+
+@respx.mock
+def test_absent_embedder_field_still_waits_for_a_pending_load(clock: _FakeClock) -> None:
+    reads = _health_reads([{"embedderState": "loading"}, {"embedderState": "disabled"}])
+    with pytest.raises(_embedder_check.BenchmarkError, match="no embedding model loaded"):
+        _embedder_check.check_embedder_service(reranker=False)
+    assert reads.call_count == 2 and clock.sleeps == [1.0]
+
+
 @pytest.mark.parametrize("reranker", [False, True])
 @respx.mock
 def test_malformed_url_gives_a_clear_error(

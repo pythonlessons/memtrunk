@@ -35,6 +35,7 @@ from .. import settings as _settings
 from ..models import MemoryBase
 from ..vector_codec import decode_json_vector, pack_vector
 from .logs import logger
+from .sqlite_ids import rebuild_session_memory
 
 if sys.platform != "win32":
     import fcntl  # Windows has no flock: there the SQLite schema is created without a lock
@@ -158,7 +159,7 @@ def _sqlite_create_lock(
         os.close(descriptor)
 
 
-def _create_sqlite_schema(url: str) -> None:
+def _create_sqlite_schema(url: str, *, rebuild_any_size: bool = False) -> None:
     sync_url = _sqlite_sync_url(url)
     file = Path(sync_url.database) if sync_url.database not in (None, "", ":memory:") else None
     if file is not None:
@@ -172,6 +173,7 @@ def _create_sqlite_schema(url: str) -> None:
             engine.dispose()
         if file is not None:
             file.chmod(0o600)
+            rebuild_session_memory(str(file), any_size=rebuild_any_size)
 
 
 _VECTOR_TABLES: Final = ("session_memory", "session_memory_chunk")
@@ -288,13 +290,14 @@ def ensure_memory_database(url: str | None = None) -> None:
         asyncio.run(_ensure_database(memory_url))
 
 
-def run_memory_migrations_upgrade_head() -> None:
+def run_memory_migrations_upgrade_head(*, rebuild_any_size: bool = False) -> None:
     """Bring memory's database to its schema head (sync; called via asyncio.to_thread from a
     lifespan): PostgreSQL creates the database if needed and upgrades under memory's own lock,
-    SQLite creates the tables."""
+    SQLite creates the tables. With *rebuild_any_size*, a SQLite file of any size gets the table
+    rebuild of ``sqlite_ids``, and an error of it reaches the caller."""
     url = _settings.get_memory_settings().effective_memory_direct_database_url
     if not is_postgres_url(url):
-        _create_sqlite_schema(url)
+        _create_sqlite_schema(url, rebuild_any_size=rebuild_any_size)
         return
     ensure_memory_database(url)
     command.upgrade(make_memory_alembic_config(), "head")

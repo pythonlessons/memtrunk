@@ -21,7 +21,7 @@ from sqlalchemy import select
 from memtrunk_memory import api, hooks_cli
 from memtrunk_memory.ingestion import consolidation
 from memtrunk_memory.injection import inblock_dedup_step, recall_injection
-from memtrunk_memory.repositories import erase_guard, purge
+from memtrunk_memory.repositories import erase_guard
 from memtrunk_memory.repositories.erase_guard import (
     SourceErasedError,
     require_no_erase,
@@ -269,9 +269,9 @@ async def test_a_reused_id_passes_only_a_check_of_the_id_alone(sm, monkeypatch, 
 
     async def model_call() -> None:
         await erase(sm, "session", user=OTHER_USER)
-        for _ in erased_ids:
+        for erased in sorted(erased_ids):
             fields = {"userId": OTHER_USER, "sessionId": "s-new", "content": "A later note."}
-            reused.add(await add_row(sm, **fields))
+            reused.add(await add_row(sm, id=erased, **fields))
 
     _register(monkeypatch, _inblock_hook(sm, model_call, check=check))
 
@@ -329,12 +329,6 @@ async def test_an_inblock_hook_that_stores_for_the_event_owner(
 
     stored_for_the_owner = [(USER, f"{ERASED_TEXT} Copy 1.")]
     assert await _notes(sm) == ([] if guard and kind else stored_for_the_owner)
-
-
-def test_a_purge_drains_the_memories_before_the_injection_events() -> None:
-    """The contract says that the event check does not cover a purge that runs."""
-    order = purge.PURGE_TABLES
-    assert order.index("session_memory") < order.index("memory_injection_event")
 
 
 def test_the_contract_names_the_guard() -> None:

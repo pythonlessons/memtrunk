@@ -502,12 +502,11 @@ async def writer_between_two_tables(
     writer, release = await start_held(lambda hold: run(sm, monkeypatch, worker, hold))
     real = purge._drain
 
-    async def drain(sessions: Any, model: Any, user_id: str, batch: int) -> int:
-        deleted = await real(sessions, model, user_id, batch)
+    async def drain(sessions: Any, model: Any, *args: Any) -> None:
+        await real(sessions, model, *args)
         if model.__tablename__ == table:
             release.set()
             await writer
-        return deleted
 
     monkeypatch.setattr(purge, "_drain", drain)
     await erase(sm, "purge")

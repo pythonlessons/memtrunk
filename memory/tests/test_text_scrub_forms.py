@@ -403,8 +403,8 @@ def test_a_secret_inside_a_value_that_is_a_path_is_still_found() -> None:
     _assert_hidden(f"PRIVATE_KEY=/tmp/{ASIA_ID}", f"PRIVATE_KEY=/tmp/{REDACTED}")
 
 
-def test_a_path_that_a_written_escape_joins_to_more_text_is_judged_as_one_value() -> None:
-    _assert_hidden(f"PRIVATE_KEY=~/k\\nTOKEN={MIXED8}", f"PRIVATE_KEY={REDACTED}")
+def test_a_path_before_a_written_break_stays_and_the_next_line_is_judged() -> None:
+    _assert_hidden(f"PRIVATE_KEY=~/k\\nTOKEN={MIXED8}", f"PRIVATE_KEY=~/k\\nTOKEN={REDACTED}")
     _assert_kept("token=/tmp/Ab1x\\nfoo")
 
 
