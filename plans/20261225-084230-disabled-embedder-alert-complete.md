@@ -49,7 +49,7 @@ Chosen tests, all in `memory/tests/`:
 
 Reason: the project declares `Test gate: targeted` and a CI pipeline. The selection tool covered the diff and the test that issue 165 names.
 
-**Knowledge base:** the project has no `.project/` folder, so no update applies.
+**Docs:** `embedder/README.md` and `CHANGELOG.md` hold the change. No other documentation update applies.
 
 **Lessons and skills:** no durable lesson candidate and no skill candidate.
 
