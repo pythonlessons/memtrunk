@@ -1700,9 +1700,10 @@ async def get_standing_session_digests(
 
 
 async def get_unconsumed_digests(
-    sm: async_sessionmaker[AsyncSession], *, limit: int = 32
+    sm: async_sessionmaker[AsyncSession], *, limit: int = 32, without_users: Collection[str] = ()
 ) -> list[dict[str, Any]]:
-    """Episodic digest rows not yet consumed by the semantic/procedural stage.
+    """Episodic digest rows not yet consumed by the semantic/procedural stage, but none of a user
+    in *without_users*.
 
     The tier and the role are literals in the statement text, not bound parameters. Only a
     literal lets the planner prove the predicate of ``ix_session_memory_unconsumed_digest``
@@ -1727,6 +1728,8 @@ async def get_unconsumed_digests(
         .order_by(SessionMemory.ts.asc(), SessionMemory.id.asc())
         .limit(limit)
     )
+    if without_users:
+        stmt = stmt.where(SessionMemory.userId.not_in(without_users))
     async with sm() as session:
         rows = list((await session.scalars(stmt)).all())
     # project is carried so the Deep-memory gate can filter these legacy digests
