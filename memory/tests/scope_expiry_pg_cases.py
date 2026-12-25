@@ -88,6 +88,7 @@ async def test_one_read_of_the_switches_takes_two_statements_after_the_locks_on_
 
         async with pg_sessionmaker() as session:
             scope = await consolidation_memory_gate.read_expiry_scope(session, "a")
+        read = list(statements)
     finally:
         async with pg_sessionmaker() as session, session.begin():
             await session.execute(delete(MemoryPrincipal))
@@ -96,7 +97,7 @@ async def test_one_read_of_the_switches_takes_two_statements_after_the_locks_on_
     assert scope is not None
     assert (scope.enabled, scope.disabled) == ({"/work/on"}, {"/work/off"})
     assert scope.expires("/work/off") and not scope.expires("/work/on")
-    switches = [statement for statement in statements if "FROM memory_principal" in statement]
+    switches = [statement for statement in read if "FROM memory_principal" in statement]
     # The two locks, then the principal row with its org, then the project switches.
     assert ["FOR SHARE" in statement for statement in switches][:4] == [True, True, False, False]
     assert len(switches) == 4
