@@ -184,10 +184,11 @@ A client can ask for its own rows only:
   option wrote, also without a pool.
 - A request drops the saved blocks that it cannot use, and runs its own recall when it has a query.
   A side request sends no saved block then, and drops nothing. The copy of a parent block to a
-  subagent follows the same rule. This rule drops no block between two requests of the same kind.
+  subagent follows the same rule. This rule drops no block between two requests of the same kind,
+  except after a hop that a host saved without `sources`.
 - A hop does not tell if its request had the option. So when a request with the option ran no recall
   of its own, a request without it can send the block that such a hop saved. It also runs its own
-  recall when it has a query.
+  recall when it has a query and the session has had none.
 - `POST /v1/recall` refuses a field that it does not know, with status 422. The error names the
   fields. The tool `memory_recall` ignores an argument that it does not know.
 
