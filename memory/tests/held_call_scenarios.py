@@ -106,7 +106,7 @@ async def _charged(sm: Sessionmaker) -> list[tuple[float, int]]:
         return [(r.costUsd, r.digestCount) for r in await session.scalars(statement)]
 
 
-# The paid operations up to each call. The mining stages charge no extraction call.
+# The paid operations up to each call. This module checks no charge for a call that is not here.
 _PAID = {"digest": 1, "synthesis": 2, "single": 1}
 
 

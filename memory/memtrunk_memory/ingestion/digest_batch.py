@@ -6,7 +6,8 @@ bound stay in the queue, and a later run takes them.
 
 A job with two or more counted failures moves one window ahead for each further failure. So a
 chunk that always fails cannot hide the turns behind it. When all turns are loaded, the window goes
-back to the oldest turns after the last one. A run that stores a digest sets the failures to 0.
+back to the oldest turns after the last one. A run of the failing project that stores a digest sets
+the failures to 0. A run of another project keeps them and starts at its oldest turns.
 """
 
 from __future__ import annotations

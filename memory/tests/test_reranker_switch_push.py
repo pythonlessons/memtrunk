@@ -92,8 +92,10 @@ async def test_a_failed_switch_push_returns_false_and_logs_only_the_error_type(
 async def test_no_embedder_url_means_no_switch_push(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(embedder_endpoints, "effective_embedder_url", lambda: "")
     with respx.mock(assert_all_called=False) as router:
+        # An unmatched request raises inside the client and leaves no call, so match them all.
+        any_request = router.route().mock(return_value=Response(200, json={}))
         assert await embedder_client.push_reranker_enabled(True) is False
-        assert not router.calls
+        assert not any_request.called
 
 
 @pytest.mark.parametrize(
@@ -208,10 +210,12 @@ async def test_a_clear_with_one_failing_endpoint_is_false_and_still_clears_the_o
 async def test_no_endpoint_means_no_push_of_any_kind(monkeypatch: pytest.MonkeyPatch) -> None:
     _endpoints(monkeypatch)
     with respx.mock(assert_all_called=False) as router:
+        # Without a route, a push fails inside the client, which returns False and records no call.
+        anything = router.route().mock(return_value=Response(200, json={}))
         assert await embedder_client.push_onnx_batch_size(4) is False
         assert await embedder_client.clear_onnx_batch_size_override() is False
         assert await embedder_client.push_reranker_enabled(None) is False
-        assert not router.calls
+        assert not anything.called
 
 
 def _health(**over: Any) -> dict[str, Any]:

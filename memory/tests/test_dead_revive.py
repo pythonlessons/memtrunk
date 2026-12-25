@@ -306,15 +306,17 @@ async def test_the_releases_after_a_paid_call_share_one_streak(
     assert (await _job(sm)).deferrals == (4 if streak else 1)
 
 
-@pytest.mark.parametrize(("named", "stored"), [
-    ({}, "/p/stored"),
-    ({"project": "/p/other"}, "/p/other"),
-    ({"project": None}, None),
-], ids=["not_named", "named", "none"])  # fmt: skip
+@pytest.mark.parametrize(("attempts", "named", "stored"), [
+    (0, {}, "/p/stored"),
+    (0, {"project": "/p/other"}, "/p/other"),
+    (0, {"project": None}, None),
+    (1, {"project": "/p/other"}, "/p/stored"),
+    (1, {"project": None}, "/p/stored"),
+], ids=["not_named", "named", "none", "failing_named", "failing_none"])  # fmt: skip
 async def test_a_gate_release_changes_the_project_only_when_the_caller_names_one(
-    sm, named: dict[str, str | None], stored: str | None
+    sm, attempts: int, named: dict[str, str | None], stored: str | None
 ) -> None:
-    job_id = await _row(sm, status="claimed", project="/p/stored")
+    job_id = await _row(sm, status="claimed", project="/p/stored", attempts=attempts)
 
     await consolidation_jobs.release(sm, job_id, reason="gate_off", **named)
 

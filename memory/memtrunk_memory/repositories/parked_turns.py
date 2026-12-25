@@ -129,11 +129,12 @@ async def wake(session: AsyncSession, job_ids: Sequence[int], *, now: str) -> No
 async def store_project(
     session: AsyncSession, job_ids: Sequence[int], *, project: str | None
 ) -> None:
-    """Store the gated project on the parked jobs of *job_ids*. The caller commits."""
+    """Store the gated project on the parked jobs of *job_ids* that have no counted failure. On the
+    others, ``project`` names the failing project. The caller commits."""
     for chunk in batched(job_ids, SESSIONS_PER_STATEMENT):
         await session.execute(
             update(ConsolidationJob)
-            .where(ConsolidationJob.id.in_(chunk), _PARKED)
+            .where(ConsolidationJob.id.in_(chunk), _PARKED, ConsolidationJob.attempts == 0)
             .values(project=project)
         )
 
