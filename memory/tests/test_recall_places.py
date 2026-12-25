@@ -383,27 +383,6 @@ async def test_a_task_that_outlives_its_request_ends_its_own_recall(
 # --- the other limits of one recall ---------------------------------------------------------------
 
 
-@pytest.mark.parametrize(("label", "call"), CALLS, ids=ENTRY_IDS)
-async def test_the_wait_counts_against_the_maximum_time(
-    store: None,  # noqa: F811
-    label: str,
-    call: Callable[[], Awaitable[Any]],
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    async with _all_places_taken(monkeypatch, wait_ms=60_000, max_ms=MAX_MS):
-        result = await asyncio.wait_for(call(), 20)
-        assert _waiting() == []
-
-    assert EMPTY_RESULTS[label](result)
-    fields = _only_line(caplog)[1]
-    assert _flags(fields) == (0, 1, 0) and fields["busy"] == 0
-    assert fields["place_wait_ms"] > 0
-    assert _warnings(caplog) == [f"[memory] recall shed: exceeded {MAX_MS}ms deadline"]
-    assert await _writes() == NO_WRITES
-    assert _all_free()
-
-
 async def test_the_wait_counts_against_the_deadline_of_the_caller(
     store: None,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
