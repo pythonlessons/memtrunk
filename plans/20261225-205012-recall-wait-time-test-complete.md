@@ -12,8 +12,7 @@ The test `test_the_wait_counts_against_the_maximum_time` no longer depends on th
 - `memory/tests/test_recall_places_time.py` (new)
 - `memory/tests/test_recall_places.py` (581 to 560 lines)
 - `CHANGELOG.md`
-- `plans/20261225-205012-recall-wait-time-test-plan.md`
-- `plans/20261225-205012-recall-wait-time-test-complete.md`
+- The plan file and this completion report
 
 **Proofs:**
 - With a delay over 1000 ms before the wait, the old test failed and the new test passed.
@@ -31,7 +30,9 @@ Test gate: targeted (2 tests), full suite left to the MR pipeline
 - Tests: `memory/tests/test_recall_places.py` and `memory/tests/test_recall_places_time.py`.
 - Reason: `CLAUDE.md` declares `Test gate: targeted`, and these files cover the diff.
 
-**Knowledge base:** no structural change. Lessons and skill capture are skipped in an unattended run, and there is no candidate.
+**Knowledge base:** no structural change. The run is unattended, so it saves no lesson and no skill.
+
+**Lesson candidate:** a tracked file must not name a plan file by its path. The hygiene test `test_public_surface_hygiene.py` fails on it. The test gate selection does not pick that test for a change in a Markdown file. The first pipeline run failed on this report, and a later commit fixed it.
 
 **Follow-ups:**
 | Title | Type | Risk | Autonomy | Evidence (`path:line`) | Dedupe key | Issue |
