@@ -90,6 +90,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- The paired comparison test of the LongMemEval benchmark now compares inputs that differ in one abstention row ([#145](https://github.com/pythonlessons/memtrunk/issues/145)).
 - Cancelled model calls no longer block later model calls over TLS. The shared HTTP client of the memory service now uses HTTP/1.1. Over HTTP/2, each cancelled call kept a part of the connection receive window. After about 16 MiB of unread bytes, later calls on that connection ended in a read timeout ([#138](https://github.com/pythonlessons/memtrunk/issues/138)).
 - A delete now removes the graph rows that only the deleted memories support. See [The entity graph](memory/README.md#the-entity-graph).
   - A project delete now removes the relations of the deleted digests, as the session erase does. The retention sweep, the sync of a knowledge document and the purge of hidden rows follow the same rule ([issue 88](https://github.com/pythonlessons/memtrunk/issues/88)).
