@@ -353,9 +353,9 @@ is 5000. Both claims stay latest in these cases:
 - A session erase takes a session of any size up to 100,000 memory rows in one call. This number
   counts the rows of the named sessions and the rows that derive from them.
   - An erase of 100,000 rows with 10,000 relations, 5,000 restated rows and 50,000 entity mentions
-    took 26 seconds on a busy test machine with PostgreSQL 16. Its longest statement took 1 second
-    of the 5 second statement limit. The rows had short texts and no vectors. The erase holds the
-    erase lock of the user in that time.
+    took 31 seconds on a busy test machine with PostgreSQL 16. Its longest statement took 1.1
+    seconds of the 5 second statement limit. The rows had short texts and no vectors. The erase
+    holds the erase lock of the user in that time.
   - The time of an erase follows the erased rows, and also the entity mentions of the entities that
     it touches, the mentions of other rows included. A slower database can reach the statement
     limit below 100,000 rows. The erase then fails and deletes nothing.
@@ -408,6 +408,9 @@ rows. The user purge deletes every graph row of the user.
     a test on a busy machine, a retention delete of 500 rows touched 20 entities with 110,000
     mentions each. It took 2 seconds on PostgreSQL 16, and its longest statement took 0.3 seconds.
     Right after a bulk load with no `VACUUM`, one statement took 4.3 seconds of the 5 second limit.
+  - After a large import on PostgreSQL, run `VACUUM (ANALYZE)` on `session_memory`, `memory_entity`,
+    `memory_entity_mention` and `memory_relation`. Do this before the first erase or retention
+    sweep.
 
 A kept entity keeps its name and its type, because no row stores which memory gave them. So both can
 come from a deleted memory. The name can differ from the text of the remaining memories in letter
@@ -419,10 +422,10 @@ On PostgreSQL, one lock for each user covers the graph of that user. A delete an
 of the same user take turns, and two users do not wait for each other. A project delete, a session
 erase and a user purge also wait for the erase lock of the user. A writer of derived rows holds it
 until its commit. A wait for one of these two locks can take 30 seconds, or the statement timeout
-when that is longer. The enrichment writes the entities of at
-most 10 memories of one user in one transaction. When a lock, a time limit or a deadlock ends such a
-transaction, it runs again, three attempts in all. A memory that the enrichment handles while an
-erase of its user runs gets no entity.
+when that is longer. The enrichment writes the entities of at most 10 memories of one user in one
+transaction. When a lock, a time limit or a deadlock ends such a transaction, it runs again, three
+attempts in all. A memory that the enrichment handles while an erase of its user runs gets no
+entity.
 
 #### Remove old graph rows
 

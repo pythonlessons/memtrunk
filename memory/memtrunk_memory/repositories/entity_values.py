@@ -7,9 +7,10 @@ times.
 
 The work follows the mentions of the touched entities, and each statement has to end within the
 statement timeout. So one read covers entities with at most ``_GROUP_MENTIONS`` stored mentions in
-all. An entity with more mentions has reads of its own, which stop at the first row in each order
-of ``ts``. Neither way starts at all rows of the user for one entity, also in a store with no
-statistics.
+all, and that read starts at the mentions, also in a store with no statistics. An entity with more
+mentions has reads of its own. They walk the rows of the user in each order of ``ts`` and stop at
+the first mentioned one. So a walk reads all these rows only when no mention of the entity names
+one of them.
 """
 
 from __future__ import annotations
@@ -60,16 +61,19 @@ async def _grouped(session: AsyncSession, user_id: str, ids: list[int]) -> dict[
 
 async def _walked(session: AsyncSession, user_id: str, entity_id: int) -> _Values:
     """The values of one entity with many mentions. The count reads the index only. Each time
-    reads the rows of the user in the order of ``ts`` and stops at the first mentioned one."""
+    reads the rows of the user in the order of ``ts`` and stops at the first mentioned one. An
+    entity with no mention left needs no time."""
     mentioned = MemoryEntityMention.entityId == entity_id
     count = await session.scalar(
         select(func.count()).select_from(MemoryEntityMention).where(mentioned)
     )
+    if not count:
+        return 0, None, None
     named = exists().where(mentioned, MemoryEntityMention.memoryId == SessionMemory.id)
     one = select(SessionMemory.ts).where(SessionMemory.userId == user_id, named).limit(1)
     first = await session.scalar(one.order_by(SessionMemory.ts))
     last = await session.scalar(one.order_by(SessionMemory.ts.desc()))
-    return count or 0, first, last
+    return count, first, last
 
 
 async def set_entity_values(

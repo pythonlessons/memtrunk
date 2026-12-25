@@ -1,16 +1,15 @@
-"""Live PostgreSQL proof of statement time limits, lock waits and query plans.
+"""Live PostgreSQL proof of statement time limits and lock waits.
 
 Runs ONLY against a live Postgres bed — skipped unless MEMTRUNK_TEST_PG_DIRECT_URL is set:
 
     MEMTRUNK_TEST_PG_DIRECT_URL   direct Postgres (no bouncer)   -> DATABASE_URL
 
-The locks and plans of the memory graph:
+The locks of the memory graph:
 
 * A wait for the graph lock or the erase lock has a time limit of its own, and it leaves the
   statement timeout.
 * A transaction takes the graph lock of a user one time, also after a savepoint rollback.
 * ``entities prune`` waits for a writer of the graph, and it skips a user whose erase runs.
-* A delete and ``entities prune`` get no generic plan for a query over an id set.
 
 A SAVEPOINT cannot clobber the worker timeout override. The first three tests prove one thing
 that the SQLite/stub Tier-1 suite cannot: that the two Postgres semantics this bug was made of
@@ -56,7 +55,6 @@ from memtrunk_memory.repositories import (
 from memtrunk_memory.shared.models import ConsolidationJob, MemoryEntity
 from memtrunk_memory.shared.platform import clock
 from memtrunk_memory.shared.platform.engine import get_memory_sessionmaker
-from tests import session_erase_support as support
 from tests.erase_race_support import USER, configure, waits_for_a_lock
 from tests.graph_pg_support import (  # noqa: F401 (fixtures)
     TS,
@@ -194,6 +192,28 @@ async def test_the_lock_keeps_a_higher_statement_timeout(pg_sessionmaker):
         await apply_worker_statement_timeout(session, 60_000)
         await graph.lock_entity_graph(session, new_user())
         assert await session.scalar(text("SHOW statement_timeout")) == "1min"
+
+
+@pytest.mark.parametrize("limit_ms", [5000, 0], ids=["higher", "none"])
+async def test_the_lock_wait_does_not_lower_the_limit_of_the_transaction(
+    pg_sessionmaker, monkeypatch, limit_ms
+):
+    monkeypatch.setattr(lock_wait, "LOCK_WAIT_MS", 200)
+    user = new_user()
+
+    async def wait() -> None:
+        async with get_memory_sessionmaker()() as session, session.begin():
+            await apply_worker_statement_timeout(session, limit_ms)
+            await graph.lock_entity_graph(session, user)
+
+    async with get_memory_sessionmaker()() as holder, holder.begin():
+        await graph.lock_entity_graph(holder, user, exclusive=True)
+        task = asyncio.create_task(wait())
+        assert await waits_for_a_lock(pg_sessionmaker, task)
+        await asyncio.wait({task}, timeout=0.6)
+        assert not task.done()
+
+    await task
 
 
 async def test_the_lock_leaves_no_setting_on_the_connection(migrated_url):
@@ -392,91 +412,6 @@ async def test_a_savepoint_rollback_releases_the_lock_and_the_next_call_takes_it
 async def _lock_shared(user: str) -> None:
     async with get_memory_sessionmaker()() as session, session.begin():
         await graph.lock_entity_graph(session, user)
-
-
-async def test_a_delete_on_a_connection_that_keeps_statements_gets_no_generic_plan(
-    pg_sessionmaker, migrated_url: str
-):
-    user = new_user()
-    await support.add_relations(*(support.relation(user, [n]) for n in range(1, 501)))
-    engine = create_async_engine(migrated_url)  # it keeps its prepared statements
-    settings: list[str] = []
-
-    def record(conn, cursor, statement, *_args) -> None:
-        if "force_custom_plan" in statement:
-            settings.append(statement)
-
-    event.listen(engine.sync_engine, "before_cursor_execute", record)
-    try:
-        async with AsyncSession(engine) as session, session.begin():
-            await session.execute(text("SET LOCAL statement_timeout = 5000"))
-            # Small sets first, on ids that no relation names. The large set comes last.
-            for run in range(8):
-                assert await graph.close_delete(session, {user: [10**9 + run]}, ()) == 0
-            settings.clear()
-            assert await graph.close_delete(session, {user: range(1, 150_001)}, ()) == 500
-            # One time for the look and for the release of one delete.
-            assert len(settings) == 1
-            # The pattern is a parameter, so that this statement does not match itself.
-            plans = text(
-                "SELECT generic_plans, custom_plans FROM pg_prepared_statements "
-                "WHERE statement LIKE :pattern"
-            )
-            found = await session.execute(plans, {"pattern": "%json_array_elements%LIMIT%"})
-            (runs,) = found.all()
-    finally:
-        await engine.dispose()
-
-    assert tuple(runs) == (0, 9)
-
-
-@pytest.fixture
-def unplanned(pg_sessionmaker) -> list[str]:
-    """Each id set query that runs before its transaction has ``plan_cache_mode`` set."""
-    planned: list[bool] = []
-    found: list[str] = []
-
-    def begin(conn) -> None:
-        planned.clear()
-
-    def record(conn, cursor, statement, *_args) -> None:
-        if "force_custom_plan" in statement:
-            planned.append(True)
-        elif not planned and ("unnest(" in statement or "json_array_elements(" in statement):
-            found.append(statement)
-
-    engine = pg_sessionmaker.kw["bind"].sync_engine
-    event.listen(engine, "begin", begin)
-    event.listen(engine, "before_cursor_execute", record)
-    return found
-
-
-@pytest.mark.parametrize("delete", [False, True], ids=["count", "delete"])
-async def test_the_cleanup_plans_each_id_set_query_with_its_values(
-    pg_sessionmaker, unplanned, delete
-):
-    user = new_user()
-    memory_id, _, _ = await seed(user)
-    dead, idle = await _store(_entity("dead", user_id=user), _entity("idle", user_id=user))
-    await _store(_relation(dead, idle, memory_id + 1_000_000, user_id=user))
-
-    (result,) = await entity_cleanup.prune(pg_sessionmaker, users=[user], delete=delete)
-
-    assert (result.relations, result.entities) == (1, 2)
-    assert unplanned == []
-
-
-async def test_the_session_erase_plans_each_id_set_query_with_its_values(
-    pg_sessionmaker, unplanned
-):
-    user = new_user()
-    (memory_id,) = await support.add(support.memory(user))
-    await support.add_relations(support.relation(user, [memory_id]))
-
-    counts = await support.erase(user)
-
-    assert (counts["session_memory"], counts["memory_relation"]) == (1, 1)
-    assert unplanned == []
 
 
 async def _job(sm, job_id: int) -> ConsolidationJob:

@@ -93,6 +93,16 @@ async def test_only_a_changed_entity_is_written(statements):
     assert [s for s, _ in statements if s.startswith("UPDATE")] == []
 
 
+async def test_an_entity_with_no_mention_left_reads_no_memory_row(statements, monkeypatch):
+    monkeypatch.setattr(entity_values, "_GROUP_MENTIONS", 1)
+    (left,) = await _store(_entity("left", count=5))
+    statements.clear()
+
+    await _run(lambda s: graph.reconcile_entities(s, {("a", left)}))
+
+    assert [s for s, _ in statements if "session_memory" in s] == []
+
+
 def test_a_group_holds_a_limited_number_of_stored_mentions(monkeypatch):
     monkeypatch.setattr(entity_values, "_GROUP_MENTIONS", 3)
     monkeypatch.setattr(entity_values, "_ID_CHUNK", 2)

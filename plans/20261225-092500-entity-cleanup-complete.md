@@ -17,7 +17,7 @@ Test gate: targeted (the files below), full suite left to the CI of the pull req
 ## Changes for the session erase
 
 - The bound is 100,000 memory rows, not 200,000. At 200,000 rows, one statement took up to 4.7 s of the 5 s statement limit.
-- At 100,000 rows with 10,000 relations and 5,000 restated rows, the erase took 25.6 s on PostgreSQL 16, and its longest statement took 0.98 s.
+- At 100,000 rows with 10,000 relations, 5,000 restated rows and 50,000 mentions, the erase took 31.2 s in 306 statements on PostgreSQL 16, and its longest statement took 1.11 s. The load was 48 to 51.
 - The add-on is always called before the first graph lock. A test records the order.
 
 ## Proof on the old code
@@ -42,18 +42,19 @@ A bulk load with no `VACUUM` is the worst case. One count of the 20 large entiti
 
 ## Tests
 
-- Entity values, relations, entity cleanup and command on SQLite: 79 passed.
-- Wait file, hidden rows and archive on PostgreSQL: 46 passed. Advisory lock file: 41 passed.
-- Session erase limits and reader census: 152 passed.
-- 70 deliberate faults in the new code each made a test fail.
+- Entity values, relations, entity cleanup and command on SQLite: 79 passed, from before the merge.
+- Wait file, hidden rows and archive on PostgreSQL: 52 passed. Query plan file and entity values: 17 passed. Advisory lock file: 41 passed, from before the merge.
+- Session erase limits and reader census: 152 passed, from before the merge.
+- 73 deliberate faults in the new code each made a test fail. The last run of most of them was before the last changes.
 - `ruff check` and `mypy`: no finding. The full suite: left to CI.
 
 ## Review
 
 - The first review asked for a revision. It compared all six delete paths with a simple model on 900 random graphs and found no wrong row.
 - It found that the new times made a delete slow on SQLite and stopped a retention batch on PostgreSQL. It also found that no test held the bound of 100,000 rows. All three points are fixed.
+- The second review found no fault in the code. It found that no test held two cases of the time limit of a lock wait. The test exists now.
 
-Revision cycles: 1
+Revision cycles: 2
 
 ## Limits
 
