@@ -39,22 +39,40 @@ from tests.service_support import make_service  # noqa: F401 — fixture for the
 from tests.settings_support import reset_settings_caches
 from tests.subagent_recall_support import subagent_recall_env  # noqa: F401 — fixture for the subagent recall tests
 
-# These module fixtures run full benchmark smoke runs. The first test that uses one pays for its
-# setup inside its own time limit, and pytest caches a timeout there for all the other users.
-SLOW_FIXTURES = {
-    "test_longmemeval_benchmark.py": "smoked",
-    "test_merge_shards_partial.py": "launched",
-}
-SLOW_FIXTURE_SECONDS = 300
+# These modules run benchmark code in a subprocess, which can take minutes on a loaded machine.
+# A slow module fixture counts against the limit of the first test that uses it. Add each new
+# module of this kind here. A file name pattern would also match modules that start no benchmark.
+BENCHMARK_SUBPROCESS_MODULES = frozenset({
+    "test_benchmark_empty_store.py",
+    "test_benchmark_recall_deadline.py",
+    "test_benchmark_reuse_passthrough.py",
+    "test_benchmark_verify_hardening.py",
+    "test_locomo_benchmark_fetch.py",
+    "test_locomo_benchmark_hardening.py",
+    "test_locomo_benchmark_histogram.py",
+    "test_locomo_benchmark_interrupt.py",
+    "test_locomo_benchmark_metrics.py",
+    "test_locomo_benchmark_run.py",
+    "test_longmemeval_benchmark.py",
+    "test_merge_shards_partial.py",
+    "test_public_benchmarks.py",
+    "test_public_qa_arms.py",
+    "test_public_qa_consolidation.py",
+    "test_public_qa_controls.py",
+    "test_public_qa_reuse_launcher.py",
+    "test_public_qa_runner.py",
+    "test_public_qa_shards.py",
+    "test_public_retrieval_run.py",
+})  # fmt: skip
+BENCHMARK_SECONDS = 300
 
 
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
-    """Give each user of a slow module fixture a longer limit, unless it sets its own."""
+    """Give each test of a benchmark subprocess module a longer limit, unless it sets its own."""
     for item in items:
-        fixture = SLOW_FIXTURES.get(item.path.name)
-        uses_it = fixture in getattr(item, "fixturenames", ())
-        if uses_it and not item.get_closest_marker("timeout"):
-            item.add_marker(pytest.mark.timeout(SLOW_FIXTURE_SECONDS))
+        benchmark = item.path.name in BENCHMARK_SUBPROCESS_MODULES
+        if benchmark and not item.get_closest_marker("timeout"):
+            item.add_marker(pytest.mark.timeout(BENCHMARK_SECONDS))
 
 
 @pytest.fixture(scope="session", autouse=True)

@@ -560,13 +560,12 @@ def effective_heartbeat_cutoff_sec(cfg: dict[str, Any]) -> float:
     """Silence window past which a claim that HAS published progress is reclaimed:
     ``2 * consolidationStallTimeoutSec``.
 
-    Derived rather than separately configured, because it is the same question one hop out:
-    a live worker rearms its own stall deadline on every completed unit of work, so it also
-    refreshes its persisted heartbeat at least once per ``min(30s, stall/3)`` seconds
-    (:class:`_ItemProgress`) — at the 300s default that is a write every 30s against a 600s
-    cutoff, a 20x margin, while still reclaiming a genuinely wedged claim 4x sooner than the
-    legacy lease. A separate knob could be set to contradict the stall timeout it depends
-    on, which is the one way this leg could reclaim a live claim.
+    A completed unit of work rearms the stall deadline and asks for a heartbeat write.
+    :class:`_ItemProgress` writes at most once per ``min(30s, stall/3)``. A write can fail, and
+    PostgreSQL skips it when another transaction holds the job row. The throttle still counts it,
+    so the next write waits one full interval. At the 300s default, the 600s cutoff is 20 such
+    intervals, and it is 1.5x sooner than the 900s legacy lease. A separate knob could contradict
+    the stall timeout, which is the one way this leg could reclaim a live claim.
     """
     return 2.0 * float(
         cfg.get("consolidationStallTimeoutSec", _QUEUE_DEFAULTS["consolidationStallTimeoutSec"])
@@ -1318,8 +1317,8 @@ async def _digest_and_store(
             failed_next=failed_next,
         )
         if digest_id is not None:
-            # The graph writes stay last (lock order: repositories/graph.py). The heartbeat
-            # goes first, because it writes on another connection.
+            # The graph writes stay last (lock order: repositories/graph.py). This report restarts
+            # the stall timer. On PostgreSQL it writes no heartbeat, as complete() holds the job row.
             await _step("graph")
             await _ingest_graph(
                 sm, user_id=user_id, memory_id=digest_id, ts_iso=stamp, session=session,
@@ -1741,7 +1740,7 @@ async def _process_claimed_job(
         stall_sec = float(cfg["consolidationStallTimeoutSec"])
         ceiling_cm = asyncio.timeout(float(cfg["consolidationItemDeadlineMaxSec"]))
         stall_cm = asyncio.timeout(stall_sec)
-        progress = _ItemProgress(sm, job_id=job["id"], stall_sec=stall_sec, deadline=stall_cm)
+        progress = _ItemProgress(sm, job=job, stall_sec=stall_sec, deadline=stall_cm)
         discarded: MemoryGateDiscard | SourceErasedError | None = None
         try:
             try:
@@ -2715,7 +2714,7 @@ async def _consolidate_and_mine(sm: async_sessionmaker[AsyncSession]) -> int:
         await decay_derived_memories(sm)
 
     try:
-        digests = await minable_digests(sm, limit=_DIGEST_BATCH)
+        digests = await minable_digests(sm, limit=_DIGEST_BATCH, bounded=_task is not None)
     except Exception as exc:  # noqa: BLE001
         logger.warn(f"[MemoryConsolidation] digest fetch failed: {exc}")
         return consolidated

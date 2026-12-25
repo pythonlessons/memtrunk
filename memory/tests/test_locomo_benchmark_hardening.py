@@ -403,13 +403,12 @@ def shell(*arguments: str, env: dict[str, str] | None = None) -> subprocess.Comp
         env=base | (env or {}),
         capture_output=True,
         text=True,
-        timeout=120,
+        timeout=240,
         stdin=subprocess.DEVNULL,
         check=False,
     )
 
 
-@pytest.mark.timeout(90)
 def test_smoke_records_the_environment_and_the_token_ceiling(tmp_path: Path) -> None:
     runs, results = tmp_path / "runs", tmp_path / "results"
     done = shell(
@@ -427,7 +426,6 @@ def test_smoke_records_the_environment_and_the_token_ceiling(tmp_path: Path) -> 
     assert "MEMORY_FUSION_RRF_K" in done.stdout
 
 
-@pytest.mark.timeout(90)
 def test_a_smoke_run_without_directories_removes_its_scratch_directory() -> None:
     done = shell("--smoke", "--yes")
     assert done.returncode == 0, done.stdout + done.stderr

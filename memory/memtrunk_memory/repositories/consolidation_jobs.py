@@ -101,17 +101,13 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..shared.platform import clock
 from ..shared.models import ConsolidationJob, ConsolidationJobProgress
+from .consolidation_progress import _own_claim, delete_unclaimed_progress, upsert_progress
 from .consolidation_revive import NO_REVIVES, requeue
 from .consolidation_views import DEFER_KIND, consolidation_gate_health, list_dead, status_counts
 
 # The releases that follow a paid model call. They share one streak, so a job that changes
 # between them reaches the cap of its free defers.
 PAID_DEFER_REASONS: Final = ("stalled", "connection_lost", "statement_timeout", "summarizer_unavailable")  # fmt: skip
-
-# Heartbeat UPSERT: every column except the jobId PK is overwritten from
-# excluded — a progress report always replaces the prior one (mirrors
-# embedder_health.upsert_by_url's full-overwrite shape, never UsageStat's additive one).
-_PROGRESS_UPSERT_COLS = ("claimedBy", "heartbeatAt", "phase", "units", "updatedAt")
 
 
 class _Stored(Enum):
@@ -353,17 +349,6 @@ async def complete(
         await owned.commit()
 
 
-def _own_claim(job: Mapping[str, Any]) -> tuple[ColumnElement[bool], ...]:
-    """The terms that match the claim in *job*, not a later claim of the row. ``claimedBy``
-    names a process, not a claim, so ``claimedAt`` must match too."""
-    return (
-        ConsolidationJob.id == job["id"],
-        ConsolidationJob.status == "claimed",
-        ConsolidationJob.claimedBy == job["claimedBy"],
-        ConsolidationJob.claimedAt == job["claimedAt"],
-    )
-
-
 async def fail(
     sm: async_sessionmaker[AsyncSession],
     job: Mapping[str, Any],
@@ -518,48 +503,6 @@ async def release(
         await session.commit()
 
 
-async def upsert_progress(
-    sm: async_sessionmaker[AsyncSession],
-    job_id: int,
-    *,
-    claimed_by: str | None,
-    phase: str | None,
-    units: int,
-    now: str,
-) -> None:
-    """UPSERT the in-flight progress heartbeat for *job_id*.
-
-    Full overwrite on the ``jobId`` PK (``SET col = excluded.col``, not additive — the
-    caller owns the unit count), so it is idempotent: the worker writes the row once at
-    item start with ``units=0`` and refreshes it per completed unit of work thereafter.
-
-    Uses its OWN short session and commits it, never the caller's write
-    transaction: a heartbeat must land (and be readable by another process) while that
-    transaction is still open, and must survive its rollback — a heartbeat enrolled in the
-    digest transaction would be invisible exactly when the reaper needs it and would
-    disappear on the failure it is meant to explain. Writing a table the digest
-    transaction never touches is what makes that safe (see
-    :class:`~memtrunk_memory.shared.models.ConsolidationJobProgress`).
-    """
-    values = {
-        "jobId": job_id,
-        "claimedBy": claimed_by,
-        "heartbeatAt": now,
-        "phase": phase,
-        "units": units,
-        "updatedAt": now,
-    }
-    async with sm() as session:
-        insert = pg_insert if session.bind.dialect.name == "postgresql" else sqlite_insert
-        stmt = insert(ConsolidationJobProgress).values(**values)
-        stmt = stmt.on_conflict_do_update(
-            index_elements=[ConsolidationJobProgress.jobId],
-            set_={col: stmt.excluded[col] for col in _PROGRESS_UPSERT_COLS},
-        )
-        await session.execute(stmt)
-        await session.commit()
-
-
 def _stale_claimed_predicate(
     *, claim_cutoff_iso: str, heartbeat_cutoff_iso: str
 ) -> ColumnElement[bool]:
@@ -576,9 +519,9 @@ def _stale_claimed_predicate(
 
     Scoped to the CURRENT claim by ``heartbeatAt >= claimedAt``, which is load-bearing, not
     defensive: a progress row is keyed by job and NOTHING deletes it when a claim merely
-    ENDS (``complete()``, ``fail()`` and ``release()`` all leave it; only the reaper below
-    and :func:`prune_progress_for_settled_jobs` remove one), so a job that was claimed,
-    heartbeated, released and re-claimed still carries the previous claim's row. Judging the
+    ENDS (``complete()``, ``fail()`` and ``release()`` all leave it; the reaper,
+    ``release_claimed_by`` and :func:`prune_progress_for_settled_jobs` remove one), so a job
+    that was claimed, heartbeated, released and re-claimed still carries that row. Judging the
     new claim by that leftover reclaims it immediately — including when its own worker never
     heartbeats at all (an old blue-green colour mid-deploy) — which hands the same session
     to a second worker while the first is still digesting it: the double-claim /
@@ -648,12 +591,14 @@ async def reclaim_stale_claimed(
     Shape: SELECT the stale ids, UPDATE them, DELETE their now-meaningless progress rows,
     all in ONE session and ONE commit. The ids are read first because the progress rows to
     drop are exactly the ones reclaimed and ``UPDATE ... RETURNING`` is PostgreSQL-shaped
-    (this module keeps to constructs that render on both dialects). The UPDATE re-checks
-    ``status = 'claimed'`` so a claim that legitimately completed, or was re-claimed after a
-    sibling instance's reaper got there first, between the SELECT and the UPDATE is neither
-    yanked out of its new status nor double-counted in the returned rowcount — and the
-    DELETE carries the same guard (it drops only ids that no longer hold a live claim), so
-    such a row keeps the heartbeat its new claim depends on.
+    (this module keeps to constructs that render on both dialects).
+
+    On PostgreSQL the SELECT takes ``FOR UPDATE SKIP LOCKED``, so the reaper holds the job rows
+    until its commit, and it leaves a row that a heartbeat or another writer holds. The UPDATE
+    still re-checks the staleness predicate: a heartbeat can commit between the snapshot of the
+    SELECT and its lock, and SQLite has no row locks. The DELETE drops only ids with no live
+    claim. It also skips a held progress row, because an erase locks that row before the job
+    row. So the reaper never waits for a row lock.
 
     Unlike :func:`list_stale_claimed` this takes no ``limit``: reclaiming every orphan it
     finds is the point, and the reaper is the only thing that clears them. The working set
@@ -667,22 +612,16 @@ async def reclaim_stale_claimed(
         stale = _stale_claimed_predicate(
             claim_cutoff_iso=claim_cutoff_iso, heartbeat_cutoff_iso=heartbeat_cutoff_iso
         )
-        job_ids = list((await session.scalars(select(ConsolidationJob.id).where(stale))).all())
+        locked = select(ConsolidationJob.id).where(stale).with_for_update(skip_locked=True)
+        job_ids = list((await session.scalars(locked)).all())
         if not job_ids:
             return 0
         result = await session.execute(
             update(ConsolidationJob)
-            .where(ConsolidationJob.id.in_(job_ids), ConsolidationJob.status == "claimed")
+            .where(ConsolidationJob.id.in_(job_ids), stale)
             .values(status="pending", claimedAt=None, claimedBy=None, updatedAt=now_iso)
         )
-        await session.execute(
-            delete(ConsolidationJobProgress).where(
-                ConsolidationJobProgress.jobId.in_(job_ids),
-                ConsolidationJobProgress.jobId.not_in(
-                    select(ConsolidationJob.id).where(ConsolidationJob.status == "claimed")
-                ),
-            )
-        )
+        await delete_unclaimed_progress(session, job_ids)
         await session.commit()
     return cast(CursorResult[Any], result).rowcount or 0
 
@@ -695,6 +634,7 @@ async def release_claimed_by(
     A process that stops mid-tick has claimed rows it never started. Their lease would keep them
     out of the queue for the whole claim window, so the process hands them back itself. Like the
     reaper, this leaves ``attempts`` alone, and it never touches a row that another claimer holds.
+    It deletes only the progress rows that *claimed_by* wrote, of jobs that no claim holds.
     """
     held = (ConsolidationJob.status == "claimed", ConsolidationJob.claimedBy == claimed_by)
     async with sm() as session:
@@ -706,8 +646,8 @@ async def release_claimed_by(
             .where(ConsolidationJob.id.in_(job_ids), *held)
             .values(status="pending", claimedAt=None, claimedBy=None, updatedAt=now_iso)
         )
-        await session.execute(
-            delete(ConsolidationJobProgress).where(ConsolidationJobProgress.jobId.in_(job_ids))
+        await delete_unclaimed_progress(
+            session, job_ids, ConsolidationJobProgress.claimedBy == claimed_by
         )
         await session.commit()
     return cast(CursorResult[Any], result).rowcount or 0

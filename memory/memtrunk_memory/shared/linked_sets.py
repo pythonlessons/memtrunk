@@ -10,10 +10,10 @@ Each request resolves the recall switches, so no step here may scan all links or
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Set as AbstractSet
+from collections.abc import Callable, Iterable, Mapping, Set as AbstractSet
 from typing import Any, TypeVar
 
-from .project_scope import path_segments
+from .project_scope import _NO_PROJECT, ProjectInjectScope, path_segments
 
 _Keys = TypeVar("_Keys", bound=AbstractSet[str])
 # One level for each folder. The key None of a level holds the setting of that folder.
@@ -56,6 +56,17 @@ def switch_reader(
         return state, None in level
 
     return read
+
+
+def excluded_projects(scope: ProjectInjectScope, names: Iterable[str | None]) -> list[str]:
+    """The *names* for which ``scope.is_excluded`` is true. The settings are read one time,
+    whatever the number of names."""
+    read = switch_reader(scope.explicit_on, scope.explicit_off)
+    return [
+        name
+        for name in names
+        if name is not None and name != _NO_PROJECT and not read(name, True)[0]
+    ]
 
 
 def resolve_linked_sets(
