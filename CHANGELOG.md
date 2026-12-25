@@ -142,6 +142,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - A cancel during the charge of a discarded digest now releases the job. Before, the job waited until its claim ran out.
 - A slow first model load no longer fails the first `docker compose up`. The healthcheck of `memtrunk-embedder` now has a `start_period` of 600 seconds, not 120. A failed load that leaves the embedder unhealthy is now reported later, after about 11 minutes and not about 3. See [Docker Compose](docs/self-hosting.md#docker-compose).
 - The image healthcheck of the embedder now has a start period of 600 seconds, not 120. This applies to a container that does not override the healthcheck, such as one from `docker run`. A failed load that leaves such a container unhealthy is now reported later, after about 11 minutes and not about 3.
+- A scrub or filter run time test with a ratio of 8.0 or more now gets more rounds, at most 12, before it fails. The limit of 8.0 stays. ([#201](https://github.com/pythonlessons/memtrunk/issues/201))
+- The test that expects no push without an embedder endpoint now fails when an endpoint is configured. ([#198](https://github.com/pythonlessons/memtrunk/issues/198))
 - A test of the reranker switch push can now fail. It checks that an empty embedder URL sends no request. Before, it also passed with a real URL.
 - The memory service records no outage alert for an embedder with `MEMORY_EMBEDDING_PROVIDER=none`. Before, such an embedder raised one as if it had failed. This needs an embedder service of version 1.13.0 or newer ([issue 165](https://github.com/pythonlessons/memtrunk/issues/165)).
 
