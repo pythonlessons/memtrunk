@@ -6,7 +6,8 @@ consolidation worker calls ``enqueue_idle_sessions`` (idempotent upsert, one row
 idle session), then ``claim_batch`` to atomically claim a fair, bounded slice.
 
 CONCURRENCY INVARIANT: a session is claimed by AT MOST one worker at a time, so two
-instances (blue-green colours) never double-digest the same session. ``claim_batch``
+instances (blue-green colours) never double-digest the same session. ``release`` and
+``fail`` change only the claim that their caller holds (``_own_claim``). ``claim_batch``
 is a SINGLE conditional ``UPDATE ... RETURNING`` whose row set is chosen by a
 round-robin (per-user ``ROW_NUMBER``) candidate sub-select:
 
@@ -79,6 +80,7 @@ before its UPDATE so the UPDATE takes a fresh write snapshot (no stale-snapshot 
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from enum import Enum, auto
 from typing import Any, Final, Literal, cast
 
@@ -347,9 +349,20 @@ async def complete(
         await owned.commit()
 
 
+def _own_claim(job: Mapping[str, Any]) -> tuple[ColumnElement[bool], ...]:
+    """The terms that match the claim in *job*, not a later claim of the row. ``claimedBy``
+    names a process, not a claim, so ``claimedAt`` must match too."""
+    return (
+        ConsolidationJob.id == job["id"],
+        ConsolidationJob.status == "claimed",
+        ConsolidationJob.claimedBy == job["claimedBy"],
+        ConsolidationJob.claimedAt == job["claimedAt"],
+    )
+
+
 async def fail(
     sm: async_sessionmaker[AsyncSession],
-    job_id: int,
+    job: Mapping[str, Any],
     error_type: str,
     *,
     backoff_base: float,
@@ -364,24 +377,23 @@ async def fail(
     (nextAttemptAt cleared). ``reviveNotBefore`` then holds the time of its next chance, which is
     *revive_backoff_sec* times 2 to the power of the earlier revives, at most one day. Otherwise
     it becomes ``failed`` with ``nextAttemptAt = now + min(backoff_base * 2**attempts,
-    backoff_max)`` (exponential backoff). ``lastError`` stores *error_type* — the exception TYPE name only, never a
-    raw message (no credential surface). Only the worker holding the claim calls this, so
-    the count is stable; the read and the write use SEPARATE short transactions (never a
-    read snapshot held across the write) so the write is a fresh single UPDATE — robust
-    under SQLite single-writer contention as well as Postgres.
+    backoff_max)`` (exponential backoff). ``lastError`` stores *error_type* — the exception TYPE
+    name only, never a raw message (no credential surface). The read and the write use SEPARATE
+    short transactions (never a read snapshot held across the write) so the write is a fresh
+    single UPDATE — robust under SQLite single-writer contention as well as Postgres.
 
-    Only a ``claimed`` job changes. A job that its digest transaction already marked ``done``
-    stays done, also when a deadline or a cancel ends the item after that commit.
+    Only the claim in *job* changes (:func:`_own_claim`). A job that its digest transaction
+    already marked ``done`` stays done, also when a deadline or a cancel ends the item after that
+    commit.
 
-    Returns True iff THIS call transitioned the job to ``dead`` (False otherwise, including
-    the no-op for a job that is missing or not claimed) — the caller's signal to best-effort
-    dead-letter notify.
+    Returns True iff THIS call transitioned the job to ``dead`` (False for a lost claim too) —
+    the caller's signal to best-effort dead-letter notify.
     """
     async with sm() as read_session:
         current = (
             await read_session.execute(
                 select(ConsolidationJob.attempts, ConsolidationJob.reviveCount).where(
-                    ConsolidationJob.id == job_id
+                    ConsolidationJob.id == job["id"]
                 )
             )
         ).first()
@@ -418,9 +430,7 @@ async def fail(
         values["project"] = project
     async with sm() as session:
         result = await session.execute(
-            update(ConsolidationJob)
-            .where(ConsolidationJob.id == job_id, ConsolidationJob.status == "claimed")
-            .values(**values)
+            update(ConsolidationJob).where(*_own_claim(job)).values(**values)
         )
         await session.commit()
     return dead and (cast(CursorResult[Any], result).rowcount or 0) > 0
@@ -428,7 +438,7 @@ async def fail(
 
 async def release(
     sm: async_sessionmaker[AsyncSession],
-    job_id: int,
+    job: Mapping[str, Any],
     *,
     reason: DeferReason,
     defer_sec: float | None = None,
@@ -437,55 +447,47 @@ async def release(
 ) -> None:
     """Return a claimed job to the pending pool WITHOUT counting an attempt.
 
-    A job in any other status does not change, so a job that is ``done`` stays done.
+    Only the claim in *job* changes (:func:`_own_claim`), so a ``done`` job stays done.
 
-    Used for a non-failure skip (Deep-memory gate off, over daily budget, a
-    transient gate/budget/turn-load lookup error, no summarizer available, a
-    gateway-class summarizer failure, a mid-operation DB connection loss, or a
-    graceful worker-shutdown cancellation) so the session is retried on a later
-    tick without ever advancing toward the dead-letter threshold.
+    Used for a non-failure skip (Deep-memory gate off, over daily budget, a transient
+    gate/budget/turn-load lookup error, no summarizer available, a gateway-class summarizer failure,
+    a mid-operation DB connection loss, or a graceful worker-shutdown cancellation) so the session
+    is retried on a later tick without ever advancing toward the dead-letter threshold.
 
     The reasons of ``PAID_DEFER_REASONS`` count as one reason for the streak. A ``gate_off``
     release stores *project*, the project whose switch is closed. Without *project*, the stored
     project stays. It also stays on a job with counted failures, because it names the failing
     project. ``cancelled`` with *defer_sec* also serves a run that waits for its window.
 
-    *reason* is REQUIRED and must be a :data:`DeferReason` — the
-    caller (consolidation.py) already knows which of the eight skip points it hit;
-    collapsing them into one undifferentiated "released" bucket is exactly the
-    visibility gap this exists to close. *error_type* is the caught exception's
-    TYPE name only (never a raw message — no credential surface), passed for the
-    fault-kind reasons; leave it ``None`` for a deliberate/neutral release.
+    *reason* is REQUIRED and must be a :data:`DeferReason` — the caller (consolidation.py) already
+    knows which skip point it hit; collapsing them into one undifferentiated "released" bucket is
+    exactly the visibility gap this exists to close. *error_type* is the caught exception's TYPE
+    name only (never a raw message — no credential surface), passed for the fault-kind reasons;
+    leave it ``None`` for a deliberate/neutral release.
 
     For every reason EXCEPT ``"cancelled"``, this also stamps ``lastDeferReason``/
-    ``lastDeferAt``/``lastDeferError`` and bumps ``deferrals`` — reset to 1 on a
-    reason change, incremented on a repeat of the SAME reason (so a caller can
-    grow its own backoff as ``gateDeferSec * 2**deferrals``; this function does not
-    compute that backoff itself, mirroring how ``fail()``'s caller supplies
-    ``backoff_base``/``backoff_max`` rather than a final delay). That streak is
-    computed IN the same UPDATE (``CASE WHEN "lastDeferReason" = :reason THEN
-    deferrals + 1 ELSE 1 END``, portable to both dialects): SQL's UPDATE evaluates
-    every SET expression against the row's PRE-update values, so the CASE reads the
-    OLD reason even though the same statement overwrites it. A read-then-write pair
-    would instead cost a second memory-pool round trip under the 5s
-    ``statement_timeout``, and a failure on the read leg would abort the caller's
-    whole tick with the job stranded at ``claimed`` until the reaper.
-    ``"cancelled"`` is
-    the one NEUTRAL reason: it leaves all four deferral fields
-    COMPLETELY UNTOUCHED, not reset — a graceful shutdown is not a signal about the
-    job itself, so it must never appear as a ``lastDeferReason`` value nor disturb
-    an in-progress streak from before the shutdown.
+    ``lastDeferAt``/``lastDeferError`` and bumps ``deferrals`` — reset to 1 on a reason change,
+    incremented on a repeat of the SAME reason (so a caller can grow its own backoff as
+    ``gateDeferSec * 2**deferrals``; this function does not compute that backoff itself, mirroring
+    how ``fail()``'s caller supplies ``backoff_base``/``backoff_max`` rather than a final delay).
+    That streak is computed IN the same UPDATE (``CASE WHEN "lastDeferReason" = :reason THEN
+    deferrals + 1 ELSE 1 END``, portable to both dialects): SQL's UPDATE evaluates every SET
+    expression against the row's PRE-update values, so the CASE reads the OLD reason even though the
+    same statement overwrites it. A read-then-write pair would instead cost a second memory-pool
+    round trip under the 5s ``statement_timeout``, and a failure on the read leg would abort the
+    caller's whole tick with the job stranded at ``claimed`` until the reaper. ``"cancelled"`` is
+    the one NEUTRAL reason: it leaves all four deferral fields COMPLETELY UNTOUCHED, not reset — a
+    graceful shutdown is not a signal about the job itself, so it must never appear as a
+    ``lastDeferReason`` value nor disturb an in-progress streak from before the shutdown.
 
-    *defer_sec*, when given, also pushes ``nextAttemptAt`` to now + defer_sec (same
-    mechanism as :func:`fail`'s backoff) so the claim CTE's ``nextAttemptAt`` check
-    skips this row until then — the fairness fix: an unconditional
-    release would let a permanently-skipped job re-claim the SAME per-user
-    round-robin slot every tick and starve another user's eligible job behind it.
-    ``None`` (the default — a plain release, e.g. "already consolidated") explicitly
-    CLEARS ``nextAttemptAt`` to immediately-claimable rather than leaving it
-    untouched, so a job reclaimed past a prior ``fail()`` backoff never keeps that
-    stale future timestamp after this non-failure release. This applies regardless
-    of *reason* — the two parameters are independent.
+    *defer_sec*, when given, also pushes ``nextAttemptAt`` to now + defer_sec (same mechanism as
+    :func:`fail`'s backoff) so the claim CTE's ``nextAttemptAt`` check skips this row until then —
+    the fairness fix: an unconditional release would let a permanently-skipped job re-claim the SAME
+    per-user round-robin slot every tick and starve another user's eligible job behind it. ``None``
+    (the default — a plain release, e.g. "already consolidated") explicitly CLEARS ``nextAttemptAt``
+    to immediately-claimable rather than leaving it untouched, so a job reclaimed past a prior
+    ``fail()`` backoff never keeps that stale future timestamp after this non-failure release. This
+    applies regardless of *reason* — the two parameters are independent.
     """
     values: dict[str, Any] = {
         "status": "pending",
@@ -508,11 +510,7 @@ async def release(
             else_=1,
         )
     async with sm() as session:
-        await session.execute(
-            update(ConsolidationJob)
-            .where(ConsolidationJob.id == job_id, ConsolidationJob.status == "claimed")
-            .values(**values)
-        )
+        await session.execute(update(ConsolidationJob).where(*_own_claim(job)).values(**values))
         await session.commit()
 
 
@@ -545,13 +543,12 @@ def _stale_claimed_predicate(
     order. It costs none of the intended speed-up: a heartbeat from the current claim
     necessarily postdates that claim's ``claimedAt``.
 
-    ``claimedBy`` is deliberately NOT part of the correlation. It is diagnostic only — on
-    both tables it records which instance tag held the claim (matching
-    ``ConsolidationJob.claimedBy``'s own observability-only role) — and it cannot carry the
-    guarantee anyway, since the same instance tag can re-claim the same job and would then
-    match its own leftover row. Adding it would also make the whole heartbeat mechanism
-    degrade SILENTLY to the legacy leg if a writer ever passed a tag spelled differently
-    from the one ``claim_batch`` stamped; the timestamp correlation cannot fail that way.
+    ``claimedBy`` is deliberately NOT part of the correlation. On both tables it records which
+    instance tag held the claim, and it cannot carry the guarantee here, since the same instance tag
+    can re-claim the same job and would then match its own leftover row. Adding it would also make
+    the whole heartbeat mechanism degrade SILENTLY to the legacy leg if a writer ever passed a tag
+    spelled differently from the one ``claim_batch`` stamped; the timestamp correlation cannot fail
+    that way.
     """
     heartbeat_at = (
         select(ConsolidationJobProgress.heartbeatAt)

@@ -38,6 +38,7 @@ from sqlalchemy import (
     or_,
     select,
     text,
+    tuple_,
     type_coerce,
     union_all,
     update,
@@ -1634,14 +1635,13 @@ async def promote_and_stamp(
 ) -> None:
     """Relabel *memory_ids* to *tier* and stamp consolidatedAt (caller commits).
 
-    The promotion primitive — a tier relabel, never a delete: the verbatim
-    rows stay fully retrievable after consolidation (additive discipline). Issues one
-    UPDATE per *chunk_size*-sized slice of memory_ids instead of a single unbounded
-    statement — a large session's turn count otherwise scales the statement
-    past the per-statement timeout. The ids are sorted before slicing, so each statement
-    touches its rows in ascending id order. That reduces lock-order conflicts with a
-    concurrent stamper. It does not guarantee a lock order, because the plan decides the
-    order in which an UPDATE visits its rows.
+    The promotion primitive — a tier relabel, never a delete: the verbatim rows stay fully
+    retrievable after consolidation (additive discipline). Issues one UPDATE per *chunk_size*-sized
+    slice of memory_ids instead of a single unbounded statement — a large session's turn count
+    otherwise scales the statement past the per-statement timeout. The ids are sorted before
+    slicing, so each statement touches its rows in ascending id order. That reduces lock-order
+    conflicts with a concurrent stamper. It does not guarantee a lock order, because the plan
+    decides the order in which an UPDATE visits its rows.
     """
     if not memory_ids:
         return
@@ -1703,10 +1703,14 @@ async def get_standing_session_digests(
 
 
 async def get_unconsumed_digests(
-    sm: async_sessionmaker[AsyncSession], *, limit: int = 32, without_users: Collection[str] = ()
+    sm: async_sessionmaker[AsyncSession],
+    *,
+    limit: int = 32,
+    without_users: Collection[str] = (),
+    after: tuple[str, int] | None = None,
 ) -> list[dict[str, Any]]:
-    """Episodic digest rows not yet consumed by the semantic/procedural stage, but none of a user
-    in *without_users*.
+    """Episodic digest rows not yet consumed by the semantic/procedural stage, but none of a user in
+    *without_users*. With *after*, only the rows behind that ``(ts, id)``.
 
     The tier and the role are literals in the statement text, not bound parameters. Only a
     literal lets the planner prove the predicate of ``ix_session_memory_unconsumed_digest``
@@ -1733,10 +1737,11 @@ async def get_unconsumed_digests(
     )
     if without_users:
         stmt = stmt.where(SessionMemory.userId.not_in(without_users))
+    if after:
+        stmt = stmt.where(tuple_(SessionMemory.ts, SessionMemory.id) > after)
     async with sm() as session:
         rows = list((await session.scalars(stmt)).all())
-    # project is carried so the Deep-memory gate can filter these legacy digests
-    # per-(user, project) in the consolidation tick before the semantic/procedural stages.
+    # The mining stage needs the project for the Deep-memory gate of each (user, project).
     return [
         {"id": r.id, "userId": r.userId, "ts": r.ts, "content": r.content, "project": r.project}
         for r in rows
@@ -1753,26 +1758,24 @@ async def get_semantic_facts(
 ) -> list[dict[str, Any]]:
     """A user's LATEST semantic-fact rows (dedup/reinforcement/supersession candidates).
 
-    Slim rows: ``id``, ``content``, ``importance``, ``sourceIds`` and ``confidence``. No
-    caller reads a committed row's embedding, because the local cosine scan covers only the
-    batch's pending rows. Retired rows are filtered in SQL.
+    Slim rows: ``id``, ``content``, ``importance``, ``sourceIds`` and ``confidence``. No caller
+    reads a committed row's embedding, because the local cosine scan covers only the batch's pending
+    rows. Retired rows are filtered in SQL.
 
-    *project* applies the usual `_project_orm` scope (own project plus the global
-    durable-knowledge rows), matching the indexed `nearest_semantic_facts` dedup query
-    — without it
-    the Python-side scan sees every project's facts and a fact ingested for one
-    project could retire another's. None keeps the unscoped, cross-project scan.
+    *project* applies the usual `_project_orm` scope (own project plus the global durable-knowledge
+    rows), matching the indexed `nearest_semantic_facts` dedup query — without it the Python-side
+    scan sees every project's facts and a fact ingested for one project could retire another's. None
+    keeps the unscoped, cross-project scan.
 
-    *session*: when given, the read runs on it directly instead of opening a
-    separate one. Required whenever a caller is mid-transaction on a shared session — a
-    second, independently-closed session on the SAME connection can roll back the first's
-    uncommitted work under the SQLite test engine's single shared (StaticPool) connection
-    (see shared/platform/engine.py and conftest.py's StaticPool notes) — never just an
-    optimization.
+    *session*: when given, the read runs on it directly instead of opening a separate one. Required
+    whenever a caller is mid-transaction on a shared session — a second, independently-closed
+    session on the SAME connection can roll back the first's uncommitted work under the SQLite test
+    engine's single shared (StaticPool) connection (see shared/platform/engine.py and conftest.py's
+    StaticPool notes) — never just an optimization.
 
-    *texts* narrows the read to the rows whose casefolded, stripped content equals the
-    casefolded, stripped form of one of *texts*, which is all an exact-text dedup check needs.
-    Empty *texts* runs no query. ``None`` reads every row in scope. See `_latest_semantic_rows`.
+    *texts* narrows the read to the rows whose casefolded, stripped content equals the casefolded,
+    stripped form of one of *texts*, which is all an exact-text dedup check needs. Empty *texts*
+    runs no query. ``None`` reads every row in scope. See `_latest_semantic_rows`.
     """
     columns = (
         SessionMemory.id,
@@ -1952,11 +1955,10 @@ async def nearest_semantic_facts(
     agent_reported (working/episodic/knowledge included). `knowledgeType` is returned
     unscoped — callers band on it themselves.
 
-    Mirrors `dense_search`'s dialect split and `_apply_hnsw_scan_gucs` tuning,
-    narrowed to `"isLatest" IS TRUE` so retired rows are never offered as dedup
-    candidates. Returns [] rather than None for "no candidate" — a list is
-    exhaustible where the old Optional wasn't; callers that only want the single
-    best match take `result[0]` after an `if result` guard, or pass `limit=1`.
+    Mirrors `dense_search`'s dialect split and `_apply_hnsw_scan_gucs` tuning, narrowed to
+    `"isLatest" IS TRUE` so retired rows are never offered as dedup candidates. Returns [] rather
+    than None for "no candidate" — a list is exhaustible where the old Optional wasn't; callers that
+    only want the single best match take `result[0]` after an `if result` guard, or pass `limit=1`.
 
     *session*: when given, the read runs on it directly instead of opening a
     separate one — see `get_semantic_facts`' docstring for why this is a correctness
@@ -2144,14 +2146,12 @@ async def supersede_memory(
     drops it.
 
     *new_id* and *tvalid_end* close the validity interval the way
-    `memory.repositories.graph.supersede_relation` already does for the graph tier:
-    the
-    successor's id and the successor's validity start (COALESCE(tvalid, ts)), so
-    an as-of read can tell WHEN the row stopped being true and WHAT replaced it.
-    Each is written only when supplied — a retirement with no recorded successor
-    is legitimate. *user_id* is required, not merely honoured when passed: the
-    owner scope on a destructive write must not be something a caller can omit.
-    Caller commits."""
+    `memory.repositories.graph.supersede_relation` already does for the graph tier: the successor's
+    id and the successor's validity start (COALESCE(tvalid, ts)), so an as-of read can tell WHEN the
+    row stopped being true and WHAT replaced it. Each is written only when supplied — a retirement
+    with no recorded successor is legitimate. *user_id* is required, not merely honoured when
+    passed: the owner scope on a destructive write must not be something a caller can omit. Caller
+    commits."""
     values: dict[str, Any] = {"isLatest": False}
     if new_id is not None:
         values["supersededBy"] = new_id
