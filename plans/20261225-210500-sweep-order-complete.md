@@ -21,7 +21,7 @@ What expires does not change. No migration, no new index and no new setting.
 
 Take a line of N users, and sweeps that each take at least m users, m at least 1. The first read of each of these sweeps must find the user. Then a sweep takes the user within ceil(N / min(m, 5)) sweeps. The 5 is the number of failed lookups in a row that ends the lookups of a sweep.
 
-The line lives in the memory of the process. In the first sweep of a process the order is random. With a restart before each sweep there is no fixed bound, but each user has the same chance for each place.
+The line lives in the memory of the process. The first sweep of a process that takes a user orders the line at random. With a restart before each sweep there is no fixed bound, but each user has the same chance for each place.
 
 ## Measurement
 
@@ -52,11 +52,11 @@ The first read of a sweep took 0.03 to 0.06 seconds. A test on PostgreSQL shows 
 - The first CI run of the line had 3 failures in the new tests. The mistakes were in the tests: a seed, a time in a test clock and a list of calls. They are corrected.
 - `ruff check` and `mypy` pass.
 
-No local run of these files on the last commit was done when this report was written. They are left to the CI, as the full suite is.
+No local run of these files on the last commit was done when this report was written. They are left to the CI, as the full suite is. The PostgreSQL cases of the parked expiry moved to `parked_expiry_pg_cases.py`, and `test_memory_archive_pg.py` runs them. Before, no CI job ran them.
 
 ## Review
 
-An independent reviewer read the change before the line. The verdict was NEEDS_REVISION with four major findings. No finding was a wrong delete. The line answers three of them, and a new test answers the fourth. A second look at the line found that a turn that deletes no row had no time limit. The time rule above answers that. The pull request holds the verdict for the last commit.
+An independent reviewer read the change before the line. The verdict was NEEDS_REVISION with four major findings. No finding was a wrong delete. The line answers three of them, and a new test answers the fourth. A second look at the line found that a turn that deletes no row had no time limit. The time rule above answers that. The verdict for the commit with the time rule was APPROVED, with one condition: the PostgreSQL cases of the parked expiry must run on the last commit. They now run in the CI.
 
 Revision cycles: 2
 
