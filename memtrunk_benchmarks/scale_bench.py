@@ -48,7 +48,6 @@ from importlib import metadata
 from pathlib import Path
 from typing import Any, Final, Literal
 
-import httpx
 from asyncpg.exceptions import InvalidCatalogNameError, PostgresError
 from sqlalchemy import inspect, make_url, text
 from sqlalchemy.exc import ArgumentError, DBAPIError
@@ -65,6 +64,7 @@ from memtrunk_memory.shared.recall_timing import (
 
 from . import _common
 from ._common import HIT_K, PROJECT, RECALL_K, McpClient, percentile
+from ._embedder_check import BenchmarkError, EmbedderService, check_embedder_service
 
 Database = Literal["sqlite", "postgresql"]
 Kind = Literal["keyed", "paraphrase", "decoy"]
@@ -95,8 +95,6 @@ MEASURED_FIELDS: Final = frozenset(
     }
 )
 _LOCAL_HOSTS: Final = frozenset({"localhost", "127.0.0.1", "::1"})
-_HTTP_TIMEOUT_SEC: Final = 30.0
-_LOAD_WAIT_LIMIT_SEC: Final = 120.0
 
 _FIRST: Final = (
     "Marek Livia Tomas Ines Anton Selma Jorin Petra Oskar Wanda Daven Mirela Kasper Neve Teodor "
@@ -263,10 +261,6 @@ _TRIGGERS: Final = (
 _LEXICONS: Final = (_COMPONENTS, _FAILURES, _TRIGGERS)
 
 
-class BenchmarkError(Exception):
-    """A refused or failed run whose message is safe to print: it never holds a secret."""
-
-
 @dataclass(frozen=True, slots=True)
 class Fact:
     index: int
@@ -315,15 +309,6 @@ class Store:
     vector_counts: Callable[[], Awaitable[tuple[int, int]]]
     analyze: Callable[[], Awaitable[bool]]
     size_bytes: Callable[[], Awaitable[int]]
-
-
-@dataclass(frozen=True, slots=True)
-class EmbedderService:
-    url: str
-    headers: dict[str, str]
-    embedding_model: str
-    reranker_model: str | None
-    version: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -450,68 +435,6 @@ def require_local_postgres(url: str) -> None:
                 f"refusing database host {host!r}: the scale benchmark runs only against a local "
                 "database (localhost, 127.0.0.1, ::1 or a Unix socket)"
             )
-
-
-def _health_after_load(url: str) -> dict[str, Any]:
-    """The health answer once no model load is pending. Each probe can start the next try, so a
-    failed load can still recover."""
-    deadline, waiting = time.monotonic() + _LOAD_WAIT_LIMIT_SEC, False
-    while True:
-        health = httpx.get(f"{url}/healthz", timeout=_HTTP_TIMEOUT_SEC).json()
-        state = health.get("embedderState")
-        if health.get("embedder") or state not in ("loading", "failed"):
-            return health
-        if time.monotonic() >= deadline:
-            raise BenchmarkError(
-                f"the embedder service loaded no embedding model in {_LOAD_WAIT_LIMIT_SEC:.0f} s, "
-                f"last state: {state}"
-            )
-        if not waiting:
-            print("scale_bench: waiting for the embedder service to load", file=sys.stderr)
-            waiting = True
-        time.sleep(1.0)
-
-
-def check_embedder_service(*, reranker: bool) -> EmbedderService:
-    """Fail loudly when the embedder, or in the ``on`` arm the reranker, cannot be reached before
-    the run starts. The per-call checks then prove that each recall used them."""
-    if not (url := os.environ.get("MEMORY_EMBEDDER_URL", "").rstrip("/")):
-        raise BenchmarkError(
-            "MEMORY_EMBEDDER_URL is not set. A real run needs the embedder service"
-            + (" and its reranker, which --reranker on measures" if reranker else "")
-            + ". Use --smoke for the offline stub run."
-        )
-    token = os.environ.get("MEMORY_EMBEDDER_AUTH_TOKEN", "")
-    headers = {"Authorization": f"Bearer {token}"} if token else {}
-    try:
-        if reranker:
-            rerank = httpx.post(
-                f"{url}/rerank",
-                json={"query": "probe", "documents": ["probe"]},
-                headers=headers,
-                timeout=_HTTP_TIMEOUT_SEC,
-            )
-            if rerank.status_code != 200:
-                raise BenchmarkError(
-                    f"--reranker on needs a reranker: the embedder service answered /rerank "
-                    f"with HTTP {rerank.status_code}. Start the embedder with "
-                    "MEMORY_RERANKER_PROVIDER=onnx."
-                )
-        health = _health_after_load(url)
-    except (httpx.HTTPError, ValueError) as exc:
-        what = "reranker" if reranker else "embedder service"
-        raise BenchmarkError(
-            f"cannot reach the {what} at MEMORY_EMBEDDER_URL ({type(exc).__name__})"
-        ) from None
-    if not health.get("embedder"):
-        raise BenchmarkError("the embedder service reports no embedding model loaded")
-    return EmbedderService(
-        url=url,
-        headers=headers,
-        embedding_model=str(health["model"]),
-        reranker_model=(health.get("rerankerModel") or "unknown") if reranker else None,
-        version=health.get("version"),
-    )
 
 
 def _package_versions() -> dict[str, str]:

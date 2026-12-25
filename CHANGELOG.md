@@ -89,6 +89,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- The scale benchmark now stops with a clear error when the embedder `/healthz` answer is not a JSON object. Before, it stopped with an `AttributeError` traceback.
 - An embedder whose `/healthz` answer is not a JSON object now shows as unhealthy, with an error text. Before, such an answer made the connection test fail. Each background health check also stopped at that embedder and skipped the embedders after it.
 - A test of the sharded benchmark launcher no longer leaves its stub spend watcher running. The stub now exits within about one second after pytest removes its folder.
 - The digest no longer reads user turns that a client program wrote, such as helper prompts and continuation texts. They add no source, no importance and no event time to a digest. They stay stored and searchable, and retention can expire them. A turn that a person typed and that starts like one of these texts is not digested either.
