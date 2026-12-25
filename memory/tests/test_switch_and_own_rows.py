@@ -12,9 +12,11 @@ from typing import Any
 import pytest
 
 from memtrunk_memory.injection import ledger as ledger_module
+from memtrunk_memory.injection import recall_injection
+from memtrunk_memory.injection.ledger_erase import RowSources, erase_number
 from memtrunk_memory.shared import knob_store
 from tests.linked_recall_scenarios import _add_rows, switches
-from tests.project_pool_support import BOB, ask, hop, sent, setup
+from tests.project_pool_support import BOB, FIRST, ask, hop, sent, setup
 from tests.saved_switch_scenarios import APART, UNUSED
 from tests.settings_support import reset_settings_caches
 from tests.test_recall_loop_scope import PROJECT, _found, _row, providers  # noqa: F401
@@ -119,3 +121,32 @@ async def test_a_hop_records_its_projects_and_stays_open_to_own_rows(pool) -> No
 
     held = ledger_module._ledgers[(BOB, "pin")]
     assert (held.projects, held.closed_to) == ({PROJECT}, set())
+
+
+@AUTH
+@pytest.mark.parametrize(
+    ("closed", "sent_out"), [((True,), False), ((), True)], ids=["pool", "own"]
+)
+async def test_an_own_rows_request_with_no_recall_checks_a_block_saved_meanwhile(
+    pool, monkeypatch: pytest.MonkeyPatch, closed: tuple[bool, ...], sent_out: bool
+) -> None:
+    await knob_store.set_knobs({"memoryMechanismNoteInSystem": False})
+    resolve = recall_injection._recall_scope
+
+    async def saved_meanwhile(*args: Any) -> Any:
+        scope = await resolve(*args)
+        assert ledger_module.append_hop_entry(
+            user_id=BOB,
+            pin_key="pin",
+            turn_index=0,
+            messages=[FIRST],
+            text="zq-meanwhile",
+            sources=RowSources({BOB}, erase_number(), projects=(), closed_to=closed),
+        )
+        return scope
+
+    monkeypatch.setattr(recall_injection, "_recall_scope", saved_meanwhile)
+
+    reply = await ask(query_text="", own_rows_only=True)
+
+    assert ("zq-meanwhile" in sent(reply)) is sent_out
