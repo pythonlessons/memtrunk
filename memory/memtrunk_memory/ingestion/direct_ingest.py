@@ -43,8 +43,9 @@ from ..repositories.graph import link_mentions, upsert_entities
 from ..repositories.session_memory import insert_concepts, insert_memories
 from ..repositories.principals import (
     get_capture_disabled_projects,
-    get_disabled_projects,
+    get_links,
     get_principal_dict,
+    load_inject_scopes,
 )
 from ..shared.capture import CaptureTurn
 from ..shared.entities import extract_entity_mentions, normalize_entity
@@ -195,8 +196,9 @@ async def _check_inject_consent(req: IngestServiceRequest) -> None:
     if req.project is None:
         return
     async with get_memory_sessionmaker()() as session:
-        disabled = await get_disabled_projects(session, req.user_id)
-    if req.project in disabled:
+        links = {req.user_id: await get_links(session, req.user_id)}
+        scope = (await load_inject_scopes(session, links))[req.user_id]
+    if scope.is_excluded(req.project):
         raise DirectIngestConsentError("Memory is disabled for this project")
 
 
