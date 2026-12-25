@@ -22,6 +22,10 @@ This page lists the changes that need action when you upgrade.
   that calls `run_hop`, must pass `pool_project` from the loop context. Without it, a hop shows the
   rows of the caller only. A host loses the shared rows in hops until it passes the field. Nothing
   else changes. No migration is necessary.
+- **A saved hop needs the `sources` of its hop.** This concerns only a host that calls `run_hop`
+  itself. On PostgreSQL, pass the `sources` object of `run_hop` to `append_hop_entry`. A hop that is
+  saved without it holds no erase marks. The next request of the session then drops all its saved
+  blocks and runs its own recall. No migration is necessary.
 - **Project sharing needs an organization.** People without an organization no longer share project
   memory with each other. The manual join answers them with status 400, so a program that shows a
   sharing switch must show the error text or hide the switch. See

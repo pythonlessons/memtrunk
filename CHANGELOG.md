@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- With project sharing, a note of another member shows `~` in place of a home folder path such as `/home/<name>`, `/Users/<name>` or `C:\Users\<name>`. A note of your own and the stored text do not change. See [Project sharing](memory/README.md#project-sharing).
 - Project sharing is off by default. `memoryProjectSharingEnabled` was on by default. A stored value keeps its effect, on or off. See the [upgrade notes](docs/upgrading.md#upgrade-notes).
 - Memory applies the pool rule each time it sends shared memory. A check that fails drops the block. See [Saved recall blocks and erases](memory/README.md#saved-recall-blocks-and-erases).
   - A host that forwards the loop fields to the hop route, or that calls `run_hop`, must pass `pool_project`. Without it, a hop shows the rows of the caller only. See the [upgrade notes](docs/upgrading.md#upgrade-notes).
@@ -89,6 +90,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- On PostgreSQL an erase now reaches the saved recall blocks of each process, not only of the process that runs it. The erase stores a mark, and a process reads the marks before it sends a saved block again. A host that deletes memory rows itself calls `clear_saved_blocks_on_commit`. SQLite does not change. See [Saved recall blocks and erases](memory/README.md#saved-recall-blocks-and-erases).
+  - A host that calls `run_hop` itself: on PostgreSQL, pass the `sources` object of `run_hop` to `append_hop_entry`. A hop that is saved without it makes the next request of the session drop its saved blocks and run its own recall. See the [upgrade notes](docs/upgrading.md#upgrade-notes).
 - The scale benchmark now stops with a clear error when the embedder `/healthz` answer is not a JSON object. Before, it stopped with an `AttributeError` traceback.
 - The scale benchmark now stops with a clear error when `MEMORY_EMBEDDER_URL` is not a valid URL. Before, such a URL could stop it with a traceback. The error does not show the URL.
 - The scale benchmark also stops with a clear error when `/healthz` has no model name in `model`, or a `version` that is not a string. With the reranker on, the same applies to `rerankerModel`. Before, it stopped with a traceback or took the wrong value.
