@@ -527,14 +527,23 @@ other users. It stops the reads after 5 failures in a row, and the next sweep tr
 then raises the first error, so the worker counts the failed tick.
 
 **The order of the users.** One sweep has a budget of deleted rows and of time, so it can end before
-it reaches each user. A batch that deletes few rows takes only those rows from the budget. The user
-with the oldest old turn goes first. Before the next user runs, one user deletes at most 10 full
-batches of rows, and starts no batch after 10 seconds. A user with more turns goes to the end of the
-list. The sweep finds the project of a turn with no project when the user of that turn runs, and not
-before. In two cases a user goes behind the other users in the next sweep. A read or a delete of that
-user failed. Or the sweep ended the work of that user, and its oldest old turn is still there. A user
-that used all of its 10 seconds also goes behind, when the sweep ends before that user is done. The
-service keeps these users in memory only.
+it reaches each user. A batch that deletes few rows takes only those rows from the budget. So the
+users wait in a line. A user takes its number when it starts to wait, and the lowest number goes
+first. Among equal numbers, the oldest due turn goes first. A turn with no project counts for this
+only when no other turn of the user is due. A user leaves the line when the sweep takes it, also when
+a read or a delete of it then fails. A user that the sweep did not reach keeps its number. A user
+with no due turn leaves the line.
+
+In one turn a user deletes at most 10 full batches of rows, and starts no batch 10 seconds after its
+turn began. The time limits, its own and that of the sweep, stop a turn only after it deleted a row.
+A user with more turns goes to the end of the list of that sweep. The sweep finds the project of a
+turn with no project when the user of that turn runs, and not before. After 5 such reads fail in a
+row, the sweep starts no more of them. A user that waits for such a read keeps its number.
+
+**The bound.** Take a line of N users, and sweeps that each take at least m users from it, with m at
+least 1. The sweep takes each of these users within ceil(N / min(m, 5)) sweeps. The service keeps the
+line in memory only. In the first sweep of a process the order is random. With a restart before each
+sweep there is no fixed bound, but each user has the same chance for each place.
 
 These turns stay:
 

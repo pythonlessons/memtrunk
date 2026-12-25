@@ -126,7 +126,7 @@ def _isolate_settings_cache() -> Iterator[None]:
     - the injection-signal scorer's adaptive batch size and quarantine tracking
     - the unflushed recall totals
     - the rows that the daily access write knows as stamped
-    - the users that the last retention sweep put behind the others
+    - the line of the users that wait for the parked retention sweep
     - the standalone-service flag and the service's last embedder-dimension verdict
     - the enrichment worker's adaptive batch size, so no test starts at a size that an earlier
       test shrank

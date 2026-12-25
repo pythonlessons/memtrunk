@@ -52,6 +52,29 @@ async def _loose_user(sm: Sessionmaker, user: str, day: int = 1) -> int:
     return turn_id
 
 
+def _clock(monkeypatch) -> list[float]:
+    """A time that only the test moves, for the sweep and for the shares."""
+    now = [0.0]
+    fake = SimpleNamespace(monotonic=lambda: now[0])
+    monkeypatch.setattr(enrichment, "time", fake)
+    monkeypatch.setattr(parked_expiry, "time", fake)
+    return now
+
+
+def _slow_placing(monkeypatch, now: list[float], seconds: dict[str, float]) -> list[str]:
+    """The placing read of a user in *seconds* takes that long. Return the user of each read."""
+    users: list[str] = []
+    real = parked_turns._old_loose
+
+    async def place(sm, jobs, expires, user_id: str) -> Any:
+        users.append(user_id)
+        now[0] += seconds.get(user_id, 0.0)
+        return await real(sm, jobs, expires, user_id)
+
+    monkeypatch.setattr(parked_turns, "_old_loose", place)
+    return users
+
+
 def _placings(monkeypatch, broken: tuple[str, ...] = ()) -> list[str]:
     """The user of each read that places the turns with no project. The read of a user in *broken*
     fails."""
@@ -152,113 +175,6 @@ async def test_the_user_with_the_oldest_expired_turn_goes_first(sm, monkeypatch)
     assert await parked.kept(sm, [newer, older]) == [newer]
 
 
-async def test_a_user_whose_delete_fails_goes_last_in_the_next_sweep(
-    sm, monkeypatch, warnings
-) -> None:
-    broken = await _parked_user(sm, "broken", 1)
-    healthy = [await _parked_user(sm, "u1", 2), await _parked_user(sm, "u2", 3)]
-    await parked.settings()
-    calls: list[str] = []
-    real = parked_turns.delete_parked_turns
-
-    async def delete(session, *, user_id: str, **kwargs: Any) -> int:
-        calls.append(user_id)
-        if user_id == "broken":
-            raise Failure(SECRET)
-        return await real(session, user_id=user_id, **kwargs)
-
-    monkeypatch.setattr(parked_turns, "delete_parked_turns", delete)
-
-    for number, order in enumerate((["broken", "u1", "u2"], ["u1", "u2", "broken"]), 1):
-        if number > 1:
-            healthy = [await _turn(sm, "u1", 4), await _turn(sm, "u2", 5)]
-        calls.clear()
-        warnings.clear()
-
-        with pytest.raises(Failure):
-            await parked.sweep(sm)
-
-        assert list(dict.fromkeys(calls)) == order
-        assert warnings == ["[MemoryEnrichment] parked turns kept, delete failed: Failure"]
-        assert await parked.kept(sm, [broken, *healthy]) == [broken]
-
-
-async def test_a_failed_delete_puts_a_user_behind_also_when_its_oldest_turn_went(
-    sm, monkeypatch, warnings, deletes
-) -> None:
-    await _parked_user(sm, "broken", 1)
-    await _turn(sm, "broken", 2)
-    await _parked_user(sm, "u1", 3)
-    await parked.settings()
-    monkeypatch.setattr(enrichment, "_SWEEP_BATCH", 1)
-    real = parked_turns.delete_parked_turns
-
-    async def delete(session, *, user_id: str, **kwargs: Any) -> int:
-        if ("broken", False, 1) in deletes and user_id == "broken":
-            raise Failure(SECRET)
-        return await real(session, user_id=user_id, **kwargs)
-
-    monkeypatch.setattr(parked_turns, "delete_parked_turns", delete)
-    with pytest.raises(Failure):
-        await parked.sweep(sm)
-    await _turn(sm, "u1", 5)
-    deletes.clear()
-    # One batch: only the user in front gets it.
-    monkeypatch.setattr(enrichment, "_SWEEP_MAX_BATCHES", 1)
-
-    await parked.sweep(sm)
-
-    assert ("u1", False, 1) in deletes
-
-
-@pytest.mark.parametrize("fails_at", [1, 4], ids=["wake_step", "after_the_oldest_turn_went"])
-async def test_a_user_whose_gate_read_fails_goes_last_in_the_next_sweep(
-    sm, monkeypatch, warnings, fails_at: int
-) -> None:
-    await _parked_user(sm, "broken", 1)
-    await _turn(sm, "broken", 2)
-    await _parked_user(sm, "u1", 3)
-    await parked.settings()
-    monkeypatch.setattr(enrichment, "_SWEEP_BATCH", 1)
-    reads = _gate_reads(monkeypatch, {"broken": fails_at})
-
-    for number, order in enumerate((["broken", "u1"], ["u1", "broken"]), 1):
-        if number > 1:
-            await _turn(sm, "u1", 4)
-        reads.clear()
-        warnings.clear()
-
-        await parked.sweep(sm)
-
-        assert list(dict.fromkeys(reads)) == order
-        assert warnings == ["[MemoryEnrichment] parked turns kept, gate unread: Failure"]
-
-
-async def test_a_user_that_the_next_sweep_does_not_reach_goes_first_again(
-    sm, monkeypatch, warnings, deletes
-) -> None:
-    """The first sweep cannot read the gate of *broken*. The second one has one batch, and that
-    goes to the other user. The third one starts with *broken* again."""
-    broken = await _parked_user(sm, "broken", 1)
-    await _parked_user(sm, "u1", 2)
-    await parked.settings()
-    fails_at = {"broken": 1}
-    reads = _gate_reads(monkeypatch, fails_at)
-    await parked.sweep(sm)
-    fails_at.clear()
-    monkeypatch.setattr(enrichment, "_SWEEP_MAX_BATCHES", 1)
-    await _turn(sm, "u1", 3)
-    await parked.sweep(sm)
-    assert await parked.kept(sm, [broken]) == [broken]
-    await _turn(sm, "u1", 4)
-    reads.clear()
-
-    await parked.sweep(sm)
-
-    assert reads[0] == "broken"
-    assert await parked.kept(sm, [broken]) == []
-
-
 async def test_a_user_whose_oldest_turn_stays_costs_no_budget(sm, monkeypatch) -> None:
     stuck = await _stuck_user(sm, "a")
     waits = await _parked_user(sm, "b", 2)
@@ -270,11 +186,11 @@ async def test_a_user_whose_oldest_turn_stays_costs_no_budget(sm, monkeypatch) -
     assert await parked.kept(sm, [*stuck, waits]) == stuck
 
 
-async def test_a_user_whose_oldest_turn_stays_goes_behind_in_the_next_sweep(
+async def test_a_user_whose_oldest_turn_stays_does_not_hold_back_the_others(
     sm, monkeypatch
 ) -> None:
     """Before each sweep *a* also has a new expired turn in a second session. Its oldest turn
-    stays, so it does not go first two times in a row."""
+    stays, but *b* still waits in the second sweep, so *b* goes first."""
     stuck = await _stuck_user(sm, "a")
     await parked.park(sm, "s-new", userId="a")
     waits = await _parked_user(sm, "b", 2)
@@ -420,105 +336,12 @@ async def test_the_first_delete_runs_before_the_turns_of_the_last_user_are_place
     assert await parked.kept(sm, turns) == []
 
 
-async def test_a_user_whose_placing_read_fails_goes_last_in_the_next_sweep(
-    sm, monkeypatch, warnings
-) -> None:
-    broken = await _loose_user(sm, "broken", 1)
-    healthy = await _loose_user(sm, "u1", 2)
-    await parked.settings()
-    placed = _placings(monkeypatch, ("broken",))
-
-    for number, order in enumerate((["broken", "u1"], ["u1", "broken"]), 1):
-        if number > 1:
-            healthy = await _turn(sm, "u1", 3, project=None)
-        placed.clear()
-
-        with pytest.raises(Failure):
-            await parked.sweep(sm)
-
-        assert placed == order
-        assert await parked.kept(sm, [broken, healthy]) == [broken]
-
-
-async def test_a_user_that_the_ended_reads_left_out_goes_first_in_the_next_sweep(
-    sm, monkeypatch, warnings
-) -> None:
-    """Two reads fail in a row and end the reads. So the sweep places no turn of *u1*."""
-    for day, user in enumerate(("b1", "b2"), 1):
-        await _loose_user(sm, user, day)
-    waits = await _loose_user(sm, "u1", 3)
-    await parked.settings()
-    monkeypatch.setattr(parked_turns, "_FAILURES_IN_A_ROW", 2)
-    placed = _placings(monkeypatch, ("b1", "b2"))
-
-    with pytest.raises(Failure):
-        await parked.sweep(sm)
-
-    assert placed == ["b1", "b2"]
-    assert await parked.kept(sm, [waits]) == [waits]
-    placed.clear()
-
-    with pytest.raises(Failure):
-        await parked.sweep(sm)
-
-    assert placed[0] == "u1"
-    assert await parked.kept(sm, [waits]) == []
-
-
-async def test_a_read_that_works_starts_the_count_of_failed_placing_reads_again(
-    sm, monkeypatch, warnings
-) -> None:
-    users = ("b1", "u1", "b2", "u2")
-    ids = [await _loose_user(sm, user, day) for day, user in enumerate(users, 1)]
-    await parked.settings()
-    monkeypatch.setattr(parked_turns, "_FAILURES_IN_A_ROW", 2)
-    _placings(monkeypatch, ("b1", "b2"))
-
-    with pytest.raises(Failure):
-        await parked.sweep(sm)
-
-    assert await parked.kept(sm, ids) == [ids[0], ids[2]]
-
-
-async def test_a_user_whose_placed_turns_are_not_due_deletes_nothing_and_goes_behind(
-    sm, monkeypatch, deletes
-) -> None:
-    """PROJECT of *a* has one active day, so nothing of it is due. Another scope has a later
-    cutoff, so the first read finds the turn with no project of *a*."""
-    await parked.switch(sm, on=False, user="a")
-    stays = [
-        await _turn(sm, "a", consolidatedAt=parked.OLD),
-        await _turn(sm, "a", project=None),
-    ]
-    await parked.park(sm, "s-a", userId="a")
-    waits = await _loose_user(sm, "b", 2)
-    await _turn(sm, "b", sessionId="s-newer", project=None, ts=parked.NEWER)
-    await parked.settings("active-days")
-    placed = _placings(monkeypatch)
-    reads = _gate_reads(monkeypatch, {})
-
-    assert await parked.sweep(sm) == 1
-
-    assert placed == ["a", "b"]
-    assert "a" not in reads and {user for user, _, _ in deletes} == {"b"}
-    assert await parked.kept(sm, [*stays, waits]) == stays
-    await _turn(sm, "b", 3, project=None)
-    placed.clear()
-
-    assert await parked.sweep(sm) == 1
-
-    assert placed == ["b", "a"]
-
-
 async def test_the_deadline_ends_a_sweep_between_two_users(sm, monkeypatch, stops) -> None:
     """A placing read of a user can delete nothing. So the sweep reads the time before each user."""
     for user in ("a", "b", "c"):
         await _loose_user(sm, user)
     await parked.settings()
-    now = [0.0]
-    fake = SimpleNamespace(monotonic=lambda: now[0])
-    monkeypatch.setattr(enrichment, "time", fake)
-    monkeypatch.setattr(parked_expiry, "time", fake)
+    now = _clock(monkeypatch)
     placed: list[str] = []
 
     async def place(_sm, _jobs, _expires, user_id: str) -> list[Any]:
@@ -548,16 +371,13 @@ async def test_a_batch_costs_only_the_rows_that_it_deletes(sm, monkeypatch) -> N
 
 async def test_a_slow_user_does_not_use_the_whole_time_of_a_sweep(sm, monkeypatch, stops) -> None:
     """Each delete call of *slow* takes 30 seconds of the 60 of a sweep. Its share ends after the
-    first one, and the others run. The sweep ends before *slow* is done, so *slow* goes last."""
+    first one, and the others run in the same sweep and in the next one."""
     first = await _parked_user(sm, "slow", 1)
     backlog = [await _turn(sm, "slow", 1) for _ in range(5)]
     others = [await _parked_user(sm, "u1", 2), await _parked_user(sm, "u2", 3)]
     await parked.settings()
     monkeypatch.setattr(enrichment, "_SWEEP_BATCH", 1)
-    now = [0.0]
-    fake = SimpleNamespace(monotonic=lambda: now[0])
-    monkeypatch.setattr(enrichment, "time", fake)
-    monkeypatch.setattr(parked_expiry, "time", fake)
+    now = _clock(monkeypatch)
     calls: list[str] = []
     real = parked_turns.delete_parked_turns
 
@@ -579,97 +399,8 @@ async def test_a_slow_user_does_not_use_the_whole_time_of_a_sweep(sm, monkeypatc
 
     await parked.sweep(sm)
 
-    assert list(dict.fromkeys(calls)) == ["u1", "u2", "slow"]
+    assert list(dict.fromkeys(calls)) == ["slow", "u1", "u2"]
     assert await parked.kept(sm, others) == []
-
-
-async def test_a_slow_user_that_is_done_does_not_go_behind_for_its_time(sm, monkeypatch) -> None:
-    await _parked_user(sm, "slow", 2)
-    await _parked_user(sm, "u1", 3)
-    await parked.settings()
-    now = [0.0]
-    fake = SimpleNamespace(monotonic=lambda: now[0])
-    monkeypatch.setattr(enrichment, "time", fake)
-    monkeypatch.setattr(parked_expiry, "time", fake)
-    calls: list[str] = []
-    real = parked_turns.delete_parked_turns
-
-    async def delete(session, *, user_id: str, **kwargs: Any) -> int:
-        calls.append(user_id)
-        now[0] += 15.0 if user_id == "slow" else 0.0
-        return await real(session, user_id=user_id, **kwargs)
-
-    monkeypatch.setattr(parked_turns, "delete_parked_turns", delete)
-
-    assert await parked.sweep(sm) == 2
-
-    assert parked_expiry._behind["slow"] == _ts(2)
-
-
-async def test_a_slow_user_goes_behind_when_the_sweep_ends_inside_its_next_share(
-    sm, monkeypatch
-) -> None:
-    """The first share of *slow* ends at its time limit. The gate read of *u1* then takes most of
-    the sweep, and the sweep ends inside the second share of *slow*."""
-    await _parked_user(sm, "slow", 1)
-    for _ in range(3):
-        await _turn(sm, "slow", 1)
-    await _parked_user(sm, "u1", 2)
-    await parked.settings()
-    monkeypatch.setattr(enrichment, "_SWEEP_BATCH", 1)
-    now = [0.0]
-    fake = SimpleNamespace(monotonic=lambda: now[0])
-    monkeypatch.setattr(enrichment, "time", fake)
-    monkeypatch.setattr(parked_expiry, "time", fake)
-    costs = iter([15.0, 6.0])
-    calls: list[str] = []
-    real_delete = parked_turns.delete_parked_turns
-    real_read = parked_expiry.read_expiry_scope
-    reads: list[str] = []
-
-    async def delete(session, *, user_id: str, **kwargs: Any) -> int:
-        calls.append(user_id)
-        now[0] += next(costs, 0.0) if user_id == "slow" else 0.0
-        return await real_delete(session, user_id=user_id, **kwargs)
-
-    async def read(session, user_id: str) -> Any:
-        reads.append(user_id)
-        now[0] += 40.0 if user_id == "u1" and reads.count("u1") == 1 else 0.0
-        return await real_read(session, user_id)
-
-    monkeypatch.setattr(parked_turns, "delete_parked_turns", delete)
-    monkeypatch.setattr(parked_expiry, "read_expiry_scope", read)
-    assert await parked.sweep(sm) == 2
-    await _turn(sm, "u1", 3)
-    calls.clear()
-
-    await parked.sweep(sm)
-
-    assert list(dict.fromkeys(calls)) == ["u1", "slow"]
-
-
-async def test_a_failed_placing_read_puts_a_user_behind_also_when_its_oldest_turn_went(
-    sm, monkeypatch, warnings
-) -> None:
-    """The oldest turn of *broken* has a project, so it goes. The turn with no project stays, in a
-    second session."""
-    await _parked_user(sm, "broken", 1)
-    stays = await _turn(sm, "broken", 2, sessionId="s-loose", project=None)
-    await parked.park(sm, "s-loose", userId="broken")
-    await _loose_user(sm, "u1", 3)
-    await parked.settings()
-    placed = _placings(monkeypatch, ("broken",))
-    with pytest.raises(Failure):
-        await parked.sweep(sm)
-    assert placed == ["broken", "u1"]
-    await _turn(sm, "u1", 4, project=None)
-    placed.clear()
-
-    with pytest.raises(Failure):
-        await parked.sweep(sm)
-
-    assert placed == ["u1", "broken"]
-    assert await parked.kept(sm, [stays]) == [stays]
 
 
 async def test_the_share_of_a_user_counts_rows_and_not_batches(sm, monkeypatch, deletes) -> None:
@@ -688,3 +419,105 @@ async def test_the_share_of_a_user_counts_rows_and_not_batches(sm, monkeypatch, 
     assert await parked.sweep(sm) == 5
 
     assert [user for user, _, rows in deletes if rows] == ["big"] * 4 + ["u1"]
+
+
+async def test_a_turn_with_no_project_counts_for_the_order_only_when_no_other_is_due(
+    sm, monkeypatch
+) -> None:
+    """*a* has a turn with no project of day 1 and a due turn of day 5. Only the second one is
+    known to be due, so *b* with a turn of day 3 goes first."""
+    await _parked_user(sm, "a", 5)
+    await _turn(sm, "a", 1, sessionId="s-loose", project=None)
+    await parked.park(sm, "s-loose", userId="a")
+    waits = await _parked_user(sm, "b", 3)
+    await parked.settings()
+    monkeypatch.setattr(enrichment, "_SWEEP_MAX_BATCHES", 1)
+
+    assert await parked.sweep(sm) == 1
+
+    assert await parked.kept(sm, [waits]) == []
+
+
+async def test_the_time_of_a_share_starts_before_the_placing_read(sm, monkeypatch, deletes) -> None:
+    """The placing read of *slow* takes 15 seconds, more than the time of a share. So its turn
+    deletes one batch, then *u1* runs, and then *slow* goes on."""
+    await _loose_user(sm, "slow", 1)
+    for _ in range(2):
+        await _turn(sm, "slow", 1, project=None)
+    await _parked_user(sm, "u1", 2)
+    await parked.settings()
+    monkeypatch.setattr(enrichment, "_SWEEP_BATCH", 1)
+    now = _clock(monkeypatch)
+    _slow_placing(monkeypatch, now, {"slow": 15.0})
+
+    assert await parked.sweep(sm) == 4
+
+    assert [user for user, _, rows in deletes if rows] == ["slow", "u1", "slow", "slow"]
+
+
+async def test_a_turn_past_its_time_goes_on_until_a_batch_deletes_a_row(
+    sm, monkeypatch, deletes
+) -> None:
+    """The delete step of the turns with no project of *slow* takes no row. The reads of *slow*
+    used the time of its share, and its turn still deletes the turn of its project."""
+    await _parked_user(sm, "slow", 1)
+    await _turn(sm, "slow", 2, sessionId="s-loose", project=None, ts=NEVER_OLD)
+    await parked.park(sm, "s-loose", userId="slow")
+    await parked.settings()
+    now = _clock(monkeypatch)
+    real = parked_expiry._wake_open
+
+    async def wake(*args: Any) -> Any:
+        closed = await real(*args)
+        now[0] += 15.0
+        return closed
+
+    monkeypatch.setattr(parked_expiry, "_wake_open", wake)
+
+    assert await parked.sweep(sm) == 1
+
+    assert [call for call in deletes] == [("slow", False, 1)]
+
+
+async def test_the_row_budget_ends_with_a_share_and_the_next_user_keeps_its_place(
+    sm, monkeypatch, deletes
+) -> None:
+    """The share of *big* takes the whole row budget. *u1* does not leave the line, so it goes
+    first in the next sweep, although *big* has the older turns."""
+    await _parked_user(sm, "big")
+    for _ in range(3):
+        await _turn(sm, "big")
+    waits = await _parked_user(sm, "u1", 2)
+    await parked.settings()
+    monkeypatch.setattr(parked_expiry, "_USER_BATCHES", 2)
+    monkeypatch.setattr(enrichment, "_SWEEP_BATCH", 1)
+    monkeypatch.setattr(enrichment, "_SWEEP_MAX_BATCHES", 2)
+    reads = _gate_reads(monkeypatch, {})
+
+    assert await parked.sweep(sm) == 2
+
+    assert "u1" not in reads
+    deletes.clear()
+    assert await parked.sweep(sm) == 2
+    assert deletes[0][0] == "u1"
+    assert await parked.kept(sm, [waits]) == []
+
+
+async def test_a_taken_user_deletes_one_batch_after_the_time_of_the_sweep_ended(
+    sm, monkeypatch, stops
+) -> None:
+    """The placing read of *slow* takes 70 seconds, more than a sweep. It still deletes one batch,
+    and no other user starts."""
+    await _loose_user(sm, "slow", 1)
+    for _ in range(2):
+        await _turn(sm, "slow", 1, project=None)
+    waits = await _parked_user(sm, "u1", 2)
+    await parked.settings()
+    monkeypatch.setattr(enrichment, "_SWEEP_BATCH", 1)
+    now = _clock(monkeypatch)
+    _slow_placing(monkeypatch, now, {"slow": 70.0})
+
+    assert await parked.sweep(sm) == 1
+
+    assert await parked.kept(sm, [waits]) == [waits]
+    assert len(stops) == 1
