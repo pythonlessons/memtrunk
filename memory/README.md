@@ -165,6 +165,26 @@ A host that stores recall results can tell its own rows from the rows of other m
   also for an actor with `can_read_all`. An unknown id, a deleted id, an id of another person and a
   hidden row are all left out.
 
+A client can ask for its own rows only:
+
+- Send `own_rows_only: true` to `POST /v1/recall`, or pass the argument `own_rows_only` to the tool
+  `memory_recall`. The default is false. An in-process host passes `own_rows_only=True` to
+  `build_recalled_memory_deadlined` or `execute_mcp_recall`.
+- The search, the ranking and the character budget of that recall then read only rows of the caller.
+  A hop with the loop context of that recall does too.
+- The reply holds `own_rows_only: true`, and the tool result holds `ownRowsOnly: true`, also when
+  the recall returns nothing. That is how a client sees that the service knows the option. A service
+  without it does not add the field.
+- With `memoryLedgerEnabled` on, recall saves its blocks, see
+  [Saved recall blocks and erases](#saved-recall-blocks-and-erases). A saved block with rows of other
+  members, or with unknown owners, is not sent with the option. The request drops it, and runs its
+  own recall when it has a query. A side request sends no saved block then, and drops nothing. The
+  copy of a parent block to a subagent follows the same rule.
+- A later request of the session without the option sends the saved block of own rows, and runs no
+  new recall for it.
+- `POST /v1/recall` refuses a field that it does not know, with status 422. The error names the
+  fields. The tool `memory_recall` ignores an argument that it does not know.
+
 ## Saved recall blocks and erases
 
 With the setting `memoryLedgerEnabled` on, recall saves each recalled block in process memory. Later

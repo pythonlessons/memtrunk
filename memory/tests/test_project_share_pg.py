@@ -48,6 +48,7 @@ from memtrunk_memory.shared.settings import get_memory_settings
 from tests import awaiting_consolidation_scenarios as awaiting
 from tests import erase_mark_scenarios as marks
 from tests import linked_recall_scenarios as linked
+from tests import own_rows_scenarios as own_rows
 from tests.erase_mark_scenarios import elsewhere, mark, side, statements  # noqa: F401
 from tests.project_pool_support import (
     ANN,
@@ -466,3 +467,7 @@ async def test_the_recall_switch_and_the_waiting_view_hold_for_linked_keys(
     reset_settings_caches()
 
     await scenario()
+
+
+async def test_an_own_rows_recall_equals_one_outside_a_pool(processes, monkeypatch) -> None:
+    await own_rows.an_own_rows_recall_equals_one_outside_a_pool(monkeypatch)

@@ -17,6 +17,11 @@ from ..shared.request_state import RequestStateCarrier
 from ..shared.runtime_config import bool_setting
 
 
+def asks_own_rows(request: RequestStateCarrier) -> bool:
+    """Whether *request* asks for the rows of the caller only."""
+    return bool(getattr(request.state, "_memory_own_rows_only", False))
+
+
 def _member_authorized_keys(
     project: str, links: dict[str, str], enabled: AbstractSet[str], disabled: AbstractSet[str]
 ) -> frozenset[str]:
@@ -127,8 +132,9 @@ async def _expand_share_scope(
     unchanged without touching the DB. That is also what makes admin cross-project recall
     (``memoryCrossProject``) safe: ``_recall_scope`` passes the EFFECTIVE project, which is
     None there, and an unscoped recall has no single pool that could authorize widening it.
+    A request for the own rows of the caller only reads no pool either.
     """
-    if project is None:
+    if project is None or asks_own_rows(request):
         return user_id
     cached = getattr(request.state, "_memory_share_scope", None)
     if cached is not None and cached[0] == project:

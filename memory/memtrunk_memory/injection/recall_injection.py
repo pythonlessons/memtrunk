@@ -123,7 +123,8 @@ from .share_check import (
     shares_hold,
     shares_of,
 )
-from .share_scope import _expand_share_scope
+from .seeded_event import _persist_seeded_event
+from .share_scope import _expand_share_scope, asks_own_rows
 from .subagent_recall import SubagentRecall, resolve_subagent_recall
 
 
@@ -372,6 +373,7 @@ class _RecallScope(NamedTuple):
     suppress_scope: RecallSuppressionScope | None
     share_authorized: dict[str, frozenset[str]]
     agent_policy: AgentRecallPolicy = NO_AGENT_ROWS
+    own_rows_only: bool = False
 
 
 async def _recall_scope(
@@ -436,6 +438,7 @@ async def _recall_scope(
         await _suppression_scope(request, user_id),
         share_authorized,
         await request_agent_policy(request, user_id),
+        asks_own_rows(request),
     )
 
 
@@ -458,6 +461,7 @@ class _LedgerContext:
     marks: erase_marks.Marks | None = None
     # The records that a pool check of this request passed.
     checked: set[ShareRecord] = field(default_factory=set)
+    own_rows_only: bool = False
 
 
 def _ledger_context(
@@ -536,56 +540,6 @@ def _ledger_context(
         return None
 
 
-async def _persist_seeded_event(
-    *,
-    row_count: int,
-    injected_chars: int,
-    user_id: str,
-    session_id: str | None,
-    agent_id: str | None,
-    parent_agent_id: str | None,
-    project: str | None,
-    mode_label: str | None,
-    correlation_id: str | None,
-) -> None:
-    """Write the one ``seeded`` injection event for a child that copied its parent ledger.
-
-    The row holds counts only: the seeded text length and the number of seeded ids. It writes no
-    recall stat row and no query row. ``renderedIds`` stays empty because the training export
-    needs ``renderedChars`` to match ``renderedIds`` in length. The caller reads both counts when
-    it schedules the write, because the ledger keeps changing before the task runs. Own session,
-    fail open.
-    """
-    try:
-        async with get_memory_sessionmaker()() as db:
-            await injection_event.record(
-                db,
-                ts=now_iso(),
-                correlation_id=correlation_id,
-                user_id=user_id,
-                session_id=session_id,
-                agent_id=agent_id,
-                parent_agent_id=parent_agent_id,
-                project=project,
-                outcome=injection_event.SEEDED_OUTCOME,
-                top_relevance=None,
-                row_count=row_count,
-                injected_chars=injected_chars,
-                candidate_ids=[],
-                candidate_scores=[],
-                candidate_dense_scores=[],
-                rendered_ids=[],
-                rendered_chars=[],
-                pool_ids=[],
-                config_fingerprint=None,
-                subagent_recall_mode=mode_label,
-                recall_origin="seed",
-            )
-            await db.commit()
-    except Exception as exc:  # noqa: BLE001 — best-effort, never breaks the proxy
-        logger.debug(f"[memory] seeded-event persist failed: {type(exc).__name__}")
-
-
 async def _side_request_replay(
     *,
     user_id: str,
@@ -593,6 +547,7 @@ async def _side_request_replay(
     parent_pin_key: str | None,
     messages: Any,
     policy: AgentRecallPolicy,
+    own_rows_only: bool,
 ) -> tuple[LedgerEntry, ...]:
     """The ledger entries a side-request fork replays, with NO write of any kind.
 
@@ -623,12 +578,12 @@ async def _side_request_replay(
             return ()
         ledger = peek_ledger(user_id=user_id, pin_key=pin_key)
         if ledger and validate_ledger(ledger, messages) and replayable(ledger, policy):
-            return await checked_entries(user_id, ledger)
+            return await checked_entries(user_id, ledger, own_rows_only)
         if parent_pin_key is None or parent_pin_key == pin_key:
             return ()
         parent = peek_ledger(user_id=user_id, pin_key=parent_pin_key)
         if parent and validate_ledger(parent, messages) and replayable(parent, policy):
-            return await checked_entries(user_id, parent)
+            return await checked_entries(user_id, parent, own_rows_only)
         return ()
     except Exception as exc:  # noqa: BLE001 — a fork degrades to no replay, never raises
         logger.warn(
@@ -898,6 +853,7 @@ async def _check_recall_gates_and_fork_replay(
     attribution_session_id: str | None,
     capture_unattributed_enabled: bool,
     is_side_request: bool,
+    own_rows_only: bool,
 ) -> tuple[bool, RecalledMemory | None]:
     """Reset per-request arm latches, evaluate consent/principal/project gates, and handle
     side-request ledger replay. An own-recall subagent's fork replays only its own ledger key.
@@ -906,6 +862,7 @@ async def _check_recall_gates_and_fork_replay(
     arm_memory_search_tool(eligible=False, loop_reading_on=False)
     # A host can build twice on one request, and the pool can change between the two.
     request.state._memory_share_scope = None
+    request.state._memory_own_rows_only = own_rows_only
     if not (memory_injection_enabled() and user_id and _memory_opt_in(request)):
         return False, None
     if await open_principal(request, user_id, local_fail_open=True) is None:
@@ -930,6 +887,7 @@ async def _check_recall_gates_and_fork_replay(
                 parent_pin_key=parent_pin_key,
                 messages=messages,
                 policy=await request_agent_policy(request, user_id),
+                own_rows_only=own_rows_only,
             ),
         )
     return True, None
@@ -1436,6 +1394,7 @@ async def _build_recalled_memory(
     parent_agent_id: str | None = None,
     capture_unattributed_enabled: bool = True,
     is_side_request: bool = False,
+    own_rows_only: bool = False,
 ) -> RecalledMemory | None:
     """Gated, fail-open ``<recalled_memory>`` block for this request, or None."""
     since = ledger_erase.erase_number()
@@ -1451,6 +1410,7 @@ async def _build_recalled_memory(
         attribution_session_id=attribution_session_id,
         capture_unattributed_enabled=capture_unattributed_enabled,
         is_side_request=is_side_request,
+        own_rows_only=own_rows_only,
     )
     if not proceed:
         return short_circuit
@@ -1599,6 +1559,7 @@ async def build_recalled_memory_deadlined(
     parent_agent_id: str | None = None,
     capture_unattributed_enabled: bool = True,
     is_side_request: bool = False,
+    own_rows_only: bool = False,
 ) -> RecalledMemory | None:
     """Deadline-wrapped ``_build_recalled_memory`` (fail-open recall deadline).
 
@@ -1631,6 +1592,7 @@ async def build_recalled_memory_deadlined(
         parent_agent_id=parent_agent_id,
         capture_unattributed_enabled=capture_unattributed_enabled,
         is_side_request=is_side_request,
+        own_rows_only=own_rows_only,
     )
 
     def shed() -> None:
@@ -1652,6 +1614,7 @@ def serialize_recalled_memory_for_wire(
     tool_armed: bool,
     shed: bool,
     inject_scope: ProjectInjectScope | None = None,
+    own_rows_only: bool = False,
 ) -> RecallServiceResponse:
     """The Memory Service's reply for one recall: *recalled* plus the per-request latches
     (note arm, tool arm, shed) the caller must re-apply to its own context."""
@@ -1677,6 +1640,7 @@ def serialize_recalled_memory_for_wire(
         tool_armed=tool_armed,
         shed=shed,
         inject_scope=inject_scope.to_wire() if inject_scope is not None else None,
+        own_rows_only=own_rows_only,
     )
 
 
@@ -1718,6 +1682,7 @@ async def execute_service_recall(req: RecallServiceRequest) -> RecallServiceResp
         parent_agent_id=req.parent_agent_id,
         capture_unattributed_enabled=req.capture_unattributed_enabled,
         is_side_request=req.is_side_request,
+        own_rows_only=req.own_rows_only,
     )
     return serialize_recalled_memory_for_wire(
         recalled,
@@ -1725,6 +1690,7 @@ async def execute_service_recall(req: RecallServiceRequest) -> RecallServiceResp
         tool_armed=memory_search_tool_armed(),
         shed=shed,
         inject_scope=getattr(carrier.state, "_memory_inject_scope", None),
+        own_rows_only=req.own_rows_only,
     )
 
 
@@ -1839,8 +1805,16 @@ async def _mcp_gate(
     )
 
 
-def _mcp_empty(*, project: str | None = None, **_: Any) -> dict[str, Any]:
-    return {"items": [], "formatted": "", "project": project, "scopeBlocked": False}
+def _mcp_empty(
+    *, project: str | None = None, own_rows_only: bool = False, **_: Any
+) -> dict[str, Any]:
+    empty: dict[str, Any] = {
+        "items": [],
+        "formatted": "",
+        "project": project,
+        "scopeBlocked": False,
+    }
+    return empty | ({"ownRowsOnly": True} if own_rows_only else {})
 
 
 def _mcp_k(k: int) -> int:
@@ -1858,6 +1832,7 @@ async def execute_mcp_recall(
     k: int | None = None,
     max_chars: int | None = None,
     session_id: str | None = None,
+    own_rows_only: bool = False,
 ) -> dict[str, Any]:
     """Recall for an MCP ``memory_recall`` call: the proxy path's scoping and telemetry, no proxy.
 
@@ -1888,10 +1863,14 @@ async def execute_mcp_recall(
     *max_chars* is a further ceiling for the rendered block. It applies to the gate and to the
     original path alike, and it can only lower the product budget. When it is set, ``items`` hold
     the rows that the block shows. When it is not set, nothing changes.
+
+    With *own_rows_only*, the recall reads only rows of the caller, and each result has
+    ``ownRowsOnly`` True.
     """
     since = ledger_erase.erase_number()
     carrier = SimpleNamespace(state=SimpleNamespace(proxy_user_id=user_id))
-    empty = _mcp_empty(project=project)
+    carrier.state._memory_own_rows_only = own_rows_only
+    empty = _mcp_empty(project=project, own_rows_only=own_rows_only)
     if await open_principal(carrier, user_id, local_fail_open=True) is None:
         return empty
     if not await _project_memory_enabled(carrier, user_id, project):

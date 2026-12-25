@@ -6,8 +6,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- A recall can ask for the rows of the caller only. `POST /v1/recall` takes `own_rows_only`, and the tool `memory_recall` takes the argument `own_rows_only`. The reply then holds `own_rows_only: true`, and the tool result holds `ownRowsOnly: true`. See [Project sharing](memory/README.md#project-sharing).
+
 ### Changed
 
+- `POST /v1/recall` refuses a field that it does not know, with status 422. Before, it ignored the field. Check the fields that your client sends before you update the service. See the [upgrade notes](docs/upgrading.md#upgrade-notes).
 - With project sharing, a note of another member shows `~` in place of a home folder path such as `/home/<name>`, `/Users/<name>` or `C:\Users\<name>`. A note of your own and the stored text do not change. See [Project sharing](memory/README.md#project-sharing).
 - Project sharing is off by default. `memoryProjectSharingEnabled` was on by default. A stored value keeps its effect, on or off. See the [upgrade notes](docs/upgrading.md#upgrade-notes).
 - Memory applies the pool rule each time it sends shared memory. A check that fails drops the block. See [Saved recall blocks and erases](memory/README.md#saved-recall-blocks-and-erases).

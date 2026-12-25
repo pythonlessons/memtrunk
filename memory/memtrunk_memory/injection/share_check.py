@@ -21,7 +21,7 @@ from ..shared.runtime_config import bool_setting, get_settings
 from . import erase_marks
 from .ledger import LedgerEntry, SessionLedger, reset_ledger
 from .ledger_erase import ShareRecord, block_rows, row_users
-from .share_scope import _expand_share_scope
+from .share_scope import _expand_share_scope, asks_own_rows
 
 if TYPE_CHECKING:
     from .recall_injection import _LedgerContext, _RecallScope, _RenderedSelection
@@ -108,9 +108,12 @@ async def shares_hold(
         return False
 
 
-def _accounted(user_id: str, ledger: SessionLedger) -> bool:
+def _accounted(user_id: str, ledger: SessionLedger, own_rows_only: bool) -> bool:
     """False when *ledger* can hold a row of another person that no record covers. Without auth
-    there is one user, so unknown owners are that user."""
+    there is one user, so unknown owners are that user. With *own_rows_only*, also False when *ledger*
+    holds a record or unknown owners."""
+    if own_rows_only and (ledger.shares or ledger.unknown_owners):
+        return False
     if ledger.unknown_owners and get_settings().auth_enabled:
         return False
     return ledger.owners - {user_id} <= {share.member for share in ledger.shares}
@@ -125,17 +128,21 @@ def _unmarked(user_id: str, ledger: SessionLedger, now: erase_marks.Marks | None
 def covered(ctx: _LedgerContext, ledger: SessionLedger) -> bool:
     """Whether the checks of this request cover all that *ledger* holds now. Another request can
     save into it while this one waits."""
-    if not (_accounted(ctx.user_id, ledger) and _unmarked(ctx.user_id, ledger, ctx.marks)):
+    if not _accounted(ctx.user_id, ledger, ctx.own_rows_only):
+        return False
+    if not _unmarked(ctx.user_id, ledger, ctx.marks):
         return False
     return ledger.shares <= ctx.checked
 
 
-async def checked_entries(user_id: str, ledger: SessionLedger) -> tuple[LedgerEntry, ...]:
+async def checked_entries(
+    user_id: str, ledger: SessionLedger, own_rows_only: bool
+) -> tuple[LedgerEntry, ...]:
     """The entries of *ledger* that may go out now: all of them or none. Writes nothing."""
     now = await erase_marks.read()
     # Taken after the read, so that an erase of this process during the read empties them.
     entries, shares = tuple(ledger.entries), set(ledger.shares)
-    if not (_accounted(user_id, ledger) and _unmarked(user_id, ledger, now)):
+    if not (_accounted(user_id, ledger, own_rows_only) and _unmarked(user_id, ledger, now)):
         return ()
     return entries if await shares_hold(user_id, shares) else ()
 
@@ -153,7 +160,7 @@ async def checked_context(
     the request saves no block. Call it before the first read of memory rows."""
     if ctx is None:
         return None
-    ctx = replace(ctx, marks=await erase_marks.read())
+    ctx = replace(ctx, marks=await erase_marks.read(), own_rows_only=asks_own_rows(request))
     if ctx.marks == erase_marks.FAILED:
         _dropped(ctx)
         return None
@@ -161,7 +168,7 @@ async def checked_context(
         return ctx
     shares = set(ledger.shares)
     if (
-        _accounted(ctx.user_id, ledger)
+        _accounted(ctx.user_id, ledger, ctx.own_rows_only)
         and _unmarked(ctx.user_id, ledger, ctx.marks)
         and await shares_hold(ctx.user_id, shares, request)
     ):
