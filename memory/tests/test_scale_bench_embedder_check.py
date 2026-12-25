@@ -103,3 +103,60 @@ def test_check_does_not_wait_when_no_load_is_pending(
     with pytest.raises(_embedder_check.BenchmarkError, match="no embedding model loaded"):
         _embedder_check.check_embedder_service(reranker=False)
     assert reads.call_count == 1 and clock.sleeps == []
+
+
+@pytest.mark.parametrize("reranker", [False, True])
+@respx.mock
+def test_malformed_url_gives_a_clear_error(
+    clock: _FakeClock, monkeypatch: pytest.MonkeyPatch, reranker: bool
+) -> None:
+    # httpx reads the text before "#" as host and port, so its error text holds the password.
+    monkeypatch.setenv("MEMORY_EMBEDDER_URL", "http://user:hunter2#x@embedder.test")
+    with pytest.raises(_embedder_check.BenchmarkError) as refused:
+        _embedder_check.check_embedder_service(reranker=reranker)
+    message = str(refused.value)
+    assert "MEMORY_EMBEDDER_URL" in message and "not a valid URL" in message
+    assert "hunter2" not in message and "embedder.test" not in message
+    assert refused.value.__cause__ is None and refused.value.__suppress_context__
+
+
+@pytest.mark.parametrize(
+    "fields, field, reranker",
+    [
+        pytest.param({}, "model", False, id="missing-model"),
+        pytest.param({"model": 41999}, "model", False, id="number-model"),
+        pytest.param({"model": ""}, "model", False, id="empty-model"),
+        pytest.param({"model": "embed-m", "version": 41999}, "version", False, id="version"),
+        pytest.param(
+            {"model": "embed-m", "rerankerModel": 41999}, "rerankerModel", True, id="reranker"
+        ),
+    ],
+)
+@respx.mock
+def test_health_answer_with_a_bad_field_gives_a_clear_error(
+    clock: _FakeClock, fields: dict[str, Any], field: str, reranker: bool
+) -> None:
+    respx.post(f"{_EMBEDDER}/rerank").respond(200, json={"scores": [1.0]})
+    _health_reads([{"embedder": True, **fields}])
+    with pytest.raises(_embedder_check.BenchmarkError) as refused:
+        _embedder_check.check_embedder_service(reranker=reranker)
+    message = str(refused.value)
+    assert "/healthz" in message and f"{field} field" in message
+    assert "41999" not in message
+
+
+@pytest.mark.parametrize("optional", [{}, {"version": None, "rerankerModel": None}])
+@respx.mock
+def test_health_answer_without_the_optional_fields_passes(
+    clock: _FakeClock, optional: dict[str, None]
+) -> None:
+    respx.post(f"{_EMBEDDER}/rerank").respond(200, json={"scores": [1.0]})
+    _health_reads([{"embedder": True, "model": "embed-m", **optional}])
+    service = _embedder_check.check_embedder_service(reranker=True)
+    assert service == _embedder_check.EmbedderService(_EMBEDDER, {}, "embed-m", "unknown", None)
+
+
+@respx.mock
+def test_reranker_model_is_not_read_with_the_reranker_off(clock: _FakeClock) -> None:
+    _health_reads([{"embedder": True, "model": "embed-m", "rerankerModel": 41999}])
+    assert _embedder_check.check_embedder_service(reranker=False).reranker_model is None
