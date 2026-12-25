@@ -210,9 +210,9 @@ async def a_hop_reads_a_later_switch_as_for_a_plain_key(key: str, whose: str) ->
     assert shown(result.rendered or "") == wanted
 
 
-async def _tool(name: str, **arguments: Any) -> dict[str, Any]:
+async def _tool(name: str, *, user_id: str = BOB, **arguments: Any) -> dict[str, Any]:
     actor = api.MemoryActor(
-        user_id=BOB,
+        user_id=user_id,
         role="member",
         org_id=ORG,
         auth_enabled=get_settings().auth_enabled,

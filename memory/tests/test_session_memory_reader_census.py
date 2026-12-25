@@ -177,12 +177,8 @@ CLASSIFIED: dict[str, dict[str, tuple[str, ...]]] = {
         "owned_extent": _HIDDEN,
         "owned_page": _HIDDEN,
     },
-    f"{REPOS}lexical_query.py": {
-        "lexical_statement": _LEG,
-    },
-    f"{REPOS}label_stat.py": {
-        "delete_memory_labels_for_project": _PURGE,
-    },
+    f"{REPOS}lexical_query.py": {"lexical_statement": _LEG},
+    f"{REPOS}label_stat.py": {"delete_memory_labels_for_project": _PURGE},
     f"{REPOS}memory_ownership.py": {"owned_ids": _HIDDEN},
     f"{REPOS}restatement.py": {
         "stored_rows": ("id-list-lookup", "explicit ids of targets and sources"),
@@ -221,9 +217,7 @@ CLASSIFIED: dict[str, dict[str, tuple[str, ...]]] = {
     SCOPE: {
         "_capped_count_sql": ("counter-or-admin", "a row count that picks a scan plan"),
     },
-    DENSE: {
-        "_build_dense_search_sql": _LEG,
-    },
+    DENSE: {"_build_dense_search_sql": _LEG},
     BACKLOG: {
         "first_enrichable_turn_id": _ELIGIBLE,
         "get_unenriched_project_pairs": (
@@ -327,6 +321,11 @@ CLASSIFIED: dict[str, dict[str, tuple[str, ...]]] = {
         "delete_parked_turns": _VECTORS,
         "_capture_turn_exists": _VECTORS,
         "_expired": _PURGE,
+    },
+    f"{REPOS}recall_entities.py": {
+        "_closed_projects": _VECTORS,
+        "_open_mentions": _VECTORS,
+        "_open_edges": _VECTORS,
     },
     f"{REPOS}session_scan.py": {
         "get_idle_working_sessions": _WORKING,

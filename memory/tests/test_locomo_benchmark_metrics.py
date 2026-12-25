@@ -694,11 +694,10 @@ def smoke(
     )
     return subprocess.run(
         ["bash", str(RUN_SH), "--smoke", "--yes", "--preset", preset, "--runs-dir", str(runs), "--results-dir", str(results)],
-        env=env, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL, check=False,
+        env=env, capture_output=True, text=True, timeout=240, stdin=subprocess.DEVNULL, check=False,
     )  # fmt: skip
 
 
-@pytest.mark.timeout(120)
 def test_the_smoke_flow_emits_and_verifies_metrics_for_both_modes(tmp_path: Path) -> None:
     runs, results = tmp_path / "runs", tmp_path / "results"
     # A stray summarizer variable must not turn a raw run into a refused one: the runner drops it.

@@ -1,14 +1,15 @@
-"""The terms that match one consolidation claim, and the progress heartbeat write of a claim.
+"""The terms that match one consolidation claim, and the writes of the progress rows.
 
-``consolidation_jobs`` uses ``_own_claim`` and re-exports ``upsert_progress``.
+``consolidation_jobs`` uses ``_own_claim`` and ``delete_unclaimed_progress``, and re-exports
+``upsert_progress``.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
-from sqlalchemy import ColumnElement, String, literal, select
+from sqlalchemy import ColumnElement, String, delete, literal, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -58,7 +59,8 @@ async def upsert_progress(
     On PostgreSQL the claim check takes ``FOR SHARE SKIP LOCKED`` on the job row. No release
     and new claim can then commit before the heartbeat does. It never waits for that row:
     ``complete`` holds it until the digest commits, while the digest still reports. A heartbeat
-    that meets any other writer of the row is skipped, and the next report writes again.
+    that meets any other writer of the row is skipped. ``_ItemProgress`` counts it as a write, so
+    the next write comes one interval later.
     """
     claim = (
         select(
@@ -89,3 +91,27 @@ async def upsert_progress(
         )
         await session.execute(stmt)
         await session.commit()
+
+
+async def delete_unclaimed_progress(
+    session: AsyncSession, job_ids: Sequence[int], *terms: ColumnElement[bool]
+) -> None:
+    """DELETE the progress rows of *job_ids* that match *terms* and whose job is not ``claimed``.
+    The caller commits.
+
+    A job that a worker claims again after the caller read *job_ids* keeps its row. On PostgreSQL
+    the delete skips a held progress row, because an erase locks that row before the job row. So
+    this delete never waits for a row lock.
+    """
+    rows = select(ConsolidationJobProgress.jobId).where(ConsolidationJobProgress.jobId.in_(job_ids))
+    await session.execute(
+        delete(ConsolidationJobProgress).where(
+            ConsolidationJobProgress.jobId.in_(
+                rows.with_for_update(skip_locked=True).correlate(None)
+            ),
+            ConsolidationJobProgress.jobId.not_in(
+                select(ConsolidationJob.id).where(ConsolidationJob.status == "claimed")
+            ),
+            *terms,
+        )
+    )

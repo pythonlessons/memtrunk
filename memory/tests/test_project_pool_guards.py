@@ -178,7 +178,7 @@ async def test_a_session_with_own_rows_sends_the_statements_of_a_recall_without_
     async def as_given(*_args: Any, ctx: Any, **_kwargs: Any) -> tuple[set[Any], bool, Any]:
         return set(), True, ctx
 
-    async def unchecked(_request: Any, ctx: Any, _own_rows_only: bool) -> Any:
+    async def unchecked(_request: Any, ctx: Any, *, own_rows_only: bool, scope: Any) -> Any:
         return ctx
 
     monkeypatch.setattr(recall_injection, "shares_hold", holds)

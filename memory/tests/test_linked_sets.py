@@ -17,8 +17,12 @@ from memtrunk_memory.injection import share_scope
 from memtrunk_memory.repositories import principals
 from memtrunk_memory.shared import linked_sets
 from memtrunk_memory.shared.linked_deep import state_with_links
-from memtrunk_memory.shared.linked_sets import resolve_linked_sets, switch_reader
-from memtrunk_memory.shared.project_scope import tri_state_for_project
+from memtrunk_memory.shared.linked_sets import (
+    excluded_projects,
+    resolve_linked_sets,
+    switch_reader,
+)
+from memtrunk_memory.shared.project_scope import ProjectInjectScope, tri_state_for_project
 
 GIT, OTHER_GIT, UNLINKED_GIT = (
     "git:example.test/o/r",
@@ -163,3 +167,14 @@ def test_the_work_grows_with_the_links_and_the_settings_and_not_with_their_produ
 
 async def test_no_user_needs_no_read() -> None:
     assert await principals.load_inject_scopes(None, {}) == {}  # type: ignore[arg-type]
+
+
+def test_the_excluded_names_are_those_of_is_excluded() -> None:
+    names = [*PROJECTS, "(none)", None]
+    for seed in range(400):
+        _, enabled, disabled = _case(seed)
+        scope = ProjectInjectScope(enabled, disabled)
+        wanted = [name for name in names if scope.is_excluded(name)]
+        assert excluded_projects(scope, names) == wanted, seed
+    root = ProjectInjectScope(frozenset(), frozenset({"/"}))
+    assert excluded_projects(root, ["(none)", "/a", None]) == ["/a"]
