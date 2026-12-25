@@ -10,6 +10,10 @@ probe with ``embedderState`` ``loading`` needs that many or ten, whichever is hi
 model load thus gets time to end, and a hung load still alerts. An alert for such a probe says that
 a model load still runs.
 
+A probe with ``embedderState`` ``disabled`` raises no alert, because that embedder is a deliberate
+setup. Its status is ``unhealthy``, but the sampler counts zero failures for it. A later failed
+probe thus alerts at ``embedderHealthMinConsecutiveFailures`` and not sooner.
+
 The first load of an embedder process is different. The embedder accepts no request until that load
 ends, so a probe gets no answer and no ``embedderState``. A long first load is thus an outage, and
 the alert fires at ``embedderHealthMinConsecutiveFailures``. After such an alert, the first healthy
@@ -87,9 +91,10 @@ async def evaluate_embedder_alert(
 ) -> None:
     """Record the alert event that the probe result of *url* calls for, if any.
 
-    A ``disabled`` status is a deliberate configuration, not an outage, and alerts nothing. The
-    caller has committed the probe row. When the event write fails, the claim is released, so the
-    next probe claims and records the event again.
+    A ``disabled`` status is a deliberate configuration, not an outage, and alerts nothing. An
+    ``unhealthy`` probe with *embedder_state* ``disabled`` alerts nothing either, because the caller
+    passes zero *consecutive_failures* for it. The caller has committed the probe row. When the
+    event write fails, the claim is released, so the next probe claims and records the event again.
     """
     await ensure_loaded()
     # A cold cache serves defaults, not what the admin chose, so no alert goes out from it.
