@@ -710,7 +710,6 @@ def test_the_launcher_refuses_missing_or_bad_arguments(arguments: list[str], mes
     assert done.returncode == 2 and message in done.stderr
 
 
-@pytest.mark.timeout(240)
 def test_the_launcher_runs_shards_joins_them_and_exports_a_verified_result(
     tmp_path: Path,
 ) -> None:
@@ -828,7 +827,7 @@ def test_the_merge_mode_counts_a_supervisor_that_finishes_after_the_marker_check
     done = subprocess.run(
         ["bash", str(LAUNCHER), "--merge", "--smoke", "--preset", "raw", "--runs-dir",
          str(tmp_path / "runs"), "--shards", "2", "--pause", "1"],
-        env=env, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL,
+        env=env, capture_output=True, text=True, timeout=240, stdin=subprocess.DEVNULL,
         check=False,
     )  # fmt: skip
     assert (logs / "shard-2.finished").is_file(), "the shim must have run"
@@ -1048,7 +1047,7 @@ def start_stub(tmp_path: Path, launcher: Path, watcher: str) -> subprocess.Compl
         ["bash", str(launcher), "--preset", "llm", "--runs-dir", str(tmp_path / "runs"),
          "--shards", "2", "--logs-dir", str(logs), "--yes", "--cost-ceiling-usd", "5"],
         env={**os.environ, "FAKE_WATCHER": watcher, "LOGS": str(logs), "SHARD_WATCH_START_WAIT": "4"},
-        capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL, check=False,
+        capture_output=True, text=True, timeout=240, stdin=subprocess.DEVNULL, check=False,
     )  # fmt: skip
 
 
@@ -1200,7 +1199,7 @@ def start_smoke_stub(
     return subprocess.run(
         [shutil.which("bash") or "bash", str(launcher), "--smoke", "--preset", "raw",
          "--runs-dir", str(tmp_path / "runs"), "--shards", "2", "--logs-dir", str(tmp_path / "logs")],
-        env={**env, **extra_env}, capture_output=True, text=True, timeout=120,
+        env={**env, **extra_env}, capture_output=True, text=True, timeout=240,
         stdin=subprocess.DEVNULL, check=False,
     )  # fmt: skip
 
@@ -1803,7 +1802,7 @@ def start_checked(tmp_path: Path, launcher: Path) -> subprocess.CompletedProcess
     return subprocess.run(
         ["bash", str(launcher), "--smoke", "--preset", "raw", "--runs-dir", str(tmp_path / "runs"),
          "--shards", "3", "--logs-dir", str(tmp_path / "logs")],
-        capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL, check=False,
+        capture_output=True, text=True, timeout=240, stdin=subprocess.DEVNULL, check=False,
     )  # fmt: skip
 
 

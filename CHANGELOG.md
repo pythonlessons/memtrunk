@@ -158,6 +158,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The scrub also finds a secret after an escaped line break or tab.
 - The scrub also hides a PGP private key block.
 - The tests that use two slow benchmark smoke fixtures (`smoked` and `launched`) now have a time limit of 300 seconds. Before, the setup could pass the limit of 120 seconds and fail all their users.
+- Each test of a module that runs benchmark code in a subprocess now has a time limit of 300 seconds. Some limits were 90 to 240 seconds, so a loaded machine could fail these tests ([#147](https://github.com/pythonlessons/memtrunk/issues/147)).
+- The comment on the `httpx[http2]` dependency now states that only a test needs `h2` ([#220](https://github.com/pythonlessons/memtrunk/issues/220)).
 - The digest queue and its cost:
   - A project whose digest always fails no longer holds back the other projects of its session. It still ends in the dead state.
   - The fact and procedure calls of the stage that mines old digests now count for the daily spend. The stage starts no new group of digests for a user at the daily cap, or when the cap of the fallback summarizer leaves the user with no model. These digests wait. Before, the stage marked them as mined at the fallback cap, with no facts and no procedures from a model.
