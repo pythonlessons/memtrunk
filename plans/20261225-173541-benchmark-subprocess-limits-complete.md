@@ -27,7 +27,7 @@ Each test module that runs benchmark code in a subprocess now has a time limit o
 - `BENCHMARK_SUBPROCESS_MODULES` and `BENCHMARK_SECONDS` in `memory/tests/conftest.py`. They replace `SLOW_FIXTURES` and `SLOW_FIXTURE_SECONDS`.
 
 **Test Coverage:**
-- Full memory suite with 2 workers: 17778 passed, 628 skipped.
+- Full memory suite with 2 workers, on the tree with `origin/develop` merged: 17802 passed, 635 skipped.
 - `ruff check` and `mypy` pass.
 - The rule tests fail when the module rule is removed.
 
