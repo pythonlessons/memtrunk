@@ -3,8 +3,8 @@
 A dead job becomes claimable again when its delay is over. The delay is the base times 2 to the
 power of the earlier revives, at most ``MAX_DELAY_SEC``. A revived job gets one attempt, so its
 next counted failure ends it at once. After ``consolidationDeadReviveMax`` revives the job stays
-dead until an admin requeues it. A success, an admin requeue and new turns for a finished job set
-the count to 0.
+dead until an admin requeues it. An admin requeue, new turns for a finished job and a success set
+the count to 0. A success of another project than the failing one keeps it (``project_run.py``).
 """
 
 from __future__ import annotations

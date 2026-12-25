@@ -468,7 +468,7 @@ async def test_a_project_delete_hands_over_to_another_project(sm, monkeypatch, k
 
 # Six rows: a digest of each session, the fact and two restatements. A purge takes one row in each
 # batch, in no set order, so the test counts the rows and never names them.
-@pytest.mark.parametrize("stop", [3, 5, 7])
+@pytest.mark.parametrize("stop", [4, 6, 8])
 async def test_a_purge_that_stops_part_way_leaves_nothing_on_the_next_run(
     sm, monkeypatch, stop: int
 ) -> None:
@@ -486,7 +486,7 @@ async def test_a_purge_that_stops_part_way_leaves_nothing_on_the_next_run(
     with pytest.raises(purge.MemoryPurgeError) as stopped:
         await purge.delete_by_user(sm, USER, batch=1)
     assert stopped.value.table == "session_memory"
-    assert await count(sm, SessionMemory, SessionMemory.userId == USER) == 8 - stop
+    assert await count(sm, SessionMemory, SessionMemory.userId == USER) == 9 - stop
 
     monkeypatch.setattr(purge, "lock_for_erase", real)
     await erase(sm, "purge")

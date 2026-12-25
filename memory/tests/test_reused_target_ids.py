@@ -1,5 +1,6 @@
-"""SQLite gives the id of an erased row to the next new row. A writer plans before it writes, so
-a row that it inserts itself can take the id of a target that an erase removed during a call.
+"""A SQLite file of an older release gives the id of an erased row to the next new row. A writer
+plans before it writes, so a row that it inserts itself can take the id of a target that an erase
+removed during a call.
 
 The target is the newest fact of another session, so the digest row takes the id of its source and
 the new fact takes the id of the target. Known facts and the roll-up never read that session.
@@ -17,11 +18,17 @@ from tests.erase_race_support import PROJECT, TS, Sessionmaker, add_row, drop_fa
 from tests.held_call_scenarios import nothing_written
 from tests.held_call_support import BASE, CANDIDATE, CLAIM, MARK, Calls, job_states, writer
 from tests.restated_support import derived, fact
+from tests.sqlite_old_file_support import keep_reusing_ids
 from tests.test_erase_during_model_call import db_path, sm  # noqa: F401 (fixtures)
 
 OTHER_SESSION = "s-first"
 UNRELATED = f"Quarterly invoices are archived in the cold storage bucket {MARK}"
 CLOSE_TO_THE_CLAIM = f"{BASE} otterthird"
+
+
+@pytest.fixture(autouse=True)
+def _old_large_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    keep_reusing_ids(monkeypatch)
 
 
 async def _newest_target(sm: Sessionmaker) -> int:

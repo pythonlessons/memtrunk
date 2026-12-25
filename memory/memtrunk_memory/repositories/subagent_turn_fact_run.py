@@ -82,14 +82,15 @@ async def delete_runs_of_reports(
 ) -> int:
     """Delete the user's run rows of the reports in *report_ids*. The caller commits.
 
-    ``reportId`` is the id of a ``session_memory`` row, and SQLite hands the highest id out again
-    after the row is deleted. A run row that outlived its report would then mark a new row as
-    done. These deletes of ``agent_reported`` rows call this first, with a subquery of the doomed
-    ids, before the rows go: ``session_erasure.remove``, ``delete_by_project`` and
-    ``delete_null_project``. The user purge deletes every run row of the user in its own table
-    loop. The other deletes of ``session_memory`` rows never reach a report row. The retention
-    sweep takes only ``user`` and ``assistant`` rows of the working and episodic tiers, the
-    knowledge path delete takes only documents, and the hidden-row delete takes only derived rows.
+    ``reportId`` is the id of a ``session_memory`` row. A SQLite file with no table rebuild yet
+    (shared/platform/sqlite_ids.py) hands the highest id out again after the row is deleted. A run
+    row that outlived its report would then mark a new row as done. These deletes of
+    ``agent_reported`` rows call this first, with a subquery of the doomed ids, before the rows go:
+    ``session_erasure.remove``, ``delete_by_project`` and ``delete_null_project``. The user purge
+    deletes every run row of the user in its own table loop. The other deletes of ``session_memory``
+    rows never reach a report row. The retention sweep takes only ``user`` and ``assistant`` rows of
+    the working and episodic tiers, the knowledge path delete takes only documents, and the
+    hidden-row delete takes only derived rows.
     """
     result = await session.execute(
         delete(Row).where(Row.userId == user_id, Row.reportId.in_(report_ids))

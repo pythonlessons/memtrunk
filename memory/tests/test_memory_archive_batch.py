@@ -365,9 +365,9 @@ async def test_the_children_of_an_archived_memory_are_deleted(db_engine) -> None
 
 async def test_a_reused_live_id_archives_beside_the_earlier_archive_row(db_engine) -> None:
     await _principal("a", opted_in=True)
-    await _seed(_turn("first"))
+    (first,) = await _seed(_turn("first"))
     assert await _delete_old(archive=True) == 1
-    await _seed(_turn("second"))
+    await _seed(_turn("second", id=first))
 
     assert await _delete_old(archive=True) == 1
 

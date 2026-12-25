@@ -264,6 +264,18 @@ each later erase. With auth on, such a block is not sent again, because nothing 
 On PostgreSQL it is not sent again either, because it holds no erase marks. The next request drops
 the saved blocks of the session and runs its own recall.
 
+### A user purge in batches
+
+A user purge deletes in batches, and each batch commits on its own. The chunks, concepts and entity
+mentions of a memory go in the transaction that deletes the memory. So a purge that stops part-way
+leaves none of them behind. Run it again to delete the rest.
+
+An add-on can store rows of its own from the captured turns, the memories and the injection events.
+The purge calls `erase_user` of its erasure provider in the transaction that deletes the last rows
+of each of these three tables. A purge does not stop capture or recall. A turn, a memory or an event
+that a live writer adds after the purge drained its table stays. A count after the purge shows it.
+A second purge deletes it and calls `erase_user` again.
+
 ## Facts and sessions
 
 A session is one user, one project and one session id. The wording of a stored fact comes from one
@@ -392,9 +404,9 @@ nearest bound.
 model call. One run takes the oldest turns up to the chunk limit, and it stores one digest. The job
 then goes back to the queue behind the jobs that already wait. So a very long session gets several
 digests. The roll-up of `memorySynthesisEnabled` runs on the last run of a project only. A failed chunk keeps
-its turns for a later run. A job with two or more failures takes a later part of the session, so
-one bad chunk cannot hide the turns behind it. When only failing chunks are left, the job goes to
-the dead-letter queue.
+its turns for a later run. After two or more failures, a run of the failing project takes a later
+part of its turns, so one bad chunk cannot hide the turns behind it. When only failing chunks are
+left, the job goes to the dead-letter queue.
 
 **One digest covers one project.** A session can hold turns of several projects. One run reads the
 turns of one of them, a project with Deep memory on. It takes the one with the oldest unread turn
@@ -405,6 +417,19 @@ session with turns outside a run is digested only when the turns of the run are 
 than `memoryConsolidationIdleSec`, or they fill a window. This stops one small digest for each new
 turn. A roll-up reads and replaces only the earlier digests of its project. Two keys of one
 repository, such as a folder and its subfolder, count as two projects here.
+
+**A failing project does not hold back the others.** A job counts its failures and keeps the
+project of the last one. While the count is above 0, the next due open project behind that one
+goes first. A success of another project keeps the count, the project and the revives. So a project
+whose digest always fails still ends in the dead state. The other project first takes all of its
+waiting turns. Then the failing project goes again, also when new turns arrive for the other one.
+After a free failure from a stall, a lost connection, a statement timeout or an unavailable
+summarizer, the next run takes the failing project if it is due, also after a failure of the other.
+So the free retries of the failing project stay in a row and end. The next counted failure resets
+this free streak. One limit: while the failing project alternates with a project that fills its
+window each time, a third, older project can wait until the job is dead.
+The session has one count for all its projects, and a success of the project of the last failure
+sets it to 0. A dead job stops the digests of each project of its session.
 
 **A turn with no project belongs to the project before it.** Such a turn is unattributed, and no
 switch names it. It belongs to the project of the nearest earlier turn of its session that has one,
@@ -423,10 +448,20 @@ this, and so does the expiry of read turns that gave no digest.
 It becomes claimable again when its delay is over. The delay is
 `consolidationDeadReviveBackoffSec`, and it doubles with each revive, up to 24 hours. A revived job
 gets one attempt. One attempt can still make a few model calls, because the free retries of a
-stall or a lost connection stay. A tick revives at most 20 jobs, the oldest death first. A success,
-an admin requeue and new turns of a finished session set the count to 0. The dead-letter view
+stall or a lost connection stay. A tick revives at most 20 jobs, the oldest death first. An admin
+requeue and new turns of a finished session set the count of the revives to 0. So does a success,
+but not a success of another project than the failing one. The dead-letter view
 shows `reviveCount` and `nextReviveAt`. The user gets one alert at the first death, and one when
 no retry is left.
+
+**The model calls count for the daily spend.** Each digest call adds its cost to the daily spend of
+the user, also when the digest fails or is discarded. So does each fact call and each procedure
+call of the stage that mines old digests. A group holds the old digests of one project of one
+user. That stage starts no group for a user at `dailyDigestSpendCapUsd`, or when it cannot read the
+spend. It also starts none when the cap of the fallback summarizer leaves the user with no model for
+the facts or for the procedures. The digests of that user wait with no limit of
+attempts, and they do not hold back the digests of other users. A group that started can still make
+its second call, also past a cap.
 
 **Text of a client program is not digested.** A client such as Claude Code sends its own user
 turns, for example helper prompts and continuation texts. The digest does not read them. The turn
@@ -507,6 +542,9 @@ in the section "Run and test".
 each one. The database defaults to SQLite under `./data`. `MEMTRUNK_CONFIG_DIR` moves that
 directory. On PostgreSQL, set `MEMORY_DATABASE_URL`. Behind PgBouncer, also set
 `MEMORY_DATABASE_DIRECT_URL`. Some [optional settings](https://github.com/pythonlessons/memtrunk/blob/main/docs/how-it-works.md#optional-settings-for-the-blocks) change the recall and live-sessions blocks.
+
+On SQLite, a new memory never gets the id of a deleted memory. A file from an older release gets
+this by a rebuild of its memory table. See the [upgrade notes](https://github.com/pythonlessons/memtrunk/blob/main/docs/upgrading.md#upgrade-notes).
 
 The service has no embedder until you set one, so its recall is lexical only. Dense recall needs
 a model. The setting `MEMORY_EMBEDDING_PROVIDER` takes one of four values. Any other value is a
