@@ -40,4 +40,7 @@ Test gate: targeted (2 tests), full suite left to the MR pipeline
 - A test of `check_embedder_service` must remove `MEMORY_EMBEDDER_AUTH_TOKEN`. If it does not, a failed assertion can print a real token.
 
 **Knowledge base**
-- The project has no `.project/` folder, so no update was needed.
+- This run changed no knowledge base file, because the project has none.
+
+**Pipeline**
+- The first run of the report commit failed one public surface test. The report named an internal folder. A reworded line fixes it.
