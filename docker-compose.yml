@@ -33,7 +33,9 @@ services:
         - "import sys,json,urllib.request; sys.exit(0 if json.load(urllib.request.urlopen('http://127.0.0.1:8082/healthz', timeout=2)).get('embedder') else 1)"
       interval: 10s
       timeout: 3s
-      start_period: 120s
+      # The embedder loads its models before it listens, and the first start downloads them.
+      # A probe that fails in this period does not count, so a slow first load does not fail `up`.
+      start_period: 600s
       retries: 5
     restart: unless-stopped
 
