@@ -91,6 +91,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - A client that leaves an admin stream early no longer leaves its source open. This covers the embedder log stream and the archive export. The memory service now closes the source and frees what the stream holds before the request ends ([#199](https://github.com/pythonlessons/memtrunk/issues/199)).
+- The erase and the retention of waiting turns now do what the settings say. **An erase of a project now deletes more.**
+  - A project delete and a session removal also delete the waiting turns with no project that belong to the project, also a turn that a digest withheld and a turn in the archive. Before, such a turn passed to an earlier project, and a digest could read it there. A turn that a newer captured turn puts in another project stays, and it now carries that project. The session list and the project counts include these turns before the erase. See [The digest queue](memory/README.md#the-digest-queue).
+  - One retention sweep now expires the old turns of each closed project of a session. Before, the later projects waited for the oldest one.
+  - Enrichment no longer makes a memory row again after retention deleted it. This happened with a `memoryRetentionDays` below `memoryCaptureRetentionDays`. See [The enrichment tick](memory/README.md#the-enrichment-tick).
+  - A failed read or delete for one user no longer stops the expiry of parked turns for all users. The tick still counts as failed.
 - The Docker Compose steps now say what to do when the embedder does not become healthy and its log shows no error. They check for a container that restarts and for a download that still runs. See [Docker Compose](docs/self-hosting.md#docker-compose).
 - A user purge now also deletes the add-on rows that a hook stored from a turn, a memory or an injection event while the purge ran. On SQLite, a new memory no longer gets the id of a deleted memory.
   - The purge calls `erase_user` of the erasure provider three times, so a provider must be safe to repeat. A turn, a memory or an event that arrives after the purge drained its table stays until the next purge.

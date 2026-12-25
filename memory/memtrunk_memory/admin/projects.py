@@ -22,6 +22,7 @@ from ..repositories.capture_inbox import (
     delete_null_project as capture_inbox_delete_null_project,
 )
 from ..repositories.erase_guard import lock_for_erase, retry_on_deadlock
+from ..repositories.erased_turns import claim_loose_turns
 from ..repositories.label_stat import delete_memory_labels_for_project
 from ..repositories.memory_project_share import (
     has_left as project_share_has_left,
@@ -203,7 +204,8 @@ async def delete_project(actor: MemoryActor, call: AdminCall) -> AdminResult:
     membership for the project. A registered erasure provider also deletes the rows that an
     extension keeps for the project. The label rows go first: they carry the memory id only
     as text, so the doomed set stops being derivable once the parents are gone. ``(none)`` is the
-    null-project bucket and purges the caller's NULL-project rows instead.
+    null-project bucket and purges the caller's NULL-project rows instead. A project also takes
+    the waiting turns with no project that belong to it (``repositories/erased_turns.py``).
     """
     project = call.body["project"]
     null_project = project == NO_PROJECT
@@ -212,6 +214,7 @@ async def delete_project(actor: MemoryActor, call: AdminCall) -> AdminResult:
     await provider.before_erasure(actor.user_id)
     async with erasing(actor.user_id), get_memory_sessionmaker()() as session, session.begin():
         await lock_for_erase(session, actor.user_id)
+        await claim_loose_turns(session, user_id=actor.user_id, project=scope)
         deleted_labels = await delete_memory_labels_for_project(
             session, user_id=actor.user_id, project=scope
         )

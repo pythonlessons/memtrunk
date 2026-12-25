@@ -21,6 +21,7 @@ from starlette.requests import ClientDisconnect
 from memtrunk_memory import app as service_app
 from memtrunk_memory.admin import embedder as embedder_admin
 from memtrunk_memory.admin.envelope import AdminStream
+from memtrunk_memory.closing_stream import ClosingStreamingResponse
 from tests.service_support import TOKEN
 from tests.settings_support import reset_settings_caches
 from tests.test_service_app import _ADMIN
@@ -254,6 +255,24 @@ async def test_a_cleanup_that_fails_still_releases_the_stream(
         await _leave_after(client, source, client.got_part)
 
     assert source.events == ["released"]
+
+
+async def test_a_response_with_no_release_closes_its_source() -> None:
+    source = _Source()
+    response = ClosingStreamingResponse(source.chunks, None, media_type="text/plain", headers={})
+
+    async def receive() -> dict[str, Any]:
+        raise AssertionError("spec 2.4 does not listen for a disconnect")
+
+    async def send(message: dict[str, Any]) -> None:
+        if message.get("body"):
+            raise OSError("connection reset")
+
+    scope = {"type": "http", "asgi": {"spec_version": "2.4"}}
+    with pytest.raises(ClientDisconnect):
+        await _bounded(response(scope, receive, send))
+
+    assert source.events == ["closed"]
 
 
 async def test_a_source_without_aclose_is_released(
