@@ -42,7 +42,6 @@ from tests.erase_race_support import (
     ERASED_TEXT,
     ERASES,
     KEPT,
-    KEPT_BY_A_PROJECT_DELETE,
     KEPT_TEXT,
     MARKER,
     OTHER_PROJECT,
@@ -175,9 +174,7 @@ async def test_an_after_digest_hook_and_an_erase_inside_its_model_call(
         {OTHER_USER} if guard else {USER, OTHER_USER}
     )
     assert any(KEPT_TEXT in content for _, content in await _notes(sm))
-    kept_by_core = KEPT_BY_A_PROJECT_DELETE if kind == "project" else []
-    found = await leaks(sm)
-    assert found == (kept_by_core if guard else sorted([*kept_by_core, "session_memory.content"]))
+    assert await leaks(sm) == ([] if guard else ["session_memory.content"])
 
 
 async def _recall_two_sessions(

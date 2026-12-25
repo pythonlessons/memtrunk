@@ -6,8 +6,8 @@ becomes a row of its own in the tier ``restated``, closed behind the fact. No se
 decay reads that tier.
 
 Each delete of a fact calls ``hand_over`` first, in the same transaction, so a restatement takes
-the place of the fact. SQLite gives a deleted id to a new row, and an erase can commit during a
-model call. So a writer checks the identity of each row that it folded into or retired before it
+the place of the fact. A SQLite file with no table rebuild yet (shared/platform/sqlite_ids.py) can
+give a deleted id to a new row, and an erase can commit during a model call. So a writer checks the identity of each row that it folded into or retired before it
 commits (``require_targets``). It stores nothing when one is gone. The model calls run before the
 write transaction. So a fold reads its row again, and a retirement closes a latest row only
 (``retire_latest``).
