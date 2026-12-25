@@ -68,6 +68,7 @@ Split the oversized embedder client module by responsibility. Then make the heal
 
 **Phase outcomes**
 - Phase 1: APPROVED. The split is done and no test id is lost. Open items: a weak assertion at `memory/tests/test_reranker_switch_push.py:92`, and no test for two reset calls in `reset_model_singletons`.
+- Phase 2: APPROVED. An answer that is not a JSON object now gives `unhealthy`. The new test failed before the fix. Open item: the probe does not check field types.
 
 **Risks/Followups**
 - The patch targets move in three test files. A missed target can make a test pass without its patch. The review checks each target.

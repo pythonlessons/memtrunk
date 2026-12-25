@@ -17,7 +17,7 @@ from .embedder_endpoints import EmbedderEndpointConfig, _set_effective_model
 
 
 def _no_answer(status: str, last_error: str | None) -> dict[str, Any]:
-    """The probe result without a /healthz body: no URL, or a failed request."""
+    """The probe result without a usable /healthz body."""
     return {
         "status": status,
         "latencyMs": None,
@@ -33,9 +33,9 @@ def _no_answer(status: str, last_error: str | None) -> dict[str, Any]:
 
 
 async def probe_embedder_health(url: str | None = None, token: str | None = None) -> dict[str, Any]:
-    """Probe an embedder's /healthz endpoint. Never raises — a network/HTTP failure
-    reports status "unhealthy" with the error in lastError. embedderState is the model
-    load state as the embedder sends it, or None when there is none.
+    """Probe an embedder's /healthz endpoint. Never raises — a network/HTTP failure, or an
+    answer that is not a JSON object, reports status "unhealthy" with the error in lastError.
+    embedderState is the model load state as the embedder sends it, or None when there is none.
 
     *url*/*token* default to the EFFECTIVE embedder (admin setting
     first, env fallback) when omitted, preserving every existing zero-arg call
@@ -67,6 +67,8 @@ async def probe_embedder_health(url: str | None = None, token: str | None = None
             body = response.json()
     except Exception as exc:  # noqa: BLE001 — the whole point is reporting failures
         return _no_answer("unhealthy", f"{type(exc).__name__}: {exc}")
+    if not isinstance(body, dict):
+        return _no_answer("unhealthy", "the /healthz answer is not a JSON object")
     # Feed the cached model identity from the probe too, so recall's
     # drift filter + display have a value even before the first /embed of a process.
     if isinstance(body.get("model"), str):
