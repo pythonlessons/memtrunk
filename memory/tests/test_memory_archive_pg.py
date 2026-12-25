@@ -46,7 +46,7 @@ from memtrunk_memory.shared.settings import get_memory_settings
 from memtrunk_memory.shared.zstd_codec import decompress_text
 from tests import erase_loose_turns_support as loose
 from tests import parked_expiry_support as parked
-from tests.erase_race_support import USER, configure
+from tests.erase_race_support import USER, configure, waits_for_a_lock
 from tests.settings_support import reset_settings_caches
 from tests.test_digest_chunk_coverage import QUIET
 from tests.test_enrichment_retention_skip import (
@@ -415,3 +415,59 @@ async def test_no_memory_delete_follows_the_graph_lock_in_a_sweep(sm, transactio
                 deletes += 1
         locks += locked
     assert (deletes, locks) == (2, 2)
+
+
+def _sqlstate(error: BaseException) -> str:
+    return getattr(getattr(error, "orig", None), "sqlstate", None) or type(error).__name__
+
+
+async def test_a_writer_that_asks_for_the_graph_lock_meets_no_deadlock_in_a_sweep(
+    sm, monkeypatch
+) -> None:
+    """The writer holds the row of the second turn and then asks for the graph lock. A sweep that
+    deletes both turns in one transaction holds that lock while it waits for the row."""
+    await parked.switch(sm, on=False)
+    own = await parked.turn(sm)
+    follower = await parked.turn(sm, project=None, ts=parked.NEWER)
+    await parked.park(sm)
+    await parked.settings()
+    async with sm() as session, session.begin():
+        names = await graph.upsert_entities(
+            session, user_id=USER, names=["Invoice Service"], ts_iso=parked.OLD
+        )
+        await graph.link_mentions(
+            session, user_id=USER, entity_ids=list(names.values()), memory_id=follower
+        )
+    locked, asked = asyncio.Event(), asyncio.Event()
+    real = session_memory.reconcile_entities
+
+    async def reconcile(session: Any, touched: Any) -> None:
+        await real(session, touched)
+        if touched and not locked.is_set():
+            locked.set()
+            await asked.wait()
+
+    monkeypatch.setattr(session_memory, "reconcile_entities", reconcile)
+
+    async with asyncio.timeout(30), sm() as writer:
+        row = select(SessionMemory.id).where(SessionMemory.id == own)
+        await writer.execute(row.with_for_update(read=True, key_share=True))
+
+        async def write() -> None:
+            try:
+                await graph._lock_entity_graph(writer)
+                await writer.commit()
+            except BaseException:
+                await writer.rollback()
+                raise
+
+        sweeping = asyncio.create_task(parked.sweep(sm))
+        await locked.wait()
+        writing = asyncio.create_task(write())
+        assert await waits_for_a_lock(sm, writing)
+        asked.set()
+        results = await asyncio.gather(sweeping, writing, return_exceptions=True)
+
+    assert [_sqlstate(result) for result in results if isinstance(result, BaseException)] == []
+    assert results[0] == 2
+    assert await parked.kept(sm, [own, follower]) == []
