@@ -34,9 +34,11 @@ async def note(
     """One memory row of *project* that mentions *names* and states *relations* between them."""
     async with get_memory_sessionmaker()() as session, session.begin():
         row = _row("note", user_id=user_id, project=project)
-        row["enrichedAt"] = f"2026-01-{day:02d}T10:00:00.000Z"
+        row["ts"] = f"2026-01-{day:02d}T10:00:00.000Z"
+        # An enrichment runs after its turn.
+        row["enrichedAt"] = f"2026-02-{day:02d}T10:00:00.000Z"
         (memory_id,) = await insert_memories(session, [row])
-        ids = await upsert_entities(session, user_id=user_id, names=names, ts_iso=TS)
+        ids = await upsert_entities(session, user_id=user_id, names=names, ts_iso=row["ts"])
         await link_mentions(
             session, user_id=user_id, entity_ids=list(ids.values()), memory_id=memory_id
         )

@@ -19,7 +19,7 @@ from ..shared.entities import normalize_entity
 from ..shared.linked_sets import excluded_projects
 from ..shared.models import MemoryEntity, MemoryEntityMention, MemoryRelation, SessionMemory
 from ..shared.project_scope import ProjectInjectScope
-from .graph import _row_ids
+from .graph import source_ids
 from .id_sets import id_select, plan_with_values
 from .stats import _entity_ids_in_project, browse_entities, entity_subgraph
 
@@ -50,13 +50,12 @@ def _open_row(closed: Select[tuple[str]]) -> ColumnElement[bool]:
 def _open_mentions(user_id: str, closed: Select[tuple[str]]) -> Select[Any]:
     """For each entity of *user_id*: how many rows of an open project mention it, and the first
     and the last time of those rows."""
-    seen = func.coalesce(SessionMemory.enrichedAt, SessionMemory.ts)
     return (
         select(
             MemoryEntityMention.entityId,
             func.count().label("mentions"),
-            func.min(seen).label("first"),
-            func.max(seen).label("last"),
+            func.min(SessionMemory.ts).label("first"),
+            func.max(SessionMemory.ts).label("last"),
         )
         .join(SessionMemory, SessionMemory.id == MemoryEntityMention.memoryId)
         .where(
@@ -138,7 +137,7 @@ async def _open_edges(
     while len(edges) < limit:
         stmt = select(MemoryRelation).where(*where, MemoryRelation.id > after)
         page = (await session.scalars(stmt.order_by(MemoryRelation.id).limit(_EDGE_PAGE))).all()
-        sources = {edge.id: _row_ids(edge.sourceMemoryIds) for edge in page}
+        sources = {edge.id: source_ids(edge.sourceMemoryIds) for edge in page}
         named = select(SessionMemory.id).where(
             SessionMemory.userId == user_id,
             SessionMemory.id.in_(id_select(session, set().union(*sources.values()))),

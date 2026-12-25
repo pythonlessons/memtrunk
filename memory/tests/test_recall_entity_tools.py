@@ -11,6 +11,7 @@ from sqlalchemy import event, select, update
 
 from memtrunk_memory.repositories import recall_entities as entity_reads
 from memtrunk_memory.repositories import stats
+from memtrunk_memory.repositories.entity_values import set_entity_values
 from memtrunk_memory.repositories.recall_entities import recall_entities, recall_subgraph
 from memtrunk_memory.shared import linked_sets, project_scope
 from memtrunk_memory.shared.models import MemoryEntity, MemoryRelation
@@ -271,6 +272,23 @@ async def test_the_times_of_an_entity_are_those_of_the_open_notes(pool) -> None:
         "2026-01-05T10:00:00.000Z",
         "2026-01-07T10:00:00.000Z",
     )
+
+
+@ON_AUTH
+async def test_an_unrelated_switch_changes_no_row_count_or_time(pool) -> None:
+    for project, day in ((OTHER, 3), (None, 5), (OTHER, 7)):
+        await note(project, "hub", day=day)
+    await note("/apps/third", "far", day=2)
+    async with get_memory_sessionmaker()() as session, session.begin():
+        ids = (await session.scalars(select(MemoryEntity.id))).all()
+        await set_entity_values(session, BOB, ids)
+    await switches(BOB, links={})
+    call = {"project": None, "entity_type": None, "query": None, "limit": 5}
+    wanted = (await _tool("entities", **call))["entities"]
+
+    await switches(BOB, off=(PROJECT,), links={})
+
+    assert (await _tool("entities", **call))["entities"] == wanted
 
 
 @ON_AUTH
