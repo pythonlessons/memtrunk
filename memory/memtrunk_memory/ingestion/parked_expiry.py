@@ -11,9 +11,9 @@ A job keeps the reason ``gate_off`` until its next claim, so a person can open t
 that. The sweep reads the gate again and wakes each of those jobs that can run a project now. A job
 with no old turn waits for its next claim. Then each delete transaction reads the gate one more
 time, under a lock of the mirror rows. A failed read means that nothing of that user expires in
-this sweep.
+this sweep. A failed delete ends the work of that user, and the other users go on.
 
-A session can hold turns of several projects. One sweep expires the turns of the oldest closed one.
+A session can hold turns of several projects. One sweep expires the old turns of each closed one.
 A turn with no project expires with the project that it belongs to
 (``repositories/unread_turns.py``). One that belongs to none is closed, because no digest can read
 it.
@@ -89,13 +89,17 @@ async def _wake_open(
             if not (projects := [group.project for group in unread.get(job.sessionId, ())]):
                 continue
             runnable = [project for project in projects if scope.allows(project)]
-            blocked = [project for project in projects if project not in runnable]
             if not runnable and job.project != projects[0]:
                 moved[projects[0]].append(job.id)
+            expiring = [
+                project
+                for project in projects
+                if project not in runnable and project in old_projects and scope.expires(project)
+            ]
+            for project in expiring:
+                closed[project].append(job.sessionId)
             # A job stays parked while the sweep expires turns of it.
-            if blocked and blocked[0] in old_projects and scope.expires(blocked[0]):
-                closed[blocked[0]].append(job.sessionId)
-            elif runnable:
+            if runnable and not expiring:
                 opened.append(job.id)
         await parked_turns.wake(session, opened, now=now_iso())
         for project, job_ids in moved.items():
@@ -170,18 +174,19 @@ async def expire_parked_turns(
     grace_cutoff_iso: str | None,
     archive: bool,
     limit: int,
+    deadline: float,
 ) -> tuple[int, bool]:
     """Expire the old turns of the parked sessions, and wake those of their jobs that are open
     now. Return the rows deleted and whether the work is drained.
 
     *latest_cutoff_iso* is the latest cutoff of any scope, or None when nothing can expire.
-    *limit* is the rows of one batch.
+    *limit* is the rows of one batch. *deadline* is the end of the sweep budget.
     """
     if latest_cutoff_iso is None:
         return 0, True
     expiry = _Expiry(cutoff_of, grace_cutoff_iso, archive, limit)
     old = await parked_turns.old_parked_turns(
-        sm, cutoff_iso=latest_cutoff_iso, grace_cutoff_iso=grace_cutoff_iso
+        sm, cutoff_iso=latest_cutoff_iso, grace_cutoff_iso=grace_cutoff_iso, deadline=deadline
     )
     total = 0
     for user_id, jobs in _due(old, cutoff_of).items():
@@ -190,7 +195,12 @@ async def expire_parked_turns(
         except Exception as exc:  # noqa: BLE001 - an unread gate expires nothing
             logger.warn(f"[MemoryEnrichment] parked turns kept, gate unread: {type(exc).__name__}")
             continue
-        deleted, drained = await _expire_of_user(user_id, closed, expiry, drain)
+        try:
+            deleted, drained = await _expire_of_user(user_id, closed, expiry, drain)
+        except Exception as exc:  # noqa: BLE001 - the other users go on
+            kind = type(exc).__name__
+            logger.warn(f"[MemoryEnrichment] parked turns kept, delete failed: {kind}")
+            continue
         total += deleted
         if not drained:
             return total, False

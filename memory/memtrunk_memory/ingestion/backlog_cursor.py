@@ -13,9 +13,10 @@ the next full search.
 The cursor returns to 0 when the rescan time ends, when the rules of eligibility change and when a
 selection query fails. A query that only moves the cursor can also fail. The cursor then stays. The
 rules are the content floor, the inject rows of ``memory_principal_project``, the version of each
-``memory_principal`` row and the records of a data copy, which can add lower ids. The versions show
-a switch that goes off and on again inside one tick. The exclusion pairs follow from the inject
-rows, so the rules hold the rows and not the pairs.
+``memory_principal`` row, the records of a data copy, which can add lower ids, and the retention
+settings that decide which old turns are skipped (``repositories/retention_skip.py``). The versions
+show a switch that goes off and on again inside one tick. The exclusion pairs follow from the
+inject rows, so the rules hold the rows and not the pairs.
 
 The pair scan cannot name the pair of a turn that commits after it. So each tick checks the switches
 of the selected turns again, with the cursor on or off.
@@ -31,6 +32,7 @@ from collections.abc import Collection, Hashable
 from dataclasses import dataclass
 from typing import Any, Final
 
+from sqlalchemy import ColumnElement
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..repositories.enrichment_backlog import (
@@ -40,9 +42,10 @@ from ..repositories.enrichment_backlog import (
     principal_versions,
 )
 from ..repositories.principals import get_inject_scopes_by_user
+from ..repositories.retention_skip import deleted_by_retention
 from ..shared.platform.logs import logger
 from ..shared.project_scope import inject_state_for_project
-from ..shared.runtime_config import get_settings, optional_int_setting
+from ..shared.runtime_config import get_settings, optional_int_setting, server_settings
 
 SETTLE_SECONDS: Final = 300
 _clock = time.monotonic
@@ -63,12 +66,14 @@ _state = _State()
 
 @dataclass(frozen=True, slots=True)
 class Search:
-    """The cursor of one tick: its start, the highest id that it may reach and the rules."""
+    """The cursor of one tick: its start, the highest id that it may reach, the rules and the
+    turns that retention skips."""
 
     after_id: int = 0
     upto_id: int = 0
     rules: Hashable = None
     min_content_chars: int = 0
+    skip: ColumnElement[bool] | None = None
 
 
 def effective_rescan_minutes() -> int:
@@ -99,14 +104,21 @@ async def _read_rules(sm: async_sessionmaker[AsyncSession], min_content_chars: i
         copies = await data_copy_records(session)
         versions = await principal_versions(session)
     rows = frozenset((user, frozenset(on), frozenset(off)) for user, (on, off) in scopes.items())
-    return min_content_chars, rows, copies, versions
+    server = server_settings()
+    names = ("memoryRetentionDays", "memoryRetentionMode", "memoryConsolidationEnabled")
+    retention = tuple(server.get(name) for name in names)
+    return min_content_chars, rows, copies, versions, retention
 
 
-async def begin_search(sm: async_sessionmaker[AsyncSession], *, min_content_chars: int) -> Search:
-    """The cursor for this tick. With the cursor off it reads nothing and starts at 0."""
+async def begin_search(
+    sm: async_sessionmaker[AsyncSession], *, min_content_chars: int, swept: bool
+) -> Search:
+    """The cursor for this tick. With the cursor off it reads no cursor rules and starts at 0.
+    With *swept* False no retention sweep runs on this database, so no turn is skipped."""
+    skip = await deleted_by_retention(sm) if swept else None
     if not (rescan_minutes := effective_rescan_minutes()):
         reset()
-        return Search()
+        return Search(skip=skip)
     rules = await _read_rules(sm, min_content_chars)
     async with sm() as session:
         top = await highest_turn_id(session)
@@ -119,7 +131,7 @@ async def begin_search(sm: async_sessionmaker[AsyncSession], *, min_content_char
         _state.after_id, _state.rules = 0, rules
     if not _state.after_id:
         _state.searched_at = now
-    return Search(_state.after_id, _state.settled_id, rules, min_content_chars)
+    return Search(_state.after_id, _state.settled_id, rules, min_content_chars, skip)
 
 
 async def advance(
@@ -142,6 +154,7 @@ async def advance(
             upto_id=search.upto_id,
             exclude_pairs=exclude_pairs,
             min_content_chars=search.min_content_chars,
+            skip=search.skip,
         )
         rules = await _read_rules(sm, search.min_content_chars)
     except Exception as exc:  # noqa: BLE001 — the tick does not need the new cursor

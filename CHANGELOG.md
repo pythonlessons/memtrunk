@@ -87,6 +87,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- The erase and the retention of waiting turns now do what the settings say. **An erase of a project now deletes more.**
+  - A project delete and a session removal also delete the waiting turns with no project that belong to the project. Before, such a turn passed to an earlier project, and a digest could read it there. The session list and the project counts include these turns before the erase. See [The digest queue](memory/README.md#the-digest-queue).
+  - One retention sweep now expires the old turns of each closed project of a session. Before, the later projects waited for the oldest one.
+  - Enrichment no longer makes a memory row again after retention deleted it. This happened with a `memoryRetentionDays` below `memoryCaptureRetentionDays`. See [The enrichment tick](memory/README.md#the-enrichment-tick).
+  - A failed read for one user no longer stops the expiry of parked turns for all users.
 - The digest no longer reads user turns that a client program wrote, such as helper prompts and continuation texts. They add no source, no importance and no event time to a digest. They stay stored and searchable, and retention can expire them. A turn that a person typed and that starts like one of these texts is not digested either.
 - A Deep memory switch now holds for linked projects and their subfolders. Before, a project that was off under its git key was still digested under a linked path when a parent folder or the admin default was on. This covers the digest, the mining of old digests, the agent reports and the subagent turn facts, with `AUTH_ENABLED` on or off.
 - The background jobs no longer hold a database transaction open while they wait for an embedding call or a model call. Before, PostgreSQL could not remove rows that died during such a call, in any table of the database. This covers the session digest, the semantic stage, the typed claims of an agent report and the subagent turn facts.

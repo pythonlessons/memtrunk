@@ -6,6 +6,7 @@ never another user's.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import AsyncIterator, Collection
 from contextlib import asynccontextmanager
 from typing import Any
@@ -33,6 +34,8 @@ from ..shared.models import (
     SessionMemory,
 )
 from . import principals
+from .erased_turns import loose_rows
+from .retention_skip import deleted_by_retention
 from .session_memory import (
     _ARCHIVED_TURN,
     _content_floor,
@@ -160,6 +163,8 @@ async def knowledge_type_counts(
 async def project_counts(
     sm: async_sessionmaker[AsyncSession], *, user_id: str, session: AsyncSession | None = None
 ) -> dict[str, int]:
+    """The rows of each project. A project also counts the waiting turns with no project that an
+    erase of it takes. The group with no project counts them too, because its erase takes them."""
     stmt = (
         select(SessionMemory.project, func.count())
         .where(SessionMemory.userId == user_id)
@@ -167,7 +172,10 @@ async def project_counts(
     )
     async with _session_or(sm, session) as session:
         counts = await grouped_counts_without_hidden(session, stmt, user_id)
-    return {(key[0] or _NO_PROJECT): count for key, count in counts.items()}
+        followers = await loose_rows(session, user_id=user_id)
+    projects = Counter({(key[0] or _NO_PROJECT): count for key, count in counts.items()})
+    projects.update(project for _, _, project in followers)
+    return dict(projects)
 
 
 async def graph_counts(
@@ -212,16 +220,18 @@ async def enrichment_backlog(
     exclude_pairs: Collection[tuple[str, str]] | None = None,
     min_content_chars: int = 0,
     session: AsyncSession | None = None,
+    skip: ColumnElement[bool] | None = None,
 ) -> int:
     """Captured turns that the enrichment worker can select (global — worker state, not user data).
 
     The count uses the predicate of ``get_unenriched``, so it skips turns under *min_content_chars*,
-    turns of a project with memory off, and the *exclude_pairs* that the caller resolved.
+    turns of a project with memory off, the *exclude_pairs* that the caller resolved and the turns
+    that meet *skip*.
     """
     stmt = (
         select(func.count())
         .select_from(MemoryCaptureTurn)
-        .where(~_HAS_MEMORY, *_enrichable_turn_conditions(exclude_pairs, min_content_chars))
+        .where(~_HAS_MEMORY, *_enrichable_turn_conditions(exclude_pairs, min_content_chars, skip))
     )
     async with _session_or(sm, session) as session:
         return (await session.scalar(stmt)) or 0
@@ -285,8 +295,8 @@ async def awaiting_embedding_by_project(
     session: AsyncSession | None = None,
 ) -> dict[str, int]:
     """Per-project count of the caller's own MemoryCaptureTurn rows with no matching
-    SessionMemory yet, minus every project whose inject state resolves OFF and every turn
-    under *min_content_chars* (0 = no floor) — the backlog the enrichment worker will
+    SessionMemory yet, minus every project whose inject state resolves OFF, every turn that
+    retention would delete again and every turn under *min_content_chars* (0 = no floor) — the backlog the enrichment worker will
     actually process for this user (mirrors get_unenriched's anti-join, self-scoped and grouped).
 
     The exclusion is resolved in PYTHON over the grouped result rather than as the
@@ -301,6 +311,8 @@ async def awaiting_embedding_by_project(
     )
     if min_content_chars > 0:
         stmt = stmt.where(_content_floor(min_content_chars))
+    if (skip := await deleted_by_retention(sm)) is not None:
+        stmt = stmt.where(~skip)
     async with _session_or(sm, session) as session:
         scope = ProjectInjectScope(
             explicit_on=frozenset(await principals.get_enabled_projects(session, user_id)),
