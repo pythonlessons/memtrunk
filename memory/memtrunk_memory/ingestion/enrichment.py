@@ -1193,9 +1193,10 @@ class _SweepBudget:
     rows: int
     deadline: float
 
-    def allows_batch(self) -> bool:
-        """Whether the rows left hold a full batch and the deadline has not passed."""
-        return self.rows >= _SWEEP_BATCH and time.monotonic() < self.deadline
+    def allows_batch(self, *, late: bool = False) -> bool:
+        """Whether the rows left hold a full batch and the deadline has not passed. With *late* the
+        deadline does not count."""
+        return self.rows >= _SWEEP_BATCH and (late or time.monotonic() < self.deadline)
 
 
 async def _drain_batches(
@@ -1212,7 +1213,9 @@ async def _drain_batches(
     heartbeat restamp keeps the watchdog from judging a long sweep a stalled tick.
     """
     total = 0
-    while (share is None or share.allows_batch(_SWEEP_BATCH)) and budget.allows_batch():
+    while (share is None or share.allows_batch(_SWEEP_BATCH)) and budget.allows_batch(
+        late=share is not None and not share.deleted
+    ):
         async with sm() as session:
             deleted = await delete_batch(session)
             await session.commit()
@@ -1220,7 +1223,7 @@ async def _drain_batches(
         touch_heartbeat(_WORKER_NAME)
         budget.rows -= deleted
         if share is not None:
-            share.rows -= deleted
+            share.deleted += deleted
         if deleted < _SWEEP_BATCH:
             return total, True
     return total, False
@@ -1353,6 +1356,7 @@ async def _sweep_live_memory(sm: async_sessionmaker[AsyncSession]) -> int:
         parked, drained = await expire_parked_turns(
             sm,
             drain=drain,
+            lasts=budget.allows_batch,
             cutoff_of=cutoff_of,
             latest_cutoff_iso=latest_cutoff,
             limit=_SWEEP_BATCH,

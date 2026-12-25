@@ -9,6 +9,7 @@ window is 1 day, so every turn is old enough to expire.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -461,12 +462,31 @@ async def test_turns_with_no_project_expire_in_many_parked_sessions(sm, monkeypa
 
 
 async def test_with_no_time_left_in_the_budget_the_parked_turns_wait(sm, monkeypatch) -> None:
+    """The time of the sweep ends in the first read of the parked turns."""
     ids = await _closed_session(sm)
     await parked.settings()
-    monkeypatch.setattr(enrichment, "_SWEEP_MAX_SECONDS", 0.0)
+    now = [0.0]
+    monkeypatch.setattr(enrichment, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    real = parked_turns.old_parked_turns
+
+    async def read_slowly(*args: Any, **kwargs: Any) -> Any:
+        found = await real(*args, **kwargs)
+        now[0] = 100.0
+        return found
+
+    reads: list[str] = []
+    real_gate = consolidation_memory_gate.load_deep_scope
+
+    async def gate(*args: Any) -> Any:
+        reads.append("read")
+        return await real_gate(*args)
+
+    monkeypatch.setattr(parked_turns, "old_parked_turns", read_slowly)
+    monkeypatch.setattr(consolidation_memory_gate, "load_deep_scope", gate)
 
     assert await parked.sweep(sm) == 0
 
+    assert (now, reads) == ([100.0], [])
     assert await parked.kept(sm, ids) == ids
 
 

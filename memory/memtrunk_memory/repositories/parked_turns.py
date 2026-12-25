@@ -167,22 +167,23 @@ class LooseReads:
     def ended(self) -> bool:
         return self.in_a_row >= _FAILURES_IN_A_ROW
 
-    async def of_user(self, user_id: str, jobs: Sequence[ParkedJob]) -> tuple[list[OldTurns], bool]:
+    async def of_user(
+        self, user_id: str, jobs: Sequence[ParkedJob]
+    ) -> tuple[list[OldTurns], Exception | None]:
         """The old turns with no project of the parked *jobs* of one user, by the project that
-        each belongs to. The second value is True when the read failed."""
+        each belongs to, and the error of a failed read. The caller logs it."""
         if not jobs:
-            return [], False
+            return [], None
         by_session = {job.sessionId: job for job in jobs}
         expires = _old_expiry(self.cutoff_iso, self.grace_cutoff_iso)
         try:
             found = await _old_loose(self.sm, by_session, expires, user_id)
         except Exception as exc:  # noqa: BLE001 - a failed read expires nothing
-            _log_failed_read(exc)
             self.failures.append(exc)
             self.in_a_row += 1
-            return [], True
+            return [], exc
         self.in_a_row = 0
-        return found, False
+        return found, None
 
 
 async def old_parked_turns(
