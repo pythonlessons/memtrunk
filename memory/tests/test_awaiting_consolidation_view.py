@@ -9,6 +9,8 @@ from typing import Any
 import pytest
 from sqlalchemy import event
 
+from memtrunk_memory.ingestion import consolidation_memory_gate
+from memtrunk_memory.repositories import digest_backlog
 from memtrunk_memory.repositories.digest_backlog import count_awaiting_consolidation
 from memtrunk_memory.repositories.session_memory import insert_memories
 from memtrunk_memory.shared.platform.engine import get_memory_sessionmaker
@@ -35,6 +37,25 @@ async def test_the_view_applies_the_admin_grant_as_the_worker_does(
     reset_settings_caches()
 
     await scenarios.the_view_splits_the_waiting_turns_as_the_worker_does(grant)
+
+
+async def test_the_view_resolves_the_links_one_time(
+    db_engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One resolve serves all projects."""
+    await scenarios._store(None)
+    resolve = consolidation_memory_gate.resolve_linked_sets
+    resolved: list[int] = []
+
+    def counting(links: Any, *args: Any, **kwargs: Any) -> Any:
+        resolved.append(len(links))
+        return resolve(links, *args, **kwargs)
+
+    monkeypatch.setattr(consolidation_memory_gate, "resolve_linked_sets", counting)
+
+    await scenarios._overview()
+
+    assert resolved == [len(scenarios.LINKS)]
 
 
 async def _counted(projects: list[str | None]) -> tuple[dict[str, int], int]:
@@ -73,3 +94,20 @@ async def test_no_empty_bucket_stays_when_each_turn_is_placed(db_engine) -> None
     counts, _ = await _counted(["/work/a", None])
 
     assert counts == {"/work/a": 2}
+
+
+async def test_a_turn_that_arrives_between_the_two_reads_leaves_no_negative_count(
+    db_engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The second read then places more turns than the first read counted."""
+    placing = digest_backlog.loose_places
+
+    async def after_a_late_turn(session: Any, **kwargs: Any) -> Any:
+        await insert_memories(session, [scenarios._turn("s", None, 9)])
+        return await placing(session, **kwargs)
+
+    monkeypatch.setattr(digest_backlog, "loose_places", after_a_late_turn)
+
+    counts, _ = await _counted(["/work/a", None])
+
+    assert counts == {"/work/a": 3}

@@ -280,9 +280,19 @@ async def test_two_processes_keep_the_shared_block_without_a_change(processes) -
         linked.a_member_with_the_git_key_off_is_not_pooled,
         linked.a_member_shares_only_the_linked_directory_with_its_own_setting,
         linked.a_reader_with_the_git_key_off_shares_nothing_of_the_directory,
+        linked.a_link_added_or_removed_counts_from_the_next_request,
         awaiting.the_view_splits_the_waiting_turns_as_the_worker_does,
     ],
-    ids=["directory", "subfolder", "row_filter", "member", "member_nearer", "reader", "waiting"],
+    ids=[
+        "directory",
+        "subfolder",
+        "row_filter",
+        "member",
+        "member_nearer",
+        "reader",
+        "link_change",
+        "waiting",
+    ],
 )
 async def test_the_recall_switch_and_the_waiting_view_hold_for_linked_keys(
     processes, monkeypatch: pytest.MonkeyPatch, auth: str, scenario

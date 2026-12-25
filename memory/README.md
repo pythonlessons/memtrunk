@@ -355,15 +355,20 @@ or its nearest parent folder that has a link. Each switch follows this order:
 A linked key that is on turns nothing on. An admin forbid stays above all. The local engine has no
 project links. Capture has its own switch, and this rule does not change it.
 
-For recall, the rule covers the recalled block, a saved block, `memory_recall`, an evidence hop,
-live sessions, `memory_entities`, `memory_graph` and `memory_status`. In a shared project, it uses
-the links of each member for that member. Two limits apply:
+A recalled block, `memory_recall`, an evidence hop, live sessions and `memory_status` follow this
+rule for the project of the request. In a shared project, the rule uses the links of each member for
+that member. These limits apply:
 
+- A saved block of a session stays in use when the next request of that session belongs to another
+  project or to no project, also when recall of the project of its rows is off now. The same holds
+  for a directory with its own setting on. A new session does not have this limit.
+- `memory_entities` and `memory_graph` check the switch of the project that the call names. A call
+  with no project or with another project does not filter the entities by the switches.
 - A hop takes the recall switches of the caller from its recall. So a later change counts from the
   next recall. A hop reads the switches of the other members again.
 - The enrichment of new turns reads each project key alone. So it can still store and embed a turn
-  of a project that this rule turns off. Recall leaves that project out. The `awaitingEmbedding`
-  counts of the overview follow the enrichment.
+  of a project that this rule turns off. A new recall leaves that project out. The
+  `awaitingEmbedding` counts of the overview follow the enrichment.
 
 **A turn behind a closed switch expires.** With consolidation on, a turn expires only when a digest
 covers it. A turn of a project with Deep memory off never gets a digest. It now expires by

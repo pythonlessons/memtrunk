@@ -83,6 +83,11 @@ async def test_live_sessions_leave_out_a_linked_directory(pool) -> None:
     await scenarios.live_sessions_leave_out_a_linked_directory()
 
 
+@SQLITE_ONLY
+async def test_a_link_added_or_removed_counts_from_the_next_request(pool) -> None:
+    await scenarios.a_link_added_or_removed_counts_from_the_next_request()
+
+
 async def _switch_the_git_key_off() -> None:
     state = ProjectStateSnapshot(GIT, False, True, True, False, False)
     snapshot = replace(_principal("local-user"), links={HOOK_PROJECT: GIT}, projects=(state,))

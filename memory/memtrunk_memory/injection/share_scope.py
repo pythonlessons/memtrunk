@@ -9,13 +9,10 @@ from typing import AbstractSet
 
 from ..repositories import principals
 from ..shared.platform.engine import get_memory_sessionmaker
+from ..shared.linked_sets import switch_reader
 from ..shared.platform.logs import logger
 from ..shared.principal import same_organization
-from ..shared.project_scope import (
-    expand_project_scope,
-    inject_state_for_project,
-    is_share_eligible,
-)
+from ..shared.project_scope import expand_project_scope, is_share_eligible
 from ..shared.request_state import RequestStateCarrier
 from ..shared.runtime_config import bool_setting
 
@@ -25,10 +22,10 @@ def _member_authorized_keys(
 ) -> frozenset[str]:
     """Only an owner's own links and inject cascade can authorize their pooled aliases."""
     keys = expand_project_scope(links, project)
+    read = switch_reader(enabled, disabled)
+    # The default of recall is on.
     return frozenset(
-        key
-        for key in ([keys] if isinstance(keys, str) else keys)
-        if inject_state_for_project(key, enabled, disabled)
+        key for key in ([keys] if isinstance(keys, str) else keys) if read(key, True)[0]
     )
 
 

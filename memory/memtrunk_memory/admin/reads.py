@@ -466,9 +466,8 @@ async def overview(actor: MemoryActor, call: AdminCall) -> AdminResult:
     eligible = gated = None
     if awaiting_consolidation is not None:
         worker = DeepScope(deep_enabled, deep_disabled, root_default, memory_off, links)
-        eligible = {
-            k: v for k, v in awaiting_consolidation.items() if k != NO_PROJECT and worker.allows(k)
-        }
+        opened = worker.allowed(awaiting_consolidation.keys() - {NO_PROJECT})
+        eligible = {k: v for k, v in awaiting_consolidation.items() if k in opened}
         gated = {k: v for k, v in awaiting_consolidation.items() if k not in eligible}
     body = {
         "settingsGates": memory_settings_view(server),

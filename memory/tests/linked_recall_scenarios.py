@@ -11,10 +11,14 @@ from types import SimpleNamespace
 from typing import Any
 
 from memtrunk_memory import api
-from memtrunk_memory.injection.live_sessions import build_live_sessions_deadlined
+from memtrunk_memory.injection.live_sessions import (
+    build_live_sessions_deadlined,
+    execute_service_live_sessions,
+)
 from memtrunk_memory.repositories import memory_project_share
 from memtrunk_memory.shared import knob_store
 from memtrunk_memory.shared.live_session_facts import ActivityGroup, SiblingFacts
+from memtrunk_memory.shared.memory_service_wire import LiveSessionsServiceRequest
 from memtrunk_memory.shared.platform.clock import iso_after_seconds
 from memtrunk_memory.shared.platform.engine import get_memory_sessionmaker
 from memtrunk_memory.shared.principal import ProjectStateSnapshot
@@ -140,12 +144,21 @@ async def the_nearer_setting_decides(
 
 
 async def a_member_with_the_git_key_off_is_not_pooled() -> None:
+    """A fresh recall, the saved block, a side request, a hop and ``memory_recall``."""
     await switches(ANN)
-    assert theirs(sent(await ask(pin="before")))
+    first = await ask()
+    assert theirs(sent(first))
+    assert theirs(sent(await ask(later=True, is_side_request=True)))
+    assert theirs((await hop(first, pin=None)).rendered or "")
 
     await switches(ANN, off=(GIT,))
-    reply = await ask()
 
+    assert not theirs(sent(await ask(later=True, is_side_request=True)))
+    rendered = (await hop(first, pin=None)).rendered or ""
+    assert mine(rendered) and not theirs(rendered)
+    later = sent(await ask(later=True))
+    assert mine(later) and not theirs(later)
+    reply = await ask(pin="fresh")
     assert mine(sent(reply)) and not theirs(sent(reply))
     assert reply.loop is not None and reply.loop["user_id"] == BOB
     assert not theirs(tool_text(await tool_recall()))
@@ -225,9 +238,9 @@ async def the_memory_tools_read_the_same_switch(project: str) -> None:
     assert (await _tool("status", project=project))["projectInjectEnabled"] is False
 
 
-async def live_sessions_leave_out_a_linked_directory() -> None:
-    await knob_store.set_knobs({"memoryLiveSessionsEnabled": True})
-    facts = [
+def _directory_sessions() -> list[SiblingFacts]:
+    """One other session in the linked directory and one in its subfolder."""
+    return [
         SiblingFacts(
             session_id=name,
             groups=(ActivityGroup(project, iso_after_seconds(-60)),),
@@ -236,6 +249,11 @@ async def live_sessions_leave_out_a_linked_directory() -> None:
         )
         for name, project in (("linked-0", PROJECT), ("linked-1", SUB))
     ]
+
+
+async def live_sessions_leave_out_a_linked_directory() -> None:
+    await knob_store.set_knobs({"memoryLiveSessionsEnabled": True})
+    facts = _directory_sessions()
 
     async def supplied(*_: str) -> list[SiblingFacts]:
         return facts
@@ -261,3 +279,38 @@ async def live_sessions_leave_out_a_linked_directory() -> None:
     await switches(BOB, off=(GIT,))
 
     assert await block() == ""
+
+
+async def a_link_added_or_removed_counts_from_the_next_request() -> None:
+    """The git key is off the whole time. Only the link changes, after a scope was loaded."""
+    await knob_store.set_knobs({"memoryLiveSessionsEnabled": True})
+
+    async def listed(inject_scope: dict[str, list[str]] | None) -> str:
+        """The live sessions block with the scope that a recall reply handed back."""
+        request = LiveSessionsServiceRequest(
+            user_id=BOB,
+            session_id="session-new",
+            project=BETA,
+            proxy_user_id=BOB,
+            siblings=[fact.to_wire() for fact in _directory_sessions()],
+            inject_scope=inject_scope,
+        )
+        return (await execute_service_live_sessions(request)).block or ""
+
+    await switches(BOB, off=(GIT,), links={})
+    first = await ask()
+    assert mine(sent(first))
+    assert "linked-0" in await listed(first.inject_scope)
+
+    await switches(BOB, off=(GIT,))
+
+    assert sent(await ask(later=True)) == ""
+    assert sent(await ask(pin="fresh")) == ""
+    result = await tool_recall()
+    assert (result["scopeBlocked"], tool_text(result)) == (True, "")
+    assert await listed(first.inject_scope) == ""
+
+    await switches(BOB, off=(GIT,), links={})
+
+    assert mine(sent(await ask(pin="again")))
+    assert mine(tool_text(await tool_recall()))

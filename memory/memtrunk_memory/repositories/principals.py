@@ -26,7 +26,7 @@ from sqlalchemy import (
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..shared import extensions
-from ..shared.linked_inject import resolve_linked_inject
+from ..shared.linked_sets import resolve_linked_sets
 from ..shared.models import (
     MemoryPrincipal,
     MemoryPrincipalOrg,
@@ -587,7 +587,8 @@ async def load_inject_scopes(
     stored = _fold_scopes(tuple(row) for row in rows.all())
     scopes = {}
     for user_id, links in links_by_user.items():
-        on, off = resolve_linked_inject(links, *stored.get(user_id, (set(), set())))
+        on, off = stored.get(user_id, (set(), set()))
+        on, off = resolve_linked_sets(links, on, off, root_default=True)
         scopes[user_id] = ProjectInjectScope(frozenset(on), frozenset(off))
     return scopes
 

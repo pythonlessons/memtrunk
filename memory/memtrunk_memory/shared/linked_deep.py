@@ -3,8 +3,8 @@
 The links of a user map a path key to a git key, so one repository has several project keys. A
 subfolder of a linked directory belongs to the same repository. A switch that a person turned off
 under one key holds for the other keys and their subfolders. Each gate of Deep memory that decides
-about a stored row of a project asks this rule, after the admin forbid. Recall asks it through
-``linked_inject.py``.
+about a stored row of a project asks this rule, after the admin forbid. Recall and the overview ask it
+through ``linked_sets.py``.
 """
 
 from __future__ import annotations
