@@ -314,6 +314,57 @@ async def test_only_the_first_sweep_of_a_process_orders_the_line_at_random(sm, m
     assert await parked.kept(sm, old) == old[1:3] + old[4:]
 
 
+async def test_a_first_sweep_with_no_time_leaves_the_random_order_to_the_next_one(
+    sm, monkeypatch
+) -> None:
+    """The time of the first sweep ends in its first read, so it takes no user."""
+    old = [await _parked_user(sm, f"u{n}", n + 1) for n in range(6)]
+    await parked.settings()
+    parked_expiry.reset_for_testing(restarted=True)
+    monkeypatch.setattr(enrichment, "_SWEEP_MAX_BATCHES", 1)
+    now = _clock(monkeypatch)
+    real = parked_turns.old_parked_turns
+
+    async def read_slowly(*args: Any, **kwargs: Any) -> Any:
+        found = await real(*args, **kwargs)
+        now[0] += 100.0
+        return found
+
+    with monkeypatch.context() as patch:
+        patch.setattr(parked_turns, "old_parked_turns", read_slowly)
+        assert await parked.sweep(sm) == 0
+    assert await parked.kept(sm, old) == old
+    # The smallest of the first 6 numbers of this seed is the fourth one, so *u3* goes first.
+    monkeypatch.setattr(parked_expiry, "_random", random.Random(0))
+
+    assert await parked.sweep(sm) == 1
+
+    assert await parked.kept(sm, old) == old[:3] + old[4:]
+
+
+async def test_a_user_with_unplaced_turns_and_new_turns_still_gets_them_placed(
+    sm, monkeypatch, warnings
+) -> None:
+    """Ten users with failing placing reads hold older turns. *k* has a turn with no project, and a
+    new turn of a project before each sweep. So the sweep deletes for *k* also when the placing
+    reads have ended, and *k* still keeps its place. The third sweep places its turn."""
+    broken = tuple(f"b{n:02d}" for n in range(10))
+    for day, user in enumerate(broken, 1):
+        await _loose_user(sm, user, day)
+    loose = await _loose_user(sm, "k", 15)
+    await parked.park(sm, "s-kp", userId="k")
+    await parked.settings()
+    _placings(monkeypatch, broken)
+    waits = []
+
+    for _ in range(3):
+        await _turn(sm, "k", 16, sessionId="s-kp")
+        await _sweep(sm)
+        waits.append(bool(await parked.kept(sm, [loose])))
+
+    assert waits == [True, True, False]
+
+
 @pytest.mark.parametrize("seed", range(3))
 async def test_each_user_is_taken_within_the_bound_of_the_line(
     sm, monkeypatch, warnings, seed: int
