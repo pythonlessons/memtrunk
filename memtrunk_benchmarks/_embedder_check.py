@@ -49,6 +49,15 @@ def _health_after_load(url: str) -> dict[str, Any]:
         time.sleep(1.0)
 
 
+def _optional_text(health: dict[str, Any], field: str) -> str | None:
+    """A ``/healthz`` field that is a string, ``null`` or absent."""
+    if (value := health.get(field)) is None or isinstance(value, str):
+        return value
+    raise BenchmarkError(
+        f"the /healthz answer of the embedder service has a {field} field that is not a string"
+    )
+
+
 def check_embedder_service(*, reranker: bool) -> EmbedderService:
     """Fail loudly when the embedder, or in the ``on`` arm the reranker, cannot be reached before
     the run starts. The per-call checks then prove that each recall used them."""
@@ -75,6 +84,9 @@ def check_embedder_service(*, reranker: bool) -> EmbedderService:
                     "MEMORY_RERANKER_PROVIDER=onnx."
                 )
         health = _health_after_load(url)
+    except httpx.InvalidURL:
+        # The error text of httpx can quote a part of the URL, which can be a password.
+        raise BenchmarkError("MEMORY_EMBEDDER_URL or a proxy variable is not a valid URL") from None
     except (httpx.HTTPError, ValueError) as exc:
         what = "reranker" if reranker else "embedder service"
         raise BenchmarkError(
@@ -82,10 +94,14 @@ def check_embedder_service(*, reranker: bool) -> EmbedderService:
         ) from None
     if not health.get("embedder"):
         raise BenchmarkError("the embedder service reports no embedding model loaded")
+    if not isinstance(model := health.get("model"), str) or not model:
+        raise BenchmarkError(
+            "the /healthz answer of the embedder service has no model name in its model field"
+        )
     return EmbedderService(
         url=url,
         headers=headers,
-        embedding_model=str(health["model"]),
-        reranker_model=(health.get("rerankerModel") or "unknown") if reranker else None,
-        version=health.get("version"),
+        embedding_model=model,
+        reranker_model=(_optional_text(health, "rerankerModel") or "unknown") if reranker else None,
+        version=_optional_text(health, "version"),
     )
