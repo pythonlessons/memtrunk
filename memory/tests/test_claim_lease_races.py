@@ -1,4 +1,4 @@
-"""The progress heartbeat and the stale claim reaper act only for the claim that they belong to.
+"""The progress heartbeat, the reaper and the release act only for the claim that they belong to.
 
 The scenarios at the end need the row locks of PostgreSQL. ``test_advisory_lock_pg`` runs them.
 """
@@ -156,7 +156,7 @@ async def test_the_reaper_frees_a_stale_claim(sm, beat: bool) -> None:
 
 
 def _after_the_read(monkeypatch: pytest.MonkeyPatch, change: Any) -> None:
-    """Run *change* between the read of the reaper and its update."""
+    """Run *change* between the read of the reaper or the release and its update."""
     real = AsyncSession.scalars
     pending = [change]
 
@@ -328,6 +328,58 @@ async def reaper_skips_a_job_that_a_writer_holds(sm: Sessionmaker, _: pytest.Mon
     assert (await _claim_of(sm, job_id))[0] == "done"
 
 
+async def release_keeps_the_row_of_a_new_claim(
+    sm: Sessionmaker, monkeypatch: pytest.MonkeyPatch, *, beat: bool = True, ends: bool = False
+) -> None:
+    """Another worker claims the job between the read and the delete of the release."""
+    (job_id,) = await _jobs(sm)
+    await _beat(sm, await _claim(sm))
+
+    async def claim_again() -> None:
+        await _release(sm, job_id)
+        new = await _claim(sm, NOW, "w2")
+        if beat:
+            await _beat(sm, new, NOW)
+        if ends:
+            await _release(sm, job_id)
+
+    _after_the_read(monkeypatch, claim_again)
+
+    assert await consolidation_jobs.release_claimed_by(sm, "w1", now_iso=LATER) == 0
+
+    claim = ("pending", None, None) if ends else ("claimed", "w2", NOW)
+    assert await _claim_of(sm, job_id) == claim
+    # With no heartbeat of its own, the new claim leaves the old row in place.
+    holder, stamp = ("w2", NOW) if beat else ("w1", BEAT)
+    assert await _beats(sm) == {job_id: (holder, stamp, "digest", 0, stamp)}
+
+
+# Only the claim status keeps the row in ``no-heartbeat``. Only ``claimedBy`` keeps it in
+# ``claim-ended``.
+@pytest.mark.parametrize(
+    ("beat", "ends"),
+    [(True, False), (False, False), (True, True)],
+    ids=["with-heartbeat", "no-heartbeat", "claim-ended"],
+)
+async def test_the_release_keeps_the_row_of_a_new_claim(
+    sm, monkeypatch, beat: bool, ends: bool
+) -> None:
+    await release_keeps_the_row_of_a_new_claim(sm, monkeypatch, beat=beat, ends=ends)
+
+
+async def test_the_release_frees_its_jobs_and_their_rows(sm) -> None:
+    await _jobs(sm, 3)
+    mine = await consolidation_jobs.claim_batch(sm, limit=2, now=FIRST, claimed_by="w1")
+    other = await _claim(sm, FIRST, "w2")
+    for job in (*mine, other):
+        await _beat(sm, job)
+
+    assert await consolidation_jobs.release_claimed_by(sm, "w1", now_iso=NOW) == 2
+
+    assert [await _claim_of(sm, job["id"]) for job in mine] == [("pending", None, None)] * 2
+    assert await _beats(sm) == {other["id"]: ("w2", BEAT, "digest", 0, BEAT)}
+
+
 PG_SCENARIOS = (
     heartbeat_does_not_wait_for_an_open_completion,
     heartbeat_does_not_deadlock_with_an_erase,
@@ -336,4 +388,5 @@ PG_SCENARIOS = (
     reaper_leaves_a_job_whose_heartbeat_is_in_flight,
     reaper_never_waits_for_an_erase,
     reaper_skips_a_job_that_a_writer_holds,
+    release_keeps_the_row_of_a_new_claim,
 )

@@ -32,6 +32,11 @@ from .summarizer_resolution import (
 
 Resolver = Callable[[async_sessionmaker[AsyncSession], str, str], Awaitable[list[Summarizer]]]
 
+# The pages that one bounded call of ``minable_digests`` reads at most.
+_MAX_PAGES = 16
+# The ``(ts, id)`` that the next bounded call starts after. None starts at the oldest digest.
+_resume_after: tuple[str, int] | None = None
+
 
 def _today() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%d")
@@ -80,26 +85,41 @@ def by_group(digests: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
 
 
 async def minable_digests(
-    sm: async_sessionmaker[AsyncSession], *, limit: int
+    sm: async_sessionmaker[AsyncSession], *, limit: int, bounded: bool = False
 ) -> list[dict[str, Any]]:
     """The oldest unconsumed digests that the stage may mine now, at most *limit*.
 
     A digest is held back when its user is at a cap or has memory hard off, or when Deep memory is
     off for its project. It stays unmarked for a later run, with no limit of attempts. It takes no
-    place in the batch, so the read goes on until the batch is full or no digest is left. A failed
-    memory-off lookup mines nothing. A failed Deep switch read holds its user back for this call.
+    place in the batch, so the read goes past it until the batch is full. A failed memory-off
+    lookup mines nothing. A failed Deep switch read holds its user back for this call.
     A new digest is consumed when it is made, so in practice few digests reach this read.
+
+    With *bounded*, one call reads at most ``_MAX_PAGES`` pages of *limit* digests, and it starts
+    after the position that this process keeps. A full batch keeps the start position of the call,
+    because mined digests leave the read. A call that ends at the page bound stores the last digest
+    that it read. A call that finds no more digests goes back to the oldest one. A failed
+    memory-off lookup keeps the position. Without *bounded*, the call starts at the oldest digest,
+    has no page bound and does not use the position. Only the periodic worker passes *bounded*.
+    Every other process runs without it. That includes the one-tick local hooks.
+    The stdio MCP server also runs without it. It runs many ticks.
     """
+    global _resume_after
     batch: list[dict[str, Any]] = []
     checked: set[str] = set()
     held: set[str] = set()
     gate_cache: DeepGateCache = {}
-    after: tuple[str, int] | None = None
-    while len(batch) < limit and (
-        page := await session_memory.get_unconsumed_digests(
-            sm, limit=limit, without_users=held, after=after
-        )
-    ):
+    start = after = _resume_after if bounded else None
+    pages = 0
+    while len(batch) < limit and not (bounded and pages == _MAX_PAGES):
+        if not (
+            page := await session_memory.get_unconsumed_digests(
+                sm, limit=limit, without_users=held, after=after
+            )
+        ):
+            after = None
+            break
+        pages += 1
         after = page[-1]["ts"], page[-1]["id"]
         if users := {digest["userId"] for digest in page} - checked:
             checked |= users
@@ -116,6 +136,8 @@ async def minable_digests(
                 batch.append(digest)
             elif project is not None and user_id not in gate_cache:
                 held.add(user_id)  # The switch read failed. Do not repeat it for each digest.
+    if bounded:
+        _resume_after = start if len(batch) >= limit else after
     return batch[:limit]
 
 

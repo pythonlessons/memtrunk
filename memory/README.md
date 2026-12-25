@@ -569,6 +569,11 @@ the facts or for the procedures. The digests of that user wait with no limit of
 attempts, and they do not hold back the digests of other users. A group that started can still make
 its second call, also past a cap.
 
+The background worker reads at most 16 pages of 32 old digests in one tick. When these pages do not
+fill the batch, the next tick reads on from there. So a digest behind many waiting ones can be mined
+some ticks later. Only the background worker has this page limit. Every other process reads without
+it, for example the one-tick local hooks and the stdio MCP server.
+
 **Text of a client program is not digested.** A client such as Claude Code sends its own user
 turns, for example helper prompts and continuation texts. The digest does not read them. The turn
 stays stored and searchable, and retention can expire it. The answers of the assistant are still
