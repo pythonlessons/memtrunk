@@ -1,0 +1,47 @@
+## Plan Complete: Raise benchmark subprocess test limits and fix the h2 comment
+
+Each test module that runs benchmark code in a subprocess now has a time limit of 300 seconds. The comment on the httpx dependency now states that only a test needs h2. The pull request is https://github.com/pythonlessons/memtrunk/pull/236. A person merges it, because `memory/pyproject.toml` is a protected path.
+
+**Issue:** https://github.com/pythonlessons/memtrunk/issues/147
+**Batch:** https://github.com/pythonlessons/memtrunk/issues/147, https://github.com/pythonlessons/memtrunk/issues/220
+
+**Phases Completed:** 1 of 1
+1. Phase 1: Test limits and the dependency comment. The phase review and the final review returned APPROVED.
+
+**All Files Created/Modified:**
+- `memory/tests/conftest.py`
+- `memory/tests/test_slow_fixture_limits.py`
+- `memory/tests/test_locomo_benchmark_hardening.py`
+- `memory/tests/test_locomo_benchmark_histogram.py`
+- `memory/tests/test_locomo_benchmark_metrics.py`
+- `memory/tests/test_locomo_benchmark_run.py`
+- `memory/tests/test_public_benchmarks.py`
+- `memory/tests/test_public_qa_consolidation.py`
+- `memory/tests/test_public_qa_controls.py`
+- `memory/tests/test_public_qa_reuse_launcher.py`
+- `memory/tests/test_public_qa_shards.py`
+- `memory/pyproject.toml`
+- `CHANGELOG.md`
+
+**Key Functions/Classes Added:**
+- `BENCHMARK_SUBPROCESS_MODULES` and `BENCHMARK_SECONDS` in `memory/tests/conftest.py`. They replace `SLOW_FIXTURES` and `SLOW_FIXTURE_SECONDS`.
+
+**Test Coverage:**
+- Full memory suite with 2 workers: 17778 passed, 628 skipped.
+- `ruff check` and `mypy` pass.
+- The rule tests fail when the module rule is removed.
+
+Test gate: full (fallback: uncovered files `memory/pyproject.toml` and `memory/tests/conftest.py`)
+
+**Notes**
+- The set of module names is explicit. A person adds each new benchmark subprocess module to it.
+- A hung benchmark test now fails after 300 seconds.
+- The protected-path check matched `memory/pyproject.toml`.
+- No `.project/` folder exists, so no registry or knowledge-base update applies.
+- Lessons capture and skill creation are off in an unattended run. There is no durable candidate.
+
+**Follow-ups:**
+| Title | Type | Risk | Autonomy | Evidence (`path:line`) | Dedupe key | Issue |
+|---|---|---|---|---|---|---|
+| Memory tests: short waits inside benchmark tests can still fail on a loaded machine | debt | LOW | guarded | `memory/tests/test_locomo_benchmark_hardening.py:206` | ghcp-dedupe-06e5cd416594 | https://github.com/pythonlessons/memtrunk/issues/237 |
+| Stale comment on the global pytest time limit of the memory package | doc | LOW | guarded | `memory/pyproject.toml:57` | ghcp-dedupe-88c5ebeae408 | https://github.com/pythonlessons/memtrunk/issues/238 |
