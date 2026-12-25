@@ -169,7 +169,8 @@ async def test_a_gate_release_keeps_the_failing_project(
 ) -> None:
     (job_id,) = await _jobs(queue, 1, status="claimed", attempts=attempts, project="/p/a")
 
-    await consolidation_jobs.release(queue, job_id, reason="gate_off", project=named)
+    claim = {"id": job_id, "claimedAt": None, "claimedBy": None}
+    await consolidation_jobs.release(queue, claim, reason="gate_off", project=named)
 
     job = await _job(queue, job_id)
     assert (job.status, job.lastDeferReason, job.project) == ("pending", "gate_off", stored)

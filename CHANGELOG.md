@@ -90,6 +90,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- A late cancel or error of a consolidation worker no longer frees or fails the claim that another worker holds. For code that imports the package: `consolidation_jobs.release` and `fail` take the claimed job dict in place of the job id.
+- Digests of a memory-off user or of a project with Deep memory off no longer fill the mining batch. Before, they could hold back the digests of other users for ever. They stay unmined until the switch opens.
 - The Docker Compose steps now say what to do when the embedder does not become healthy and its log shows no error. They check for a container that restarts and for a download that still runs. See [Docker Compose](docs/self-hosting.md#docker-compose).
 - A user purge now also deletes the add-on rows that a hook stored from a turn, a memory or an injection event while the purge ran. On SQLite, a new memory no longer gets the id of a deleted memory.
   - The purge calls `erase_user` of the erasure provider three times, so a provider must be safe to repeat. A turn, a memory or an event that arrives after the purge drained its table stays until the next purge.
