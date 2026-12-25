@@ -99,6 +99,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- The test of the place wait against the deadline of the caller no longer depends on the speed of the runner. It controls its clocks ([#247](https://github.com/pythonlessons/memtrunk/issues/247)).
 - A consolidation process that hands back its claims no longer deletes the heartbeat of a job that another worker claimed again ([#234](https://github.com/pythonlessons/memtrunk/issues/234)).
 - The periodic worker now reads at most 16 pages of old digests in one tick, and a later tick reads on. So held digests no longer make each tick read all of them. A digest behind many held ones can wait some ticks. Only a process that runs the periodic worker has this limit. Every other process reads without it, for example the one-tick local hooks and the stdio MCP server ([#226](https://github.com/pythonlessons/memtrunk/issues/226)).
 - The code docs of the claim heartbeat now state that a write can fail or be skipped, and that the next write then waits one interval ([#235](https://github.com/pythonlessons/memtrunk/issues/235)).
@@ -116,6 +117,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The erase and the retention of waiting turns now do what the settings say. **An erase of a project now deletes more.**
   - A project delete and a session removal also delete the waiting turns with no project that belong to the project, also a turn that a digest withheld and a turn in the archive. Before, such a turn passed to an earlier project, and a digest could read it there. A turn that a newer captured turn puts in another project stays, and it now carries that project. The session list and the project counts include these turns before the erase. See [The digest queue](memory/README.md#the-digest-queue).
   - One retention sweep now expires the old turns of each closed project of a session. Before, the later projects waited for the oldest one.
+  - The users with waiting turns now wait in a line, so each of them gets a turn. Before, the first users could take the whole budget of each sweep. One user deletes at most 10 full batches of rows before the next user runs. A sweep budget counts deleted rows and not batches.
   - Enrichment no longer makes a memory row again after retention deleted it. This happened with a `memoryRetentionDays` below `memoryCaptureRetentionDays`. See [The enrichment tick](memory/README.md#the-enrichment-tick).
   - A failed read or delete for one user no longer stops the expiry of parked turns for all users. The tick still counts as failed.
 - The Docker Compose steps now say what to do when the embedder does not become healthy and its log shows no error. They check for a container that restarts and for a download that still runs. See [Docker Compose](docs/self-hosting.md#docker-compose).
@@ -179,6 +181,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The memory service records no outage alert for an embedder with `MEMORY_EMBEDDING_PROVIDER=none`. Before, such an embedder raised one as if it had failed. This needs an embedder service of version 1.13.0 or newer ([issue 165](https://github.com/pythonlessons/memtrunk/issues/165)).
 - The hygiene guard now fails on a web link to an issue or a pull request of another repository of the same owner. Five table rows with such links are gone from the completion reports. ([#170](https://github.com/pythonlessons/memtrunk/issues/170))
 - A worker that lost its claim on a consolidation job can no longer write the progress heartbeat of that job. The stale claim reaper now frees a job only when its claim is still stale at the update. On PostgreSQL it also locks the job from its check to its commit, and it never waits for a row lock. For code that imports the package: `consolidation_jobs.upsert_progress` takes the claimed job dict in place of the job id and `claimed_by`. ([#228](https://github.com/pythonlessons/memtrunk/issues/228), [#229](https://github.com/pythonlessons/memtrunk/issues/229))
+- The test of the place wait against the maximum time of a recall no longer depends on the speed of the runner. It controls its clocks. ([#243](https://github.com/pythonlessons/memtrunk/issues/243))
 
 ## [0.9.1] - 2026-12-23
 

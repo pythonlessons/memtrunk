@@ -249,10 +249,11 @@ async def _old_turns_of(sm: Sessionmaker) -> list[parked_turns.OldTurns]:
     )
 
 
-async def test_a_sweep_with_no_time_left_still_reads_each_user(sm) -> None:
+async def test_the_read_of_old_turns_places_no_turn(sm, monkeypatch) -> None:
     await _only_the_loose_turn_waits(sm)
+    monkeypatch.setattr(parked_turns, "loose_places", _cancelled)
 
-    assert [turns.project for turns in await _old_turns_of(sm)] == [parked.PROJECT]
+    assert [(turns.project, turns.loose) for turns in await _old_turns_of(sm)] == [(None, True)]
 
 
 async def _cancelled(*_args: Any, **_kwargs: Any) -> Any:
@@ -262,9 +263,10 @@ async def _cancelled(*_args: Any, **_kwargs: Any) -> Any:
 async def test_a_cancel_ends_the_read(sm, monkeypatch) -> None:
     await _only_the_loose_turn_waits(sm)
     monkeypatch.setattr(parked_turns, "loose_places", _cancelled)
+    await parked.settings()
 
     with pytest.raises(asyncio.CancelledError):
-        await _old_turns_of(sm)
+        await parked.sweep(sm)
 
 
 async def test_a_cancel_ends_the_delete(sm, monkeypatch) -> None:
