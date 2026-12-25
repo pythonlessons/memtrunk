@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import base64
 import re
-import time
 from collections.abc import Callable
 
 import pytest
@@ -548,84 +547,18 @@ def test_the_documented_gaps_stay_gaps() -> None:
         assert gap in docstring
 
 
-SCALE_DOWN = 4
-MAX_TIME_RATIO = cpu_ratio.MAX_RATIO
-MIN_SMALL_SECONDS = 0.03
-MAX_DOUBLINGS = 6
-TIMING_RUNS = 4
-
 Builder = Callable[[int], str]
-
-
-def _cpu_seconds(scrub: Callable[[str], object], text: str) -> float:
-    """One run, in CPU seconds of the calling thread.
-
-    A loaded host stretches wall time, not CPU time. The scrub runs in the calling thread, so the
-    thread clock is the right one. The process clock also counts a thread that an earlier test
-    left running in the same worker, and that thread makes the small measurement too large."""
-    start = time.thread_time()
-    scrub(text)
-    return time.thread_time() - start
-
-
-def scaling_measure(
-    build: Builder, count: int, scrub: Callable[[str], object] = scrub_for_storage
-) -> tuple[float, float, float]:
-    """Thread CPU seconds at ``count // 4``, thread CPU seconds at ``count``, and their ratio.
-
-    Both inputs come from one builder, so they share a shape and differ only in size. Linear work
-    gives a ratio near 4 and quadratic work a ratio near 16. The ratio divides by the small time
-    or by ``cpu_ratio.FLOOR_SEC``, whichever is larger, so a run too fast to time cannot give a
-    huge ratio.
-
-    Each time is the fastest of its runs. The runs of the two sizes alternate: a round takes
-    ``SCALE_DOWN`` small runs and one large run, because a small run costs about a quarter of a
-    large one. ``cpu_ratio.settle`` runs ``TIMING_RUNS`` rounds, and more while the ratio is too
-    high. A short slow burst of a shared host then does not decide the ratio. Three small runs in a
-    row would sit inside one burst, and the inflated small time would hide quadratic growth.
-    """
-    small_text, large_text = build(count // SCALE_DOWN), build(count)
-
-    def one_round() -> tuple[float, float]:
-        small = min(_cpu_seconds(scrub, small_text) for _ in range(SCALE_DOWN))
-        return small, _cpu_seconds(scrub, large_text)
-
-    return cpu_ratio.settle(one_round, TIMING_RUNS)
-
-
-def calibrated_count(build: Builder, scrub: Callable[[str], object], start: int = 8_000) -> int:
-    """The first size, doubled from *start*, whose small input takes ``MIN_SMALL_SECONDS``.
-
-    A small input of a few milliseconds lets host noise decide the ratio. At 30 ms one burst of a
-    shared runner is small against the measured time. The size no longer depends on the speed of
-    the host. The probe runs the small input only and stops after ``MAX_DOUBLINGS`` doublings.
-    """
-    count = start
-    for _ in range(MAX_DOUBLINGS):
-        if min(_cpu_seconds(scrub, build(count // SCALE_DOWN)) for _ in range(SCALE_DOWN)) >= (
-            MIN_SMALL_SECONDS
-        ):
-            break
-        count *= 2
-    return count
 
 
 def assert_scales_linearly(
     build: Builder, count: int, scrub: Callable[[str], object] = scrub_for_storage
 ) -> None:
-    """Fail when the time grows much faster than the size, or when one scrub looks hung.
+    """Fail when the time of *scrub* grows much faster than the size of its input.
 
-    A ratio under ``MAX_TIME_RATIO`` (8) passes. Linear work stays near 4, and ``scaling_measure``
-    repeats a noisy run. Quadratic work reaches 16, so it fails. The test first raises *count*
-    until the small input takes ``MIN_SMALL_SECONDS``, so noise cannot decide the ratio. The wall
-    clock is not used and no absolute bound depends on the CPU, apart from the loose hang ceiling
-    that no runner comes near.
+    *count* is the large size and ``count // cpu_ratio.SCALE`` the small one. The rule, and the
+    growth of an input that is too short to time, are in ``tests._cpu_ratio``.
     """
-    count = calibrated_count(build, scrub, count)
-    small, large, ratio = scaling_measure(build, count, scrub)
-    detail = f"{small:.4f}s at {count // SCALE_DOWN}, {large:.4f}s at {count}, ratio {ratio:.1f}"
-    assert ratio < MAX_TIME_RATIO, detail
-    assert large < cpu_ratio.HANG_CEILING_SEC, detail
+    cpu_ratio.assert_grows_linearly(build, count // cpu_ratio.SCALE, scrub)
 
 
 WIDENED_CASES = [
@@ -727,11 +660,10 @@ def _quadratic_scrub(text: str) -> str:
 
 
 def test_the_scaling_guard_fails_for_a_quadratic_scrub() -> None:
-    with pytest.raises(AssertionError, match=r"ratio (\d+)\.\d") as caught:
-        assert_scales_linearly(lambda n: "a" * n, 8_000, _quadratic_scrub)
-    assert float(caught.value.args[0].split("ratio ")[1].split()[0]) > MAX_TIME_RATIO
+    growth = cpu_ratio.measure(lambda n: "a" * n, 2_000, _quadratic_scrub)
+    assert not growth.linear, f"the quadratic scrub passed: {growth}"
 
 
 def test_the_scaling_guard_passes_for_a_linear_scrub_even_when_it_is_fast() -> None:
-    assert_scales_linearly(lambda n: "a" * n, 100_000, str.upper)
+    assert_scales_linearly(lambda n: "a" * n, 400_000, str.upper)
     assert_scales_linearly(lambda n: "a" * n, 100_000, lambda text: sum(map(ord, text)))

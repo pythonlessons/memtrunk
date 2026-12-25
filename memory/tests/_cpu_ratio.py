@@ -1,23 +1,55 @@
 """A check that work grows in step with its input, measured in CPU time and never in wall time.
 
-A loaded host stretches wall time but not the CPU time of the calling thread. The two calls differ
-only in input size by ``SCALE``. Linear work gives a ratio near ``SCALE`` and quadratic work gives
-a ratio near ``SCALE`` squared. The test fails at ``MAX_RATIO`` or above, after the extra rounds of
-``settle``. No absolute time bound depends on the speed of the host, apart from the loose
-``HANG_CEILING_SEC`` that no runner comes near.
+A round runs the small input ``SCALE`` times and the large input one time, and the large input is
+``SCALE`` times the small one. Half of the small runs go before the large run and half go after
+it. The ratio of a round is the large time divided by the sum of the small times. Linear work
+gives 1 and quadratic work gives ``SCALE``. The median of ``ROUNDS`` rounds decides, and no round
+runs again.
+
+A shared host changes its speed. A short fast moment helps a short run more than a long run, so
+the two sides of a round do the same work and take the same time when the work is linear. Then a
+change of speed of less than ``MAX_RATIO`` times cannot change the verdict of exactly linear or
+exactly quadratic work. A larger change can change it only when the speed changes inside at least
+three of the five rounds.
+
+A run that takes less than ``FLOOR_SEC`` can hide its growth behind a fixed cost, so the input
+gets longer until a small run takes that long.
 """
 
 from __future__ import annotations
 
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
+from functools import partial
+from typing import Any
 
 SCALE = 4
-MAX_RATIO = 8.0
+MAX_RATIO = 2.0
+ROUNDS = 5
 FLOOR_SEC = 0.002
-RUNS = 3
-MAX_ROUNDS = 12
+MAX_DOUBLINGS = 8
 HANG_CEILING_SEC = 30.0
+
+
+@dataclass(frozen=True, slots=True)
+class Growth:
+    """The round with the median ratio. *small* is the sum of its ``SCALE`` small runs."""
+
+    size: int
+    small: float
+    large: float
+    ratio: float
+
+    @property
+    def linear(self) -> bool:
+        return self.ratio < MAX_RATIO and self.large < HANG_CEILING_SEC
+
+    def __str__(self) -> str:
+        return (
+            f"{self.small:.4f}s for {SCALE} runs at size {self.size}, "
+            f"{self.large:.4f}s for one run at size {self.size * SCALE}, ratio {self.ratio:.2f}"
+        )
 
 
 def _cpu_seconds(call: Callable[[], object]) -> float:
@@ -26,43 +58,59 @@ def _cpu_seconds(call: Callable[[], object]) -> float:
     return time.thread_time() - start
 
 
-def settle(
-    one_round: Callable[[], tuple[float, float]], first_rounds: int
-) -> tuple[float, float, float]:
-    """The fastest small time, the fastest large time and their ratio, over all rounds.
+def _long_enough(build: Callable[[int], Any], size: int, work: Callable[[Any], object]) -> int:
+    """The first size, doubled from *size*, where one run takes ``FLOOR_SEC``.
 
-    *one_round* returns the small and the large time of one round. *first_rounds* rounds always
-    run. A ratio at ``MAX_RATIO`` or above then gets more rounds, up to ``MAX_ROUNDS`` in total,
-    because a slow host can cover each large run of a few rounds. A large time at
-    ``HANG_CEILING_SEC`` gets no more rounds. The ratio divides by the small time or by
-    ``FLOOR_SEC``, whichever is larger, so a run too fast to time cannot give a huge ratio."""
-    fastest_small = fastest_large = float("inf")
-    for done in range(1, MAX_ROUNDS + 1):
-        small, large = one_round()
-        fastest_small, fastest_large = min(fastest_small, small), min(fastest_large, large)
-        ratio = fastest_large / max(fastest_small, FLOOR_SEC)
-        if done >= first_rounds and (ratio < MAX_RATIO or fastest_large >= HANG_CEILING_SEC):
-            break
-    return fastest_small, fastest_large, ratio
+    The faster of two runs counts, so the cost of a first call does not end the search."""
+    for doubling in range(MAX_DOUBLINGS + 1):
+        run = partial(work, build(size << doubling))
+        if (fastest := min(_cpu_seconds(run), _cpu_seconds(run))) >= FLOOR_SEC:
+            return size << doubling
+    raise AssertionError(
+        f"the input cannot get long enough: a run takes {fastest:.6f}s at size "
+        f"{size << MAX_DOUBLINGS}, under the floor of {FLOOR_SEC}s"
+    )
 
 
-def measure(small: Callable[[], object], large: Callable[[], object]) -> tuple[float, float, float]:
-    """CPU seconds of the fastest ``small`` run, of the fastest ``large`` run, and their ratio.
+def measure(
+    build: Callable[[int], Any],
+    size: int,
+    work: Callable[[Any], object],
+    *,
+    fast_is_linear: bool = False,
+) -> Growth:
+    """The growth of *work* from ``build(size)`` to ``build(size * SCALE)``.
 
-    The runs of the two calls alternate, so a short slow burst of the host does not cover all runs
-    of one call. ``settle`` sets the number of rounds, ``RUNS`` or more."""
-    return settle(lambda: (_cpu_seconds(small), _cpu_seconds(large)), RUNS)
-
-
-def grows_linearly(small: Callable[[], object], large: Callable[[], object]) -> bool:
-    _, fastest_large, ratio = measure(small, large)
-    return ratio < MAX_RATIO and fastest_large < HANG_CEILING_SEC
+    *size* grows first, until a small run takes ``FLOOR_SEC``. With *fast_is_linear*, a run of the
+    large input under ``FLOOR_SEC``, the first or the second, ends the check with a ratio of 0.
+    Set it only where superlinear work on that input cannot be that fast, and say why at the
+    call. A large run of ``HANG_CEILING_SEC`` ends the rounds and fails the check."""
+    if fast_is_linear:
+        run = partial(work, build(size * SCALE))
+        if (spent := _cpu_seconds(run)) < FLOOR_SEC or (spent := _cpu_seconds(run)) < FLOOR_SEC:
+            return Growth(size, 0.0, spent, 0.0)
+    size = _long_enough(build, size, work)
+    small = partial(work, build(size))
+    large = partial(work, build(size * SCALE))
+    rounds: list[tuple[float, float]] = []
+    for _ in range(ROUNDS):
+        before = sum(_cpu_seconds(small) for _ in range(SCALE // 2))
+        spent = _cpu_seconds(large)
+        total = before + sum(_cpu_seconds(small) for _ in range(SCALE // 2))
+        if spent >= HANG_CEILING_SEC:
+            return Growth(size, total, spent, spent / total)
+        rounds.append((total, spent))
+    median_small, median_large = sorted(rounds, key=lambda r: r[1] / r[0])[len(rounds) // 2]
+    return Growth(size, median_small, median_large, median_large / median_small)
 
 
 def assert_grows_linearly(
-    small: Callable[[], object], large: Callable[[], object], label: str = ""
+    build: Callable[[int], Any],
+    size: int,
+    work: Callable[[Any], object],
+    label: str = "",
+    *,
+    fast_is_linear: bool = False,
 ) -> None:
-    fastest_small, fastest_large, ratio = measure(small, large)
-    detail = f"{label} {fastest_small:.4f}s small, {fastest_large:.4f}s large, ratio {ratio:.1f}"
-    assert ratio < MAX_RATIO, detail
-    assert fastest_large < HANG_CEILING_SEC, detail
+    growth = measure(build, size, work, fast_is_linear=fast_is_linear)
+    assert growth.linear, f"{label} {growth}"

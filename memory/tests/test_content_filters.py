@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
-from functools import partial
+from functools import lru_cache, partial
 
 import pytest
 
@@ -824,6 +824,9 @@ def test_strip_injected_context_system_notification_header_stops_at_a_newline():
 # Every scan that sees prompt text must stay linear. A lazy ``.*?`` pattern rescans the rest
 # of the text from every unclosed opening tag, so the time would grow with the square of the size.
 # Each check compares the CPU time of a small and a large input. No wall-clock bound is used.
+#
+# Each call sets ``fast_is_linear``: on 200,000 characters, a rescan from each opening tag, or a
+# backtrack over a run, takes at least 10^8 character steps and cannot stay under the floor.
 
 _SMALL_SIZE = 50_000
 _LARGE_SIZE = _SMALL_SIZE * cpu_ratio.SCALE
@@ -859,16 +862,19 @@ _HOSTILE_UNITS = (
 )
 
 
-def _hostile_texts(size: int) -> list[str]:
-    return [
-        *(_repeated(unit, size) for unit in _HOSTILE_UNITS),
-        "locomo " + _repeated("eval.", size),
-        "locomo " + _repeated("eval/x-", size),
-        "<digest>" + " " * size,
-        "<entities " + "\n" * size,
-        "[SYSTEM NOTIFICATION x]" + " " * size,
-        _SYSTEM_NOTIFICATION_HEAD + " " * size + "x",
-    ]
+_HOSTILE_TEXTS: tuple[Callable[[int], str], ...] = (
+    *(partial(_repeated, unit) for unit in _HOSTILE_UNITS),
+    lambda size: "locomo " + _repeated("eval.", size),
+    lambda size: "locomo " + _repeated("eval/x-", size),
+    lambda size: "<digest>" + " " * size,
+    lambda size: "<entities " + "\n" * size,
+    lambda size: "[SYSTEM NOTIFICATION x]" + " " * size,
+    lambda size: _SYSTEM_NOTIFICATION_HEAD + " " * size + "x",
+)
+_HOSTILE_CASES = [
+    pytest.param(build, id=f"{index}-{build(60)[:24]!r}")
+    for index, build in enumerate(_HOSTILE_TEXTS)
+]
 
 
 def _module_scans() -> dict[str, Callable[[str], object]]:
@@ -894,55 +900,49 @@ def _module_scans() -> dict[str, Callable[[str], object]]:
 
 @pytest.mark.parametrize("unit", ["<system-reminder>", "<task-notification>"])
 def test_strip_injected_context_unclosed_tags_run_in_linear_time(unit: str):
-    small, large = (_repeated(unit, size) for size in (_SMALL_SIZE, _LARGE_SIZE))
-    cpu_ratio.assert_grows_linearly(
-        partial(strip_injected_context, small), partial(strip_injected_context, large)
-    )
-    assert strip_injected_context(small) == small.strip()
-    assert strip_injected_context(large) == large.strip()
+    build = partial(_repeated, unit)
+    cpu_ratio.assert_grows_linearly(build, _SMALL_SIZE, strip_injected_context, fast_is_linear=True)
+    for text in (build(_SMALL_SIZE), build(_LARGE_SIZE)):
+        assert strip_injected_context(text) == text.strip()
 
 
 @pytest.mark.parametrize("unit", ["<system-reminder>", "<task-notification>"])
 def test_strip_injected_context_closed_block_after_unclosed_openers_runs_in_linear_time(unit: str):
     closer = unit.replace("<", "</", 1)
-    small, large = (
-        _repeated(unit, size) + "x" + closer + "tail" for size in (_SMALL_SIZE, _LARGE_SIZE)
-    )
-    cpu_ratio.assert_grows_linearly(
-        partial(strip_injected_context, small), partial(strip_injected_context, large)
-    )
-    assert strip_injected_context(small) == "tail"
-    assert strip_injected_context(large) == "tail"
+
+    def build(size: int) -> str:
+        return _repeated(unit, size) + "x" + closer + "tail"
+
+    cpu_ratio.assert_grows_linearly(build, _SMALL_SIZE, strip_injected_context, fast_is_linear=True)
+    for size in (_SMALL_SIZE, _LARGE_SIZE):
+        assert strip_injected_context(build(size)) == "tail"
 
 
-def _hostile_pairs() -> list[tuple[str, str]]:
-    return list(zip(_hostile_texts(_SMALL_SIZE), _hostile_texts(_LARGE_SIZE), strict=True))
-
-
-def test_the_content_filter_entry_points_run_in_linear_time_on_hostile_text():
+@pytest.mark.parametrize("build", _HOSTILE_CASES)
+def test_the_content_filter_entry_points_run_in_linear_time_on_hostile_text(
+    build: Callable[[int], str],
+):
     entry_points: dict[str, Callable[[str], object]] = {
         "strip_injected_context": strip_injected_context,
         "classify_noise": classify_noise,
         "classify_client_utility": lambda text: classify_client_utility(_user(text)),
     }
-    for small, large in _hostile_pairs():
-        for name, scan in entry_points.items():
-            cpu_ratio.assert_grows_linearly(
-                partial(scan, small), partial(scan, large), f"{name} on {small[:24]!r}:"
-            )
+    cached = lru_cache(maxsize=None)(build)
+    for name, scan in entry_points.items():
+        cpu_ratio.assert_grows_linearly(cached, _SMALL_SIZE, scan, f"{name}:", fast_is_linear=True)
 
 
-def test_every_module_scan_runs_in_linear_time_on_hostile_text():
+@pytest.mark.parametrize("build", _HOSTILE_CASES)
+def test_every_module_scan_runs_in_linear_time_on_hostile_text(build: Callable[[int], str]):
     scans = _module_scans()
     assert {"_has_eval_module_path", "_SYSTEM_REMINDER_STAGES[remove]"} <= scans.keys()
     assert len(scans) >= 30
-    slow = {
-        f"{name} on {small[:24]!r}"
-        for small, large in _hostile_pairs()
+    cached = lru_cache(maxsize=None)(build)
+    growths = {
+        name: cpu_ratio.measure(cached, _SMALL_SIZE, scan, fast_is_linear=True)
         for name, scan in scans.items()
-        if not cpu_ratio.grows_linearly(partial(scan, small), partial(scan, large))
     }
-    assert not slow
+    assert not {name: str(growth) for name, growth in growths.items() if not growth.linear}
 
 
 @pytest.mark.parametrize(

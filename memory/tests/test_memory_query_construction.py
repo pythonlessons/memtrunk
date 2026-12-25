@@ -36,7 +36,8 @@ from memtrunk_memory.retrieval.query_construction import (
     keep_tail,
     strip_recall_noise,
 )
-from tests.test_text_scrub_shapes import assert_scales_linearly, calibrated_count
+from tests import _cpu_ratio as cpu_ratio
+from tests.test_text_scrub_shapes import assert_scales_linearly
 
 _QUESTION = "How do I roll back the last deploy without dropping the pgvector index?"
 
@@ -201,8 +202,7 @@ def test_the_span_scan_stays_linear_in_input_size():
     the only thing keeping an orphan-tag flood off the event loop. Pinned as a
     size-vs-time RATIO rather than an absolute ceiling, which would not port across
     boxes: 4x the input must not cost ~16x the time. The ratio check is the shared
-    ``assert_scales_linearly`` of test_text_scrub_shapes: thread CPU time, best of a few runs,
-    with a floor for runs too fast to time."""
+    ``assert_scales_linearly`` of test_text_scrub_shapes."""
     assert_scales_linearly(_orphan_tag_corpus, 160_000, strip_recall_noise)
 
 
@@ -212,9 +212,8 @@ def test_the_scaling_check_fails_for_a_span_scan_with_no_bound():
     def scan(text: str) -> str:
         return unbounded.sub("", text)
 
-    count = calibrated_count(_orphan_tag_corpus, scan, start=30_000)
-    with pytest.raises(AssertionError, match="ratio"):
-        assert_scales_linearly(_orphan_tag_corpus, count, scan)
+    growth = cpu_ratio.measure(_orphan_tag_corpus, 7_500, scan)
+    assert not growth.linear, f"the scan with no bound passed: {growth}"
 
 
 # ─── keep_tail ────────────────────────────────────────────────────────────────
