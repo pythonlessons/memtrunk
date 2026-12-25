@@ -138,4 +138,3 @@ tests/test_unenriched_archive.py
 | A kept entity can keep the name, type and timestamps of erased content | bug | LOW | guarded | `memory/memtrunk_memory/repositories/graph.py:59` | ghcp-dedupe-47eec429c630 | https://github.com/pythonlessons/memtrunk/issues/90 |
 | Decide on a one-time cleanup of entity rows that are already unused | decision | MEDIUM | owner | `memory/memtrunk_memory/repositories/graph.py:258` | ghcp-dedupe-2dd0501254c8 | https://github.com/pythonlessons/memtrunk/issues/91 |
 | Add tests for entity cleanup after retention and across hidden row chunks | debt | LOW | guarded | `memory/tests/test_entity_orphan_cleanup.py:1` | ghcp-dedupe-7835c76ce43a | https://github.com/pythonlessons/memtrunk/issues/92 |
-| Framework gap: reviewer-rejection in skills/implementation-workflow/SKILL.md | debt | LOW | guarded | `skills/implementation-workflow/SKILL.md:1` | ghcp-dedupe-8fc951d5e9c5 | https://github.com/pythonlessons/ghcp-agent/issues/419 |

@@ -44,4 +44,3 @@ Test gate: targeted (0 tests), full suite left to the MR pipeline
 **Follow-ups:**
 | Title | Type | Risk | Autonomy | Evidence (`path:line`) | Dedupe key | Issue |
 |---|---|---|---|---|---|---|
-| Framework gap: reviewer-rejection in skills/implementation-workflow/SKILL.md | debt | LOW | guarded | skills/implementation-workflow/SKILL.md:1 | ghcp-dedupe-8fc951d5e9c5 | https://github.com/pythonlessons/ghcp-agent/issues/987 |
