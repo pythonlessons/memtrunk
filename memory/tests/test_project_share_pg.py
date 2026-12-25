@@ -7,7 +7,9 @@ with the pool and principal tables only. SQLite cannot show these facts, because
 * the reserved prefix of a leave mark filters in SQL the way it does on SQLite.
 
 Two processes run on one migrated database. Each has its own engine, saved blocks and settings
-cache. A change that one commits is seen by the other at its next use of a saved block.
+cache. A change or an erase that one commits reaches the other at its next use of a saved block. An
+erase while the other recalls runs in a second Python process. More cases of the marks are in
+erase_mark_scenarios.py.
 
 The last tests run the recall switch of linked keys and the view of the waiting turns on such a
 database.
@@ -17,10 +19,12 @@ from __future__ import annotations
 
 import asyncio
 import os
+import sys
 import uuid
 from collections import OrderedDict
 from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -31,9 +35,9 @@ from sqlalchemy.schema import CreateIndex, CreateTable
 
 from memtrunk_memory import api
 from memtrunk_memory.admin import projects
-from memtrunk_memory.injection import ledger_erase, recall_injection
+from memtrunk_memory.injection import ledger_erase, loop_reading, recall_injection
 from memtrunk_memory.repositories import memory_project_share as pool
-from memtrunk_memory.shared import knob_store
+from memtrunk_memory.shared import knob_store, settings_store
 from memtrunk_memory.shared.models import (
     MemoryPrincipal,
     MemoryPrincipalProject,
@@ -42,7 +46,9 @@ from memtrunk_memory.shared.models import (
 from memtrunk_memory.shared.platform import engine as db_engine
 from memtrunk_memory.shared.settings import get_memory_settings
 from tests import awaiting_consolidation_scenarios as awaiting
+from tests import erase_mark_scenarios as marks
 from tests import linked_recall_scenarios as linked
+from tests.erase_mark_scenarios import elsewhere, mark, side, statements  # noqa: F401
 from tests.project_pool_support import (
     ANN,
     BOB,
@@ -56,9 +62,18 @@ from tests.project_pool_support import (
     theirs,
 )
 from tests.settings_support import reset_settings_caches
-from tests.test_ledger_erase_forms import _principal
+from tests.test_ledger_erase_forms import (
+    ERASED,
+    ERASES,
+    READER,
+    _actor,
+    _Gate,
+    _hold_pooled,
+    _principal,
+    _setup,
+)
 from tests.test_migration_revisions_pg import _execute, _migrate, _url
-from tests.test_recall_loop_scope import PROJECT, providers  # noqa: F401
+from tests.test_recall_loop_scope import PROJECT, _row, _seed, providers  # noqa: F401
 
 pytestmark = pytest.mark.skipif(
     not os.environ.get("MEMTRUNK_TEST_PG_DIRECT_URL"),
@@ -268,6 +283,156 @@ async def test_two_processes_keep_the_shared_block_without_a_change(processes) -
 
     assert theirs(sent(await ask(later=True)))
     assert theirs(sent(await ask(later=True, is_side_request=True)))
+
+
+async def _erase_session_of_ann() -> None:
+    async with db_engine.get_memory_sessionmaker()() as session, session.begin():
+        await api.remove_session_memory(
+            session, user_id=ANN, project=PROJECT, session_ids=["s-ann"]
+        )
+
+
+@pytest.mark.parametrize("case", marks.REQUEST_CASES, ids=lambda case: case.__name__)
+async def test_the_erase_marks_of_a_request(processes, statements, case) -> None:  # noqa: F811
+    await case(processes, statements)
+
+
+async def test_an_erase_in_another_process_reaches_each_saved_use(processes) -> None:
+    await hop(await ask(pin="loop"), pin="hopped")
+    await ask()
+    assert theirs(await side("hopped"))
+
+    await elsewhere(processes, _erase_session_of_ann)
+
+    assert (await side(), await side("hopped")) == ("", "")
+    assert theirs(saved())
+    child = sent(await ask(pin="child", parent_pin_key="pin", later=True))
+    assert not theirs(child) and mine(child)
+    reply = sent(await ask(later=True))
+    assert not theirs(reply) and mine(reply)
+
+
+async def test_a_subagent_copy_and_an_erase_of_another_number_keep_the_block(processes) -> None:
+    first = sent(await ask())
+
+    async def erase_another() -> None:
+        async with db_engine.get_memory_sessionmaker()() as session, session.begin():
+            api.clear_saved_blocks_on_commit(session, "user-0")
+
+    await elsewhere(processes, erase_another)
+    async with db_engine.get_memory_sessionmaker()() as session:
+        await _seed(session, _row("later", user_id=BOB, session_id="s-later"))
+
+    assert await mark("user-0") is not None
+    assert first and await side() == first
+    # A copy holds no row that came after the recall of the parent.
+    assert sent(await ask(pin="child", parent_pin_key="pin", later=True)) == first
+
+
+_ERASE_SCRIPT = """
+import asyncio, sys
+from memtrunk_memory import api
+
+async def main():
+    actor = api.MemoryActor.model_validate_json(sys.argv[1])
+    body = {"project": sys.argv[2], "sessionIds": [sys.argv[3]]}
+    await api.memory_admin_call("sessions.erase", actor, body=body)
+    await api.dispose_memory_engine()
+
+asyncio.run(main())
+"""
+
+
+async def _erase_in_a_script(processes: _Processes) -> None:
+    """Erase the session of ANN in a second Python process."""
+    url = processes.serving.engine.url.render_as_string(hide_password=False)
+    env = os.environ | {
+        "MEMORY_DATABASE_URL": url,
+        "MEMORY_DATABASE_DIRECT_URL": url,
+        "MEMTRUNK_MEMORY_EXTENSIONS": "off",
+    }
+    script = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-c",
+        _ERASE_SCRIPT,
+        _actor(ANN).model_dump_json(),
+        PROJECT,
+        "s-ann",
+        cwd=Path(__file__).parents[1],
+        env=env,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT,
+    )
+    output, _ = await asyncio.wait_for(script.communicate(), 60)
+    assert script.returncode == 0, output.decode(errors="replace")
+
+
+@pytest.mark.parametrize("path", ["request", "hop"])
+async def test_a_block_that_was_read_before_a_script_erase_goes_out_once_at_most(
+    processes, monkeypatch, path
+) -> None:
+    loop_reply = await ask(pin="loop")
+    module = recall_injection if path == "request" else loop_reading
+    gate = _Gate(monkeypatch, module, "recall")
+    call = ask() if path == "request" else hop(loop_reply, pin="pin")
+
+    await gate.run(call, lambda: _erase_in_a_script(processes))
+
+    assert theirs(saved().replace(sent(loop_reply), ""))
+    assert await side() == ""
+    reply = sent(await ask(later=True))
+    assert not theirs(reply) and mine(reply)
+
+
+@pytest.mark.parametrize("form", ERASES)
+async def test_each_kind_of_erase_reaches_another_process(processes, form) -> None:
+    async with db_engine.get_memory_sessionmaker()() as session:
+        await _setup(session)
+    await _hold_pooled()
+    assert "zq-bee" in await side("pooled", READER)
+
+    await elsewhere(processes, ERASES[form])
+
+    assert await mark(ERASED) is not None
+    assert "zq-bee" not in await side("pooled", READER)
+
+
+async def test_a_rollback_and_a_dry_run_store_no_mark(processes, monkeypatch) -> None:
+    async def fails(*_: Any, **__: Any) -> None:
+        raise RuntimeError("after the deletes")
+
+    with pytest.raises(RuntimeError):
+        async with db_engine.get_memory_sessionmaker()() as session, session.begin():
+            await api.session_memory_delete_by_project(session, user_id=ANN, project=PROJECT)
+            await fails()
+    monkeypatch.setattr(projects, "recall_query_delete_by_project", fails)
+    with pytest.raises(RuntimeError):
+        await api.memory_admin_call("projects.delete", _actor(ANN), body={"project": PROJECT})
+    await api.purge_user(ANN, dry_run=True)
+
+    assert await mark(ANN) is None
+
+
+async def test_a_failed_mark_read_sends_and_saves_no_block(processes, monkeypatch) -> None:
+    loop_reply = await ask(pin="loop")
+    await ask()
+    get_many = settings_store.get_many
+
+    async def failing(session: Any, keys: tuple[str, ...]) -> dict[str, Any]:
+        if keys[0].startswith("memoryEraseMark"):
+            raise OSError("no database")
+        return await get_many(session, keys)
+
+    monkeypatch.setattr(settings_store, "get_many", failing)
+
+    assert await side() == ""
+    assert theirs(saved().replace(sent(loop_reply), ""))
+    reply = await ask(later=True)
+    assert theirs(reply.block or "") and reply.replay == []
+    # The request saves no block, so a hop gets no ledger target either.
+    assert reply.loop is not None and reply.loop["ledger"] is None
+    assert (await hop(loop_reply, pin="hopped")).rendered
+    assert saved() == sent(loop_reply)
 
 
 @pytest.mark.parametrize("auth", ["true", "false"], ids=["auth_on", "auth_off"])

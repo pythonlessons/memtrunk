@@ -71,7 +71,7 @@ from ..shared.runtime_config import (
 )
 from ..shared.selection import RecallContext, Selection, SelectionProvider
 from ..shared.selection_scoring import SelectionError
-from . import ledger_erase
+from . import erase_marks, ledger_erase
 from .inblock_dedup_step import InblockDedupResult, apply_inblock_dedup
 from .injection import (
     RenderedRecallBlock,
@@ -455,6 +455,7 @@ class _LedgerContext:
     ledger: SessionLedger | None
     seeded: bool = False
     since: int = 0
+    marks: erase_marks.Marks | None = None
     # The records that a pool check of this request passed.
     checked: set[ShareRecord] = field(default_factory=set)
 
@@ -640,16 +641,14 @@ async def _side_request_replay(
 def _ledger_append(
     ctx: _LedgerContext, text: str, directive: str = "", sources: RowSources | None = None
 ) -> SessionLedger | None:
-    """Freeze *text* (plus *directive* as its own segment) as a new entry pinned at this
-    request's tail user turn.
+    """Freeze *text* (plus *directive* as its own segment) as a new entry at the tail user turn.
 
     The two are stored apart rather than concatenated so a later request can replay the
     block WITHOUT the directive when its loop interception is unarmed — see LedgerEntry.
 
-    Returns the ledger it landed in, or None when the append was refused (the entry cap
-    is reached) — an existing entry is never evicted to make room, because dropping one
-    changes the replayed prefix and busts the cache, which is strictly worse than not
-    persisting the new one.
+    Returns the ledger it landed in, or None when the append was refused (entry cap or erase).
+    An existing entry is never evicted to make room, because that changes the replayed prefix
+    and busts the cache, which is strictly worse than not persisting the new one.
     """
     messages = ctx.messages
     entry = LedgerEntry(
@@ -666,7 +665,7 @@ def _ledger_append(
         messages_len=len(messages),
         anchor_hash=canonical_turn_hash(messages[0]),
         # Without *sources* the entry is the directive alone, which holds no rows.
-        sources=sources or RowSources((), ledger_erase.erase_number()),
+        sources=replace(sources or RowSources((), ledger_erase.erase_number()), marks=ctx.marks),
     )
     return ensure_ledger(user_id=ctx.user_id, pin_key=ctx.pin_key) if appended else None
 
@@ -750,13 +749,13 @@ def _ledger_memory(
     # recalling and injecting ephemerally rather than freezing anything more. The latch adds
     # no entry, so nothing about the replayed bytes changes — see latch_eager_recall.
     if recall_completed and ephemeral is None:
-        ledger = latch_eager_recall(user_id=ctx.user_id, pin_key=ctx.pin_key, messages=ctx.messages)
+        ledger = latch_eager_recall(
+            user_id=ctx.user_id, pin_key=ctx.pin_key, messages=ctx.messages, marks=ctx.marks
+        )
         if not block:
             recall_metrics.record_empty_recall_latch(user_id=ctx.user_id)
     # A request that started before the consent or the pool changed can save here meanwhile.
-    if ledger is not None and not (
-        replayable(ledger, scope.agent_policy) and covered(ctx.user_id, ledger, ctx.checked)
-    ):
+    if ledger is not None and not (replayable(ledger, scope.agent_policy) and covered(ctx, ledger)):
         reset_ledger(user_id=ctx.user_id, pin_key=ctx.pin_key)
         ledger, ephemeral = None, block
     entries = tuple(ledger.entries) if ledger is not None else ()

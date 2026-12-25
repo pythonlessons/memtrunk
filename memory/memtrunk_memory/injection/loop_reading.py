@@ -62,7 +62,7 @@ from .hop_render import (
     wrap_hop_block,
 )
 from .ledger import append_remote_hop_entry
-from .ledger_erase import RowSources, admit_hop, erase_number
+from .ledger_erase import RowSources, admit_hop, hop_start
 from .share_check import current_hop_pool
 from .principal_gate import request_agent_policy
 from .report_consent import hop_starts
@@ -628,7 +628,7 @@ async def run_hop(
     fills *sources*, which the caller passes to ``append_hop_entry`` with the rendered text.
     """
     try:
-        since = erase_number()
+        since = await hop_start(sources)
         policy = None
         if agent_reports and sources is not None:
             caller = user_id if isinstance(user_id, str) else user_id[0]
@@ -676,7 +676,7 @@ async def execute_service_hop(req: HopServiceRequest) -> HopServiceResponse:
     an in-process hop would have, keeping the service's ledger replay in step with the caller.
     """
     seen = set(req.seen_ids)
-    sources = RowSources()
+    sources = RowSources(saves=req.ledger is not None)
     rendered = await run_hop(
         get_memory_sessionmaker(),
         user_id=req.user_id,
