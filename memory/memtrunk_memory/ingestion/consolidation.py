@@ -1318,8 +1318,8 @@ async def _digest_and_store(
             failed_next=failed_next,
         )
         if digest_id is not None:
-            # The graph writes stay last (lock order: repositories/graph.py). The heartbeat
-            # goes first, because it writes on another connection.
+            # The graph writes stay last (lock order: repositories/graph.py). This report restarts
+            # the stall timer. On PostgreSQL it writes no heartbeat, as complete() holds the job row.
             await _step("graph")
             await _ingest_graph(
                 sm, user_id=user_id, memory_id=digest_id, ts_iso=stamp, session=session,
@@ -1741,7 +1741,7 @@ async def _process_claimed_job(
         stall_sec = float(cfg["consolidationStallTimeoutSec"])
         ceiling_cm = asyncio.timeout(float(cfg["consolidationItemDeadlineMaxSec"]))
         stall_cm = asyncio.timeout(stall_sec)
-        progress = _ItemProgress(sm, job_id=job["id"], stall_sec=stall_sec, deadline=stall_cm)
+        progress = _ItemProgress(sm, job=job, stall_sec=stall_sec, deadline=stall_cm)
         discarded: MemoryGateDiscard | SourceErasedError | None = None
         try:
             try:
