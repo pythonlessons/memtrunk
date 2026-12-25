@@ -51,7 +51,7 @@ The full suite is left to the CI of the pull request.
 
 **Run time:**
 - The CPU time of the changed and affected test files fell from 273 s to 151 s on the same machine.
-- `test_content_filters.py` rose from 5 s to 29 s, A scan that takes 2 ms or more now runs five rounds of four small runs and one large run.
+- `test_content_filters.py` rose from 5 s to 29 s. A scan that takes 2 ms or more now runs five rounds of four small runs and one large run.
 - Under load, one new case took up to 5.6 s of wall time (1.6 s of CPU time): a module scan of a hostile text.
 - Three older cases with large inputs take 6 to 9 s of CPU time each, about 20 to 40 percent more than before.
 
