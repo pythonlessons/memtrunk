@@ -74,9 +74,6 @@ NEUTRAL_REPLY = (
     f'<fact type="architecture" confidence="0.8">{NEUTRAL_FACT}</fact></digest>'
 )
 
-# A project delete keeps the relations and the entities that they name, also with no race.
-KEPT_BY_A_PROJECT_DELETE = ["memory_entity.name", "memory_entity.normalizedName"]
-
 Hook = Callable[[], Awaitable[None]]
 Sessionmaker = async_sessionmaker[AsyncSession]
 

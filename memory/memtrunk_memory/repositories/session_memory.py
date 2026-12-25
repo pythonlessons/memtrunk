@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import sys
 import time
+from collections import defaultdict
 from collections.abc import AsyncIterator, Collection, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -82,7 +83,8 @@ from .enrichment_backlog import (  # noqa: F401 - callers and tests import these
     get_unenriched_for_sessions,
     get_unenriched_project_pairs,
 )
-from .graph import delete_memory_mentions, reconcile_entities
+from .graph import close_delete, delete_memory_mentions
+from .id_sets import id_select
 from .lexical_query import lexical_statement
 from .principals import hard_off_exists
 from .session_memory_archive import consenting_owners
@@ -948,7 +950,8 @@ async def update_embedding(
     """Replace one row's vector + model stamp (re-embed sweep; caller commits).
 
     The write matches *content*, the text that was embedded. An erase can free the id while the
-    embedder runs, and SQLite gives it to a new row, which keeps its own vector.
+    embedder runs. A SQLite file with no table rebuild yet (shared/platform/sqlite_ids.py) can
+    give that id to a new row, which keeps its own vector.
 
     A successful embed is the self-healing reset — clears any prior
     embed-failure quarantine state (embedAttempts/embedNextAttemptAt/embedLastError)
@@ -2450,6 +2453,22 @@ async def get_knowledge_doc_hashes(
     return hashes
 
 
+async def _delete_children(session: AsyncSession, ids: Sequence[int]) -> set[tuple[str, int]]:
+    """Delete the concepts, the chunks and the entity mentions of the deleted memory rows *ids*.
+    Return the pairs for ``close_delete``.
+
+    Call it after the memory rows. The enrichment mention pass holds a key share lock on a row
+    while it links it. The delete of the row waits for that, so this read sees the mentions.
+    """
+    if not ids:
+        return set()
+    doomed = id_select(session, ids)
+    touched = await delete_memory_mentions(session, doomed)
+    for child in (MemoryConcept, SessionMemoryChunk):
+        await session.execute(delete(child).where(child.memoryId.in_(doomed)))
+    return touched
+
+
 async def delete_knowledge_path(
     session: AsyncSession, *, doc_path: str, user_id: str, project: str | None
 ) -> int:
@@ -2467,15 +2486,10 @@ async def delete_knowledge_path(
         SessionMemory.docPath == doc_path,
         _project_exact(project),
     )
-    doomed_ids = select(SessionMemory.id).where(clause)
-    touched = await delete_memory_mentions(session, doomed_ids)
-    await session.execute(delete(MemoryConcept).where(MemoryConcept.memoryId.in_(doomed_ids)))
-    await session.execute(
-        delete(SessionMemoryChunk).where(SessionMemoryChunk.memoryId.in_(doomed_ids))
-    )
-    result = await session.execute(delete(SessionMemory).where(clause))
-    await reconcile_entities(session, touched)
-    return cast(CursorResult[Any], result).rowcount or 0
+    statement = delete(SessionMemory).where(clause).returning(SessionMemory.id)
+    doomed = list(await session.scalars(statement))
+    await close_delete(session, {user_id: doomed}, await _delete_children(session, doomed))
+    return len(doomed)
 
 
 # Tiers the retention sweep may touch: raw/promoted VERBATIM turns only.
@@ -2654,7 +2668,8 @@ async def _delete_doomed_batch(
     session: AsyncSession, clause: ColumnElement[bool], limit: int, *, archive: bool
 ) -> int:
     """Delete at most *limit* SessionMemory rows that match *clause*, with their concept,
-    chunk and entity-mention children. Return the SessionMemory rowcount. The caller commits.
+    chunk and entity-mention children, and their place in the sources of the relations. Return
+    the SessionMemory rowcount. The caller commits.
 
     The ids are read once. The parent delete then applies *clause* again to those ids, so a memory
     that a recall or a retention hold protected after the read survives. The children go by the
@@ -2674,17 +2689,16 @@ async def _delete_doomed_batch(
     if not ids:
         return 0
     doomed_stmt = delete(SessionMemory).where(SessionMemory.id.in_(ids), clause)
-    returning = _ARCHIVE_COLUMNS if archive else (SessionMemory.id,)
+    returning = _ARCHIVE_COLUMNS if archive else (SessionMemory.id, SessionMemory.userId)
     if not (rows := (await session.execute(doomed_stmt.returning(*returning))).all()):
         return 0
     if archive:
         await _archive_deleted(session, rows)
-    doomed = [row.id for row in rows]
-    touched = await delete_memory_mentions(session, doomed)
-    await session.execute(delete(MemoryConcept).where(MemoryConcept.memoryId.in_(doomed)))
-    await session.execute(delete(SessionMemoryChunk).where(SessionMemoryChunk.memoryId.in_(doomed)))
-    await reconcile_entities(session, touched)
-    return len(doomed)
+    gone: defaultdict[str, list[int]] = defaultdict(list)
+    for row in rows:
+        gone[row.userId].append(row.id)
+    await close_delete(session, gone, await _delete_children(session, [row.id for row in rows]))
+    return len(rows)
 
 
 async def delete_old(
@@ -2712,72 +2726,59 @@ async def delete_old(
     return await _delete_doomed_batch(session, clause, limit, archive=archive)
 
 
+async def _delete_scope(
+    session: AsyncSession,
+    user_id: str,
+    memories: ColumnElement[bool],
+    archived: ColumnElement[bool],
+) -> int:
+    """The delete of ``delete_by_project`` and ``delete_null_project``."""
+    # Circular import: restatement imports erase_guard, which imports this module.
+    from .restatement import hand_over  # noqa: PLC0415
+
+    clause = and_(SessionMemory.userId == user_id, memories)
+    doomed_ids = select(SessionMemory.id).where(clause)
+    await hand_over(session, user_id, doomed_ids)
+    await delete_runs_of_reports(session, user_id, doomed_ids)
+    statement = delete(SessionMemory).where(clause).returning(SessionMemory.id)
+    doomed = list(await session.scalars(statement))
+    await session.execute(
+        delete(SessionMemoryArchive).where(SessionMemoryArchive.userId == user_id, archived)
+    )
+    await close_delete(session, {user_id: doomed}, await _delete_children(session, doomed))
+    return len(doomed)
+
+
 async def delete_by_project(session: AsyncSession, *, user_id: str, project: str) -> int:
     """Hard-delete this user's own memory rows for one project (+ their memory_concept and
     memory_entity_mention children, and their archive rows); return the SessionMemory rowcount.
     Caller commits.
 
     Strictly (userId, project)-scoped: never another user's rows, never another project's.
-    A memory_entity row goes only when no mention and no relation names it. The delete leaves
-    the memory_relation rows in place. The full-text index stays consistent with no explicit
+    The deleted rows leave the sources of the memory_relation rows, and a relation with no
+    remaining source goes. A memory_entity row goes when no mention and no relation names it
+    (see ``graph.close_delete``). The full-text index stays consistent with no explicit
     work: SQLite's session_memory_fts external-content DELETE trigger fires on the base-row
-    delete and the Postgres content_tsv is a stored generated column. Child
-    deletes run first on the doomed ids (portable subquery), mirroring delete_old. The archive
-    delete runs after the parent delete. A sweep batch that deleted a memory but has not committed
-    holds its row lock, and the archive row it inserted is invisible here. The parent delete waits
-    for that commit, and the archive delete that follows sees the committed archive row.
+    delete and the Postgres content_tsv is a stored generated column. The child deletes use the
+    ids that the parent delete returned. The archive delete runs after the parent delete. A sweep
+    batch that deleted a memory but has not committed holds its row lock, and the archive row it
+    inserted is invisible here. The parent delete waits for that commit, and the archive delete
+    that follows sees the committed archive row.
     A restatement in another project takes the place of its deleted fact.
     """
-    # Circular import: restatement imports erase_guard, which imports this module.
-    from .restatement import hand_over  # noqa: PLC0415
-
-    clause = and_(SessionMemory.userId == user_id, SessionMemory.project == project)
-    doomed_ids = select(SessionMemory.id).where(clause)
-    await hand_over(session, user_id, doomed_ids)
-    await delete_runs_of_reports(session, user_id, doomed_ids)
-    touched = await delete_memory_mentions(session, doomed_ids)
-    await session.execute(delete(MemoryConcept).where(MemoryConcept.memoryId.in_(doomed_ids)))
-    await session.execute(
-        delete(SessionMemoryChunk).where(SessionMemoryChunk.memoryId.in_(doomed_ids))
+    return await _delete_scope(
+        session, user_id, SessionMemory.project == project, SessionMemoryArchive.project == project
     )
-    result = await session.execute(delete(SessionMemory).where(clause))
-    await session.execute(
-        delete(SessionMemoryArchive).where(
-            SessionMemoryArchive.userId == user_id, SessionMemoryArchive.project == project
-        )
-    )
-    await reconcile_entities(session, touched)
-    return cast(CursorResult[Any], result).rowcount or 0
 
 
 async def delete_null_project(session: AsyncSession, *, user_id: str) -> int:
-    """Hard-delete this user's own memory rows that have NO project (the "(none)" bucket) —
-    plus their memory_concept + memory_entity_mention children and their archive rows; return
-    the SessionMemory rowcount. Caller commits. Strictly (userId, project IS NULL)-scoped — never
-    another user's rows, never a project-attributed row. FTS stays consistent automatically
-    (SQLite external-content DELETE trigger / Postgres stored tsvector), mirroring
-    delete_by_project.
+    """``delete_by_project`` for this user's own memory rows that have NO project (the "(none)"
+    bucket). Strictly (userId, project IS NULL)-scoped — never another user's rows, never a
+    project-attributed row. Caller commits.
     """
-    # Circular import: restatement imports erase_guard, which imports this module.
-    from .restatement import hand_over  # noqa: PLC0415
-
-    clause = and_(SessionMemory.userId == user_id, SessionMemory.project.is_(None))
-    doomed_ids = select(SessionMemory.id).where(clause)
-    await hand_over(session, user_id, doomed_ids)
-    await delete_runs_of_reports(session, user_id, doomed_ids)
-    touched = await delete_memory_mentions(session, doomed_ids)
-    await session.execute(delete(MemoryConcept).where(MemoryConcept.memoryId.in_(doomed_ids)))
-    await session.execute(
-        delete(SessionMemoryChunk).where(SessionMemoryChunk.memoryId.in_(doomed_ids))
+    return await _delete_scope(
+        session, user_id, SessionMemory.project.is_(None), SessionMemoryArchive.project.is_(None)
     )
-    result = await session.execute(delete(SessionMemory).where(clause))
-    await session.execute(
-        delete(SessionMemoryArchive).where(
-            SessionMemoryArchive.userId == user_id, SessionMemoryArchive.project.is_(None)
-        )
-    )
-    await reconcile_entities(session, touched)
-    return cast(CursorResult[Any], result).rowcount or 0
 
 
 async def activity_cutoffs(
@@ -3171,24 +3172,17 @@ async def delete_subagent_hidden_rows(
     The marker is checked again inside the transaction, so an id that turned live is never
     deleted. Returns the row count. The caller commits.
     """
-    deleted, touched = 0, set[tuple[str, int]]()
+    doomed: list[int] = []
+    touched = set[tuple[str, int]]()
     for chunk in batched(ids, _ID_CHUNK):
-        stmt = select(SessionMemory.id).where(
+        stmt = delete(SessionMemory).where(
             SessionMemory.id.in_(chunk), subagent_hidden_clause(user_id)
         )
-        if not (marked := list((await session.scalars(stmt)).all())):
-            continue
-        touched |= await delete_memory_mentions(session, marked)
-        for child in (MemoryConcept, SessionMemoryChunk):
-            await session.execute(delete(child).where(child.memoryId.in_(marked)))
-        result = await session.execute(
-            delete(SessionMemory).where(
-                SessionMemory.id.in_(marked), subagent_hidden_clause(user_id)
-            )
-        )
-        deleted += cast(CursorResult[Any], result).rowcount or 0
-    await reconcile_entities(session, touched)
-    return deleted
+        marked = list(await session.scalars(stmt.returning(SessionMemory.id)))
+        doomed += marked
+        touched |= await _delete_children(session, marked)
+    await close_delete(session, {user_id: doomed}, touched)
+    return len(doomed)
 
 
 async def unreconstructable_pending_ids(

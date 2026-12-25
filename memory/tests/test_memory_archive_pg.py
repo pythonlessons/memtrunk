@@ -11,6 +11,8 @@ show that on asyncpg:
 The second part of the file proves three more things on PostgreSQL: the erase of loose turns, the
 retention rule of enrichment and a failed read of a sweep or a count. Its cases use the ``sm``
 fixture, and the archive cases do not request it.
+
+The file also runs the cases of the memory graph in ``graph_lock_pg_cases.py``.
 """
 
 # ruff: noqa: F401, F811 -- the imported tests and fixtures are collected and requested by name
@@ -47,6 +49,16 @@ from memtrunk_memory.shared.zstd_codec import decompress_text
 from tests import erase_loose_turns_support as loose
 from tests import parked_expiry_support as parked
 from tests.erase_race_support import USER, configure, waits_for_a_lock
+from tests.graph_lock_pg_cases import (
+    emptied,
+    test_a_large_enrichment_batch_and_a_project_delete_both_succeed,
+    test_a_long_writer_of_one_user_does_not_stop_the_delete_of_another,
+    test_a_mention_pass_that_times_out_once_writes_in_the_second_attempt,
+    test_a_retention_delete_during_the_mention_pass_leaves_no_mention,
+    test_the_mention_pass_and_the_parked_sweep_both_succeed,
+    test_the_next_sweep_repeats_a_delete_that_a_deadlock_ended,
+)
+from tests.graph_pg_support import short_timeout
 from tests.settings_support import reset_settings_caches
 from tests.test_digest_chunk_coverage import QUIET
 from tests.test_enrichment_retention_skip import (
@@ -384,7 +396,8 @@ def transactions(sm) -> Iterator[list[list[tuple[str, Any]]]]:
 
 
 def _takes_the_graph_lock(statement: str, parameters: Any) -> bool:
-    return "pg_advisory_xact_lock(" in statement and "memory-entity-graph" in tuple(parameters)
+    exclusive = "pg_advisory_xact_lock(" in statement
+    return exclusive and any(str(p).startswith("memory-entity-graph:") for p in parameters)
 
 
 async def test_no_memory_delete_follows_the_graph_lock_in_a_sweep(sm, transactions) -> None:
@@ -439,7 +452,7 @@ async def test_a_writer_that_asks_for_the_graph_lock_meets_no_deadlock_in_a_swee
             session, user_id=USER, entity_ids=list(names.values()), memory_id=follower
         )
     locked, asked = asyncio.Event(), asyncio.Event()
-    real = session_memory.reconcile_entities
+    real = graph.reconcile_entities
 
     async def reconcile(session: Any, touched: Any) -> None:
         await real(session, touched)
@@ -447,7 +460,7 @@ async def test_a_writer_that_asks_for_the_graph_lock_meets_no_deadlock_in_a_swee
             locked.set()
             await asked.wait()
 
-    monkeypatch.setattr(session_memory, "reconcile_entities", reconcile)
+    monkeypatch.setattr(graph, "reconcile_entities", reconcile)
 
     async with asyncio.timeout(30), sm() as writer:
         row = select(SessionMemory.id).where(SessionMemory.id == own)
@@ -455,7 +468,7 @@ async def test_a_writer_that_asks_for_the_graph_lock_meets_no_deadlock_in_a_swee
 
         async def write() -> None:
             try:
-                await graph._lock_entity_graph(writer)
+                await graph.lock_entity_graph(writer, USER)
                 await writer.commit()
             except BaseException:
                 await writer.rollback()

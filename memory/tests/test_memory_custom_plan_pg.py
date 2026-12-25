@@ -12,6 +12,9 @@ projects, so the generic plan estimates few rows and wins the cost race. The par
 built after the last ANALYZE, so its expression has no statistics, as on a live table. The tests
 show that the switch happens without the pin and that ``_custom_plan`` stops it.
 
+The module also proves that a delete of the memory graph and ``entities prune`` get no generic
+plan for a query over an id set. Those cases run on a migrated scratch database of their own.
+
 The engine of the service sets ``prepared_statement_cache_size = 0`` and unique statement names
 (``shared/platform/engine.py``), so a statement of the service never repeats. To reproduce the
 reuse of a pooler, the tests use a plain asyncpg engine with the SQLAlchemy statement cache on.
@@ -27,17 +30,26 @@ from typing import Any
 
 import asyncpg
 import pytest
-from sqlalchemy import event
+from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
+from memtrunk_memory.ingestion import entity_cleanup
+from memtrunk_memory.repositories import graph
 from memtrunk_memory.repositories import session_memory as repo
 from memtrunk_memory.repositories.session_memory import get_semantic_facts
+from tests import session_erase_support as support
+from tests.graph_pg_support import new_user, seed
+from tests.test_entity_orphan_cleanup import _entity, _relation, _store
 from tests.test_migration_revisions_pg import (  # noqa: F401 (fixtures)
     _dsn,
     _execute,
     _migrate,
     _url,
     pytestmark,
+)
+from tests.test_nearest_semantic_facts_pg import (  # noqa: F401 (fixtures)
+    migrated_url,
+    pg_sessionmaker,
 )
 
 _PARENT = "0021_drop_mention_entityid_index"
@@ -206,3 +218,88 @@ async def test_a_pinned_run_plans_on_the_text_index_and_an_unpinned_run_does_not
 
     assert _INDEX in _index_names(pinned)
     assert _INDEX not in _index_names(unpinned)
+
+
+async def test_a_delete_on_a_connection_that_keeps_statements_gets_no_generic_plan(
+    pg_sessionmaker, migrated_url: str
+):
+    user = new_user()
+    await support.add_relations(*(support.relation(user, [n]) for n in range(1, 501)))
+    engine = create_async_engine(migrated_url)  # it keeps its prepared statements
+    settings: list[str] = []
+
+    def record(conn, cursor, statement, *_args) -> None:
+        if "force_custom_plan" in statement:
+            settings.append(statement)
+
+    event.listen(engine.sync_engine, "before_cursor_execute", record)
+    try:
+        async with AsyncSession(engine) as session, session.begin():
+            await session.execute(text("SET LOCAL statement_timeout = 5000"))
+            # Small sets first, on ids that no relation names. The large set comes last.
+            for run in range(8):
+                assert await graph.close_delete(session, {user: [10**9 + run]}, ()) == 0
+            settings.clear()
+            assert await graph.close_delete(session, {user: range(1, 150_001)}, ()) == 500
+            # One time for the look and for the release of one delete.
+            assert len(settings) == 1
+            # The pattern is a parameter, so that this statement does not match itself.
+            plans = text(
+                "SELECT generic_plans, custom_plans FROM pg_prepared_statements "
+                "WHERE statement LIKE :pattern"
+            )
+            found = await session.execute(plans, {"pattern": "%json_array_elements%LIMIT%"})
+            (runs,) = found.all()
+    finally:
+        await engine.dispose()
+
+    assert tuple(runs) == (0, 9)
+
+
+@pytest.fixture
+def unplanned(pg_sessionmaker) -> list[str]:
+    """Each id set query that runs before its transaction has ``plan_cache_mode`` set."""
+    planned: list[bool] = []
+    found: list[str] = []
+
+    def begin(conn) -> None:
+        planned.clear()
+
+    def record(conn, cursor, statement, *_args) -> None:
+        if "force_custom_plan" in statement:
+            planned.append(True)
+        elif not planned and ("unnest(" in statement or "json_array_elements(" in statement):
+            found.append(statement)
+
+    engine = pg_sessionmaker.kw["bind"].sync_engine
+    event.listen(engine, "begin", begin)
+    event.listen(engine, "before_cursor_execute", record)
+    return found
+
+
+@pytest.mark.parametrize("delete", [False, True], ids=["count", "delete"])
+async def test_the_cleanup_plans_each_id_set_query_with_its_values(
+    pg_sessionmaker, unplanned, delete
+):
+    user = new_user()
+    memory_id, _, _ = await seed(user)
+    dead, idle = await _store(_entity("dead", user_id=user), _entity("idle", user_id=user))
+    await _store(_relation(dead, idle, memory_id + 1_000_000, user_id=user))
+
+    (result,) = await entity_cleanup.prune(pg_sessionmaker, users=[user], delete=delete)
+
+    assert (result.relations, result.entities) == (1, 2)
+    assert unplanned == []
+
+
+async def test_the_session_erase_plans_each_id_set_query_with_its_values(
+    pg_sessionmaker, unplanned
+):
+    user = new_user()
+    (memory_id,) = await support.add(support.memory(user))
+    await support.add_relations(support.relation(user, [memory_id]))
+
+    counts = await support.erase(user)
+
+    assert (counts["session_memory"], counts["memory_relation"]) == (1, 1)
+    assert unplanned == []
