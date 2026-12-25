@@ -791,6 +791,7 @@ def _start_digest_prefetch(
     async def _run() -> _DigestResult | None:
         user_id, project = item.job["userId"], item.project
         async with slots:
+            prompt.has_slot = True
             with spend_meter_scope(meter):
                 try:
                     await require_memory_still_on(sm, user_id, project)
@@ -1825,6 +1826,11 @@ async def _process_claimed_job(
                 fault_alert_threshold=fault_alert_threshold,
             )
             return False
+        # A call that waits for a slot sent nothing. The stall window must not wait for it.
+        if prefetched is not None and not prefetched.prompt.has_slot:
+            prefetched.task.cancel()
+            await asyncio.wait({prefetched.task})
+            meter, prefetched, uncounted = SpendMeter(), None, None
         stall_sec = float(cfg["consolidationStallTimeoutSec"])
         ceiling_cm = asyncio.timeout(float(cfg["consolidationItemDeadlineMaxSec"]))
         stall_cm = asyncio.timeout(stall_sec)

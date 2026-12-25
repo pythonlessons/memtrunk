@@ -624,8 +624,15 @@ async def _memory_off_run(
     trace, gate, never = Trace(), MemoryGate(), asyncio.Event()
     leaks: list[dict[str, Any]] = []
     asyncio.get_running_loop().set_exception_handler(lambda _loop, ctx: leaks.append(ctx))
+    second = asyncio.Event()
 
     async def hold(n: int) -> None:
+        if n == 1:
+            second.set()
+        if n == 0 and lookahead > 1:
+            # The early call of s1 is made before the gate closes. The limit is never reached.
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(second.wait(), 60)
         if n == 0 and mode == "read_failed":
             gate.error = RuntimeError("gate read failed")
         elif n == 0:
@@ -741,10 +748,15 @@ async def test_one_batch_holds_at_most_lookahead_early_calls_across_users(
         monkeypatch.setattr(consolidation, "_start_digest_prefetch", start)
         tick = asyncio.create_task(_drain())
         await trace.launched.wait()
-        # Until each early call is in its model call or waits for a slot. Each reads the
-        # database first, so a count of loop turns says nothing.
+        # Until each early call is in its model call, waits for a slot, or ended because its job
+        # makes the call. Each reads the database first, so a count of loop turns says nothing.
         async with asyncio.timeout(60):
-            while trace.prefetch_in_flight + len(slots[0]._waiters or ()) < users * 2:
+            while (
+                trace.prefetch_in_flight
+                + len(slots[0]._waiters or ())
+                + sum(task.done() for task in trace.prefetch_tasks)
+                < users * 2
+            ):
                 await asyncio.sleep(0.01)
         assert trace.prefetch_in_flight == 3
         release.set()

@@ -15,6 +15,7 @@ from ..repositories import digest_spend, fallback_summarizer
 from ..shared.models import MemoryPrincipal
 from ..shared.platform.logs import logger
 from ..shared.runtime_config import get_settings
+from .consolidation_memory_gate import MemoryGateDiscard
 from .summarizer import (
     SUPPORTED_SUMMARIZER_PROVIDERS,
     ApiSummarizer,
@@ -352,10 +353,10 @@ async def _run_with_failover_served(
     The served candidate is what a caller bases its charge on: whether an LLM actually
     answered, not whether the chain merely held one.
 
-    Every candidate is tried: whether a materialised key is still usable (its parent key
-    disabled, expired or deleted, its owner's budget spent) is the gateway's answer to the call
-    itself (401 or 429 before any dispatch, so nothing is spent), and both are transient
-    errors that advance the chain.
+    Each candidate after a failed one is tried, with the two exceptions below: whether a
+    materialised key is still usable (its parent key disabled, expired or deleted, its owner's
+    budget spent) is the gateway's answer to the call itself (401 or 429 before any dispatch, so
+    nothing is spent), and both are transient errors that advance the chain.
 
     When a non-LLM candidate serves after an LLM one failed, one content-free ``degraded`` line
     (task and served kind only) says the result is deterministic output.
@@ -364,7 +365,9 @@ async def _run_with_failover_served(
     default fail-open toward the tail that ``resolve_summarizer_for_user``
     appended last — and STOPS immediately on a ``SummarizerPermanentError`` (a
     payload fault identical on every candidate, e.g. 400/413/422: retrying a
-    different candidate with the same payload cannot help). Re-raises the last
+    different candidate with the same payload cannot help). It also stops on a
+    ``MemoryGateDiscard``, which *fn* raises when the consent is gone or unread:
+    no other candidate may get the payload then. Re-raises the last
     attempted candidate's error when none succeeds, so the per-tick try/except still
     skips the item gracefully (a digest is retried next tick). Logs one masked failover
     line per advance — never a key, prompt, or response. *candidates* must be non-empty
@@ -376,7 +379,7 @@ async def _run_with_failover_served(
     for i, candidate in enumerate(candidates):
         try:
             value = await fn(candidate)
-        except SummarizerPermanentError:
+        except (SummarizerPermanentError, MemoryGateDiscard):
             raise
         except Exception as exc:  # noqa: BLE001 — transient/unknown: advance the chain
             logger.warn(

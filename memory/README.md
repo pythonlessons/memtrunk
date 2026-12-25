@@ -1452,6 +1452,8 @@ A hook needs the model for the vectors of new facts. It gives the model the same
   calls for the next sessions while the engine stores the current one. Those early calls pass the
   same `consolidationMaxRequestsPerMinute` pacing. All of them share `lookahead` slots in one batch. A batch has at most `lookahead` early calls in flight,
   plus up to `consolidationMaxConcurrency` inline calls of the sessions that the engine stores.
+  When the engine applies a session whose early call still waits for a slot, it cancels that call
+  and makes the call itself.
 - An early call reads the [known facts](#known-facts-in-a-prompt) of its session when it starts.
   A digest of an earlier session can correct one of them. So the engine reads them again before the
   later calls of that session, and in its store transaction. When the facts differ, it drops the

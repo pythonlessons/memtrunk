@@ -31,13 +31,15 @@ class PromptFacts:
     query that ranked them. *vector* is None when the lookup made no query.
 
     *answered* is False when the lookup failed, or the session has facts and it got no query
-    vector. *sent* is True when a model call of this prompt started."""
+    vector. *has_slot* is True when the early call took a slot. *sent* is True when a model call of
+    this prompt started."""
 
     facts: list[tuple[int, str]] = field(default_factory=list)
     shown: list[Mapping[Any, Any]] = field(default_factory=list)
     vector: list[float] | None = None
     model: str | None = None
     answered: bool = False
+    has_slot: bool = False
     sent: bool = False
 
 

@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from sqlalchemy import text, update
 
 from memtrunk_memory.ingestion import (
     consolidation,
@@ -23,7 +24,9 @@ from memtrunk_memory.ingestion import (
     early_digest,
 )
 from memtrunk_memory.ingestion.consolidation_throttle import RateLimiter
+from memtrunk_memory.ingestion.summarizer import SummarizerUnavailableError
 from memtrunk_memory.repositories import session_memory
+from memtrunk_memory.shared.models import MemoryPrincipalProject
 from memtrunk_memory.shared.platform.engine import get_memory_sessionmaker
 from tests.erase_race_support import erase
 from tests.lookahead_support import (
@@ -40,6 +43,7 @@ from tests.lookahead_support import (
     _stored_fact,
     _two_sessions,
     _user_off,
+    _write,
     fake_env,  # noqa: F401
 )
 from tests.test_consolidation_lookahead import (
@@ -429,3 +433,184 @@ async def test_a_result_that_the_gate_of_its_job_discards_is_counted(
     assert jobs[1][:3] == ("s1", "pending", "user_memory_off")
     assert spend == pytest.approx(2 * USAGE)
     assert _results(caplog) == [(0, 1, " consent_discard=1")]
+
+
+def _two_candidates(monkeypatch: pytest.MonkeyPatch, first: Saying, second: Saying) -> None:
+    real = consolidation.resolve_summarizer_for_user
+
+    async def resolve(sm: Any, user_id: str, task: str, **kwargs: Any) -> list[Any]:
+        return [first, second] if task == "digest" else await real(sm, user_id, task, **kwargs)
+
+    monkeypatch.setattr(consolidation, "resolve_summarizer_for_user", resolve)
+
+
+def _fail_a_gate_read(monkeypatch: pytest.MonkeyPatch, trace: Trace, number: int) -> None:
+    """Fail the gate read *number* of the early call. The first one is before the facts, and each
+    later one is right before a send."""
+    real = consolidation_memory_gate.read_deep_scope
+    reads: list[int] = []
+
+    async def read(*args: Any, **kwargs: Any) -> Any:
+        if asyncio.current_task() in trace.prefetch_tasks:
+            reads.append(len(reads))
+            if len(reads) == number:
+                raise RuntimeError("gate store down")
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(consolidation_memory_gate, "read_deep_scope", read)
+
+
+def _failovers(caplog: pytest.LogCaptureFixture) -> int:
+    return sum("summarizer failover" in message for message in caplog.messages)
+
+
+GATES = {"failed-read": "turn_load_error", "switch-off": "gate_off"}
+
+
+@pytest.mark.parametrize("gate", GATES)
+async def test_a_closed_gate_at_the_send_tries_no_other_candidate(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    gate: str,
+) -> None:
+    trace = Trace()
+
+    async def until_the_early_call_ends(n: int) -> None:
+        if n == 0:
+            await asyncio.wait({trace.prefetch_tasks[0]})
+
+    async with _store(tmp_path / "m.db", monkeypatch):
+        await _seed(2, 2)
+        hold = until_the_early_call_ends
+        if gate == "switch-off":
+            held = Held(monkeypatch, trace)
+            hold = _switch_while_the_call_waits_for_the_limiter(held, _project_off, monkeypatch)
+        else:
+            _fail_a_gate_read(monkeypatch, trace, 2)
+        first, second = Saying(trace, hold=hold, usage=USAGE), Saying(trace, usage=USAGE)
+        _install(monkeypatch, first, trace)
+        _two_candidates(monkeypatch, first, second)
+        with caplog.at_level(logging.INFO, logger="memtrunk_memory"):
+            await _drain()
+        jobs, spend = await _jobs(), await _spend()
+
+    assert [n for n, _ in first.prompts] == [0]
+    assert second.prompts == []
+    assert jobs[1][:3] == ("s1", "pending", GATES[gate])
+    assert spend == pytest.approx(USAGE)
+    assert _failovers(caplog) == 0
+
+
+@pytest.mark.parametrize("gate", GATES)
+async def test_a_failed_call_is_charged_one_time_when_the_gate_closes_before_the_next_candidate(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    gate: str,
+) -> None:
+    trace = Trace()
+
+    class Failing(Saying):
+        """Its early call reports its usage and then fails, after the store of s0."""
+
+        async def digest_session(self, turns: Any, **kwargs: Any) -> dict[str, Any]:
+            reply = await super().digest_session(turns, **kwargs)
+            if asyncio.current_task() in trace.prefetch_tasks:
+                async with asyncio.timeout(60):
+                    while ("store_end", 0) not in trace.log:
+                        await asyncio.sleep(0.01)
+                if gate == "switch-off":
+                    await _project_off()
+                raise SummarizerUnavailableError("HTTP 503", status=503)
+            return reply
+
+    async with _store(tmp_path / "m.db", monkeypatch):
+        await _seed(2, 2)
+        if gate == "failed-read":
+            _fail_a_gate_read(monkeypatch, trace, 3)
+        first, second = Failing(trace, usage=USAGE), Saying(trace, usage=USAGE)
+        _install(monkeypatch, first, trace)
+        _two_candidates(monkeypatch, first, second)
+        with caplog.at_level(logging.INFO, logger="memtrunk_memory"):
+            await _drain()
+        jobs, spend = await _jobs(), await _spend()
+
+    assert sorted(n for n, _ in first.prompts) == [0, 1]
+    assert second.prompts == []
+    assert jobs[1][:3] == ("s1", "pending", GATES[gate])
+    # The call of s0 and the failed call of s1.
+    assert spend == pytest.approx(2 * USAGE)
+    assert _failovers(caplog) == 1
+    assert _results(caplog) == [(0, 1, " consent_discard=1")]
+
+
+async def test_a_call_that_has_no_slot_is_made_by_its_job(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """No slot is ever free. A job that waited for its early call would stall."""
+    trace = Trace()
+    async with _store(tmp_path / "m.db", monkeypatch):
+        await _seed(4, 2, consolidationStallTimeoutSec=15.0)
+        stub = Saying(trace, usage=USAGE)
+        _install(monkeypatch, stub, trace)
+        Held(monkeypatch, trace).hold_the_slots()
+        with caplog.at_level(logging.INFO, logger="memtrunk_memory"):
+            assert await _drain() == 4
+        jobs, spend = await _jobs(), await _spend()
+
+    assert [n for n, _ in stub.prompts] == [0, 1, 2, 3]
+    assert [state[1:3] for state in jobs] == [("done", None)] * 4
+    assert spend == pytest.approx(4 * USAGE)
+    # The group stays open, so each later session still gets an early call. None of them sent.
+    assert len(trace.prefetch_tasks) == 3
+    assert all(task.cancelled() for task in trace.prefetch_tasks)
+    assert _results(caplog) == []
+
+
+async def test_a_consent_that_is_off_for_one_read_sends_to_no_other_candidate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The consent goes off before the gate read of the first candidate. It is on again before a
+    second candidate could read it."""
+    trace, reads = Trace(), []
+    real = consolidation_memory_gate.read_deep_scope
+
+    async def read(*args: Any, **kwargs: Any) -> Any:
+        if asyncio.current_task() not in trace.prefetch_tasks:
+            return await real(*args, **kwargs)
+        reads.append(len(reads))
+        # The first read is before the facts, and the second one is before the first send.
+        if len(reads) != 2:
+            return await real(*args, **kwargs)
+        await _project_off()
+        scope = await real(*args, **kwargs)
+        await _write(update(MemoryPrincipalProject).values(deepMemoryEnabled=True))
+        return scope
+
+    async def hold(n: int) -> None:
+        if n == 0:
+            await asyncio.wait({trace.prefetch_tasks[0]})
+
+    async with _store(tmp_path / "m.db", monkeypatch):
+        await _seed(2, 2)
+        monkeypatch.setattr(consolidation_memory_gate, "read_deep_scope", read)
+        first, second = Saying(trace, hold=hold, usage=USAGE), Saying(trace, usage=USAGE)
+        _install(monkeypatch, first, trace)
+        _two_candidates(monkeypatch, first, second)
+        with caplog.at_level(logging.INFO, logger="memtrunk_memory"):
+            await _drain()
+        sent = [n for n, _ in first.prompts], second.prompts
+        jobs, spend = await _jobs(), await _spend()
+        # The job waits for its time. Make it claimable and run the next tick.
+        await _write(text('UPDATE consolidation_job SET "nextAttemptAt" = "createdAt"'))
+        assert await _drain() == 1
+        later, total = await _jobs(), await _spend()
+
+    assert sent == ([0], [])
+    assert jobs[1][:3] == ("s1", "pending", "gate_off")
+    assert spend == pytest.approx(USAGE)
+    assert _failovers(caplog) == 0
+    assert [n for n, _ in first.prompts] == [0, 1] and second.prompts == []
+    assert [state[1] for state in later] == ["done", "done"]
+    assert total == pytest.approx(2 * USAGE)
