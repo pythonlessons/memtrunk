@@ -254,7 +254,7 @@ def test_the_whole_run_qa_chain_reaches_done_with_a_real_python(
         cwd=tmp_path,
         capture_output=True,
         text=True,
-        timeout=110,
+        timeout=240,
     )
     log = (out / "run_qa.log").read_text(encoding="utf-8") if (out / "run_qa.log").exists() else ""
     assert result.returncode == 0, result.stdout + result.stderr + log

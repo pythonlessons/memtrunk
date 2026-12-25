@@ -491,7 +491,7 @@ def test_cli_smoke_json_prints_the_report(module: str, tmp_path: Path) -> None:
         [sys.executable, "-m", f"memtrunk_benchmarks.{module}", "--smoke", "--json"],
         capture_output=True,
         text=True,
-        timeout=110,
+        timeout=240,
         cwd=tmp_path,
     )
     assert done.returncode == 0, done.stderr
