@@ -16,7 +16,7 @@ import respx
 from httpx import ConnectError, ReadTimeout, Response
 
 from memtrunk_memory import service_workers
-from memtrunk_memory.clients import embedder_client
+from memtrunk_memory.clients import embedder_client, embedder_endpoints
 from memtrunk_memory.clients.embedder_client import EmbedderEndpointConfig
 from memtrunk_memory.shared import knob_store
 
@@ -28,8 +28,8 @@ OTHER = EmbedderEndpointConfig(OTHER_URL, "other-tok", None)
 
 @pytest.fixture
 def embedder(monkeypatch: pytest.MonkeyPatch) -> str:
-    monkeypatch.setattr(embedder_client, "effective_embedder_url", lambda: URL)
-    monkeypatch.setattr(embedder_client, "effective_embedder_token", lambda: "tok")
+    monkeypatch.setattr(embedder_endpoints, "effective_embedder_url", lambda: URL)
+    monkeypatch.setattr(embedder_endpoints, "effective_embedder_token", lambda: "tok")
     return URL
 
 
@@ -90,7 +90,7 @@ async def test_a_failed_switch_push_returns_false_and_logs_only_the_error_type(
 
 
 async def test_no_embedder_url_means_no_switch_push(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(embedder_client, "effective_embedder_url", lambda: "")
+    monkeypatch.setattr(embedder_endpoints, "effective_embedder_url", lambda: "")
     with respx.mock(assert_all_called=False) as router:
         assert await embedder_client.push_reranker_enabled(True) is False
         assert not router.calls
@@ -109,7 +109,7 @@ def test_the_stored_switch_maps_like_the_resolver(
 
 
 def _endpoints(monkeypatch: pytest.MonkeyPatch, *endpoints: EmbedderEndpointConfig) -> None:
-    monkeypatch.setattr(embedder_client, "effective_embedder_endpoints", lambda: list(endpoints))
+    monkeypatch.setattr(embedder_endpoints, "effective_embedder_endpoints", lambda: list(endpoints))
 
 
 @respx.mock
