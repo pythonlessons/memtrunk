@@ -41,7 +41,7 @@ The admin stream response does not close its source when the client leaves. A ne
         4. Run the checks.
 
 **Risks/Followups**
-- A source that awaits in its own cleanup can be cancelled again when the client leaves during a wait (spec 2.3). The two current sources protect their own close. Phase 1 checks the embedder log source against a real loopback server.
+- A client can leave during a wait (spec 2.3). The cancel then also hits an await in the cleanup of the source. The two current sources protect their own close. Phase 1 checks the embedder log source against a real loopback server.
 
 **Phase outcome**
 - Phase 1 review: APPROVED. Final review of the whole diff: APPROVED.
