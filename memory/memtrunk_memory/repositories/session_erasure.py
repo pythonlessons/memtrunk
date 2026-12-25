@@ -30,7 +30,7 @@ from ..shared.models import (
 from . import agent_report, memory_injection_query, restatement, subagent_turn_fact_run
 from .erase_guard import lock_for_erase
 from .graph import delete_mentions, reconcile_entities, release_relations
-from .id_sets import id_select
+from .id_sets import id_select, plan_with_values
 from .label_stat import MEMORY_SCOPE_KINDS
 from .session_lineage import SessionErasureConflict, closure
 
@@ -182,6 +182,7 @@ async def remove(
     session: AsyncSession, *, user_id: str, project: str | None, session_ids: list[str]
 ) -> dict[str, int]:
     await lock_for_erase(session, user_id)
+    await plan_with_values(session)
     doomed = sorted(
         await closure(session, user_id=user_id, project=project, session_ids=session_ids)
     )

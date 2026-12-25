@@ -285,10 +285,16 @@ is 5000. Both claims stay latest in these cases:
   - A closed relation stays closed, with its end and its successor.
 - A project delete and the retention sweep do not change relations yet
   ([issue 88](https://github.com/pythonlessons/memtrunk/issues/88)).
-- A session erase takes a session of any size up to 500,000 memory rows in one call. This number
+- A session erase takes a session of any size up to 200,000 memory rows in one call. This number
   counts the rows of the named sessions and the rows that derive from them.
+  - An erase of 200,000 rows with 10,000 relations and 5,000 restated rows took 69 seconds on a
+    busy test machine with PostgreSQL 16. The longest statement took 3.4 seconds of the 5 second
+    statement limit. The same erase took 54 seconds on SQLite. The rows had short texts and no
+    vectors. The erase holds the erase lock of the user in that time.
+  - A slower database can reach the statement limit below 200,000 rows. The erase then fails and
+    deletes nothing. `MEMORY_DB_STATEMENT_TIMEOUT_MS` sets the limit.
 - A session erase refuses and deletes nothing in these cases:
-  - The call reaches more than 500,000 memory rows.
+  - The call reaches more than 200,000 memory rows.
   - A row of the named sessions names a source that exists and that the erase does not remove.
   - A row that only derives from them names a source that the erase does not remove. This also
     counts a source that is already gone.
@@ -301,7 +307,8 @@ is 5000. Both claims stay latest in these cases:
   finishes then discards its result. [A restated fact](#a-restated-fact) names the work that runs
   again.
 - PostgreSQL can end a session erase or a project delete because of a deadlock. Memory then runs it
-  again, three attempts in all.
+  again, three attempts in all. A host that calls `remove_session_memory` runs its own
+  transaction, so it must run that transaction again itself.
 - The two stages that mine old digests can still store a fact with sources of several sessions. They
   read only digests from before the current writer.
 - An erase does not undo a correction.

@@ -48,7 +48,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..shared.models import MemoryEntity, MemoryEntityMention, MemoryRelation, SessionMemory
 from ..shared.entities import normalize_entity
 from ..shared.text_scrub import is_only_redaction
-from .id_sets import id_select, list_pages, naming
+from .id_sets import id_select, list_pages, naming, plan_with_values
 
 _ID_CHUNK = 500  # asyncpg limits the bind parameters of one statement
 # One key for all users, so no key order exists. A capture session key always holds a colon.
@@ -284,6 +284,7 @@ async def release_relations(
     await _lock_entity_graph(session, exclusive=True)
     gone = set(gone_ids)
     owned = MemoryRelation.userId == user_id
+    await plan_with_values(session)
     touched = naming(session, MemoryRelation.id, MemoryRelation.sourceMemoryIds, gone)
     named = (await session.scalars(touched.where(owned))).all()
     unsupported: list[int] = []
@@ -311,7 +312,10 @@ async def release_relations(
                     "createdAt": min(alive[i].enrichedAt for i in sources),
                 }
             )
-        await session.execute(update(MemoryRelation), kept)
+        # An empty list must not reach ``execute``. SQLAlchemy 2 does not promise to send no
+        # statement for it.
+        if kept:
+            await session.execute(update(MemoryRelation), kept)
     if not unsupported:
         return 0, set()
     return await delete_relations(

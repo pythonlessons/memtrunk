@@ -11,7 +11,20 @@ from collections.abc import AsyncIterator, Collection, Sequence
 from itertools import batched
 from typing import Any, Final
 
-from sqlalchemy import JSON, Integer, Select, String, bindparam, case, cast, func, select, true
+from sqlalchemy import (
+    JSON,
+    Integer,
+    Select,
+    String,
+    any_,
+    bindparam,
+    case,
+    cast,
+    func,
+    select,
+    text,
+    true,
+)
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute
@@ -32,26 +45,41 @@ def id_select(session: AsyncSession, ids: Collection[int]) -> Select[tuple[int]]
     return select(_values(session, ids))
 
 
+async def plan_with_values(session: AsyncSession) -> None:
+    """Plan each later statement of this transaction with its bound values, on PostgreSQL only.
+
+    A connection that keeps prepared statements can run a generic plan from the sixth run of one
+    statement. An id set is then a parameter: PostgreSQL does not hash it and assumes a few
+    elements.
+    """
+    if session.get_bind().dialect.name == "postgresql":
+        await session.execute(text("SET LOCAL plan_cache_mode = force_custom_plan"))
+
+
 def naming(
     session: AsyncSession,
     id_column: InstrumentedAttribute[int],
     list_column: InstrumentedAttribute[list[Any] | None],
     ids: Collection[int],
 ) -> Select[tuple[int]]:
-    """Select *id_column* of each row whose JSON list in *list_column* holds one of *ids*.
-
-    The list is a table of the FROM clause, so PostgreSQL can join it with the id set. A subquery
-    for each row would read a set that does not fit in ``work_mem`` again for each element. The
+    """Select *id_column* of each row whose JSON list in *list_column* holds one of *ids*. The
     elements are compared as text, so no value of a list can make a cast fail.
+
+    On PostgreSQL the set is an array and not a join. With ``plan_with_values``, PostgreSQL 14 and
+    newer hashes the array one time for each statement. It can read a joined set again for each
+    row, when the set does not fit in ``work_mem`` or the statistics are old.
     """
     if session.get_bind().dialect.name == "postgresql":
         array = case((func.json_typeof(list_column) == "array", list_column), else_=cast([], JSON))
         elements = func.json_array_elements(array).table_valued("value")
+        texts = bindparam(None, [str(row_id) for row_id in ids], type_=ARRAY(String))
+        matched = cast(elements.c.value, String) == any_(cast(texts, ARRAY(String)))
     else:
         elements = func.json_each(list_column).table_valued("value")
-    wanted = select(cast(_values(session, ids), String))
-    matched = cast(elements.c.value, String).in_(wanted)
-    return select(id_column).join(elements, true()).where(matched).distinct()
+        matched = cast(elements.c.value, String).in_(select(cast(_values(session, ids), String)))
+    return (
+        select(id_column).join(elements, true()).where(list_column.is_not(None), matched).distinct()
+    )
 
 
 async def list_pages(

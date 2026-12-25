@@ -29,7 +29,8 @@ session also states. It runs again when PostgreSQL ends it because of a deadlock
 
 1. **Size (#69).** The erase holds only row ids in memory. It reads source lists in pages with a
    text budget and keeps none of them. The caps of 5000 rows, 5000 relations and 20000 source ids
-   go. One bound stays: at most 500,000 rows in one erase.
+   go. One bound stays: at most 200,000 rows in one erase. That is the largest
+   size that was measured under the 5 second statement limit of PostgreSQL.
 2. **Mixed lineage (#69).** The rule for memory rows does not change. The erase checks the whole
    set before its first write, so a refusal deletes nothing.
 3. **Shared relation (#122).** After the memory rows are gone, each relation that names one of them

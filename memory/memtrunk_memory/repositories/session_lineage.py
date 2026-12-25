@@ -14,7 +14,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..shared.models import MemoryRelation, SessionMemory
 from .id_sets import id_select, list_pages, naming
 
-MAX_ERASE_ROWS: Final = 500_000
+# The largest size that was measured with each statement under the 5 s time limit of PostgreSQL.
+MAX_ERASE_ROWS: Final = 200_000
 
 
 class SessionErasureConflict(Exception):
