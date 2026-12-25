@@ -190,6 +190,14 @@ def test_compose_publishes_the_embedder_port_on_loopback_only() -> None:
     assert "MEMTRUNK_PUBLISH_ADDRESS" not in embedder
 
 
+def test_compose_allows_a_long_first_model_load() -> None:
+    embedder = _compose_service("memtrunk-embedder")
+    assert (period := re.search(r"^      start_period: (\d+)s$", embedder, re.M))
+    assert int(period[1]) >= 600
+    page = (REPOSITORY / "docs" / "self-hosting.md").read_text(encoding="utf-8")
+    assert "Compose allows about 10 minutes" in " ".join(page.split())
+
+
 def test_serving_refuses_more_than_one_worker(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

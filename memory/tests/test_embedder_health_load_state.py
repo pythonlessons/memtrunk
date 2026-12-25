@@ -13,7 +13,7 @@ from httpx import ConnectError, Response
 
 from memtrunk_memory.clients.embedder_client import probe_embedder_health
 from memtrunk_memory.shared import knob_store
-from tests.test_embedder_health_alert import (  # noqa: F401 (fixtures)
+from tests.embedder_health_alert_support import (  # noqa: F401 (fixtures)
     MIN_KEY,
     URL,
     _events,
@@ -80,6 +80,17 @@ async def test_a_failed_request_has_no_load_state() -> None:
     assert await probe_embedder_health(URL, "tok") == NO_ANSWER | {
         "status": "unhealthy",
         "lastError": "ConnectError: refused",
+    }
+
+
+@pytest.mark.parametrize("answer", ['["m"]', '"ok"', "7", "true", "null"])
+@respx.mock
+async def test_probe_answer_that_is_not_an_object_is_unhealthy(answer: str) -> None:
+    """``text`` carries the answer because ``Response(json=None)`` sends an empty body."""
+    respx.get(f"{URL}/healthz").mock(return_value=Response(200, text=answer))
+    assert await probe_embedder_health(URL, "tok") == NO_ANSWER | {
+        "status": "unhealthy",
+        "lastError": "the /healthz answer is not a JSON object",
     }
 
 
