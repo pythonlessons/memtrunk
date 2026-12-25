@@ -12,7 +12,7 @@ Test gate: targeted (the files below), full suite left to the CI of the pull req
 
 - **The stored result stays right.** An earlier session of the batch can correct a fact that an early prompt showed. So the store transaction reads the consent, the sources and the facts again before its first insert. It compares the ids and the texts in order.
 - **A changed fact drops the early result.** The job charges that call one time and makes one normal call. It makes none after a withdrawn consent, after an erase or at the daily cap.
-- **The consent is read right before each send.** A call that waits for a slot or for the rate limit can wait long. When the consent is off or unread, no summarizer gets the prompt.
+- **The consent is read right before each send of an early call.** Such a call can wait long for a slot or for the rate limit. When the consent is off or unread, no summarizer gets the prompt of that call, also not the next one of the chain. The normal call of a job keeps its gate read as before.
 - **A failed check read** also drops the result and does not fail the job.
 - **A log line for each batch** counts the early results that were used and dropped, with the reasons and no text.
 
@@ -24,7 +24,7 @@ It stores what a run stores that handles the sessions of a user one after anothe
 
 ## Evidence
 
-Each finding of the reviews has a test that failed before the fix.
+Each finding about the behavior of the code has a test in the pull request.
 
 | Files | Result |
 |---|---|
@@ -42,7 +42,7 @@ No local run of these files on the last commit was done when this report was wri
 
 ## Review
 
-An independent reviewer read the change two times. Both verdicts were NEEDS_REVISION, with two major findings and then one. All are fixed. The pull request holds the verdict for the last commit.
+An independent reviewer read the change three times. The first two verdicts were NEEDS_REVISION, with two major findings and then one. All are fixed. The third verdict was APPROVED. The pull request holds the verdict for the last commit.
 
 Revision cycles: 2
 
