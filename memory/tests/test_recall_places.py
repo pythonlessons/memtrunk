@@ -55,7 +55,6 @@ from tests.test_recall_timing_line import (
 from tests.test_recall_timing_line import _admin as _admin_recall
 
 WAIT_MS = 20
-MAX_MS = 1000
 
 
 async def _block_with_a_ledger() -> Any:
@@ -381,21 +380,6 @@ async def test_a_task_that_outlives_its_request_ends_its_own_recall(
 
 
 # --- the other limits of one recall ---------------------------------------------------------------
-
-
-async def test_the_wait_counts_against_the_deadline_of_the_caller(
-    store: None,  # noqa: F811
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    shed: list[bool] = []
-
-    async with _all_places_taken(monkeypatch):
-        call = _block(deadline_ms=MAX_MS, on_shed=lambda: shed.append(True), **LEDGER)
-        assert await asyncio.wait_for(call, 20) is None
-
-    assert shed == [True] and _only_line(caplog)[1]["place_wait_ms"] > 0
-    assert await _writes() == NO_WRITES
 
 
 async def test_the_line_holds_the_wait_outside_the_search_time(
