@@ -335,6 +335,8 @@ A turn waits until a digest reads it. The delete is final.
 - The session list of a project counts these turns in the sessions that it lists. The project counts
   include them too. The group with no project also counts them, because its erase deletes them. So
   the project counts can add up to more than the number of memories.
+- When the read of these turns for the project counts fails or takes more than about 2 seconds, the
+  overview shows the stored counts and logs the type of the error.
 
 **A dead job gets later chances.** A job is dead after `consolidationDeadLetterThreshold` failures.
 It becomes claimable again when its delay is over. The delay is
@@ -541,7 +543,8 @@ covered, also when no digest read it.
 
 The worker never skips an imported turn or a turn of a role other than user and assistant. It skips
 no turn with a registered retention hold, with a window or a mode that the sweep refuses, or after a
-failed read of the windows. It keeps the active days for up to 10 minutes, and each sweep drops them.
+failed read of the windows. A window that reaches back before 1970, such as the default, skips no
+turn and runs no statement. It keeps the active days for up to 10 minutes, and each sweep drops them.
 The local engine runs no retention sweep, so it skips no turn. A longer window makes a skipped turn
 enrichable again.
 

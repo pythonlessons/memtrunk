@@ -10,14 +10,16 @@ digest covers it. So an old turn is then skipped only when no digest reads it, o
 its user, session and project is as new as the turn.
 
 The rule skips nothing when it cannot be sure: with a window or a mode that the sweep refuses, with
-a registered retention hold and after a failed read.
+a registered retention hold and after a failed read. It also skips nothing inside ``no_sweep``.
 """
 
 from __future__ import annotations
 
 import time
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from itertools import batched
 from typing import Final
@@ -45,6 +47,10 @@ _CACHE_SECONDS = 600
 # past this number stay enrichable.
 _MAX_SCOPES = 5_000
 _USERS_PER_STATEMENT: Final = 500
+# No captured turn is older. A window that reaches back further skips none and needs no statement.
+_EARLIEST_TURN: Final = datetime(1970, 1, 1, tzinfo=UTC)
+
+_NO_SWEEP: ContextVar[bool] = ContextVar("memory_no_retention_sweep", default=False)
 
 # (userId, window in days) -> (time of the read, project -> start of the oldest day of the window)
 _scope_starts: dict[tuple[str, int], tuple[float, dict[str | None, str]]] = {}
@@ -55,11 +61,23 @@ def forget() -> None:
     _scope_starts.clear()
 
 
+@contextmanager
+def no_sweep() -> Iterator[None]:
+    """The work inside runs on a database that no retention sweep reads, so it skips no turn."""
+    token = _NO_SWEEP.set(True)
+    try:
+        yield
+    finally:
+        _NO_SWEEP.reset(token)
+
+
 async def deleted_by_retention(
     sm: async_sessionmaker[AsyncSession],
 ) -> ColumnElement[bool] | None:
     """The condition over ``MemoryCaptureTurn`` for a turn whose memory row the retention sweep
     deletes again, or None when no turn is one."""
+    if _NO_SWEEP.get():
+        return None
     try:
         return await _condition(sm)
     except Exception as exc:  # noqa: BLE001 - enrichment goes on with no rule
@@ -72,6 +90,8 @@ async def _condition(sm: async_sessionmaker[AsyncSession]) -> ColumnElement[bool
     server = server_settings()
     days = server.get("memoryRetentionDays")
     if type(days) is not int or not 1 <= days <= MEMORY_RETENTION_DAYS_MAX:
+        return None
+    if datetime.now(UTC) - timedelta(days=days - 1) < _EARLIEST_TURN:
         return None
     if (mode := server.get("memoryRetentionMode")) is None:
         mode = "active-days"

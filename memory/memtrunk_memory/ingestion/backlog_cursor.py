@@ -110,12 +110,9 @@ async def _read_rules(sm: async_sessionmaker[AsyncSession], min_content_chars: i
     return min_content_chars, rows, copies, versions, retention
 
 
-async def begin_search(
-    sm: async_sessionmaker[AsyncSession], *, min_content_chars: int, swept: bool
-) -> Search:
-    """The cursor for this tick. With the cursor off it reads no cursor rules and starts at 0.
-    With *swept* False no retention sweep runs on this database, so no turn is skipped."""
-    skip = await deleted_by_retention(sm) if swept else None
+async def begin_search(sm: async_sessionmaker[AsyncSession], *, min_content_chars: int) -> Search:
+    """The cursor for this tick. With the cursor off it reads no cursor rules and starts at 0."""
+    skip = await deleted_by_retention(sm)
     if not (rescan_minutes := effective_rescan_minutes()):
         reset()
         return Search(skip=skip)

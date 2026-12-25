@@ -6,10 +6,11 @@ never another user's.
 
 from __future__ import annotations
 
+import time
 from collections import Counter
 from collections.abc import AsyncIterator, Collection
 from contextlib import asynccontextmanager
-from typing import Any
+from typing import Any, Final
 
 from sqlalchemy import (
     ColumnElement,
@@ -25,6 +26,7 @@ from sqlalchemy import (
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..shared.platform import clock
+from ..shared.platform.logs import logger
 from ..shared.models import (
     MEMORY_RESTATED_TIER,
     MemoryCaptureTurn,
@@ -34,7 +36,7 @@ from ..shared.models import (
     SessionMemory,
 )
 from . import principals
-from .erased_turns import loose_rows
+from .erased_turns import Place, loose_rows
 from .retention_skip import deleted_by_retention
 from .session_memory import (
     _ARCHIVED_TURN,
@@ -160,11 +162,18 @@ async def knowledge_type_counts(
     return {key[0]: count for key, count in counts.items()}
 
 
+# The overview page waits for this read, and a large store needs many passes.
+_LOOSE_COUNT_SECONDS: Final = 2.0
+
+
 async def project_counts(
     sm: async_sessionmaker[AsyncSession], *, user_id: str, session: AsyncSession | None = None
 ) -> dict[str, int]:
     """The rows of each project. A project also counts the waiting turns with no project that an
-    erase of it takes. The group with no project counts them too, because its erase takes them."""
+    erase of it takes. The group with no project counts them too, because its erase takes them.
+
+    A read of those turns that fails or takes too long leaves the stored counts. It runs in a
+    savepoint, because PostgreSQL aborts the whole transaction on a statement error."""
     stmt = (
         select(SessionMemory.project, func.count())
         .where(SessionMemory.userId == user_id)
@@ -172,7 +181,13 @@ async def project_counts(
     )
     async with _session_or(sm, session) as session:
         counts = await grouped_counts_without_hidden(session, stmt, user_id)
-        followers = await loose_rows(session, user_id=user_id)
+        followers: set[Place] = set()
+        try:
+            async with session.begin_nested():
+                deadline = time.monotonic() + _LOOSE_COUNT_SECONDS
+                followers = await loose_rows(session, user_id=user_id, deadline=deadline)
+        except Exception as exc:  # noqa: BLE001 - the stored counts stay
+            logger.warn(f"[MemoryOverview] waiting turns not counted: {type(exc).__name__}")
     projects = Counter({(key[0] or _NO_PROJECT): count for key, count in counts.items()})
     projects.update(project for _, _, project in followers)
     return dict(projects)

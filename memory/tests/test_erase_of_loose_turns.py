@@ -8,6 +8,7 @@ import pytest
 from sqlalchemy import delete, select
 
 from memtrunk_memory.repositories import erased_turns, stats
+from memtrunk_memory.shared.platform.logs import logger
 from memtrunk_memory.shared.models import SessionMemory, SessionMemoryArchive, SessionMemoryChunk
 from tests import erase_loose_turns_support as loose
 from tests import test_digest_chunk_coverage as coverage
@@ -370,6 +371,39 @@ async def test_an_erase_reads_only_the_sessions_that_it_can_change(sm, passes) -
     await loose.erase_project()
 
     assert passes == [SESSION]
+
+
+@pytest.mark.parametrize("fails", ["pass", "time"])
+async def test_a_failed_or_slow_read_of_waiting_turns_keeps_the_project_counts(
+    sm, monkeypatch, fails: str
+) -> None:
+    await loose.add(sm, 1, B)
+    await loose.add(sm, 2, None)
+    lines: list[str] = []
+    monkeypatch.setattr(logger, "warn", lambda message, *_a, **_k: lines.append(message))
+    if fails == "time":
+        monkeypatch.setattr(stats, "_LOOSE_COUNT_SECONDS", 0.0)
+    else:
+
+        def broken(*_args, **_kwargs):
+            raise RuntimeError("quasarmarker")
+
+        monkeypatch.setattr(erased_turns, "placed_turns", broken)
+
+    assert await stats.project_counts(sm, user_id="erase-user") == {B: 1, "(none)": 1}
+
+    kind = "TimeoutError" if fails == "time" else "RuntimeError"
+    assert [line for line in lines if kind in line]
+    assert not any("quasarmarker" in line for line in lines)
+
+
+async def test_the_counts_of_a_user_with_no_waiting_turn_run_no_pass(sm, passes) -> None:
+    await loose.add(sm, 1, B)
+    await loose.add(sm, 2, None, consolidatedAt=loose.ts(9))
+
+    assert await stats.project_counts(sm, user_id="erase-user") == {B: 1, "(none)": 1}
+
+    assert passes == []
 
 
 async def test_an_erase_of_the_group_with_no_project_places_nothing(sm, passes) -> None:

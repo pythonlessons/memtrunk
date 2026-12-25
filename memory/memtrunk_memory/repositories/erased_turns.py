@@ -11,6 +11,7 @@ either pass puts in the project belongs to it. Nothing here returns the text of 
 
 from __future__ import annotations
 
+import time
 from collections.abc import Collection, Sequence
 from itertools import batched
 from typing import Any
@@ -79,12 +80,16 @@ async def _sessions(
 ) -> list[str]:
     """The sessions that hold a waiting turn with no project and a row of *project*, or of any
     project. With *inbox* a captured turn with no memory row counts as waiting too."""
-    waiting: Any = select(SessionMemory.sessionId).where(
-        SessionMemory.userId == user_id,
-        SessionMemory.tier == "working",
-        SessionMemory.consolidatedAt.is_(None),
-        SessionMemory.project.is_(None),
-        SessionMemory.sessionId.is_not(None),
+    waiting: Any = (
+        select(SessionMemory.sessionId)
+        .distinct()
+        .where(
+            SessionMemory.userId == user_id,
+            SessionMemory.tier == "working",
+            SessionMemory.consolidatedAt.is_(None),
+            SessionMemory.project.is_(None),
+            SessionMemory.sessionId.is_not(None),
+        )
     )
     if inbox:
         waiting = union(
@@ -112,12 +117,15 @@ async def _sessions(
 
 
 async def _places(
-    session: AsyncSession, user_id: str, session_ids: Sequence[str]
+    session: AsyncSession, user_id: str, session_ids: Sequence[str], deadline: float | None = None
 ) -> tuple[set[Place], set[Place]]:
-    """The waiting turns with no project of the sessions, as (memory rows, captured turns)."""
+    """The waiting turns with no project of the sessions, as (memory rows, captured turns). After
+    *deadline*, a time of ``time.monotonic``, it raises ``TimeoutError`` before the next pass."""
     stored: set[Place] = set()
     captured: set[Place] = set()
     for chunk in batched(session_ids, SESSIONS_PER_PASS):
+        if deadline is not None and time.monotonic() >= deadline:
+            raise TimeoutError
         by_rows = await loose_places(session, user_id=user_id, session_ids=chunk)
         stored.update((row_id, sid, owner) for row_id, sid, owner in by_rows if owner is not None)
         turns = placed_turns(user_id, chunk, history=_history(user_id, chunk).c)
@@ -172,12 +180,16 @@ async def claim_loose_turns(
 
 
 async def loose_rows(
-    session: AsyncSession, *, user_id: str, project: str | None = None
+    session: AsyncSession,
+    *,
+    user_id: str,
+    project: str | None = None,
+    deadline: float | None = None,
 ) -> set[Place]:
     """The waiting memory rows with no project that an erase of *project* takes. Without
-    *project*, those of each project."""
+    *project*, those of each project. A user with no waiting row runs one statement."""
     sessions = await _sessions(session, user_id, project, inbox=False)
-    stored, _ = await _places(session, user_id, sessions)
+    stored, _ = await _places(session, user_id, sessions, deadline)
     return stored if project is None else {place for place in stored if place[2] == project}
 
 

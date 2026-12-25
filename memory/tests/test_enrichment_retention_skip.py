@@ -327,3 +327,6 @@ async def test_the_local_drain_runs_no_sweep_and_skips_no_turn(sm) -> None:
     assert await hooks_cli.drain_local_enrichment() == 1
 
     assert await aged.rows(sm) == {"old turn"}
+    await aged.capture(sm, "old turn after the drain", 10)
+    await aged.tick(sm)
+    assert await aged.rows(sm) == {"old turn"}

@@ -508,7 +508,7 @@ _LANE_ROW_LOOKBACK_SEC = 3600
 
 
 async def _select_batch_rows(
-    sm: async_sessionmaker[AsyncSession], *, batch: int, swept: bool = True
+    sm: async_sessionmaker[AsyncSession], *, batch: int
 ) -> list[dict[str, Any]] | None:
     """The tick's selection: the priority lane's rows first, then the FIFO backlog filling
     the rest of *batch*. None means the BACKLOG leg raised and there is nothing to enrich
@@ -544,9 +544,7 @@ async def _select_batch_rows(
     min_content_chars = effective_min_content_chars()
     lane_since = _iso_seconds_ago(_LANE_ROW_LOOKBACK_SEC)
     try:
-        search = await backlog_cursor.begin_search(
-            sm, min_content_chars=min_content_chars, swept=swept
-        )
+        search = await backlog_cursor.begin_search(sm, min_content_chars=min_content_chars)
         exclude_pairs = await _cascade_disabled_pairs(
             sm,
             min_content_chars=min_content_chars,
@@ -620,7 +618,7 @@ def _brief(exc: Exception) -> str:
     return f"{type(cause).__name__}: {cause}"
 
 
-async def enrich_batch(sm: async_sessionmaker[AsyncSession], *, swept: bool = True) -> int:
+async def enrich_batch(sm: async_sessionmaker[AsyncSession]) -> int:
     """Enrich up to `memory_enrichment_batch_size` unenriched capture-inbox rows
     into session_memory (+ memory_concept) rows; return the count enriched.
 
@@ -640,7 +638,7 @@ async def enrich_batch(sm: async_sessionmaker[AsyncSession], *, swept: bool = Tr
     from ..repositories.session_memory import insert_concepts, insert_memories  # noqa: PLC0415
     from ..shared.entities import extract_entity_mentions  # noqa: PLC0415
 
-    rows = await _select_batch_rows(sm, batch=await _current_batch_size(sm), swept=swept)
+    rows = await _select_batch_rows(sm, batch=await _current_batch_size(sm))
     if not rows:
         return 0
 
@@ -777,12 +775,13 @@ async def enrich_until_idle(
     Only the local engine calls this, and it runs no retention sweep."""
     deadline = None if max_seconds is None else time.monotonic() + max_seconds
     total = 0
-    for _ in itertools.count() if max_batches is None else range(max_batches):
-        if deadline is not None and time.monotonic() >= deadline:
-            break
-        if not (enriched := await enrich_batch(sm, swept=False)):
-            break
-        total += enriched
+    with retention_skip.no_sweep():
+        for _ in itertools.count() if max_batches is None else range(max_batches):
+            if deadline is not None and time.monotonic() >= deadline:
+                break
+            if not (enriched := await enrich_batch(sm)):
+                break
+            total += enriched
     return total
 
 
