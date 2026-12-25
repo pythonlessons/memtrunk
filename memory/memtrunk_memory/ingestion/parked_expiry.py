@@ -1,7 +1,9 @@
 """A turn that waits behind a closed Deep memory switch expires by the normal retention rule.
 
 With consolidation on, a turn expires only when a digest covers it. No digest covers a turn while
-the switch of its project is closed. So the retention sweep handles these parked turns here.
+the switch of its project is closed. So the retention sweep handles these parked turns here. The
+normal expiry runs first and has at most half of the budget then (``enrichment.py``), so the parked
+turns get a part of each sweep.
 
 An installation can hold many parked sessions, and most sweeps expire none of them. So one read
 first finds the parked sessions that hold an old enough turn. The sweep reads the gate only for
@@ -9,17 +11,22 @@ those, one time for each user. A second read gives the projects of the turns wit
 runs for one user, directly before the gate read of that user, so a sweep with many users deletes
 soon.
 
+The normal expiry can end its part of the budget with turns left. Such a turn can still place a
+turn with no project. So the sweep then skips each session in which the normal expiry has a turn of
+a project left to delete. It neither wakes the job nor deletes a turn of that session. So the same
+turns go in the end as when the normal expiry is done first.
+
 A job keeps the reason ``gate_off`` until its next claim, so a person can open the switch before
 that. The sweep reads the gate again and wakes each of those jobs that can run a project now. A job
 with no old turn waits for its next claim. Then each delete transaction reads the gate one more
 time, under a lock of the mirror rows. A failed read of the gate or a failed delete ends the work
-of that user in this sweep, and the other users go on. The sweep then raises the first error of a
-failed read of the turns or delete. A failed read of a gate is only logged.
+of that user in this sweep, and the other users go on. The error of a failed read of the turns or
+delete goes to the caller. A failed read of a gate is only logged.
 
 The budget of one sweep can end before each user had a turn. So the users wait in a line that the
-process keeps (``_line``). The sweep takes the users by the number of the sweep in which they
-started to wait, then by their oldest due turn (``_UserTurns.oldest_ts``). So a new user joins at
-the end. A user leaves the line when the sweep takes it, also when a read or a delete of it then
+process keeps (``sweep_line.py``). The sweep takes the users by the number of the sweep in which
+they started to wait, then by their oldest due turn (``_UserTurns.oldest_ts``). So a new user joins
+at the end. A user leaves the line when the sweep takes it, also when a read or a delete of it then
 fails. The first sweep of a process that takes a user orders the line at random, so restarts do not
 give the same users each sweep.
 
@@ -53,7 +60,7 @@ from __future__ import annotations
 import random
 import time
 from collections import defaultdict, deque
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import partial
 from itertools import batched
@@ -66,39 +73,15 @@ from ..repositories.unread_turns import unread_projects
 from ..shared.platform.clock import now_iso
 from ..shared.platform.logs import logger
 from .consolidation_memory_gate import read_expiry_scope
+from .sweep_line import Drain, Share, SweepLine
 
-DeleteBatch = Callable[[AsyncSession], Awaitable[int]]
 # What one user may delete and how long it may take, before the next user runs.
 _USER_BATCHES: Final = 10
 _USER_SECONDS: Final = 10.0
-# By due user: the number of the sweep in which it started to wait. A restart forgets it.
-_waiting: dict[str, int] = {}
-# True until the first user of this process left the line.
-_restarted = True
+_line: SweepLine[str] = SweepLine()
 _random = random.Random()
 
 
-@dataclass(slots=True)
-class Share:
-    """What one user may spend in one turn, before the next user runs: rows and time."""
-
-    rows: int
-    ends_at: float
-    # The next batch runs also when the time of the turn or of the sweep has passed.
-    owed: bool = False
-
-    def allows_batch(self, limit: int) -> bool:
-        """Whether the rows left hold a full batch of *limit* rows and the turn may start it."""
-        return self.rows >= limit and (self.owed or time.monotonic() < self.ends_at)
-
-    def spend(self, rows: int) -> None:
-        self.rows -= rows
-        self.owed = False
-
-
-# Runs a batch statement in committed transactions while the budget of the sweep and the share
-# last. It returns the rows deleted and whether the work is drained.
-Drain = Callable[[DeleteBatch, Share], Awaitable[tuple[int, bool]]]
 # A project, a chunk of its sessions, and the delete steps that are left for them. A step is True
 # when it takes the turns with no project.
 _Pair = tuple[str | None, Sequence[str], deque[bool]]
@@ -143,9 +126,12 @@ class _UserTurns:
 
 
 def reset_for_testing(*, restarted: bool = False) -> None:
-    global _restarted
-    _waiting.clear()
-    _restarted = restarted
+    _line.reset(restarted=restarted)
+
+
+def waiting() -> set[str]:
+    """The users who wait for a turn."""
+    return set(_line.waiting)
 
 
 def _is_due(turns: parked_turns.OldTurns, cutoff_of: CutoffOf) -> bool:
@@ -171,23 +157,11 @@ def _due(old: Sequence[parked_turns.OldTurns], cutoff_of: CutoffOf) -> list[_Use
     return list(users.values())
 
 
-def _line(users: list[_UserTurns], *, complete: bool) -> deque[_UserTurns]:
-    """*users* in the order of the sweep. A user that is new in the line gets the number of this
-    sweep. With *complete* the read left out no user, so a user that is not in *users* leaves."""
-    number = max(_waiting.values(), default=0) + 1
-    due = {work.user_id for work in users}
-    if complete:
-        for user_id in _waiting.keys() - due:
-            del _waiting[user_id]
-    for user_id in due:
-        _waiting.setdefault(user_id, number)
-    at_random = _restarted
-
-    def rank(work: _UserTurns) -> tuple[int, float, str, str]:
-        chance = _random.random() if at_random else 0.0
-        return _waiting[work.user_id], chance, work.oldest_ts, work.user_id
-
-    return deque(sorted(users, key=rank))
+def _in_order(users: list[_UserTurns], *, complete: bool) -> deque[_UserTurns]:
+    """*users* in the order of the line. With *complete* the read left out no user."""
+    work = {entry.user_id: entry for entry in users}
+    ranks = {user_id: (entry.oldest_ts, user_id) for user_id, entry in work.items()}
+    return deque(work[user_id] for user_id in _line.order(ranks, complete=complete))
 
 
 async def _place(reads: parked_turns.LooseReads, work: _UserTurns, cutoff_of: CutoffOf) -> None:
@@ -237,6 +211,30 @@ async def _wake_open(
             await parked_turns.store_project(session, job_ids, project=project)
         await session.commit()
     return closed
+
+
+async def _drop_unfinished(
+    sm: async_sessionmaker[AsyncSession],
+    work: _UserTurns,
+    expiry: _Expiry,
+    latest_cutoff_iso: str,
+) -> None:
+    """Take out of *work* the jobs whose session holds a turn of a project that the normal expiry
+    has left to delete."""
+    async with sm() as session:
+        left = await parked_turns.left_to_the_normal_expiry(
+            session,
+            user_id=work.user_id,
+            session_ids=[job.sessionId for job in work.jobs],
+            cutoff_iso=latest_cutoff_iso,
+            grace_cutoff_iso=expiry.grace_cutoff_iso,
+        )
+    unfinished = {
+        session_id
+        for session_id, project, oldest_ts in left
+        if (cutoff := expiry.cutoff_of((work.user_id, project))) is not None and oldest_ts < cutoff
+    }
+    work.jobs = {job: old for job, old in work.jobs.items() if job.sessionId not in unfinished}
 
 
 async def _delete_batch(
@@ -334,18 +332,20 @@ async def expire_parked_turns(
     archive: bool,
     limit: int,
     deadline: float,
+    errors: list[Exception],
+    normal_done: bool,
 ) -> tuple[int, bool]:
     """Expire the old turns of the parked sessions, and wake those of their jobs that are open
     now. Return the rows deleted and whether the work is drained.
 
     *latest_cutoff_iso* is the latest cutoff of any scope, or None when nothing can expire.
     *limit* is the rows of one batch. *lasts* says whether the budget of the sweep holds one more
-    batch, and *deadline* is the end of its time. The first error of a failed read or delete is
-    raised after the work of the other users.
+    batch, and *deadline* is the end of its time. Each error of a failed read or delete goes to
+    *errors* after the work of the other users. *normal_done* says that the normal expiry has no
+    turn left to delete.
     """
-    global _restarted
     if latest_cutoff_iso is None:
-        _waiting.clear()
+        _line.waiting.clear()
         return 0, True
     expiry = _Expiry(cutoff_of, grace_cutoff_iso, archive, limit)
     failures: list[Exception] = []
@@ -358,7 +358,7 @@ async def expire_parked_turns(
     )
     total, drained = 0, True
     reads = parked_turns.LooseReads(sm, latest_cutoff_iso, grace_cutoff_iso, failures)
-    queue = _line(_due(old, cutoff_of), complete=not failures)
+    queue = _in_order(_due(old, cutoff_of), complete=not failures)
     while queue:
         # Before the next user leaves the line, so it keeps its number when nothing is left.
         if not lasts():
@@ -369,9 +369,15 @@ async def expire_parked_turns(
         if work.pairs is None:
             # The reads had ended, so a user with turns that no read placed keeps its number.
             if not (work.loose and reads.ended):
-                _restarted = False
-                _waiting.pop(work.user_id, None)
+                _line.take(work.user_id)
                 await _place(reads, work, cutoff_of)
+            if work.jobs and not normal_done:
+                try:
+                    await _drop_unfinished(sm, work, expiry, latest_cutoff_iso)
+                except Exception as exc:  # noqa: BLE001 - an unread session expires nothing
+                    work.log_kept("read failed", exc)
+                    failures.append(exc)
+                    continue
             try:
                 closed = await _wake_open(sm, work.user_id, work.jobs) if work.jobs else {}
                 work.pairs = _pairs(closed)
@@ -392,6 +398,5 @@ async def expire_parked_turns(
             break
         if work.pairs:
             queue.append(work)
-    if failures:
-        raise failures[0]
+    errors.extend(failures)
     return total, drained

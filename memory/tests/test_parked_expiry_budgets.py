@@ -119,6 +119,7 @@ async def test_a_small_budget_expires_the_same_turns_as_the_default_one(
     sm, monkeypatch, seed: int, mode: str
 ) -> None:
     monkeypatch.setattr(parked_expiry, "_random", random.Random(seed))
+    monkeypatch.setattr(parked_expiry._line, "random", random.Random(seed))
     default = await _expire_all(sm, seed, mode)
     monkeypatch.setattr(enrichment, "_SWEEP_BATCH", 1)
     monkeypatch.setattr(enrichment, "_SWEEP_MAX_BATCHES", 3)

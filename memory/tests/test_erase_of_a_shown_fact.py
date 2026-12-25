@@ -19,7 +19,7 @@ from sqlalchemy import delete, select, update
 
 from memtrunk_memory import api
 from memtrunk_memory.ingestion import agent_report_facts as facts_stage
-from memtrunk_memory.ingestion import consolidation
+from memtrunk_memory.ingestion import consolidation, early_digest
 from memtrunk_memory.ingestion import subagent_turn_facts as turns_stage
 from memtrunk_memory.ingestion.consolidation_throttle import RateLimiter
 from memtrunk_memory.repositories import erase_guard, session_memory
@@ -302,7 +302,7 @@ async def test_a_failed_second_read_shows_no_fact(sm, monkeypatch, name: str) ->
     writer = await Writer(sm, monkeypatch, name).seed()
     await _seed_shown_fact(sm)
     broken = AsyncMock(side_effect=RuntimeError("database is gone"))
-    monkeypatch.setattr(consolidation, "shown_fact_rows", broken)
+    monkeypatch.setattr(early_digest, "shown_fact_rows", broken)
     model = PromptModel()
 
     assert await writer.run(model)

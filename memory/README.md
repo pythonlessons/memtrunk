@@ -661,29 +661,78 @@ A failed read or delete for one user keeps the turns of that user, and the sweep
 other users. It stops the reads after 5 failures in a row, and the next sweep tries again. The sweep
 then raises the first error, so the worker counts the failed tick.
 
-**The order of the users.** One sweep has a budget of deleted rows and of time, so it can end before
-it reaches each user. A batch that deletes few rows takes only those rows from the budget. So the
-users wait in a line. A user takes its number when it starts to wait, and the lowest number goes
-first. Among equal numbers, the oldest due turn goes first. A turn with no project counts for this
-only when no other turn of the user is due. A user leaves the line when the sweep takes it, also when
-a read or a delete of it then fails. A user that the sweep did not reach keeps its number. A user
-with no due turn leaves the line.
+**The order of the users and the projects.** One sweep has a budget of 200,000 deleted rows and of
+60 seconds, so it can end before it reaches each one. A batch that deletes few rows takes only those
+rows from the budget. So the pairs of user and project of the normal expiry wait in a line, and the
+users with parked turns wait in a second line. A parked turn is a turn that waits behind a closed
+switch. One of them takes its number when it starts to wait, and the lowest number goes first. It
+leaves the line when the sweep takes it, also when a read or a delete of it then fails. One that the
+sweep did not reach keeps its number. One with no due turn leaves the line. Among equal numbers,
+the oldest cutoff goes first for a pair, and the oldest due turn for a parked user. A parked turn
+with no project counts for this only when no other turn of the user is due. In `calendar-days` mode
+one statement serves all rows of the normal expiry, so that mode has no line of pairs.
 
-The delete work of a user is a list of pairs: the turns with no project and then the turns of the
-project, for one project and up to 500 sessions. A turn of a user always runs one pair, also when
-slow reads used its time. After that pair, the turn starts no batch 10 seconds after it began, also
-when it deleted no row. The same holds for the time limit of the sweep. So past its time limit, a
-sweep ends the reads of one user and runs one pair of that user at most. In one turn a user deletes
-at most 10 full batches of rows. The order of the pairs of one user is random. A user with more
-turns goes to the end of the list of that sweep. The sweep finds the project of a turn with no
-project when the user of that turn runs, and not before. After 5 such reads fail in a row, the sweep
-starts no more of them. A user that waits for such a read keeps its number.
+With consolidation on, a sweep has three steps, so that both kinds of work get a part of it:
 
-**The bound.** Take a line of N users, and sweeps that each take at least m users from it, with m at
-least 1. The first read of each of these sweeps must find the user. Then a sweep takes the user
-within ceil(N / min(m, 5)) sweeps. The service keeps the line in memory only. The first sweep of a
-process that takes a user orders the line at random. With a restart before each sweep there is no
-fixed bound, but each user has the same chance for each place.
+1. The normal expiry gets at most 100,000 rows and 30 seconds.
+2. The parked turns get what is left.
+3. The normal expiry goes on with what the parked turns left.
+
+In one turn a pair or a parked user deletes at most 20,000 rows, and after 10 seconds it starts no
+new batch. One that is not done goes to the end of the list of that sweep. A batch is 2,000 rows.
+
+- A pair that the sweep takes always runs one batch. A failed delete ends its turn, and the other
+  pairs go on. After 5 failed pairs in a row the sweep takes no more pairs.
+- The delete work of a parked user is a list: the turns with no project and then the turns of the
+  project, for one project and up to 500 sessions. A turn of a user always runs one item of this
+  list, also when slow reads used its time. So past its time limit, a sweep ends the reads of one
+  user and runs one item of that user at most. The order of the items of one user is random. The
+  sweep finds the project of a turn with no project when the user of that turn runs, and not
+  before. After 5 such reads fail in a row, the sweep starts no more of them. A user that waits for
+  such a read keeps its number.
+- While the normal expiry has turns left, a session with such a turn can still hold a turn with no
+  project that takes its project from it. So the parked turns leave each such session for a later
+  sweep. The same turns go in the end.
+
+**The bound.** Take a line of N pairs, and sweeps that each take at least m pairs from it, with m at
+least 1. The cutoff read of each of these sweeps must return the pair. Then a sweep takes the pair
+within ceil(N / m) sweeps. For a line of N parked users, the bound is ceil(N / min(m, 5)) sweeps,
+and the first read of each of these sweeps must find the user. The service keeps the lines in memory
+only. The first sweep of a process that takes from a line orders it at random. With a restart
+before each sweep there is no fixed bound, but each one has the same chance for each place.
+
+**A large backlog.** An import of old memories can give one user a very large number of old turns.
+With no other work that waits, one sweep deletes up to 200,000 of them, if 60 seconds are enough.
+While the line does not fit in one sweep, the user gets about one turn for each round of the line.
+Then the time until the last old row of one project is gone is at most about
+`ceil(B / S) * ceil(N / m) * G`:
+
+- B is the number of old rows of the user in that project.
+- S is the rows of one turn: 20,000, or fewer when 10 seconds or the sweep end first.
+- N is the number of pairs or users in the line, and m is the number that one sweep takes. For a
+  parked user, use min(m, 5) in place of m.
+- G is the time from one sweep to the next one.
+
+**The early sweep.** The sweep runs every `memorySweepEveryNTicks` ticks of the worker, which is
+about one hour on a quiet install with the default settings. A sweep that ends at its budget with
+work left plans an early one. It runs on the first tick 5 minutes or more after that end. A normal
+sweep that comes first runs in its place, so a shorter normal interval gives no early sweep. An
+early sweep runs the live memory only. The archive and the capture inbox keep the normal interval.
+The early sweeps go on while work is left, and only for one of two reasons:
+
+- The last one deleted rows.
+- It took some of the pairs and users that waited after the last normal sweep, and others of them
+  still wait.
+
+So early sweeps that delete nothing do not go on without end. An install that deletes rows in each
+sweep keeps its early sweeps, about every 5 minutes, while work is left. A restart starts with the
+normal interval.
+
+**The sweep holds up the enrichment.** It runs inside the tick of the worker, so no new turn is
+enriched while it runs. The live memory part takes about 60 seconds at most, plus the batch in
+progress, the one batch that a taken pair or user still runs, and the reads before the first delete.
+While early sweeps run, that is about 60 of each 360 seconds. A normal sweep also runs the capture
+inbox and the archive first.
 
 These turns stay:
 
@@ -1517,21 +1566,37 @@ A hook needs the model for the vectors of new facts. It gives the model the same
 - The engine makes at most 60 summarizer calls each minute and 5 at a time
   (`consolidationMaxRequestsPerMinute`, `consolidationMaxConcurrency`).
 - `consolidationLookahead` (default 1) lets the digest calls of one user overlap. The host bound
-  is 1 to 8, and the engine clamps a stored value to the same range. The engine still stores the
-  sessions of that user one after another in claim order, so the stored result is the same for
-  every value. A value above 1 starts the calls for the next sessions while the engine stores the
-  current one. Those early calls pass the same `consolidationMaxRequestsPerMinute` pacing. All of
-  them share `lookahead` slots in one batch. A batch has at most `lookahead` early calls in flight,
+  is 1 to 8, and the engine clamps a stored value to the same range. A value above 1 stores what
+  a run stores that handles the sessions of a user one after another in claim order. A value of 1
+  does this only with `consolidationMaxConcurrency` set to 1. With a higher concurrency, the
+  sessions of one user run at the same time and store in no fixed order. A value above 1 starts the
+  calls for the next sessions while the engine stores the current one. Those early calls pass the
+  same `consolidationMaxRequestsPerMinute` pacing. All of them share `lookahead` slots in one batch. A batch has at most `lookahead` early calls in flight,
   plus up to `consolidationMaxConcurrency` inline calls of the sessions that the engine stores.
-- With known facts on (`memoryKnownFactsEnabled` and `memoryKnownFactsK` above 0), the lookahead
-  has no effect. The batch then runs exactly as it runs with a lookahead of 1. A digest reads the
-  [known facts](#known-facts-in-a-prompt) that earlier digests of its session stored.
+  When the engine applies a session whose early call still waits for a slot, it cancels that call
+  and makes the call itself.
+- An early call reads the [known facts](#known-facts-in-a-prompt) of its session when it starts.
+  A digest of an earlier session can correct one of them. So the engine reads them again before the
+  later calls of that session, and in its store transaction. When the facts differ, it drops the
+  early result and makes the call again. It does the same when one of these reads fails. A
+  correction that commits after the last read changes nothing, because the sequential run reads the
+  facts before its call too. When the first lookup of an early call fails or gets no query vector,
+  there is no early call. The session then makes its call when the engine applies it.
+- A value above 1 can cost a few more calls, because a dropped early call is paid. So the daily cap
+  can stop the queue earlier. After a drop, the engine makes no second call when the memory gate is
+  off, a turn is erased or the stored spend is at the cap. That stored spend leaves out what the
+  batch reserved for other sessions. One log line for each batch counts the early results that the
+  engine stored and dropped. The reasons are changed facts, a failed read, the consent and an
+  erase. It counts only calls that were sent, and it leaves out a session that failed or stalled.
 - Before each early call, the engine reads the memory gate of the user again. It starts no more
   early calls for that user when the gate is off, when the read fails, when a call fails, or when
-  a session is not consolidated. An early call that is already in flight when an admin turns
-  memory off still completes, as an inline call does today.
+  a session is not consolidated. An early call reads the gate of the user and of the project before
+  it reads the facts, and again right before it sends. When the gate is off or the read fails, it
+  does not send. A call that was not sent costs nothing, and the session waits. An early call that is already in flight
+  when an admin turns memory off still completes, as an inline call does today.
 - The stall window and the item ceiling of a session open when the engine applies the session,
-  not when its call starts. The stall floor formula is unchanged.
+  not when its call starts. The stall floor formula is unchanged. A second call runs under the same
+  window and ceiling. A ceiling that ends it counts as a failure of the session.
 
 ### `memtrunk status`
 
