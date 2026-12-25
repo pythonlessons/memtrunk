@@ -233,31 +233,37 @@ async def test_one_retention_batch_reconciles_the_entities_of_each_user(db_engin
 
 
 @pytest.mark.parametrize(
-    ("dialect", "exclusive", "function"),
-    [
-        ("postgresql", False, "pg_advisory_xact_lock_shared("),
-        ("postgresql", True, "pg_advisory_xact_lock("),
-        ("sqlite", False, None),
-        ("sqlite", True, None),
-    ],
+    ("previous", "raised"),
+    [(5000, True), (60_000, False), (30_000, False), (0, False)],
+    ids=["short", "long", "equal", "no-limit"],
 )
-async def test_the_graph_lock_takes_one_key_on_postgresql_only(dialect, exclusive, function):
-    executed: list[tuple[str, dict[str, str]]] = []
+@pytest.mark.parametrize("exclusive", [False, True], ids=["shared", "exclusive"])
+async def test_the_graph_lock_of_a_user_has_a_time_limit_of_its_own_on_postgresql(
+    exclusive, previous, raised
+):
+    executed: list[tuple[str, Any]] = []
 
-    async def execute(statement: Any, params: dict[str, str]) -> None:
+    async def execute(statement: Any, params: Any = None) -> Any:
         executed.append((str(statement), params))
+        return SimpleNamespace(one=lambda: (f"{previous}ms", previous))
 
-    bind = SimpleNamespace(dialect=SimpleNamespace(name=dialect))
+    bind = SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
     session: Any = SimpleNamespace(bind=bind, execute=execute)
 
-    await graph._lock_entity_graph(session, exclusive=exclusive)
+    await graph.lock_entity_graph(session, "a", exclusive=exclusive)
 
-    if function is None:
-        assert executed == []
-        return
-    ((statement, params),) = executed
-    assert statement.startswith(f"SELECT {function}")
-    assert params == {"key": graph._GRAPH_LOCK_KEY}
+    function = "pg_advisory_xact_lock(" if exclusive else "pg_advisory_xact_lock_shared("
+    lock = 2 if raised else 1
+    assert executed[lock][0].startswith(f"SELECT {function}hashtextextended(:key, 1)")
+    assert executed[lock][1] == {"key": "memory-entity-graph:a"}
+    values = [params["value"] for _, params in executed if params and "value" in params]
+    assert values == (["30000", f"{previous}ms"] if raised else [])
+    assert len(executed) == (4 if raised else 2)
+
+
+async def test_the_graph_lock_is_nothing_on_sqlite():
+    bind = SimpleNamespace(dialect=SimpleNamespace(name="sqlite"))
+    await graph.lock_entity_graph(SimpleNamespace(bind=bind), "a", exclusive=True)  # type: ignore[arg-type]
 
 
 _GRAPH_TABLES = {"memory_entity", "memory_entity_mention", "memory_relation"}
@@ -269,13 +275,13 @@ def sql_log(db_engine, monkeypatch) -> list[str]:
     """Each SQL statement of the engine, with a marker where the code takes the graph lock."""
     log: list[str] = []
 
-    async def lock(session: AsyncSession, *, exclusive: bool = False) -> None:
+    async def lock(session: AsyncSession, user_id: str, *, exclusive: bool = False) -> None:
         log.append(_EXCLUSIVE if exclusive else _SHARED)
 
     def record(conn, cursor, statement, parameters, context, executemany) -> None:
         log.append(statement)
 
-    monkeypatch.setattr(graph, "_lock_entity_graph", lock)
+    monkeypatch.setattr(graph, "lock_entity_graph", lock)
     event.listen(db_engine.sync_engine, "before_cursor_execute", record)
     return log
 

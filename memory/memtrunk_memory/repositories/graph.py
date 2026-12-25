@@ -2,22 +2,23 @@
 MemoryEntityMention, MemoryRelation.
 
 Writes come from enrichment (entities + mentions) and the LLM-digest consolidation
-pass (relations), userId-scoped (no cross-user oracle). The delete paths remove
-mentions and relations through this module, which then reconciles the entities.
-A session erase does not delete a relation that another memory row still supports.
-``release_relations`` takes the erased rows out of its sources.
+pass (relations), userId-scoped (no cross-user oracle). Each path that deletes memory rows
+removes their mentions, and then calls ``close_delete``. It takes the deleted rows out of the
+sources of the relations. A relation with no remaining source goes. It then reconciles the
+entities.
 The reads for the /api/memory graph views live in the sibling stats.py (a separate
 repository).
 
-Lock order on PostgreSQL. One advisory lock covers the graph. ``upsert_entities`` takes it
-shared. ``release_relations``, ``delete_relations`` and ``reconcile_entities`` take it
-exclusive. A transaction holds it until it ends. Two rules prevent a deadlock, and the caller
-must obey both:
+Lock order on PostgreSQL. One advisory lock covers the graph of one user. ``upsert_entities``
+takes it shared. ``release_relations``, ``delete_relations`` and ``reconcile_entities`` take it
+exclusive. A transaction holds it until it ends. The wait for it has a time limit of its own,
+``_LOCK_WAIT_MS``. Three rules prevent a deadlock, and the caller must obey them:
 
 * After ``upsert_entities``, a writer writes only graph rows (entity, mention, relation).
-* A delete transaction deletes and updates all its other rows first. It calls
-  ``release_relations`` or ``delete_relations``, and then ``reconcile_entities``, as its last
-  steps.
+* A delete transaction deletes and updates all its other rows first. It calls ``close_delete``
+  as its last step.
+* A transaction that locks the graphs of several users takes them in the order of their ids.
+  ``close_delete`` and ``reconcile_entities`` do that.
 
 The erase lock of repositories/erase_guard.py comes before this lock.
 
@@ -36,11 +37,21 @@ existed for dead even.
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from itertools import batched
-from typing import Any, Final
+from typing import Any, Final, cast
 
-from sqlalchemy import ColumnElement, Select, delete, exists, func, select, text, update
+from sqlalchemy import (
+    ColumnElement,
+    CursorResult,
+    Select,
+    delete,
+    exists,
+    func,
+    select,
+    text,
+    update,
+)
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -51,20 +62,41 @@ from ..shared.text_scrub import is_only_redaction
 from .id_sets import id_select, list_pages, naming
 
 _ID_CHUNK = 500  # asyncpg limits the bind parameters of one statement
-# One key for all users, so no key order exists. A capture session key always holds a colon.
-_GRAPH_LOCK_KEY = "memory-entity-graph"
+# A capture key is "userId:sessionId", so its text can equal the text of a graph key. The graph
+# lock has a hash seed of its own, so it never shares a lock with a capture session or an erase.
+_LOCK_SEED: Final = 1
+_LOCK_WAIT_MS: Final = 30_000  # a large delete or digest write can take longer than one statement
+_READ_TIMEOUT: Final = text(
+    "SELECT current_setting('statement_timeout'), "
+    "extract(epoch FROM current_setting('statement_timeout')::interval) * 1000"
+)
+_SET_TIMEOUT: Final = text("SELECT set_config('statement_timeout', :value, true)")
 # The column default. A relation keeps the highest weight of its sources, so the weight of the
 # sources that remain after an erase is not known.
 _DEFAULT_WEIGHT: Final = 0.5
 
 
-async def _lock_entity_graph(session: AsyncSession, *, exclusive: bool = False) -> None:
-    """Lock the graph until the transaction ends. SQLite has one writer and takes no lock."""
+async def lock_entity_graph(
+    session: AsyncSession, user_id: str, *, exclusive: bool = False
+) -> None:
+    """Lock the graph of *user_id* until the transaction ends. SQLite has one writer and takes no
+    lock.
+
+    The wait counts against ``statement_timeout``, so a shorter limit is raised for this one
+    statement. A limit of 0 means no limit.
+    """
     if session.bind.dialect.name != "postgresql":
         return
+    previous, milliseconds = (await session.execute(_READ_TIMEOUT)).one()
+    if raised := 0 < milliseconds < _LOCK_WAIT_MS:
+        await session.execute(_SET_TIMEOUT, {"value": str(_LOCK_WAIT_MS)})
     function = "pg_advisory_xact_lock" if exclusive else "pg_advisory_xact_lock_shared"
-    statement = text(f"SELECT {function}(hashtextextended(:key, 0))")
-    await session.execute(statement, {"key": _GRAPH_LOCK_KEY})
+    statement = text(f"SELECT {function}(hashtextextended(:key, {_LOCK_SEED}))")
+    await session.execute(statement, {"key": f"memory-entity-graph:{user_id}"})
+    # A failed lock statement skips this. The rollback of the transaction or of the savepoint
+    # then restores the value.
+    if raised:
+        await session.execute(_SET_TIMEOUT, {"value": previous})
 
 
 async def upsert_entities(
@@ -93,7 +125,8 @@ async def upsert_entities(
 
     The shared graph lock comes before the first read. ``reconcile_entities`` then cannot
     delete an entity before this writer links its mention and commits. See the lock order
-    in the module docstring.
+    in the module docstring. New entities go in the order of their keys, so that two writers
+    of the same new names do not meet in opposite orders.
     """
     wanted: dict[str, str] = {}
     for name in names:
@@ -104,7 +137,7 @@ async def upsert_entities(
     if not wanted:
         return {}
 
-    await _lock_entity_graph(session)
+    await lock_entity_graph(session, user_id)
     rows = (
         await session.scalars(
             select(MemoryEntity).where(
@@ -122,7 +155,7 @@ async def upsert_entities(
             row.entityType = entity_type
 
     insert = pg_insert if session.bind.dialect.name == "postgresql" else sqlite_insert
-    for key, surface in wanted.items():
+    for key, surface in sorted(wanted.items()):
         if key in found:
             continue
         stmt = (
@@ -253,14 +286,15 @@ async def delete_mentions(
 
 
 async def delete_relations(
-    session: AsyncSession, *predicates: ColumnElement[bool]
+    session: AsyncSession, user_id: str, *predicates: ColumnElement[bool]
 ) -> tuple[int, set[tuple[str, int]]]:
-    """Delete the matching relations. Return the count and the (userId, entityId) endpoints.
+    """Delete the matching relations of *user_id*. Return the count and the (userId, entityId)
+    endpoints.
 
     A writer can update a relation, so the exclusive graph lock comes first.
     """
-    await _lock_entity_graph(session, exclusive=True)
-    stmt = delete(MemoryRelation).where(*predicates)
+    await lock_entity_graph(session, user_id, exclusive=True)
+    stmt = delete(MemoryRelation).where(MemoryRelation.userId == user_id, *predicates)
     returning = stmt.returning(
         MemoryRelation.userId, MemoryRelation.sourceEntityId, MemoryRelation.targetEntityId
     )
@@ -281,7 +315,7 @@ async def release_relations(
     if not gone_ids:
         return 0, set()
     # A writer can add a source to a relation, so the lock comes before the first read.
-    await _lock_entity_graph(session, exclusive=True)
+    await lock_entity_graph(session, user_id, exclusive=True)
     gone = set(gone_ids)
     owned = MemoryRelation.userId == user_id
     touched = naming(session, MemoryRelation.id, MemoryRelation.sourceMemoryIds, gone)
@@ -291,12 +325,8 @@ async def release_relations(
         session, MemoryRelation.id, MemoryRelation.sourceMemoryIds, named, MemoryRelation.tvalid
     )
     async for page in pages:
-        remaining = {relation_id: _row_ids(value) - gone for relation_id, value, _ in page}
-        statement = select(SessionMemory.id, SessionMemory.ts, SessionMemory.enrichedAt).where(
-            SessionMemory.userId == user_id,
-            SessionMemory.id.in_(id_select(session, set().union(*remaining.values()))),
-        )
-        alive = {row.id: row for row in await session.execute(statement)}
+        remaining = {relation_id: source_ids(value) - gone for relation_id, value, _ in page}
+        alive = await living_rows(session, user_id, set().union(*remaining.values()))
         kept: list[dict[str, Any]] = []
         for relation_id, _, tvalid in page:
             if not (sources := sorted(remaining[relation_id] & alive.keys())):
@@ -315,53 +345,119 @@ async def release_relations(
     if not unsupported:
         return 0, set()
     return await delete_relations(
-        session, owned, MemoryRelation.id.in_(id_select(session, unsupported))
+        session, user_id, MemoryRelation.id.in_(id_select(session, unsupported))
     )
 
 
-def _row_ids(value: Any) -> set[int]:
+async def living_rows(session: AsyncSession, user_id: str, ids: Collection[int]) -> dict[int, Any]:
+    """``(id, ts, enrichedAt)`` of the memory rows of *ids* that exist for *user_id*, by id."""
+    statement = select(SessionMemory.id, SessionMemory.ts, SessionMemory.enrichedAt).where(
+        SessionMemory.userId == user_id, SessionMemory.id.in_(id_select(session, ids))
+    )
+    return {row.id: row for row in await session.execute(statement)}
+
+
+def source_ids(value: Any) -> set[int]:
     """The entries of a stored source list that can name a row."""
     values = value if isinstance(value, list) else []
     return {i for i in values if type(i) is int and 0 < i < 2**31}
 
 
-async def reconcile_entities(session: AsyncSession, touched: Collection[tuple[str, int]]) -> None:
-    """Recount the mentions of the *touched* (userId, entityId) pairs and delete unused entities.
+async def reconcile_entities(session: AsyncSession, touched: Collection[tuple[str, int]]) -> int:
+    """Set the values of the *touched* (userId, entityId) pairs again and delete unused entities.
+
+    The values are the count of mentions, and the earliest and the latest ``ts`` of the memories
+    that mention the entity. An entity that only relations name keeps its times. The name and the
+    type stay, because no row stores which memory gave them.
 
     An entity is unused when no mention and no relation names it. A missing id is ignored.
-    The caller commits.
+    Return the count of deleted entities. The caller commits.
 
     The exclusive graph lock is a statement of its own on purpose. On PostgreSQL READ
     COMMITTED it waits for each writer and each other cleanup. The later statements take a
     new snapshot, which sees what those transactions committed.
     """
-    if not touched:
-        return
-    await _lock_entity_graph(session, exclusive=True)
     by_user: defaultdict[str, set[int]] = defaultdict(set)
     for user_id, entity_id in touched:
         by_user[user_id].add(entity_id)
+    for user_id in sorted(by_user):
+        await lock_entity_graph(session, user_id, exclusive=True)
+    deleted = 0
     mentions = (
         select(func.count())
         .where(MemoryEntityMention.entityId == MemoryEntity.id)
         .scalar_subquery()
     )
     for user_id, entity_ids in sorted(by_user.items()):
+        seen = (
+            select(SessionMemory.ts)
+            .join(MemoryEntityMention, MemoryEntityMention.memoryId == SessionMemory.id)
+            .where(MemoryEntityMention.entityId == MemoryEntity.id, SessionMemory.userId == user_id)
+        )
+        first = seen.with_only_columns(func.min(SessionMemory.ts)).scalar_subquery()
+        last = seen.with_only_columns(func.max(SessionMemory.ts)).scalar_subquery()
         # userId leads both relation indexes.
         owned_relation = exists().where(MemoryRelation.userId == user_id)
         as_source = owned_relation.where(MemoryRelation.sourceEntityId == MemoryEntity.id)
         as_target = owned_relation.where(MemoryRelation.targetEntityId == MemoryEntity.id)
         for chunk in batched(sorted(entity_ids), _ID_CHUNK):
             owned = (MemoryEntity.userId == user_id, MemoryEntity.id.in_(chunk))
-            await session.execute(update(MemoryEntity).where(*owned).values(mentionCount=mentions))
+            await session.execute(
+                update(MemoryEntity)
+                .where(*owned)
+                .values(
+                    mentionCount=mentions,
+                    firstSeenTs=func.coalesce(first, MemoryEntity.firstSeenTs),
+                    lastSeenTs=func.coalesce(last, MemoryEntity.lastSeenTs),
+                )
+            )
             unused = (MemoryEntity.mentionCount == 0, ~as_source, ~as_target)
-            await session.execute(delete(MemoryEntity).where(*owned, *unused))
+            result = await session.execute(delete(MemoryEntity).where(*owned, *unused))
+            deleted += cast(CursorResult[Any], result).rowcount or 0
+    return deleted
+
+
+async def close_delete(
+    session: AsyncSession,
+    gone: Mapping[str, Collection[int]],
+    touched: Collection[tuple[str, int]],
+) -> int:
+    """The last step of each delete of memory rows. Return the count of deleted relations.
+
+    *gone* holds the ids of the deleted rows of each user. *touched* holds the (userId, entityId)
+    pairs of the deleted mentions. The caller commits.
+
+    Most deletes touch no relation and no entity, so the look for a relation takes no lock. That
+    is safe. A relation names a row only when its writer saw the row. The digest writer is the
+    only core writer of relations (``ingestion/consolidation.py`` ``_ingest_graph``), and it
+    writes them in the transaction that inserts the digest row. So a delete that saw the row
+    also sees the relation. A later writer, such as an extension, must hold the shared erase lock
+    and check its sources, and each delete of a digest row holds that lock exclusive.
+    """
+    pending = set(touched)
+    users = {user_id for user_id, _ in pending}
+    for user_id, ids in gone.items():
+        if user_id not in users and ids:
+            found = naming(session, MemoryRelation.id, MemoryRelation.sourceMemoryIds, ids)
+            found = found.where(MemoryRelation.userId == user_id).limit(1)
+            if await session.scalar(found) is not None:
+                users.add(user_id)
+    for user_id in sorted(users):
+        await lock_entity_graph(session, user_id, exclusive=True)
+    removed = 0
+    for user_id in sorted(users):
+        count, endpoints = await release_relations(session, user_id, gone.get(user_id, ()))
+        removed += count
+        pending |= endpoints
+    # After the relations, so that a deleted relation does not keep its endpoints.
+    await reconcile_entities(session, pending)
+    return removed
 
 
 async def delete_memory_mentions(
     session: AsyncSession, memory_ids: Select[Any] | Sequence[int]
 ) -> set[tuple[str, int]]:
-    """Delete the mentions of *memory_ids*. Return the pairs for ``reconcile_entities``."""
+    """Delete the mentions of *memory_ids*. Return the pairs for ``close_delete``."""
     _, touched = await delete_mentions(session, MemoryEntityMention.memoryId.in_(memory_ids))
     return touched
 
@@ -375,5 +471,9 @@ __all__ = [
     "delete_relations",
     "release_relations",
     "reconcile_entities",
+    "close_delete",
+    "lock_entity_graph",
     "delete_memory_mentions",
+    "living_rows",
+    "source_ids",
 ]

@@ -17,6 +17,7 @@ number lives in `pyproject.toml`.
 - [Project sharing](#project-sharing)
 - [Saved recall blocks and erases](#saved-recall-blocks-and-erases)
 - [Facts and sessions](#facts-and-sessions)
+  - [The entity graph](#the-entity-graph)
 - [The digest queue](#the-digest-queue)
 - [Lock files](#lock-files)
 - [Configuration](#configuration)
@@ -82,6 +83,7 @@ MEMORY_SERVICE_AUTH_TOKEN=... python -m memtrunk_memory   # serve on :8084 (MEMO
 python -m memtrunk_memory keys create --user-id U         # mint a service API key (printed once)
 python -m memtrunk_memory subagent-turn-facts purge       # dry run: plan to delete hidden turn-fact rows
 python -m memtrunk_memory subagent-turn-facts backfill    # dry run: plan to mine turn facts of old runs
+python -m memtrunk_memory entities prune                  # dry run: count graph rows that no memory supports
 docker build -t memtrunk-memory .                         # the image runs the same command
 ```
 
@@ -275,16 +277,6 @@ is 5000. Both claims stay latest in these cases:
 
 - Rows that exist before the upgrade do not change. A fact that already has sources of two sessions
   still makes an erase of one of them refuse. No prompt shows it.
-- An erase of a session changes each graph relation that names an erased row. The relation
-  keeps the sources that still exist for the user. With no such source, the relation goes. A
-  missing source does not make the erase refuse for a relation.
-  - The weight returns to the default of 0.5, because memory keeps only the highest weight of all
-    sources.
-  - A validity start becomes the time of the earliest remaining source. An empty start stays empty.
-    The creation time becomes the earliest time at which memory stored a remaining source.
-  - A closed relation stays closed, with its end and its successor.
-- A project delete and the retention sweep do not change relations yet
-  ([issue 88](https://github.com/pythonlessons/memtrunk/issues/88)).
 - A session erase takes a session of any size up to 500,000 memory rows in one call. This number
   counts the rows of the named sessions and the rows that derive from them.
 - A session erase refuses and deletes nothing in these cases:
@@ -294,6 +286,7 @@ is 5000. Both claims stay latest in these cases:
     counts a source that is already gone.
   - A row that derives from them is in another project.
   - The source list of a row or a relation that the erase reaches is not a list of memory ids.
+- [The entity graph](#the-entity-graph) says what a delete does to the graph.
 - An erase of a session with many restated facts takes long. On PostgreSQL, on a busy machine with
   random vectors, one session with 1500 restated facts took 11 seconds. A session with 4900 took 51
   seconds. Without the two vector indexes, they took 2 and 6 seconds. On SQLite, they took 1 and 3
@@ -307,6 +300,62 @@ is 5000. Both claims stay latest in these cases:
 - An erase does not undo a correction.
 - The rows of restatements grow with the number of sessions. In a synthetic SQLite test, 200
   sessions stated the same 20 facts. The store got 3980 more rows and grew by 9 MB.
+
+### The entity graph
+
+The graph holds entities, mentions and relations. A mention links an entity to a memory. A relation
+links two entities, and it lists the digests that state it.
+
+Each delete of memory rows changes the graph in the same transaction. This covers the session erase,
+the project delete, the retention sweep, the sync of a knowledge document and the purge of hidden
+rows. The user purge deletes every graph row of the user.
+
+- The mentions of the deleted rows go.
+- A relation keeps the sources that still exist for the user. With no such source, the relation
+  goes. A missing source does not make a session erase refuse for a relation.
+- A relation that loses a source gets the default weight of 0.5, because memory keeps only the
+  highest weight of all sources. A validity start becomes the time of the earliest remaining source.
+  An empty start stays empty. The creation time becomes the earliest time at which memory stored a
+  remaining source. A closed relation stays closed, with its end and its successor.
+- An entity with no mention and no relation goes.
+- A kept entity gets its mention count again. Its first and last seen times become the earliest and
+  the latest time of the memories that still mention it. An entity that only relations name keeps
+  its times.
+
+A kept entity keeps its name and its type, because no row stores which memory gave them. So both can
+come from a deleted memory. The name can differ from the text of the remaining memories in letter
+case, in spacing and in punctuation at its start or end. Case folding also treats some letters as
+equal, for example `ß` and `ss`. For a name of more than 200 characters, memory compares only the
+first 200.
+
+On PostgreSQL, one lock for each user covers the graph of that user. A delete and an entity writer
+of the same user take turns, and two users do not wait for each other. A wait for this lock can take
+30 seconds, or the statement timeout when that is longer. The enrichment writes the entities of at
+most 10 memories of one user in one transaction. When a lock, a time limit or a deadlock ends such a
+transaction, it runs again, three attempts in all. A memory that the enrichment handles while an
+erase of its user runs gets no entity.
+
+#### Remove old graph rows
+
+A delete of an earlier version could leave graph rows that no memory supports. One command counts
+them, and it deletes them only with `--delete`:
+
+```bash
+python -m memtrunk_memory entities prune [--user ID ...]
+python -m memtrunk_memory entities prune [--user ID ...] --delete
+```
+
+- It removes a relation that names memory rows of which none exists, a mention of a memory that does
+  not exist, and an entity that then has no mention and no relation.
+- A relation with one existing source stays as it is, with its source list. A relation with an empty
+  source list also stays.
+- It changes a row that a stored memory supports in one case only. An entity that loses a mention of
+  a memory that does not exist gets its count and its times again.
+- Without `--user`, it covers every user. It prints user ids and counts, never a name.
+- It can run while the service runs. It works in batches of 500 rows of one user. It skips a user
+  whose erase runs, and then it exits with code 2. Run it again for that user.
+- SQLite can give a deleted id to a new memory. An old relation that names such an id looks
+  supported, so it stays.
 
 ## The digest queue
 

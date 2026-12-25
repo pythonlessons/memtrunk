@@ -121,7 +121,7 @@ async def test_release_of_no_row_takes_no_graph_lock(
     async def locked(*_args: Any, **_kwargs: Any) -> None:
         raise AssertionError("locked")
 
-    monkeypatch.setattr(graph, "_lock_entity_graph", locked)
+    monkeypatch.setattr(graph, "lock_entity_graph", locked)
     async with get_memory_sessionmaker()() as session:
         assert await graph.release_relations(session, new_user(), []) == (0, set())
 
