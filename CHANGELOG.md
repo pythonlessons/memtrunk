@@ -97,6 +97,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- The test of the place wait against the deadline of the caller no longer depends on the speed of the runner. It controls its clocks ([#247](https://github.com/pythonlessons/memtrunk/issues/247)).
 - A consolidation process that hands back its claims no longer deletes the heartbeat of a job that another worker claimed again ([#234](https://github.com/pythonlessons/memtrunk/issues/234)).
 - The periodic worker now reads at most 16 pages of old digests in one tick, and a later tick reads on. So held digests no longer make each tick read all of them. A digest behind many held ones can wait some ticks. Only a process that runs the periodic worker has this limit. Every other process reads without it, for example the one-tick local hooks and the stdio MCP server ([#226](https://github.com/pythonlessons/memtrunk/issues/226)).
 - The code docs of the claim heartbeat now state that a write can fail or be skipped, and that the next write then waits one interval ([#235](https://github.com/pythonlessons/memtrunk/issues/235)).

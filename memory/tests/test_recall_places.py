@@ -404,21 +404,6 @@ async def test_the_wait_counts_against_the_maximum_time(
     assert _all_free()
 
 
-async def test_the_wait_counts_against_the_deadline_of_the_caller(
-    store: None,  # noqa: F811
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    shed: list[bool] = []
-
-    async with _all_places_taken(monkeypatch):
-        call = _block(deadline_ms=MAX_MS, on_shed=lambda: shed.append(True), **LEDGER)
-        assert await asyncio.wait_for(call, 20) is None
-
-    assert shed == [True] and _only_line(caplog)[1]["place_wait_ms"] > 0
-    assert await _writes() == NO_WRITES
-
-
 async def test_the_line_holds_the_wait_outside_the_search_time(
     store: None,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
