@@ -346,11 +346,10 @@ no retry is left.
 
 **The model calls count for the daily spend.** Each digest call adds its cost to the daily spend of
 the user, also when the digest fails or is discarded. So does each fact call and each procedure
-call of the stage that mines old digests. That stage makes no call for a user at
+call of the stage that mines old digests. That stage starts no group for a user at
 `dailyDigestSpendCapUsd`, or when it cannot read the spend. The digests of that user stay for a
-later run, and they do not hold back the digests of other users. There is one exception. When the
-user reaches the cap after the fact call of a digest, the digest gets no procedures. A later run
-would pay for its facts a second time.
+later run, and they do not hold back the digests of other users. At the cap, or with an unread
+spend, a group that started can still make its second call.
 
 **Text of a client program is not digested.** A client such as Claude Code sends its own user
 turns, for example helper prompts and continuation texts. The digest does not read them. The turn

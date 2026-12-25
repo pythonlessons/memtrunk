@@ -24,7 +24,14 @@ from memtrunk_memory.ingestion.consolidation_memory_gate import MemoryGateDiscar
 from memtrunk_memory.ingestion.summarizer import ExtractiveSummarizer
 from memtrunk_memory.repositories import digest_spend
 from memtrunk_memory.shared.models import SessionMemory
-from tests.erase_race_support import PROJECT, USER, Sessionmaker, add_row, allow_deep
+from tests.erase_race_support import (
+    OTHER_PROJECT,
+    PROJECT,
+    USER,
+    Sessionmaker,
+    add_row,
+    allow_deep,
+)
 from tests.held_call_support import wait_for_entry
 from tests.test_failed_digest_spend import (  # noqa: F401 (fixtures)
     ADJUDICATOR_COST,
@@ -84,17 +91,17 @@ def _serve(
 
 
 async def _digest(
-    sm: Sessionmaker, user: str = USER, *, minute: int = 0, text: str = DIGEST_TEXT
+    sm: Sessionmaker, user: str = USER, *, minute: int = 0, project: str = PROJECT
 ) -> int:
-    await allow_deep(sm, user)
+    await allow_deep(sm, user, project)
     return await add_row(
         sm,
         userId=user,
         role="summary",
         tier="episodic",
         ts=f"2020-01-01T00:{minute:02d}:00.000Z",
-        content=text,
-        project=PROJECT,
+        content=DIGEST_TEXT,
+        project=project,
     )
 
 
@@ -297,20 +304,34 @@ async def test_capped_digests_do_not_hold_back_another_user(sm, monkeypatch) -> 
     assert await _unmined(sm) == [*capped, second]
 
 
-async def test_the_procedures_of_a_mined_digest_are_not_retried_at_the_cap(
-    sm, monkeypatch
+@pytest.mark.parametrize("gate", ["capped", "unread"])
+async def test_a_group_with_paid_facts_stores_its_procedures_at_the_cap(
+    sm, monkeypatch, gate: str
 ) -> None:
-    """The facts call reaches the cap. A retry would pay for the facts a second time."""
+    """The fact call of the first group reaches the cap, or the spend cannot be read after it."""
     await _digest(sm)
+    second = await _digest(sm, minute=1, project=OTHER_PROJECT)
     server = _serve(monkeypatch)
     await api.set_memory_settings({"dailyDigestSpendCapUsd": DIGEST_COST})
+    if gate == "unread":
+        real = digest_spend.get_daily_cost
+
+        async def unread(*args: Any, **kwargs: Any) -> float:
+            if server.calls:
+                raise RuntimeError("read failed")
+            return await real(*args, **kwargs)
+
+        monkeypatch.setattr(digest_spend, "get_daily_cost", unread)
 
     await _mine(sm)
-    await _mine(sm)
 
-    assert server.calls == ["facts"]
-    assert await stored_spend(sm) == (DIGEST_COST, 1)
-    assert await _unmined(sm) == []
+    assert server.calls == ["facts", "procedures"]
+    assert await stored_spend(sm) == (DIGEST_COST + PROCEDURE_COST, 2)
+    async with sm() as session:
+        statement = select(SessionMemory).where(SessionMemory.role == "procedure")
+        rows = list(await session.scalars(statement))
+    assert [(row.project, row.content) for row in rows] == [(PROJECT, PROCEDURE)]
+    assert await _unmined(sm) == [second]
 
 
 @pytest.mark.parametrize("facts", ["failed", "extractive"])

@@ -25,7 +25,7 @@ def _today() -> str:
 
 
 async def at_daily_cap(sm: async_sessionmaker[AsyncSession], user_id: str) -> bool:
-    """Whether *user_id* may make no paid call now. A failed read counts as at the cap."""
+    """Whether *user_id* is at the daily cap. A failed read counts as at the cap."""
     try:
         spent = await digest_spend.get_daily_cost(sm, user_id=user_id, bucket_day=_today())
     except Exception as exc:  # noqa: BLE001 - err toward NOT spending

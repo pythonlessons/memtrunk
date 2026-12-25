@@ -119,7 +119,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The tests that use two slow benchmark smoke fixtures (`smoked` and `launched`) now have a time limit of 300 seconds. Before, the setup could pass the limit of 120 seconds and fail all their users.
 - The digest queue and its cost:
   - A project whose digest always fails no longer holds back the other projects of its session. It still ends in the dead state.
-  - The fact and procedure calls of the stage that mines old digests now count for the daily spend. The stage makes no call for a user at the daily cap. When the user reaches the cap between the two calls of a digest, the digest gets no procedures.
+  - The fact and procedure calls of the stage that mines old digests now count for the daily spend. The stage starts no new group of digests for a user at the daily cap.
   - A cancel during the charge of a discarded digest now releases the job. Before, the job waited until its claim ran out.
 
 ## [0.9.1] - 2026-12-23

@@ -2520,9 +2520,10 @@ async def consolidate_to_procedural(
     A group whose user or project withdrew the consent stores nothing, and its digest ids go to
     *retry*.
 
-    A group whose user is at the daily cap makes no call, and its digest ids go to *retry*. The ids
-    in *paid* do not, because a later run would pay for their facts a second time. So the digest
-    loses its procedures. Each group is charged one time for its extraction call.
+    A group whose user is at the daily cap makes no call, and its digest ids go to *retry*. A group
+    with an id in *paid* had a paid fact call, so it makes its call also at the cap and with an
+    unread spend. Else its digests would lose their procedures, or a later run would pay for their
+    facts a second time. Each group is charged one time for its extraction call.
     """
     if not digests:
         return 0
@@ -2537,9 +2538,9 @@ async def consolidate_to_procedural(
     for (user_id, project), user_digests in by_scope.items():
         digest_ids = [d["id"] for d in user_digests]
         try:
-            if await at_daily_cap(sm, user_id):
+            if not any(i in paid for i in digest_ids) and await at_daily_cap(sm, user_id):
                 if retry is not None:
-                    retry.update(i for i in digest_ids if i not in paid)
+                    retry.update(digest_ids)
                 continue
             candidates = await resolve_summarizer_for_user(sm, user_id, "procedures")
             if not candidates:
