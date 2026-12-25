@@ -336,8 +336,40 @@ is 5000. Both claims stay latest in these cases:
 
 - Rows that exist before the upgrade do not change. A fact that already has sources of two sessions
   still makes an erase of one of them refuse. No prompt shows it.
-- A graph relation that two sessions share still makes an erase refuse
-  ([issue 122](https://github.com/pythonlessons/memtrunk/issues/122)).
+- An erase of a session changes each graph relation that names an erased row. The relation
+  keeps the sources that still exist for the user. With no such source, the relation goes. A
+  missing source does not make the erase refuse for a relation.
+  - The weight returns to the default of 0.5, because memory keeps only the highest weight of all
+    sources.
+  - A validity start becomes the time of the earliest remaining source. An empty start stays empty.
+    The creation time becomes the earliest time at which memory stored a remaining source.
+  - A closed relation stays closed, with its end and its successor.
+- A project delete and the retention sweep do not change relations yet
+  ([issue 88](https://github.com/pythonlessons/memtrunk/issues/88)).
+- A session erase takes a session of any size up to 200,000 memory rows in one call. This number
+  counts the rows of the named sessions and the rows that derive from them.
+  - An erase of 200,000 rows with 10,000 relations and 5,000 restated rows took 69 seconds on a
+    busy test machine with PostgreSQL 16. The longest statement took 3.4 seconds of the 5 second
+    statement limit. The same erase took 54 seconds on SQLite. The rows had short texts and no
+    vectors. The erase holds the erase lock of the user in that time.
+  - A slower database can reach the statement limit below 200,000 rows. The erase then fails and
+    deletes nothing. `MEMORY_DB_STATEMENT_TIMEOUT_MS` sets the limit.
+- A session erase refuses and deletes nothing in these cases:
+  - The call reaches more than 200,000 memory rows.
+  - A row of the named sessions names a source that exists and that the erase does not remove.
+  - A row that only derives from them names a source that the erase does not remove. This also
+    counts a source that is already gone.
+  - A row that derives from them is in another project.
+  - The source list of a row or a relation that the erase reaches is not a list of memory ids.
+- An erase of a session with many restated facts takes long. On PostgreSQL, on a busy machine with
+  random vectors, one session with 1500 restated facts took 11 seconds. A session with 4900 took 51
+  seconds. Without the two vector indexes, they took 2 and 6 seconds. On SQLite, they took 1 and 3
+  seconds. The erase holds the erase lock of the user in that time. A worker of that user that
+  finishes then discards its result. [A restated fact](#a-restated-fact) names the work that runs
+  again.
+- PostgreSQL can end a session erase or a project delete because of a deadlock. Memory then runs it
+  again, three attempts in all. A host that calls `remove_session_memory` runs its own
+  transaction, so it must run that transaction again itself.
 - The two stages that mine old digests can still store a fact with sources of several sessions. They
   read only digests from before the current writer.
 - An erase does not undo a correction.

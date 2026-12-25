@@ -4,16 +4,20 @@ MemoryEntityMention, MemoryRelation.
 Writes come from enrichment (entities + mentions) and the LLM-digest consolidation
 pass (relations), userId-scoped (no cross-user oracle). The delete paths remove
 mentions and relations through this module, which then reconciles the entities.
+A session erase does not delete a relation that another memory row still supports.
+``release_relations`` takes the erased rows out of its sources.
 The reads for the /api/memory graph views live in the sibling stats.py (a separate
 repository).
 
 Lock order on PostgreSQL. One advisory lock covers the graph. ``upsert_entities`` takes it
-shared. ``delete_relations`` and ``reconcile_entities`` take it exclusive. A transaction
-holds it until it ends. Two rules prevent a deadlock, and the caller must obey both:
+shared. ``release_relations``, ``delete_relations`` and ``reconcile_entities`` take it
+exclusive. A transaction holds it until it ends. Two rules prevent a deadlock, and the caller
+must obey both:
 
 * After ``upsert_entities``, a writer writes only graph rows (entity, mention, relation).
 * A delete transaction deletes and updates all its other rows first. It calls
-  ``delete_relations`` and ``reconcile_entities`` as its last steps.
+  ``release_relations`` or ``delete_relations``, and then ``reconcile_entities``, as its last
+  steps.
 
 The erase lock of repositories/erase_guard.py comes before this lock.
 
@@ -34,20 +38,24 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Collection, Sequence
 from itertools import batched
-from typing import Any
+from typing import Any, Final
 
 from sqlalchemy import ColumnElement, Select, delete, exists, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..shared.models import MemoryEntity, MemoryEntityMention, MemoryRelation
+from ..shared.models import MemoryEntity, MemoryEntityMention, MemoryRelation, SessionMemory
 from ..shared.entities import normalize_entity
 from ..shared.text_scrub import is_only_redaction
+from .id_sets import id_select, list_pages, naming, plan_with_values
 
 _ID_CHUNK = 500  # asyncpg limits the bind parameters of one statement
 # One key for all users, so no key order exists. A capture session key always holds a colon.
 _GRAPH_LOCK_KEY = "memory-entity-graph"
+# The column default. A relation keeps the highest weight of its sources, so the weight of the
+# sources that remain after an erase is not known.
+_DEFAULT_WEIGHT: Final = 0.5
 
 
 async def _lock_entity_graph(session: AsyncSession, *, exclusive: bool = False) -> None:
@@ -260,6 +268,67 @@ async def delete_relations(
     return len(rows), {(user_id, end) for user_id, *ends in rows for end in ends}
 
 
+async def release_relations(
+    session: AsyncSession, user_id: str, gone_ids: Collection[int]
+) -> tuple[int, set[tuple[str, int]]]:
+    """Take *gone_ids*, ids of deleted memory rows of *user_id*, out of the relations of the user.
+
+    A relation keeps the sources that still exist for the user. With no such source, the relation
+    goes. A change keeps the state of a closed relation. It never refuses. Call it after the memory
+    rows are deleted. Return the count of deleted relations and their (userId, entityId) endpoints
+    for ``reconcile_entities``. The caller commits.
+    """
+    if not gone_ids:
+        return 0, set()
+    # A writer can add a source to a relation, so the lock comes before the first read.
+    await _lock_entity_graph(session, exclusive=True)
+    gone = set(gone_ids)
+    owned = MemoryRelation.userId == user_id
+    await plan_with_values(session)
+    touched = naming(session, MemoryRelation.id, MemoryRelation.sourceMemoryIds, gone)
+    named = (await session.scalars(touched.where(owned))).all()
+    unsupported: list[int] = []
+    pages = list_pages(
+        session, MemoryRelation.id, MemoryRelation.sourceMemoryIds, named, MemoryRelation.tvalid
+    )
+    async for page in pages:
+        remaining = {relation_id: _row_ids(value) - gone for relation_id, value, _ in page}
+        statement = select(SessionMemory.id, SessionMemory.ts, SessionMemory.enrichedAt).where(
+            SessionMemory.userId == user_id,
+            SessionMemory.id.in_(id_select(session, set().union(*remaining.values()))),
+        )
+        alive = {row.id: row for row in await session.execute(statement)}
+        kept: list[dict[str, Any]] = []
+        for relation_id, _, tvalid in page:
+            if not (sources := sorted(remaining[relation_id] & alive.keys())):
+                unsupported.append(relation_id)
+                continue
+            kept.append(
+                {
+                    "id": relation_id,
+                    "sourceMemoryIds": sources,
+                    "weight": _DEFAULT_WEIGHT,
+                    "tvalid": None if tvalid is None else min(alive[i].ts for i in sources),
+                    "createdAt": min(alive[i].enrichedAt for i in sources),
+                }
+            )
+        # An empty list must not reach ``execute``. SQLAlchemy 2 does not promise to send no
+        # statement for it.
+        if kept:
+            await session.execute(update(MemoryRelation), kept)
+    if not unsupported:
+        return 0, set()
+    return await delete_relations(
+        session, owned, MemoryRelation.id.in_(id_select(session, unsupported))
+    )
+
+
+def _row_ids(value: Any) -> set[int]:
+    """The entries of a stored source list that can name a row."""
+    values = value if isinstance(value, list) else []
+    return {i for i in values if type(i) is int and 0 < i < 2**31}
+
+
 async def reconcile_entities(session: AsyncSession, touched: Collection[tuple[str, int]]) -> None:
     """Recount the mentions of the *touched* (userId, entityId) pairs and delete unused entities.
 
@@ -308,6 +377,7 @@ __all__ = [
     "supersede_relation",
     "delete_mentions",
     "delete_relations",
+    "release_relations",
     "reconcile_entities",
     "delete_memory_mentions",
 ]

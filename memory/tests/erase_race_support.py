@@ -536,7 +536,7 @@ async def waits_for_a_lock(sm: Sessionmaker, task: asyncio.Task[Any]) -> bool:
 
 # A point inside each erase transaction, after its first statement.
 _INSIDE_ERASE = {
-    "session": (session_erasure, "_closure"),
+    "session": (session_erasure, "closure"),
     "project": (admin_projects, "delete_memory_labels_for_project"),
     "purge": (purge, "lock_for_erase"),
 }
