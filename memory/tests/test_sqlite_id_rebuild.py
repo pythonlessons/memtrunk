@@ -185,7 +185,7 @@ def test_the_id_column_census_finds_the_columns() -> None:
     assert len(_ID_COLUMNS) == 29
 
 
-@pytest.mark.parametrize(("table", "column"), _ID_COLUMNS, ids=".".join)
+@pytest.mark.parametrize(("table", "column"), _ID_COLUMNS, ids=[".".join(c) for c in _ID_COLUMNS])
 def test_the_sequence_starts_above_an_id_that_only_a_reference_names(
     old_file, table: str, column: str
 ) -> None:

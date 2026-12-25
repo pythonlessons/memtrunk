@@ -23,7 +23,8 @@ runs. It checks its sources before it writes (see repositories/erase_guard.py). 
 the erase lock of the user first. So a writer that committed before the lock of a later batch is in
 reach of that batch, and a writer after it finds no source. The chunks, concepts and entity
 mentions of a memory go in the transaction of its batch. A drain that stops part-way can leave other
-derived rows, and the re-run removes them by ``userId``.
+derived rows, and the re-run removes them by ``userId``. One table drains before the sources and
+again after them: the tool excerpts, because the erasure provider can delete them.
 
 An add-on stores rows from three source tables: the capture turns, the memories and the injection
 events. The transaction that deletes the last rows of one of them first calls ``erase_user`` of the

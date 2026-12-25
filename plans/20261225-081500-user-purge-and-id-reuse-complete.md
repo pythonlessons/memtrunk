@@ -26,7 +26,7 @@ Test gate: targeted (the files below), full suite left to the CI of the pull req
 
 ## Measured rebuild times
 
-The test machine was busy, so each number is an upper bound.
+The test machine was busy, and the times change with the load.
 
 | Rows | Vectors | File | Time |
 |---|---|---|---|
@@ -50,7 +50,7 @@ The review measured 3.0 to 3.7 s for a file of 8 MB on a busier machine. So the 
 ## Review
 
 - The first review asked for a revision. It attacked the rebuild with a file of release 0.8.0, a kill at 10 points in the work, five processes at once, a full disk and a read-only file. No attack lost data.
-- It found a count of 0 in the report of a purge, a wrong statement about disk space, two missing test cases and five small points. All are fixed. Three comments about old ids follow in the pull request for the entity issues.
+- It found a count of 0 in the report of a purge, a wrong statement about disk space, two missing test cases and five small points. All are fixed. Five comments about old ids follow in the pull request for the entity issues.
 
 Revision cycles: 1
 
