@@ -85,6 +85,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `memoryLiveSessionsSameProject` lists only live activity in the project of the request, and `memoryLiveSessionsShortPath` shows only the last part of a workspace path.
 - The embedder `/healthz` answer has the new field `embedderState`: `loaded`, `loading`, `failed` or `disabled`. The other fields do not change. The embedder service version is 1.13.0.
 - The scale benchmark waits up to 120 seconds while the embedder service loads its model or tries a failed load again.
+- The embedder outage alert now says `A model load still runs.` when the embedder reports `loading`. A long first load gives no answer, so the alert treats it as an outage. See [A long first load](embedder/README.md#a-long-first-load).
 
 ### Fixed
 
