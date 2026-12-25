@@ -120,6 +120,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A log call on a worker thread now hands the entry to the event loop of each `/logs/stream` reader with a thread-safe call. A closed loop or a full queue does not break the log call.
 - A digest that fails or waits for a retry now adds the spend of its model calls to the daily spend caps. This covers a stall, the time limit of a session, a cancel, a refused reply and a server error. Before, these calls did not count, so a user could pass a cap. If the cost of a call is unknown, the charge is at least the estimate of the digest, not the sum of all calls. A call that never got a connection to the server counts as zero.
 - A write that rolls back now keeps the spend of its duplicate check call. This covers a digest, the facts of an agent report, the turn facts of a subagent and the fact mining of digests. Before, the rollback could remove this spend.
+- The scrub also finds a secret after an escaped line break or tab.
+- The scrub also hides a PGP private key block.
 - The tests that use two slow benchmark smoke fixtures (`smoked` and `launched`) now have a time limit of 300 seconds. Before, the setup could pass the limit of 120 seconds and fail all their users.
 - A slow first model load no longer fails the first `docker compose up`. The healthcheck of `memtrunk-embedder` now has a `start_period` of 600 seconds, not 120. A failed load that leaves the embedder unhealthy is now reported later, after about 11 minutes and not about 3. See [Docker Compose](docs/self-hosting.md#docker-compose).
 

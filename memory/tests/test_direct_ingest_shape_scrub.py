@@ -232,3 +232,17 @@ async def test_a_scrub_failure_stores_nothing(db_engine, monkeypatch: pytest.Mon
     with pytest.raises(MemoryError):
         await execute_service_ingest(_request([{"role": "user", "content": "hello"}]))
     assert await _inbox() == []
+
+
+async def test_a_json_text_in_a_turn_is_masked_behind_an_escaped_break(db_engine) -> None:
+    token = "gh" + "p_" + "a1B2" * 9
+    output = f"line one\n{PREFIXED_KEY}\t{token}\r\n{PASSWORD_LINE}\n{AKIA}\nlast line"
+    text = json.dumps({"stdout": output})
+    tool_uses = [{"name": "Bash", "result": text}]
+    await execute_service_ingest(
+        _request([{"role": "assistant", "content": text, "tool_uses": tool_uses}])
+    )
+    (row,) = await _inbox()
+    masked = f"line one\n{REDACTED}\t{REDACTED}\r\nPASSWORD={REDACTED}\n{REDACTED}\nlast line"
+    assert json.loads(row.content) == {"stdout": masked}
+    assert json.loads(json.loads(row.toolUses)[0]["result"]) == {"stdout": masked}
