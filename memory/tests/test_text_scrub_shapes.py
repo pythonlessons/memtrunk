@@ -549,16 +549,21 @@ def test_the_documented_gaps_stay_gaps() -> None:
 
 Builder = Callable[[int], str]
 
+SCRUB_SMALL_SECONDS = 0.03
+
 
 def assert_scales_linearly(
     build: Builder, count: int, scrub: Callable[[str], object] = scrub_for_storage
 ) -> None:
     """Fail when the time of *scrub* grows much faster than the size of its input.
 
-    *count* is the large size and ``count // cpu_ratio.SCALE`` the small one. The rule, and the
-    growth of an input that is too short to time, are in ``tests._cpu_ratio``.
+    *count* is the first large size and ``count // cpu_ratio.SCALE`` the first small one. The
+    input grows until a small run takes ``SCRUB_SMALL_SECONDS``, because a short input can hide a
+    quadratic part behind the linear part. The rule and the limits of that growth are in
+    ``tests._cpu_ratio``.
     """
-    cpu_ratio.assert_grows_linearly(build, count // cpu_ratio.SCALE, scrub)
+    size = count // cpu_ratio.SCALE
+    cpu_ratio.assert_grows_linearly(build, size, scrub, wanted=SCRUB_SMALL_SECONDS)
 
 
 WIDENED_CASES = [
@@ -652,6 +657,35 @@ ADVERSARIAL = [
 def test_adversarial_input_scales_linearly(build: Builder, count: int) -> None:
     assert len(build(count)) >= 50_000
     assert_scales_linearly(build, count)
+
+
+def _scrub_and_search_from(trigger: str) -> Callable[[str], object]:
+    """The real scrub, plus one search of the rest of the text for each second *trigger*."""
+    pattern = re.compile(re.escape(trigger))
+
+    def scrub(text: str) -> None:
+        scrub_for_storage(text)
+        for index, match in enumerate(pattern.finditer(text)):
+            if not index % 2:
+                text.find("\x00", match.end())
+
+    return scrub
+
+
+@pytest.mark.parametrize(
+    ("case", "trigger"),
+    [
+        ("jwt-near-miss", "eyJ"),
+        ("vendor-prefix-repeated", "ghp_"),
+        ("pem-header-repeated", "-----BEGIN"),
+    ],
+)
+def test_the_scaling_guard_fails_for_a_scrub_that_is_quadratic_in_one_part(
+    case: str, trigger: str
+) -> None:
+    build, count = next(param.values for param in ADVERSARIAL if param.id == case)
+    with pytest.raises(AssertionError, match="ratio"):
+        assert_scales_linearly(build, count, _scrub_and_search_from(trigger))
 
 
 def _quadratic_scrub(text: str) -> str:

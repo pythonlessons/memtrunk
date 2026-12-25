@@ -256,8 +256,8 @@ def _classify_all(contents: list[list[dict[str, str]]]) -> list[Any]:
 
 def _assert_linear(work: Callable[[Any], object], build: Callable[[int], Any], size: int) -> None:
     """Fail when the CPU time of *work* grows much faster than its input, from *size* up."""
-    # A rescan from each tag or block, or a backtrack over a run, takes at least 10^8 steps at
-    # four times *size*. It cannot stay under the floor, so a faster work needs no longer input.
+    # A rescan from each tag or block, or a backtrack over a run, takes at least 8 * 10^8 steps
+    # at four times *size*. It cannot stay under the floor, so faster work needs no longer input.
     cpu_ratio.assert_grows_linearly(build, size, work, fast_is_linear=True)
 
 

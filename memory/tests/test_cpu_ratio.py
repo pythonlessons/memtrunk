@@ -7,6 +7,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable
 from dataclasses import dataclass
+from types import SimpleNamespace
 
 import pytest
 
@@ -17,6 +18,10 @@ LINEAR = (4.0, 4.0)
 QUADRATIC = (4.0, 16.0)
 TOO_SHORT = cpu_ratio.FLOOR_SEC / 10
 MODEL_RUN = 0.03
+CAP = 1_000_000
+LOWEST = cpu_ratio.FAST_MIN_SIZE
+# Taken at import, before the fixture below puts the fixed times in its place.
+CPU_SECONDS = cpu_ratio._cpu_seconds
 
 
 @pytest.fixture(autouse=True)
@@ -128,20 +133,75 @@ def test_work_that_stays_too_short_to_time_fails_with_its_largest_size() -> None
 
 def test_fast_is_linear_ends_the_check_after_one_short_large_run() -> None:
     work, sizes = _cost_per_size(TOO_SHORT, power=0)
-    assert cpu_ratio.measure(lambda size: size, 1, work, fast_is_linear=True).linear
-    assert sizes == [cpu_ratio.SCALE]
+    assert cpu_ratio.measure(lambda size: size, LOWEST, work, fast_is_linear=True).linear
+    assert sizes == [LOWEST * cpu_ratio.SCALE]
 
 
 def test_fast_is_linear_does_not_trust_one_slow_first_run() -> None:
     times = iter([1.0, TOO_SHORT])
-    growth = cpu_ratio.measure(lambda size: size, 1, lambda _: next(times), fast_is_linear=True)
+    growth = cpu_ratio.measure(
+        lambda size: size, LOWEST, lambda _: next(times), fast_is_linear=True
+    )
     assert (growth.large, growth.linear) == (TOO_SHORT, True)
 
 
 def test_fast_is_linear_still_measures_a_large_run_over_the_floor() -> None:
-    work, _ = _cost_per_size(cpu_ratio.FLOOR_SEC / 8, power=2)
-    growth = cpu_ratio.measure(lambda size: size, 1, work, fast_is_linear=True)
-    assert (growth.size, growth.ratio) == (4, 4.0)
+    work, _ = _cost_per_size(cpu_ratio.FLOOR_SEC / 8 / LOWEST**2, power=2)
+    growth = cpu_ratio.measure(lambda size: size, LOWEST, work, fast_is_linear=True)
+    assert (growth.size, growth.ratio) == (4 * LOWEST, 4.0)
+
+
+def test_fast_is_linear_does_not_count_under_the_lowest_size() -> None:
+    work, _ = _cost_per_size(cpu_ratio.FLOOR_SEC / 8 / LOWEST)
+    growth = cpu_ratio.measure(lambda size: size, LOWEST - 1, work, fast_is_linear=True)
+    assert (growth.size, growth.ratio) == (16 * (LOWEST - 1), 1.0)
+
+
+def test_a_small_run_under_2_ms_is_too_short() -> None:
+    work, _ = _cost_per_size(0.0003)
+    assert cpu_ratio.measure(lambda size: size, 1, work).size == 8
+
+
+@pytest.mark.parametrize(("power", "large"), [(1, 4.0), (2, 16.0)], ids=["linear", "quadratic"])
+def test_a_str_input_stops_at_the_upper_size_and_a_run_gets_more_calls(
+    power: int, large: float
+) -> None:
+    work, sizes = _cost_per_size(0.25, power=power)
+    growth = cpu_ratio.measure(
+        lambda size: "a" * size, CAP // 4, lambda text: work(len(text) / CAP), wanted=1.0
+    )
+    assert growth == cpu_ratio.Growth(CAP, 4.0, large, large / 4.0, calls=4)
+    assert max(sizes) == cpu_ratio.SCALE
+    assert sizes.count(cpu_ratio.SCALE) == 4 * cpu_ratio.ROUNDS
+    assert "at size 4000000 with 4 calls in each run, ratio" in str(growth)
+
+
+def test_a_str_input_too_short_to_time_at_the_upper_size_fails() -> None:
+    work, sizes = _cost_per_size(1.0 / cpu_ratio.MAX_CALLS / 2, power=0)
+    with pytest.raises(AssertionError, match=f"cannot get long enough: .* at size {CAP},"):
+        cpu_ratio.measure(
+            lambda size: "a" * size, CAP // 2, lambda text: work(len(text)), wanted=1.0
+        )
+    assert max(sizes) == CAP
+
+
+def test_a_call_at_the_hang_ceiling_ends_a_run_of_many_calls() -> None:
+    times = {CAP: 0.25, CAP * cpu_ratio.SCALE: cpu_ratio.HANG_CEILING_SEC}
+    sizes: list[int] = []
+
+    def work(text: str) -> float:
+        sizes.append(len(text))
+        return times[len(text)]
+
+    growth = cpu_ratio.measure(lambda size: "a" * size, CAP, work, wanted=1.0)
+    assert (growth.large, growth.linear) == (cpu_ratio.HANG_CEILING_SEC, False)
+    assert sizes.count(CAP * cpu_ratio.SCALE) == 1
+
+
+def test_the_clock_is_the_cpu_time_of_the_thread(monkeypatch: pytest.MonkeyPatch) -> None:
+    times = iter([1.0, 3.5])
+    monkeypatch.setattr(cpu_ratio, "time", SimpleNamespace(thread_time=lambda: next(times)))
+    assert CPU_SECONDS(lambda: None) == 2.5
 
 
 def test_the_failure_message_holds_the_times_and_the_ratio() -> None:
@@ -155,6 +215,12 @@ def test_the_scrub_helper_takes_the_large_size() -> None:
     work, sizes = _cost_per_size(1.0)
     shapes.assert_scales_linearly(lambda size: "a" * size, 8, lambda text: work(len(text)))
     assert set(sizes) == {2, 8}
+
+
+def test_the_scrub_helper_grows_its_input_until_a_small_run_takes_30_ms() -> None:
+    work, sizes = _cost_per_size(0.001)
+    shapes.assert_scales_linearly(lambda size: "a" * size, 8, lambda text: work(len(text)))
+    assert sorted(set(sizes)) == [2, 4, 8, 16, 32, 128]
 
 
 def test_the_scrub_helper_fails_for_quadratic_work() -> None:

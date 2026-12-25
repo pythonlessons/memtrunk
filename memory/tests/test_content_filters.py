@@ -825,8 +825,9 @@ def test_strip_injected_context_system_notification_header_stops_at_a_newline():
 # of the text from every unclosed opening tag, so the time would grow with the square of the size.
 # Each check compares the CPU time of a small and a large input. No wall-clock bound is used.
 #
-# Each call sets ``fast_is_linear``: on 200,000 characters, a rescan from each opening tag, or a
-# backtrack over a run, takes at least 10^8 character steps and cannot stay under the floor.
+# Each call sets ``fast_is_linear``: on 200,000 characters, a rescan from each opening tag, one
+# at least each 25 characters, or a backtrack over a run takes at least 8 * 10^8 character steps.
+# That work cannot stay under the floor.
 
 _SMALL_SIZE = 50_000
 _LARGE_SIZE = _SMALL_SIZE * cpu_ratio.SCALE
