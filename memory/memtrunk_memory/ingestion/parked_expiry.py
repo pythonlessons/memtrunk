@@ -20,8 +20,8 @@ The budget of one sweep can end before each user had a turn. So the users wait i
 process keeps (``_line``). The sweep takes the users by the number of the sweep in which they
 started to wait, then by their oldest due turn (``_UserTurns.oldest_ts``). So a new user joins at
 the end. A user leaves the line when the sweep takes it, also when a read or a delete of it then
-fails. In the first sweep of a process the order is random, so restarts do not give the same users
-each sweep.
+fails. The first sweep of a process that takes a user orders the line at random, so restarts do not
+give the same users each sweep.
 
 A user in a line of N users is taken within ceil(N / min(m, 5)) sweeps. This holds when each of
 those sweeps takes at least m users from the line, m at least 1, and its first read finds the user.
@@ -73,7 +73,7 @@ _USER_BATCHES: Final = 10
 _USER_SECONDS: Final = 10.0
 # By due user: the number of the sweep in which it started to wait. A restart forgets it.
 _waiting: dict[str, int] = {}
-# True until this process ordered its first line.
+# True until the first user of this process left the line.
 _restarted = True
 _random = random.Random()
 
@@ -174,7 +174,6 @@ def _due(old: Sequence[parked_turns.OldTurns], cutoff_of: CutoffOf) -> list[_Use
 def _line(users: list[_UserTurns], *, complete: bool) -> deque[_UserTurns]:
     """*users* in the order of the sweep. A user that is new in the line gets the number of this
     sweep. With *complete* the read left out no user, so a user that is not in *users* leaves."""
-    global _restarted
     number = max(_waiting.values(), default=0) + 1
     due = {work.user_id for work in users}
     if complete:
@@ -183,7 +182,6 @@ def _line(users: list[_UserTurns], *, complete: bool) -> deque[_UserTurns]:
     for user_id in due:
         _waiting.setdefault(user_id, number)
     at_random = _restarted
-    _restarted = at_random and not users
 
     def rank(work: _UserTurns) -> tuple[int, float, str, str]:
         chance = _random.random() if at_random else 0.0
@@ -345,6 +343,7 @@ async def expire_parked_turns(
     batch, and *deadline* is the end of its time. The first error of a failed read or delete is
     raised after the work of the other users.
     """
+    global _restarted
     if latest_cutoff_iso is None:
         _waiting.clear()
         return 0, True
@@ -370,6 +369,7 @@ async def expire_parked_turns(
         if work.pairs is None:
             # The reads had ended, so a user with turns that no read placed keeps its number.
             if not (work.loose and reads.ended):
+                _restarted = False
                 _waiting.pop(work.user_id, None)
                 await _place(reads, work, cutoff_of)
             try:

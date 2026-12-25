@@ -546,9 +546,9 @@ starts no more of them. A user that waits for such a read keeps its number.
 
 **The bound.** Take a line of N users, and sweeps that each take at least m users from it, with m at
 least 1. The first read of each of these sweeps must find the user. Then a sweep takes the user
-within ceil(N / min(m, 5)) sweeps. The service keeps the line in memory only. In the first sweep of
-a process the order is random. With a restart before each sweep there is no fixed bound, but each
-user has the same chance for each place.
+within ceil(N / min(m, 5)) sweeps. The service keeps the line in memory only. The first sweep of a
+process that takes a user orders the line at random. With a restart before each sweep there is no
+fixed bound, but each user has the same chance for each place.
 
 These turns stay:
 
