@@ -13,7 +13,7 @@ The test now controls its clocks. The deadline of the caller passes only after t
 **All Files Created/Modified:**
 
 - `memory/tests/test_recall_places_deadline.py` (new)
-- `memory/tests/test_recall_places.py` (581 to 566 lines)
+- `memory/tests/test_recall_places.py` (581 to 544 lines after the merge with PR 246)
 - `CHANGELOG.md`
 
 **Test Coverage:**
@@ -33,11 +33,12 @@ Test gate: targeted (2 tests), full suite left to the MR pipeline
 **Notes:**
 
 - The 20 s guards of the test still limit a very slow runner.
-- PR 246 removes the test next to this one. The PR that merges second can need a small conflict fix.
+- PR 246 merged during this run. It removed the test next to this one, so the sync had one mechanical conflict.
+- The resolution keeps both removals and removes `MAX_MS`, which has no user after them. This resolves issue 249.
+- A second full review of the merged tree is APPROVED. The `CHECK:` command plus `test_recall_places_time.py` passed with 76 tests.
 - The first full pipeline failed in one job, `memory (py3.12)`. One test failed: `test_an_erase_over_several_batches_takes_each_turn[session]`.
 - That test counts with a real time limit. The log showed a `TimeoutError`. This task does not touch that code. It passed for Python 3.13 and 3.14.
 - A new commit starts a new pipeline. The run merges only when every check of that pipeline passes.
-- PR 246 had failed CI jobs when this run started. The log showed the repository hygiene guard. This task does not change that branch.
 
 **Follow-ups:**
 
