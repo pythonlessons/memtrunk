@@ -1,0 +1,46 @@
+## Plan Complete: Make the caller deadline test of a waiting recall independent of the runner
+
+The test now controls its clocks. The deadline of the caller passes only after the recall waits for a place. Production code does not change.
+
+**Issue:** https://github.com/pythonlessons/memtrunk/issues/247
+**PR:** https://github.com/pythonlessons/memtrunk/pull/248
+**Autonomy:** L3 (unattended policy on, CLAUDE.md:20)
+
+**Phases Completed:** 1 of 1
+
+1. Phase 1: Control the clocks of the caller deadline test. The review verdict is APPROVED.
+
+**All Files Created/Modified:**
+
+- `memory/tests/test_recall_places_deadline.py` (new)
+- `memory/tests/test_recall_places.py` (581 to 566 lines)
+- `CHANGELOG.md`
+
+**Test Coverage:**
+
+- Tests moved and rewritten: 1.
+- The phase `CHECK:` command passed on the final tree with 76 tests.
+- `ruff check`, `ruff format --check` on the two test files and `mypy` passed.
+- A mutant that ignores the caller deadline makes the new test fail.
+- A second mutant, where the place wait ignores the cancel from the deadline, also makes it fail.
+- With a delay of 1.2 s or 15 s before the wait, the old test fails and the new test passes.
+
+Test gate: targeted (2 tests), full suite left to the MR pipeline
+
+- `memory/tests/test_recall_places.py` (changed file, also named by the issue)
+- `memory/tests/test_recall_places_deadline.py` (new file)
+
+**Notes:**
+
+- The 20 s guards of the test still limit a very slow runner.
+- PR 246 removes the test next to this one. The PR that merges second can need a small conflict fix.
+- PR 246 had failed CI jobs when this run started. The log showed the repository hygiene guard. This task does not change that branch.
+
+**Follow-ups:**
+
+| Title | Type | Risk | Autonomy | Evidence (`path:line`) | Dedupe key | Issue |
+|---|---|---|---|---|---|---|
+| Remove the unused MAX_MS constant of the recall places test | debt | LOW | guarded | memory/tests/test_recall_places.py:58 | ghcp-dedupe-1c73fb0fb06e | https://github.com/pythonlessons/memtrunk/issues/249 |
+| Check that a search after a place wait gets only the remaining caller time | debt | LOW | guarded | memory/tests/test_recall_places_deadline.py:47 | ghcp-dedupe-84071dc098c9 | https://github.com/pythonlessons/memtrunk/issues/250 |
+
+**Knowledge base:** no update is needed. The project has no knowledge-base folder.

@@ -41,3 +41,9 @@ The test uses a caller deadline of 1000 ms with real clocks. On a slow runner th
 **Risks/Followups**
 
 - The other tests in `memory/tests/test_recall_places.py` can use real time limits too. This task does not change them.
+
+## Phase outcome
+
+- Phase 1: APPROVED. The full review was also the final review of the task.
+- Files: the two test files and `CHANGELOG.md`.
+- Open issues: none. Two follow-ups are issues 249 and 250.
