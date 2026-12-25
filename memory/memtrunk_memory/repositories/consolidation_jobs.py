@@ -519,9 +519,9 @@ def _stale_claimed_predicate(
 
     Scoped to the CURRENT claim by ``heartbeatAt >= claimedAt``, which is load-bearing, not
     defensive: a progress row is keyed by job and NOTHING deletes it when a claim merely
-    ENDS (``complete()``, ``fail()`` and ``release()`` all leave it; only the reaper below
-    and :func:`prune_progress_for_settled_jobs` remove one), so a job that was claimed,
-    heartbeated, released and re-claimed still carries the previous claim's row. Judging the
+    ENDS (``complete()``, ``fail()`` and ``release()`` all leave it; the reaper,
+    ``release_claimed_by`` and :func:`prune_progress_for_settled_jobs` remove one), so a job
+    that was claimed, heartbeated, released and re-claimed still carries that row. Judging the
     new claim by that leftover reclaims it immediately — including when its own worker never
     heartbeats at all (an old blue-green colour mid-deploy) — which hands the same session
     to a second worker while the first is still digesting it: the double-claim /

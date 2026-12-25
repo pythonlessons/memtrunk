@@ -100,9 +100,9 @@ async def minable_digests(
     because mined digests leave the read. A call that ends at the page bound stores the last digest
     that it read. A call that finds no more digests goes back to the oldest one. A failed
     memory-off lookup keeps the position. Without *bounded*, the call starts at the oldest digest,
-    has no page bound and does not use the position. Only the periodic worker passes *bounded*.
-    Every other process runs without it. That includes the one-tick local hooks.
-    The stdio MCP server also runs without it. It runs many ticks.
+    has no page bound and does not use the position. Only a process that runs the periodic worker
+    passes *bounded*. Every other process runs without it, for example the one-tick local hooks
+    and the stdio MCP server.
     """
     global _resume_after
     batch: list[dict[str, Any]] = []
