@@ -18,7 +18,7 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
-from sqlalchemy import delete, select, update
+from sqlalchemy import select, update
 
 from memtrunk_memory.clients.embedder_client import reset_models_for_testing
 from memtrunk_memory.ingestion import consolidation
@@ -814,23 +814,13 @@ def _plain(project: str | None, **fields: Any) -> SessionMemory:
     return SessionMemory(**values)
 
 
-async def test_sqlite_hands_out_the_id_of_the_highest_deleted_row_again(db_engine):
-    """This is the hazard that a run row for a report id has to survive."""
-    await _store_rows(_plain(None), _plain(None))
-    (last,) = await _store_rows(_plain(None))
-    async with get_memory_sessionmaker()() as session, session.begin():
-        await session.execute(delete(SessionMemory).where(SessionMemory.id == last))
-    (again,) = await _store_rows(_plain(None))
-    assert again == last
-
-
 @pytest.mark.parametrize("path", ["session-erasure", "project-delete", "null-project-delete"])
 async def test_a_reused_report_id_is_never_marked_done_by_a_deleted_report(
     db_engine_concurrent, path
 ):
-    """The rows of a NULL-project report are stored without a project, and the job still has one."""
-    if db_engine_concurrent.dialect.name != "sqlite":
-        pytest.skip("SQLite hands the id of the highest deleted row out again")
+    """The rows of a NULL-project report are stored without a project, and the job still has one.
+
+    A SQLite file of an older release can give the id of the deleted report to the next one."""
     project = None if path == "null-project-delete" else PROJECT
     await _store_rows(*(_plain("/other", sessionId="other") for _ in range(4)))
     turn_ids = await _store_rows(_plain(project), _plain(project))
@@ -855,10 +845,8 @@ async def test_a_reused_report_id_is_never_marked_done_by_a_deleted_report(
         return
 
     new_turns = await _store_rows(_plain(project), _plain(project))
-    (new_report,) = await _store_rows(
-        _plain(project, role="agent_reported", tier="agent_reported", content="A later report.")
-    )
-    assert new_report == report_id, "SQLite hands the id out again"
+    later = {"id": report_id, "role": "agent_reported", "tier": "agent_reported"}
+    await _store_rows(_plain(project, content="A later report.", **later))
     summarizer = _summarizer()
     assert await _run(new_turns, summarizer, agent_id="agent-2", **job) == "written"
     summarizer.complete_single_attempt.assert_awaited_once()

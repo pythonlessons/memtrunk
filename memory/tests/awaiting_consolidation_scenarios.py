@@ -101,7 +101,7 @@ async def _planned_by_the_worker() -> Counter[str]:
     cache: dict[str, tuple[Any, ...]] = {}
     planned: Counter[str] = Counter()
     for session_id in filter(None, SESSIONS):
-        job = {"userId": USER, "sessionId": session_id, "attempts": 0}
+        job = {"userId": USER, "sessionId": session_id, "project": None, "attempts": 0}
         run = await plan_job_run(
             get_memory_sessionmaker(), job, max_chunks=10, gate_cache=cache, triggers=now
         )

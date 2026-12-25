@@ -350,6 +350,14 @@ async def unmined_digests(sm: Sessionmaker) -> int:
         return await session.scalar(statement) or 0
 
 
+async def wait_for_entry(entered: asyncio.Event, running: asyncio.Task[Any]) -> None:
+    """Wait for *entered*. Fail when the worker ends first, so that no test hangs."""
+    waiter = asyncio.create_task(entered.wait())
+    await asyncio.wait({running, waiter}, return_when=asyncio.FIRST_COMPLETED)
+    waiter.cancel()
+    assert entered.is_set(), f"the worker ended before the awaited step: {running}"
+
+
 def hold_after_the_commit(
     monkeypatch: pytest.MonkeyPatch, then: Callable[[], None] | None = None
 ) -> tuple[asyncio.Event, asyncio.Event]:

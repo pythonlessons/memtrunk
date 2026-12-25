@@ -959,6 +959,7 @@ class SessionMemory(MemoryBase):
         # The fetch_embedding_stale predicate pair (embeddingModel,
         # embedNextAttemptAt) was previously unindexed.
         Index("ix_session_memory_embed_pending", "embeddingModel", "embedNextAttemptAt"),
+        {"sqlite_autoincrement": True},
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -1064,10 +1065,10 @@ class SessionMemoryArchive(MemoryBase):
     went. The archive never feeds recall, injection or consolidation. It keeps the verbatim text
     only for an owner whose session-content consent held at archive time. For any other owner
     ``contentZ``, ``codec`` and ``rawBytes`` are all NULL, and the row holds ids and metadata
-    only. ``memoryId`` is the id the live row had. It is not the key, because a SQLite id can be
-    reused after a delete. No foreign keys (schema-wide convention), so the archive outlives the
-    capture turn named by ``sessionContentId``. The enrichment anti-join reads that column, so a
-    surviving turn is not enriched into a second live row.
+    only. ``memoryId`` is the id the live row had. It is not the key, because an older SQLite
+    file can have given one id to two rows. No foreign keys (schema-wide convention), so the
+    archive outlives the capture turn named by ``sessionContentId``. The enrichment anti-join
+    reads that column, so a surviving turn is not enriched into a second live row.
     """
 
     __tablename__ = "session_memory_archive"

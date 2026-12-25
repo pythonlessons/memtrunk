@@ -6,10 +6,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-### Added
-
-- A recall can ask for the rows of the caller only. `POST /v1/recall` takes `own_rows_only`, and the tool `memory_recall` takes the argument `own_rows_only`. The reply then holds `own_rows_only: true`, and the tool result holds `ownRowsOnly: true`. See [Project sharing](memory/README.md#project-sharing).
-
 ### Changed
 
 - `POST /v1/recall` refuses a field that it does not know, with status 422. Before, it ignored the field. Check the fields that your client sends before you update the service. See the [upgrade notes](docs/upgrading.md#upgrade-notes).
@@ -69,6 +65,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- A recall can ask for the rows of the caller only. `POST /v1/recall` takes `own_rows_only`, and the tool `memory_recall` takes the argument `own_rows_only`. The reply then holds `own_rows_only: true`, and the tool result holds `ownRowsOnly: true`. See [Project sharing](memory/README.md#project-sharing).
 - Each item of `memory_recall` has the boolean field `shared`. It is true for a row of another member of the project pool. No item names that member, and `sessionId` of such an item is `null`. A client that does not know the field can ignore it.
 - `POST /v1/admin/memories/owned` takes 1 to 200 memory ids and returns those that the actor owns now. See [Project sharing](memory/README.md#project-sharing).
 - The settings `consolidationMaxChunksPerRun` (default 12, from 0 to 100, 0 is no limit), `consolidationDeadReviveMax` (default 5, from 0 to 50, 0 turns it off) and `consolidationDeadReviveBackoffSec` (default 3600, from 60 to 86400).
@@ -95,6 +92,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- A user purge now also deletes the add-on rows that a hook stored from a turn, a memory or an injection event while the purge ran. On SQLite, a new memory no longer gets the id of a deleted memory.
+  - The purge calls `erase_user` of the erasure provider three times, so a provider must be safe to repeat. A turn, a memory or an event that arrives after the purge drained its table stays until the next purge.
+  - Each batch of memories deletes its chunks, concepts and entity mentions in the same transaction.
+  - An existing SQLite file gets a rebuilt memory table. A start does it for a database of 4 MB or less, and a larger one needs `db upgrade`. See the [upgrade notes](docs/upgrading.md#upgrade-notes).
 - On PostgreSQL an erase now reaches the saved recall blocks of each process, not only of the process that runs it. The erase stores a mark, and a process reads the marks before it sends a saved block again. A host that deletes memory rows itself calls `clear_saved_blocks_on_commit`. SQLite does not change. See [Saved recall blocks and erases](memory/README.md#saved-recall-blocks-and-erases).
   - A host that calls `run_hop` itself: on PostgreSQL, pass the `sources` object of `run_hop` to `append_hop_entry`. A hop that is saved without it makes the next request of the session drop its saved blocks and run its own recall. See the [upgrade notes](docs/upgrading.md#upgrade-notes).
 - The scale benchmark now stops with a clear error when the embedder `/healthz` answer is not a JSON object. Before, it stopped with an `AttributeError` traceback.
@@ -137,7 +138,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The scrub also finds a secret after an escaped line break or tab.
 - The scrub also hides a PGP private key block.
 - The tests that use two slow benchmark smoke fixtures (`smoked` and `launched`) now have a time limit of 300 seconds. Before, the setup could pass the limit of 120 seconds and fail all their users.
+- The digest queue and its cost:
+  - A project whose digest always fails no longer holds back the other projects of its session. It still ends in the dead state.
+  - The fact and procedure calls of the stage that mines old digests now count for the daily spend. The stage starts no new group of digests for a user at the daily cap, or when the cap of the fallback summarizer leaves the user with no model. These digests wait. Before, the stage marked them as mined at the fallback cap, with no facts and no procedures from a model.
+  - A cancel during the charge of a discarded digest now releases the job. Before, the job waited until its claim ran out.
 - A slow first model load no longer fails the first `docker compose up`. The healthcheck of `memtrunk-embedder` now has a `start_period` of 600 seconds, not 120. A failed load that leaves the embedder unhealthy is now reported later, after about 11 minutes and not about 3. See [Docker Compose](docs/self-hosting.md#docker-compose).
+- The image healthcheck of the embedder now has a start period of 600 seconds, not 120. This applies to a container that does not override the healthcheck, such as one from `docker run`. A failed load that leaves such a container unhealthy is now reported later, after about 11 minutes and not about 3.
+- A test of the reranker switch push can now fail. It checks that an empty embedder URL sends no request. Before, it also passed with a real URL.
 
 ## [0.9.1] - 2026-12-23
 

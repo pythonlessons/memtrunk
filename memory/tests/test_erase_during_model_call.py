@@ -229,9 +229,9 @@ async def _unrelated(sm: Sessionmaker, ids: list[int], **fields: Any) -> list[di
         "tier": "working",
         "content": KEPT_TEXT,
     }
-    created = [await add_row(sm, **(values | fields)) for _ in ids]
-    assert created == ids, "SQLite must give the freed ids to the new rows"
-    return [await stored(sm, memory_id) for memory_id in created]
+    for memory_id in ids:
+        await add_row(sm, id=memory_id, **(values | fields))
+    return [await stored(sm, memory_id) for memory_id in ids]
 
 
 async def _assert_unchanged(sm: Sessionmaker, before: list[dict[str, Any]]) -> None:

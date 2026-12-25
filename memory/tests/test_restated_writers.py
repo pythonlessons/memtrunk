@@ -248,7 +248,6 @@ async def test_a_row_that_took_the_id_of_the_target_stays_untouched(
     """The id is taken again after the target snapshot, with the same words, or before it, with
     other words."""
 
-    # The digest of the claim comes first, so the fact has the highest id and SQLite gives it again.
     await digest(sm, S2, TWO)
     await clear_consolidated(sm, S2)
     await say(sm, monkeypatch, S1)
@@ -257,9 +256,8 @@ async def test_a_row_that_took_the_id_of_the_target_stays_untouched(
 
     async def erase_and_reuse() -> None:
         await erase(sm, "session", session_id=S1)
-        while target not in newcomers:
-            text = ONE if read == "snapshot" else f"unrelated row {len(newcomers)}"
-            newcomers.append(await fact(sm, text, sessionId=S3, project=PROJECT))
+        text = ONE if read == "snapshot" else "unrelated row"
+        newcomers.append(await fact(sm, text, id=target, sessionId=S3, project=PROJECT))
 
     if read == "snapshot":
         adjudicate_with(monkeypatch, erase_and_reuse)

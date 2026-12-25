@@ -57,7 +57,7 @@ from tests.erase_race_support import (
     seed_turns,
 )
 from tests.erase_race_support import FACT as SHOWN_FACT
-from tests.held_call_support import hold_after_the_commit
+from tests.held_call_support import hold_after_the_commit, wait_for_entry
 from tests.settings_support import reset_settings_caches
 
 GATEWAY = "http://gateway.test"
@@ -385,7 +385,7 @@ async def mining_transaction(
     digests = await session_memory.get_unconsumed_digests(sm)
     changed = await consolidation.consolidate_episodic_to_semantic(sm, digests)
     assert changed == (1 if outcome == "commit" else 0)
-    return ADJUDICATOR_COST, 1
+    return 0.005 + ADJUDICATOR_COST, 2  # The fact call costs the floor of the meter.
 
 
 async def _digest_case(
@@ -589,7 +589,7 @@ async def test_a_cancelled_digest_charges_its_paid_chunk(sm, monkeypatch) -> Non
     returned = spend_at_each_return(sm, monkeypatch)
 
     running = asyncio.create_task(tick(sm))
-    await entered.wait()
+    await wait_for_entry(entered, running)
     running.cancel()
     with pytest.raises(asyncio.CancelledError):
         await running
@@ -837,7 +837,7 @@ async def test_a_call_ahead_that_no_job_used_is_charged(sm, monkeypatch) -> None
     install(monkeypatch, Server(digest=[_by_lane(ahead, inline=inline, early=early)]), "digest")
 
     running = asyncio.create_task(tick(sm))
-    await entered.wait()
+    await wait_for_entry(entered, running)
     running.cancel()
     with pytest.raises(asyncio.CancelledError):
         await running
@@ -861,7 +861,7 @@ async def test_every_call_ahead_that_no_job_used_is_charged(sm, monkeypatch) -> 
     install(monkeypatch, Server(digest=[_by_lane(ahead, inline=inline, early=early)]), "digest")
 
     running = asyncio.create_task(tick(sm))
-    await entered.wait()
+    await wait_for_entry(entered, running)
     running.cancel()
     with pytest.raises(asyncio.CancelledError):
         await running
@@ -977,10 +977,7 @@ async def cancel_during_the_write(
 ) -> None:
     """Run one tick and cancel it while it is held at *entered*."""
     running = asyncio.create_task(tick(sm))
-    waiter = asyncio.create_task(entered.wait())
-    await asyncio.wait({running, waiter}, return_when=asyncio.FIRST_COMPLETED)
-    waiter.cancel()
-    assert entered.is_set(), f"the tick ended before a charge write: {running}"
+    await wait_for_entry(entered, running)
     running.cancel()
     await asyncio.sleep(0)
     release.set()
@@ -1034,7 +1031,7 @@ async def test_a_deadline_after_the_commit_leaves_the_job_done(
     entered, release = hold_after_the_commit(monkeypatch, then=expire(delay))
 
     running = asyncio.create_task(tick(sm))
-    await entered.wait()
+    await wait_for_entry(entered, running)
     for _ in range(3):
         await asyncio.sleep(0)
     release.set()

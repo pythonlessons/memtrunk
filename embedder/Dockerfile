@@ -78,7 +78,8 @@ ENV HOST=0.0.0.0 \
 VOLUME ["/data"]
 EXPOSE 8082
 
-HEALTHCHECK --interval=10s --timeout=3s --start-period=120s --retries=5 \
+# The embedder loads its models before it listens, and the first start downloads them.
+HEALTHCHECK --interval=10s --timeout=3s --start-period=600s --retries=5 \
     CMD ["python", "-c", "import sys,json,urllib.request; sys.exit(0 if json.load(urllib.request.urlopen('http://127.0.0.1:8082/healthz', timeout=2)).get('embedder') else 1)"]
 
 USER app

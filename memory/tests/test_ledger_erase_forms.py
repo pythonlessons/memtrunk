@@ -421,10 +421,10 @@ async def test_a_partly_failed_purge_still_clears_the_ledgers(db_session, monkey
     await _hold_pooled()
     drain = purge_repo._drain
 
-    async def failing(sm: Any, model: Any, user_id: str, batch: int) -> int:
+    async def failing(sm: Any, model: Any, *args: Any) -> None:
         if model.__tablename__ == "memory_relation":
             raise RuntimeError("down")
-        return await drain(sm, model, user_id, batch)
+        await drain(sm, model, *args)
 
     monkeypatch.setattr(purge_repo, "_drain", failing)
 
