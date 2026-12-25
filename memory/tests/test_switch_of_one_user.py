@@ -60,6 +60,7 @@ async def test_a_recall_of_the_one_who_turned_off_gives_nothing(pool, off: str) 
         _row("theirs", user_id=ANN, session_id="s-ann", project=THEIR_PATH),
     )
     assert shown(sent(await ask(pin="bob", project=GIT))) == {"mine", "git", "theirs"}
+    assert shown(tool_text(await tool_recall(project=GIT))) == {"mine", "git", "theirs"}
     assert "theirs" in shown(sent(await ask(ANN, pin="ann", project=GIT)))
 
     await _bob_turns_off(off)
@@ -93,22 +94,28 @@ async def _around(user_id: str, project: str | None) -> set[str] | None:
 @AUTH
 @OFF
 async def test_the_entity_tools_of_the_one_who_turned_off_give_nothing(pool, off: str) -> None:
-    await note(PROJECT, "hub", "path", relations=[("hub", "path")])
-    await note(GIT, "hub", "keyed", relations=[("hub", "keyed")])
+    own = ((PROJECT, "path"), (SUB, "below"), (GIT, "keyed"))
+    for project, name in own:
+        await note(project, "hub", name, relations=[("hub", name)])
     await note(APART, "apart")
     await note(THEIR_PATH, "hub", "theirs", relations=[("hub", "theirs")], user_id=ANN)
-    assert await _listed(BOB, None) == {"hub", "path", "keyed", "apart"}
-    assert await _around(BOB, GIT) == {"hub", "path", "keyed"}
+    hidden = {"hub", "path", "below", "keyed"}
+    assert await _listed(BOB, None) == hidden | {"apart"}
+    assert await _around(BOB, None) == hidden
+    # A call that names a project reads the notes of that exact key.
+    for project, name in own:
+        assert await _listed(BOB, project) == await _around(BOB, project) == {"hub", name}
 
     await _bob_turns_off(off)
 
     assert await _listed(BOB, None) == await _listed(BOB, APART) == {"apart"}
     assert await _around(BOB, None) == set()
-    for project in (GIT, PROJECT, SUB):
+    for project, _ in own:
         assert await _listed(BOB, project) is None and await _around(BOB, project) is None
-    for project in (None, GIT, THEIR_PATH):
-        assert await _listed(ANN, project) == {"hub", "theirs"}, project
-        assert await _around(ANN, project) == {"hub", "theirs"}, project
+    theirs = {"hub", "theirs"}
+    for project, names in ((None, theirs), (THEIR_PATH, theirs), (GIT, set())):
+        assert await _listed(ANN, project) == names, project
+        assert await _around(ANN, project) == names, project
 
 
 async def _write(user_id: str, project: str) -> Any:
@@ -126,7 +133,8 @@ async def _write(user_id: str, project: str) -> Any:
 @AUTH
 @OFF
 async def test_a_direct_write_of_the_one_who_turned_off_is_refused(pool, off: str) -> None:
-    assert (await _write(BOB, PROJECT)).remembered_ids
+    for project in (GIT, PROJECT, SUB):
+        assert (await _write(BOB, project)).remembered_ids
 
     await _bob_turns_off(off)
 
