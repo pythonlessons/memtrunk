@@ -124,7 +124,7 @@ from .item_progress import (
     _ItemProgress,
     _ItemStalled,
 )
-from .mining_spend import at_daily_cap, charged_group, uncapped_digests
+from .mining_spend import at_a_cap, by_group, charged_group, uncapped_digests
 from .project_run import RunTriggers, Wait, plan_job_run
 from .spend_meter import SpendMeter, current_spend_meter, spend_meter_scope
 from .statement_timeout import apply_worker_statement_timeout as _apply_worker_statement_timeout
@@ -1879,9 +1879,11 @@ async def _process_claimed_job(
                     cost_usd=meter.charge(est, llm_served=llm_served),
                 )
             except asyncio.CancelledError:
-                # A discarded digest still holds its claim. A stored one is done and stays done.
-                with contextlib.suppress(Exception):
-                    await consolidation_jobs.release(sm, job["id"], reason="cancelled")
+                # A discarded digest still holds its claim. A stored one left it, and another
+                # worker can hold the job now.
+                if discarded is not None:
+                    with contextlib.suppress(Exception):
+                        await consolidation_jobs.release(sm, job["id"], reason="cancelled")
                 raise
         if isinstance(discarded, SourceErasedError):
             logger.info(
@@ -2409,8 +2411,8 @@ async def consolidate_episodic_to_semantic(
 
     A group whose digests or fold targets changed during a model call stores nothing. So does a
     group whose user or project withdrew the consent. Its digest ids go to *retry*, so the caller
-    leaves them for a later run. So do the ids of a group whose user is at the daily cap, which
-    makes no call.
+    leaves them for a later run. So do the ids of a group whose user is at a cap
+    (``mining_spend``), which makes no call.
 
     Each group is charged one time for its extraction call (``mining_spend``). *paid* gets the
     digest ids of each group whose model call was paid and whose result is stored.
@@ -2428,7 +2430,7 @@ async def consolidate_episodic_to_semantic(
     for (user_id, project), scope_digests in by_scope.items():
         source_ids = [d["id"] for d in scope_digests]
         try:
-            if await at_daily_cap(sm, user_id):
+            if await at_a_cap(sm, user_id, resolve_summarizer_for_user):
                 if retry is not None:
                     retry.update(source_ids)
                 continue
@@ -2520,10 +2522,10 @@ async def consolidate_to_procedural(
     A group whose user or project withdrew the consent stores nothing, and its digest ids go to
     *retry*.
 
-    A group whose user is at the daily cap makes no call, and its digest ids go to *retry*. A group
-    with an id in *paid* had a paid fact call, so it makes its call also at the cap and with an
-    unread spend. Else its digests would lose their procedures, or a later run would pay for their
-    facts a second time. Each group is charged one time for its extraction call.
+    A group whose user is at a cap (``mining_spend``) makes no call, and its digest ids go to
+    *retry*. A group with an id in *paid* had a paid fact call, so it makes its call also at a cap
+    and with an unread spend. Else its digests would lose their procedures, or a later run would
+    pay for their facts a second time. Each group is charged one time for its extraction call.
     """
     if not digests:
         return 0
@@ -2538,11 +2540,14 @@ async def consolidate_to_procedural(
     for (user_id, project), user_digests in by_scope.items():
         digest_ids = [d["id"] for d in user_digests]
         try:
-            if not any(i in paid for i in digest_ids) and await at_daily_cap(sm, user_id):
+            paid_group = any(i in paid for i in digest_ids)
+            if not paid_group and await at_a_cap(sm, user_id, resolve_summarizer_for_user):
                 if retry is not None:
                     retry.update(digest_ids)
                 continue
-            candidates = await resolve_summarizer_for_user(sm, user_id, "procedures")
+            candidates = await resolve_summarizer_for_user(
+                sm, user_id, "procedures", respect_cap=not paid_group
+            )
             if not candidates:
                 continue
             texts = [scrub_for_storage(d["content"]) for d in user_digests]
@@ -2736,19 +2741,23 @@ async def _consolidate_and_mine(sm: async_sessionmaker[AsyncSession]) -> int:
         return consolidated
     digests = enabled_digests
 
-    retry: set[int] = set()
-    paid: set[int] = set()
-    await consolidate_episodic_to_semantic(sm, digests, retry=retry, paid=paid)
-    # Neither stage consumes a digest of a skipped group, so a later run mines it again.
-    digests = [digest for digest in digests if digest["id"] not in retry]
-    await consolidate_to_procedural(sm, digests, retry=retry, paid=paid)
-    digests = [digest for digest in digests if digest["id"] not in retry]
+    mined: list[int] = []
+    # Both stages of one group before the next one, so that a user passes a cap by the calls of one
+    # group at most.
+    for group in by_group(digests):
+        retry: set[int] = set()
+        paid: set[int] = set()
+        await consolidate_episodic_to_semantic(sm, group, retry=retry, paid=paid)
+        # Neither stage consumes a digest of a skipped group, so a later run mines it again.
+        group = [digest for digest in group if digest["id"] not in retry]
+        await consolidate_to_procedural(sm, group, retry=retry, paid=paid)
+        mined += [digest["id"] for digest in group if digest["id"] not in retry]
 
     try:
         async with sm() as session:
             await stamp_consolidated(
                 session,
-                memory_ids=[d["id"] for d in digests],
+                memory_ids=mined,
                 stamp_iso=now_iso(),
                 chunk_size=_promote_chunk_size(_queue_settings()),
             )

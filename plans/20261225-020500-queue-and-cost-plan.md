@@ -18,7 +18,7 @@ Three findings about the digest queue and its cost. Each one gets a test that fa
     - **Leaves system working:** YES
     - **Acceptance criteria:**
         1. Each extraction call of the mining stage adds its cost to the daily spend one time, also when the call fails or a cancel ends it. (114)
-        2. The mining stage makes no call for a user whose daily cap is reached or whose spend cannot be read. The old digests of that user stay for a later run, and they do not hold back other users. (114)
+        2. The mining stage starts no group for a user whose daily cap is reached or whose spend cannot be read. A group that started makes its second call. The old digests of that user stay for a later run, and they do not hold back other users. (114)
         3. A cancel during the charge of a discarded digest releases the job. The test fails and does not hang when the charge never starts. (118)
         4. After a counted failure of one project, the next attempt takes another due open project of the session. (153)
         5. A success of another project does not reset the failures of the failing project. Its failures still end in the dead state, and the limit of the revives still holds. (153)

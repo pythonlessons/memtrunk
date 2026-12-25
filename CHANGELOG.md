@@ -122,7 +122,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The tests that use two slow benchmark smoke fixtures (`smoked` and `launched`) now have a time limit of 300 seconds. Before, the setup could pass the limit of 120 seconds and fail all their users.
 - The digest queue and its cost:
   - A project whose digest always fails no longer holds back the other projects of its session. It still ends in the dead state.
-  - The fact and procedure calls of the stage that mines old digests now count for the daily spend. The stage starts no new group of digests for a user at the daily cap.
+  - The fact and procedure calls of the stage that mines old digests now count for the daily spend. The stage starts no new group of digests for a user at the daily cap or at the cap of the fallback summarizer. These digests wait. Before, the stage marked them as mined at the fallback cap, with no facts and no procedures from a model.
   - A cancel during the charge of a discarded digest now releases the job. Before, the job waited until its claim ran out.
 - A slow first model load no longer fails the first `docker compose up`. The healthcheck of `memtrunk-embedder` now has a `start_period` of 600 seconds, not 120. A failed load that leaves the embedder unhealthy is now reported later, after about 11 minutes and not about 3. See [Docker Compose](docs/self-hosting.md#docker-compose).
 

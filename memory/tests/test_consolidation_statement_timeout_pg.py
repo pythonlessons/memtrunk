@@ -32,7 +32,7 @@ import pytest_asyncio
 from sqlalchemy import text
 
 from memtrunk_memory.ingestion import consolidation, mining_spend
-from memtrunk_memory.repositories import consolidation_jobs
+from memtrunk_memory.repositories import consolidation_jobs, parked_turns
 from memtrunk_memory.shared.models import ConsolidationJob
 from memtrunk_memory.shared.platform import clock
 from tests.erase_race_support import USER, configure
@@ -173,6 +173,21 @@ async def test_a_gate_release_keeps_the_failing_project(
 
     job = await _job(queue, job_id)
     assert (job.status, job.lastDeferReason, job.project) == ("pending", "gate_off", stored)
+
+
+@pytest.mark.parametrize(("attempts", "stored"), [(0, "/p/c"), (2, "/p/a")])
+async def test_a_parked_job_with_failures_keeps_its_project(
+    queue, attempts: int, stored: str
+) -> None:
+    (job_id,) = await _jobs(
+        queue, 1, status="pending", lastDeferReason="gate_off", attempts=attempts, project="/p/a"
+    )
+
+    async with queue() as session:
+        await parked_turns.store_project(session, [job_id], project="/p/c")
+        await session.commit()
+
+    assert (await _job(queue, job_id)).project == stored
 
 
 async def test_the_mining_stage_charges_its_calls_and_skips_a_capped_user(
