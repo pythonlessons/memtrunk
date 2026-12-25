@@ -5,6 +5,10 @@ sustained outage records one ``embedder_unhealthy`` event per throttle window. T
 probe after an alerted outage records one ``embedder_recovered`` event. The gateway drains the
 events from memory's outbox into the admins' notifications.
 
+An outage is sustained after ``embedderHealthMinConsecutiveFailures`` failed probes in a row. A
+probe with ``embedderState`` ``loading`` needs that many or ten, whichever is higher. A running
+model load thus gets time to end, and a hung load still alerts.
+
 Each claim commits before its event is recorded, so a claim is exactly-once even when two service
 processes race the same tick. When the event write fails, the claim is released and the next tick
 tries again. The text carries the URL host and port and the leading error type
@@ -29,6 +33,7 @@ from ..shared.platform.engine import get_memory_sessionmaker
 _LINK: Final = "#/system-health?tab=embedder"
 _UNKNOWN_HOST: Final = "embedder"
 _ERROR_TYPE: Final = re.compile(r"[A-Za-z_][A-Za-z0-9_.]{0,79}")
+_LOADING_MIN_FAILURES: Final = 10
 
 
 def _host(url: str) -> str:
@@ -72,6 +77,7 @@ async def evaluate_embedder_alert(
     consecutive_failures: int,
     last_error: str | None,
     checked_at: str,
+    embedder_state: str | None = None,
 ) -> None:
     """Record the alert event that the probe result of *url* calls for, if any.
 
@@ -86,9 +92,10 @@ async def evaluate_embedder_alert(
     if not (knobs := knob_snapshot())["embedderHealthAlertsEnabled"]:
         return
     host = _host(url)
-    if status == "unhealthy" and consecutive_failures >= _count_knob(
-        knobs, "embedderHealthMinConsecutiveFailures"
-    ):
+    min_failures = _count_knob(knobs, "embedderHealthMinConsecutiveFailures")
+    if embedder_state == "loading":
+        min_failures = max(min_failures, _LOADING_MIN_FAILURES)
+    if status == "unhealthy" and consecutive_failures >= min_failures:
         bucket = str(int(time.time() // (_count_knob(knobs, "embedderHealthThrottleHours") * 3600)))
         if (prior := await embedder_health.alert_state(session, url)) is None:
             return
