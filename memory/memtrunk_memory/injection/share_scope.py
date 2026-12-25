@@ -55,7 +55,8 @@ async def _share_members(
     * A candidate must be ``enabled``: a disabled account's memories are not pooled into
       anyone's recall.
     * A candidate must pass ``is_share_eligible`` on their OWN gates — the additive-never-
-      a-bypass rule (their per-project inject cascade, read through batched ON/OFF key sets).
+      a-bypass rule (their per-project inject cascade, read through batched ON/OFF key sets, with
+      the linked keys of that member resolved).
 
     Index 0 is load-bearing beyond ordering: ``retrieval/recall.py::_metrics_user_id``
     reads it as "the requesting caller" when attributing a pooled recall's metrics.
@@ -75,11 +76,13 @@ async def _share_members(
             and same_organization(member.orgId, caller.orgId)
             and member.enabled
         ]
-        scopes = await principals.get_inject_scopes_for_users(db, candidates)
+        scopes = await principals.load_inject_scopes(
+            db, {member_id: mirrored[member_id].links for member_id in candidates}
+        )
         eligible: dict[str, frozenset[str]] = {}
-        for member_id in candidates:
+        for member_id, scope in scopes.items():
             member = mirrored[member_id]
-            enabled, disabled = scopes.get(member_id, (set(), set()))
+            enabled, disabled = scope.explicit_on, scope.explicit_off
             if is_share_eligible(
                 project,
                 enabled,

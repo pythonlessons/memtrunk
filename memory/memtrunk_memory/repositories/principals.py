@@ -8,7 +8,7 @@ every consent caller turns unknown into DENY.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import asdict, fields
 from typing import Any
 
@@ -26,6 +26,7 @@ from sqlalchemy import (
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..shared import extensions
+from ..shared.linked_inject import resolve_linked_inject
 from ..shared.models import (
     MemoryPrincipal,
     MemoryPrincipalOrg,
@@ -554,46 +555,41 @@ def _fold_scopes(
     return scopes
 
 
+# Each project row of a user that holds an explicit recall switch.
+_SWITCHED = select(
+    MemoryPrincipalProject.userId,
+    MemoryPrincipalProject.project,
+    MemoryPrincipalProject.enabled,
+    MemoryPrincipalProject.injectDisabled,
+).where(
+    or_(
+        MemoryPrincipalProject.enabled.is_(True),
+        MemoryPrincipalProject.injectDisabled.is_(True),
+    )
+)
+
+
 async def get_inject_scopes_by_user(session: AsyncSession) -> dict[str, tuple[set[str], set[str]]]:
     """Every user's explicit-ON / explicit-OFF inject key sets, in ONE query, for a worker that
     processes every user's rows in a batch. Users absent from the result have no
     explicit inject state, so every project of theirs resolves to the root default (ON)."""
-    rows = await session.execute(
-        select(
-            MemoryPrincipalProject.userId,
-            MemoryPrincipalProject.project,
-            MemoryPrincipalProject.enabled,
-            MemoryPrincipalProject.injectDisabled,
-        ).where(
-            or_(
-                MemoryPrincipalProject.enabled.is_(True),
-                MemoryPrincipalProject.injectDisabled.is_(True),
-            )
-        )
-    )
+    rows = await session.execute(_SWITCHED)
     return _fold_scopes(tuple(row) for row in rows.all())
 
 
-async def get_inject_scopes_for_users(
-    session: AsyncSession, user_ids: Iterable[str]
-) -> dict[str, tuple[set[str], set[str]]]:
-    if not (ids := list(user_ids)):
+async def load_inject_scopes(
+    session: AsyncSession, links_by_user: Mapping[str, Mapping[str, str]]
+) -> dict[str, ProjectInjectScope]:
+    """The recall switches of each user of *links_by_user*, with the linked keys resolved."""
+    if not links_by_user:
         return {}
-    rows = await session.execute(
-        select(
-            MemoryPrincipalProject.userId,
-            MemoryPrincipalProject.project,
-            MemoryPrincipalProject.enabled,
-            MemoryPrincipalProject.injectDisabled,
-        ).where(
-            MemoryPrincipalProject.userId.in_(ids),
-            or_(
-                MemoryPrincipalProject.enabled.is_(True),
-                MemoryPrincipalProject.injectDisabled.is_(True),
-            ),
-        )
-    )
-    return _fold_scopes(tuple(row) for row in rows.all())
+    rows = await session.execute(_SWITCHED.where(MemoryPrincipalProject.userId.in_(links_by_user)))
+    stored = _fold_scopes(tuple(row) for row in rows.all())
+    scopes = {}
+    for user_id, links in links_by_user.items():
+        on, off = resolve_linked_inject(links, *stored.get(user_id, (set(), set())))
+        scopes[user_id] = ProjectInjectScope(frozenset(on), frozenset(off))
+    return scopes
 
 
 def _view_agent_window(principal: MemoryPrincipal, org_defaults: object) -> AgentReportWindow:
@@ -621,7 +617,7 @@ async def load_view(session: AsyncSession, user_id: str) -> PrincipalView | None
     """
     if (principal := await get_principal(session, user_id)) is None:
         return None
-    on, off = (await get_inject_scopes_for_users(session, [user_id])).get(user_id, (set(), set()))
+    scope = (await load_inject_scopes(session, {user_id: principal.links}))[user_id]
     org_memory_enabled, org_defaults = await get_org_gate(session, principal.orgId)
     agent = _view_agent_window(principal, org_defaults)
     return PrincipalView(
@@ -637,7 +633,7 @@ async def load_view(session: AsyncSession, user_id: str) -> PrincipalView | None
             org_defaults=org_defaults,
         ),
         links=dict(principal.links),
-        scope=ProjectInjectScope(frozenset(on), frozenset(off)),
+        scope=scope,
         agent_allowed=agent.active,
         agent_since=agent.enabled_at,
     )

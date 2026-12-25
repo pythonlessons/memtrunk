@@ -67,7 +67,6 @@ from ..shared.platform.engine import (
     get_memory_sessionmaker,
     memory_database_url,
 )
-from ..shared.project_scope import inject_state_for_project
 from .envelope import AdminCall, AdminResult, AuditEvent, MemoryActor, MemoryAdminError
 
 LOCAL_REQUEST_PATH = "stdio"
@@ -435,9 +434,9 @@ async def _project_inject_allowed(user_id: str, project: str | None) -> bool:
     if project is None:
         return True
     async with get_memory_sessionmaker()() as session:
-        disabled = await principals.get_disabled_projects(session, user_id)
-        enabled = await principals.get_enabled_projects(session, user_id)
-    return inject_state_for_project(project, enabled, disabled)
+        links = {user_id: await principals.get_links(session, user_id)}
+        scope = (await principals.load_inject_scopes(session, links))[user_id]
+    return not scope.is_excluded(project)
 
 
 async def entities_tool(actor: MemoryActor, call: AdminCall) -> AdminResult:
@@ -542,8 +541,8 @@ async def status_tool(actor: MemoryActor, call: AdminCall) -> AdminResult:
     project = call.body["arguments"]["project"]
     sm = get_memory_sessionmaker()
     async with sm() as session:
-        disabled = await principals.get_disabled_projects(session, actor.user_id)
-        enabled = await principals.get_enabled_projects(session, actor.user_id)
+        links = {actor.user_id: await principals.get_links(session, actor.user_id)}
+        scope = (await principals.load_inject_scopes(session, links))[actor.user_id]
         capture_disabled = await principals.get_capture_disabled_projects(session, actor.user_id)
     (
         tier_counts,
@@ -576,9 +575,7 @@ async def status_tool(actor: MemoryActor, call: AdminCall) -> AdminResult:
         "memoryEffectivelyActive": True,
         "memoryEnrichmentEnabled": memory_enrichment_enabled(),
         "project": project,
-        "projectInjectEnabled": (
-            None if project is None else inject_state_for_project(project, enabled, disabled)
-        ),
+        "projectInjectEnabled": None if project is None else not scope.is_excluded(project),
         "projectCaptureEnabled": None if project is None else project not in capture_disabled,
         "tierCounts": tier_counts,
         "knowledgeTypeCounts": knowledge_type_counts,
@@ -599,9 +596,9 @@ async def status_tool(actor: MemoryActor, call: AdminCall) -> AdminResult:
             "modelCached": configured_model_cached(),
             "dataDir": None if data_dir is None else str(data_dir),
         }
-    scope = f" for {project}" if project else ""
+    where = f" for {project}" if project else ""
     text = (
-        f"Memory is active{scope}: {sum(tier_counts.values())} items "
+        f"Memory is active{where}: {sum(tier_counts.values())} items "
         f"({', '.join(f'{tier} {n}' for tier, n in sorted(tier_counts.items())) or 'none'}), "
         f"{graph_counts['entities']} entities, {graph_counts['relations']} relations."
     )
