@@ -16,7 +16,7 @@ import pytest
 from sqlalchemy import text
 
 from memtrunk_memory import hooks_cli
-from memtrunk_memory.clients import embedder_client, local_embedder
+from memtrunk_memory.clients import embedder_client, embedder_router, local_embedder
 from memtrunk_memory.clients.embedder_client import reset_model_singletons
 from memtrunk_memory.shared.platform.engine import get_memory_sessionmaker
 from tests.local_engine_support import fastembed_installed
@@ -161,8 +161,8 @@ async def test_a_remote_embedder_is_live_unless_its_cached_probe_says_unhealthy(
     url = "http://127.0.0.1:9"
     monkeypatch.setenv("MEMORY_EMBEDDER_URL", url)
     async with _engine(tmp_path, monkeypatch, "remote"):
-        monkeypatch.setattr(embedder_client, "_health_cache", {url: health} if health else {})
-        monkeypatch.setattr(embedder_client, "_health_cache_at", time.monotonic())
+        monkeypatch.setattr(embedder_router, "_health_cache", {url: health} if health else {})
+        monkeypatch.setattr(embedder_router, "_health_cache_at", time.monotonic())
         status = await _status()
     assert status["denseLive"] is live
     assert bool(_lexical_only(status)) is not live
