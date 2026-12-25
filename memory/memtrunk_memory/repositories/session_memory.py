@@ -13,7 +13,7 @@ import sys
 import time
 from collections import defaultdict
 from collections.abc import AsyncIterator, Collection, Sequence
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from functools import cache
 from itertools import batched
@@ -2067,17 +2067,18 @@ async def top_known_facts(
     query_vector: list[float],
     embedding_model: str,
     limit: int = 20,
+    session: AsyncSession | None = None,
 ) -> list[dict[str, Any]]:
     """The *limit* facts and procedures of one session that are most similar to *query_vector*,
     most similar first, as ``id`` and ``content``. They are the digest prompt's `<known_facts>`
     block. ``facts_of_session`` says which rows belong to the session. It runs before the ranking,
     so a fact of another session takes no place. The set is small, so the scan is exact and uses no
-    vector index.
+    vector index. With *session*, the reads run on it in place of a session of their own.
     """
     # Circular import: restatement imports this module.
     from .restatement import facts_of_session  # noqa: PLC0415
 
-    async with sm() as session:
+    async with sm() if session is None else nullcontext(session) as session:
         if not (ids := await facts_of_session(session, user_id, project, session_id)):
             return []
         statement = select(

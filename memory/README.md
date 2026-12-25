@@ -1517,21 +1517,37 @@ A hook needs the model for the vectors of new facts. It gives the model the same
 - The engine makes at most 60 summarizer calls each minute and 5 at a time
   (`consolidationMaxRequestsPerMinute`, `consolidationMaxConcurrency`).
 - `consolidationLookahead` (default 1) lets the digest calls of one user overlap. The host bound
-  is 1 to 8, and the engine clamps a stored value to the same range. The engine still stores the
-  sessions of that user one after another in claim order, so the stored result is the same for
-  every value. A value above 1 starts the calls for the next sessions while the engine stores the
-  current one. Those early calls pass the same `consolidationMaxRequestsPerMinute` pacing. All of
-  them share `lookahead` slots in one batch. A batch has at most `lookahead` early calls in flight,
+  is 1 to 8, and the engine clamps a stored value to the same range. A value above 1 stores what
+  a run stores that handles the sessions of a user one after another in claim order. A value of 1
+  does this only with `consolidationMaxConcurrency` set to 1. With a higher concurrency, the
+  sessions of one user run at the same time and store in no fixed order. A value above 1 starts the
+  calls for the next sessions while the engine stores the current one. Those early calls pass the
+  same `consolidationMaxRequestsPerMinute` pacing. All of them share `lookahead` slots in one batch. A batch has at most `lookahead` early calls in flight,
   plus up to `consolidationMaxConcurrency` inline calls of the sessions that the engine stores.
-- With known facts on (`memoryKnownFactsEnabled` and `memoryKnownFactsK` above 0), the lookahead
-  has no effect. The batch then runs exactly as it runs with a lookahead of 1. A digest reads the
-  [known facts](#known-facts-in-a-prompt) that earlier digests of its session stored.
+  When the engine applies a session whose early call still waits for a slot, it cancels that call
+  and makes the call itself.
+- An early call reads the [known facts](#known-facts-in-a-prompt) of its session when it starts.
+  A digest of an earlier session can correct one of them. So the engine reads them again before the
+  later calls of that session, and in its store transaction. When the facts differ, it drops the
+  early result and makes the call again. It does the same when one of these reads fails. A
+  correction that commits after the last read changes nothing, because the sequential run reads the
+  facts before its call too. When the first lookup of an early call fails or gets no query vector,
+  there is no early call. The session then makes its call when the engine applies it.
+- A value above 1 can cost a few more calls, because a dropped early call is paid. So the daily cap
+  can stop the queue earlier. After a drop, the engine makes no second call when the memory gate is
+  off, a turn is erased or the stored spend is at the cap. That stored spend leaves out what the
+  batch reserved for other sessions. One log line for each batch counts the early results that the
+  engine stored and dropped. The reasons are changed facts, a failed read, the consent and an
+  erase. It counts only calls that were sent, and it leaves out a session that failed or stalled.
 - Before each early call, the engine reads the memory gate of the user again. It starts no more
   early calls for that user when the gate is off, when the read fails, when a call fails, or when
-  a session is not consolidated. An early call that is already in flight when an admin turns
-  memory off still completes, as an inline call does today.
+  a session is not consolidated. An early call reads the gate of the user and of the project before
+  it reads the facts, and again right before it sends. When the gate is off or the read fails, it
+  does not send. A call that was not sent costs nothing, and the session waits. An early call that is already in flight
+  when an admin turns memory off still completes, as an inline call does today.
 - The stall window and the item ceiling of a session open when the engine applies the session,
-  not when its call starts. The stall floor formula is unchanged.
+  not when its call starts. The stall floor formula is unchanged. A second call runs under the same
+  window and ceiling. A ceiling that ends it counts as a failure of the session.
 
 ### `memtrunk status`
 

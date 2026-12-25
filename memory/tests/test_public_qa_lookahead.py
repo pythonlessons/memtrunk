@@ -8,6 +8,7 @@ summarizer. No test reads a clock: the assertions compare logs, rows and manifes
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 from pathlib import Path
 from typing import Any
@@ -167,9 +168,10 @@ async def _arm(
     knob: int,
     overlap: bool = False,
 ) -> tuple[dict[str, list[dict[str, Any]]], Recorder, Trace]:
-    """Ingest the case with a driver width and a stored knob. *overlap* makes each digest call
-    yield, without a clock, until a second call is in flight."""
-    trace, case = Trace(), _case()
+    """Ingest the case with a driver width and a stored knob. *overlap* holds each digest call
+    until a second call was in flight one time. The limit of that wait is never reached by a
+    passing run."""
+    trace, case, second = Trace(), _case(), asyncio.Event()
     for name, value in (
         ("MEMORY_EMBEDDING_PROVIDER", "none"),
         ("MEMORY_RERANKER_PROVIDER", "none"),
@@ -178,10 +180,10 @@ async def _arm(
         monkeypatch.setenv(name, value)
 
     async def hold(n: int) -> None:
-        for _ in range(1000):
-            if trace.in_flight >= 2:
-                return
-            await asyncio.sleep(0)
+        if trace.in_flight >= 2:
+            second.set()
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(second.wait(), 60)
 
     async with _store(path, monkeypatch):
         await set_memory_settings(
@@ -309,7 +311,7 @@ async def test_a_lookahead_with_known_facts_on_stops_before_any_ingest(
     out = tmp_path / "run"
     assert await _qa(*_smoke(out, "--consolidation-lookahead", "4")) == 1
     err = capsys.readouterr().err
-    assert "no effect while known facts are on" in err
+    assert "needs known facts off" in err
     assert "MEMORY_KNOWN_FACTS_ENABLED=false" in err and "MEMORY_KNOWN_FACTS_K=0" in err
     assert not (out / "ingest.jsonl").exists() and not (out / "manifest.json").exists()
 
