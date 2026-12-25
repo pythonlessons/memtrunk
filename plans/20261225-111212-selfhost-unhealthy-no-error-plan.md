@@ -38,3 +38,8 @@ The self-hosting page gets a recovery step for an embedder that stays unhealthy 
 
 **Risks/Followups**
 - The open pull request 204 also edits `docs/self-hosting.md`, in another section.
+
+## Phase outcome
+- Phase 1: APPROVED after one revision. The final review asked for one more fix in the restart branch, then approved.
+- Files: `docs/self-hosting.md`, `CHANGELOG.md`.
+- Open issues: none.
