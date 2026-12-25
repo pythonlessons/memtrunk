@@ -614,3 +614,42 @@ async def test_a_consent_that_is_off_for_one_read_sends_to_no_other_candidate(
     assert [n for n, _ in first.prompts] == [0, 1] and second.prompts == []
     assert [state[1] for state in later] == ["done", "done"]
     assert total == pytest.approx(2 * USAGE)
+
+
+async def test_a_cancel_while_the_job_ends_its_early_call_releases_the_claim(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The early call has no slot. The tick is cancelled while the job waits for that call."""
+    trace, ending, release = Trace(), asyncio.Event(), asyncio.Event()
+
+    class SlowToEnd(asyncio.Semaphore):
+        """A wait for a slot that does not end at once when it is cancelled."""
+
+        async def acquire(self) -> bool:
+            try:
+                return await super().acquire()
+            except asyncio.CancelledError:
+                ending.set()
+                await release.wait()
+                raise
+
+    async with _store(tmp_path / "m.db", monkeypatch):
+        await _seed(2, 2)
+        stub = Saying(trace, usage=USAGE)
+        _install(monkeypatch, stub, trace)
+        held = Held(monkeypatch, trace)
+        held.slots = SlowToEnd(0)
+        held.hold_the_slots()
+        tick = asyncio.create_task(_drain())
+        async with asyncio.timeout(60):
+            await ending.wait()
+        tick.cancel()
+        await asyncio.sleep(0)
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await tick
+        jobs, spend = await _jobs(), await _spend()
+
+    assert [n for n, _ in stub.prompts] == [0]
+    assert [state[:2] for state in jobs] == [("s0", "done"), ("s1", "pending")]
+    assert spend == pytest.approx(USAGE)

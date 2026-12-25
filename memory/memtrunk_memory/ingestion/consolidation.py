@@ -1825,11 +1825,6 @@ async def _process_claimed_job(
                 fault_alert_threshold=fault_alert_threshold,
             )
             return False
-        # A call that waits for a slot sent nothing. The stall window must not wait for it.
-        if prefetched is not None and not prefetched.prompt.has_slot:
-            prefetched.task.cancel()
-            await asyncio.wait({prefetched.task})
-            meter, prefetched, uncounted = SpendMeter(), None, None
         stall_sec = float(cfg["consolidationStallTimeoutSec"])
         ceiling_cm = asyncio.timeout(float(cfg["consolidationItemDeadlineMaxSec"]))
         stall_cm = asyncio.timeout(stall_sec)
@@ -1858,6 +1853,11 @@ async def _process_claimed_job(
                 )
 
         try:
+            # A call that waits for a slot sent nothing. The stall window must not wait for it.
+            if prefetched is not None and not prefetched.prompt.has_slot:
+                prefetched.task.cancel()
+                await asyncio.wait({prefetched.task})
+                meter, prefetched, uncounted = SpendMeter(), None, None
             try:
                 # Both limits also bound the second call of a dropped early result.
                 async with ceiling_cm, stall_cm:

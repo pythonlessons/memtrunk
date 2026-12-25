@@ -353,7 +353,7 @@ async def _run_with_failover_served(
     The served candidate is what a caller bases its charge on: whether an LLM actually
     answered, not whether the chain merely held one.
 
-    Each candidate after a failed one is tried, with the two exceptions below: whether a
+    Each candidate after a failed one is tried, with the two exceptions below. Whether a
     materialised key is still usable (its parent key disabled, expired or deleted, its owner's
     budget spent) is the gateway's answer to the call itself (401 or 429 before any dispatch, so
     nothing is spent), and both are transient errors that advance the chain.
