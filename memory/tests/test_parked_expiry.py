@@ -210,8 +210,9 @@ async def test_a_memory_row_stays_while_its_capture_turn_exists(sm) -> None:
     assert await session_memory.get_unenriched(sm) == []
 
 
-async def test_the_turns_of_another_project_in_the_session_stay(sm) -> None:
+async def test_the_turns_of_an_open_project_in_the_session_stay(sm) -> None:
     ids = await _closed_session(sm)
+    await parked.switch(sm, on=True, project=OTHER_PROJECT)
     other = await parked.turn(sm, project=OTHER_PROJECT, ts="2020-01-02T00:00:00.000Z")
     await parked.settings()
 
@@ -385,7 +386,7 @@ async def test_a_turn_stays_while_a_newer_turn_with_no_project_needs_it(
     assert await parked.kept(sm, ids) == ids
 
 
-async def test_a_later_project_waits_while_the_oldest_closed_one_has_no_cutoff(sm) -> None:
+async def test_a_later_project_expires_while_an_older_closed_one_has_no_cutoff(sm) -> None:
     """PROJECT has one active day, so nothing of it expires. OTHER_PROJECT has two."""
     await parked.switch(sm, on=False)
     await parked.switch(sm, on=False, project=OTHER_PROJECT)
@@ -397,9 +398,9 @@ async def test_a_later_project_waits_while_the_oldest_closed_one_has_no_cutoff(s
     await parked.park(sm)
     await parked.settings("active-days")
 
-    assert await parked.sweep(sm) == 0
+    assert await parked.sweep(sm) == 1
 
-    assert await parked.kept(sm, ids) == ids
+    assert await parked.kept(sm, ids) == ids[:1]
 
 
 async def _drop_mirror(sm: Sessionmaker) -> None:
@@ -591,7 +592,8 @@ async def test_each_scope_applies_its_own_cutoff(sm, monkeypatch, older_day: boo
     assert await parked.sweep(sm) == int(older_day)
 
     assert await parked.kept(sm, ids) == ids[:2]
-    assert len(reads) == (2 if older_day else 0)
+    # One read for the wake step, and one for each of the two delete transactions.
+    assert len(reads) == (3 if older_day else 0)
 
 
 async def test_the_read_of_old_turns_returns_only_what_the_delete_would_take(sm) -> None:
@@ -601,7 +603,11 @@ async def test_the_read_of_old_turns_returns_only_what_the_delete_would_take(sm)
 
     async def old(cutoff_iso: str) -> list[tuple[str | None, str]]:
         found = await parked_turns.old_parked_turns(
-            sm, cutoff_iso=cutoff_iso, grace_cutoff_iso="2020-01-01T00:00:00.000Z"
+            sm,
+            cutoff_iso=cutoff_iso,
+            grace_cutoff_iso="2020-01-01T00:00:00.000Z",
+            deadline=0.0,
+            failures=[],
         )
         return [(turns.project, turns.oldest_ts) for turns in found]
 
