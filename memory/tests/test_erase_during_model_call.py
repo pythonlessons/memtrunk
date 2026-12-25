@@ -760,7 +760,7 @@ async def test_a_session_erase_holds_the_write_lock_from_its_first_read(
 ) -> None:
     await seed(sm, "digest")
     writer, release = await start_held(lambda hold: run(sm, monkeypatch, "digest", hold))
-    real = session_erasure._closure
+    real = session_erasure.closure
     held: list[bool] = []
 
     async def closure(*args: Any, **kwargs: Any) -> Any:
@@ -771,7 +771,7 @@ async def test_a_session_erase_holds_the_write_lock_from_its_first_read(
             await writer
         return found
 
-    monkeypatch.setattr(session_erasure, "_closure", closure)
+    monkeypatch.setattr(session_erasure, "closure", closure)
 
     await erase(sm, "session")
     assert await writer == 0
