@@ -88,15 +88,15 @@ def check_switches(
     """Stop a consolidated run when a write-path switch is off. Return the five values.
 
     A run with a switch off writes another corpus than the one that the shipped settings write.
-    A run with a *lookahead* above 1 is the one exception: it needs known facts off, because the
-    lookahead has no effect while the digest prompt carries known facts. It stops when they are on."""
+    A run with a *lookahead* above 1 is the one exception: it needs known facts off, because a
+    lookahead build is a known-facts-off profile. It stops when they are on."""
     values = consolidation_switches() if values is None else values
     if lookahead <= 1:
         exempt: frozenset[str] = frozenset()
     elif values["memoryKnownFactsEnabled"] is True and values["memoryKnownFactsK"] > 0:
         raise ConsolidationError(
-            f"--consolidation-lookahead {lookahead} has no effect while known facts are on: the "
-            "run then works as with a value of 1. Set MEMORY_KNOWN_FACTS_ENABLED=false "
+            f"--consolidation-lookahead {lookahead} needs known facts off, because a lookahead "
+            "build is a known-facts-off profile. Set MEMORY_KNOWN_FACTS_ENABLED=false "
             "(or MEMORY_KNOWN_FACTS_K=0), or drop the option"
         )
     else:

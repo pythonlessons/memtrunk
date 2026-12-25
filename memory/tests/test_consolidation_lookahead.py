@@ -10,7 +10,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import gc
-import logging
 import os
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
@@ -25,6 +24,7 @@ from sqlalchemy import select, text
 from memtrunk_memory import api, hooks_cli
 from memtrunk_memory.ingestion import consolidation, summarizer
 from memtrunk_memory.ingestion.consolidation_throttle import RateLimiter
+from memtrunk_memory.ingestion.early_digest import EarlyResults
 from memtrunk_memory.ingestion.spend_meter import (
     SpendBasis,
     SpendMeter,
@@ -65,7 +65,6 @@ COMPARED = (
     "reinforcements",
 )
 KNOWN_FACTS_OFF = {"memoryKnownFactsEnabled": False}
-KNOWN_FACTS_ON = {"memoryKnownFactsEnabled": True, "memoryKnownFactsK": 20}
 
 
 def _reset() -> None:
@@ -347,18 +346,6 @@ def test_the_width_is_held_between_one_and_eight(stored: int, width: int) -> Non
     assert consolidation._lookahead_for({"consolidationLookahead": stored}) == width
 
 
-@pytest.mark.parametrize(
-    ("enabled", "k", "local"),
-    [(False, 20, True), (False, 0, True), (True, 0, True), (True, 20, False)],
-)
-def test_only_a_prompt_without_known_facts_is_session_local(
-    monkeypatch: pytest.MonkeyPatch, enabled: bool, k: int, local: bool
-) -> None:
-    monkeypatch.setattr(consolidation, "known_facts_enabled", lambda: enabled)
-    monkeypatch.setattr(consolidation, "effective_known_facts_k", lambda: k)
-    assert consolidation.digest_input_is_session_local() is local
-
-
 def test_the_groups_keep_the_claim_order_of_their_jobs_and_users() -> None:
     def item(job_id: int, user: str) -> consolidation._Runnable:
         job = {"id": job_id, "userId": user}
@@ -393,10 +380,12 @@ def test_a_meter_absorbs_the_attempts_that_another_meter_counted() -> None:
     assert first.basis_attempts[SpendBasis.GATEWAY_REPORTED] == 2
 
 
-async def test_the_prefetch_meter_is_its_own_not_the_meter_of_the_creator() -> None:
+async def test_the_prefetch_meter_is_its_own_not_the_meter_of_the_creator(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     trace = Trace()
     item = consolidation._Runnable(
-        {"id": 1, "userId": USER},
+        {"id": 1, "userId": USER, "sessionId": "s0"},
         [{"role": "user", "content": "I keep 2 bees in the orchard."}],
         None,
         [Stub(trace, usage=0.25)],
@@ -404,9 +393,16 @@ async def test_the_prefetch_meter_is_its_own_not_the_meter_of_the_creator() -> N
         0.0,
         None,
     )
-    with spend_meter_scope() as creator:
-        prefetch = consolidation._start_digest_prefetch(item, RateLimiter(), asyncio.Semaphore(1))
-        await prefetch.task
+    async with _store(tmp_path / "m.db", monkeypatch):
+        with spend_meter_scope() as creator:
+            prefetch = consolidation._start_digest_prefetch(
+                item,
+                RateLimiter(),
+                asyncio.Semaphore(1),
+                get_memory_sessionmaker(),
+                EarlyResults(),
+            )
+            await prefetch.task
     assert creator.attempts == 0
     assert (prefetch.meter.attempts, prefetch.meter.known_subtotal) == (1, 0.25)
 
@@ -422,52 +418,6 @@ async def test_a_lookahead_run_stores_what_the_sequential_run_stores(
     assert overlapped.rows == sequential.rows
     assert sequential.trace.numbers("store_end") == list(range(6))
     assert overlapped.trace.numbers("store_end") == list(range(6))
-
-
-def _without_ids(rows: list[dict[str, Any]]) -> list[tuple[Any, ...]]:
-    """The rows without the columns that hold row ids, which differ when stores interleave."""
-    keep = [c for c in COMPARED if c not in {"id", "sourceIds", "supersededBy"}]
-    return sorted((tuple(str(row[c]) for c in keep) for row in rows))
-
-
-async def test_with_known_facts_on_the_batch_runs_as_it_runs_with_a_lookahead_of_one(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    groups: list[int] = []
-
-    async def group(*_: Any, **__: Any) -> list[bool]:
-        groups.append(1)
-        return []
-
-    async def stored_facts(*_: Any, **__: Any) -> tuple[list[str], list[Any]]:
-        return ["The user keeps bees."], []
-
-    monkeypatch.setattr(consolidation, "_known_facts_for_digest", stored_facts)
-    peaks: list[int] = []
-    rows: list[list[tuple[Any, ...]]] = []
-    for lookahead in (1, 4):
-        monkeypatch.setattr(consolidation, "_process_user_group", group)
-        trace = Trace()
-        everyone = asyncio.Event()
-
-        async def hold(n: int, trace: Trace = trace, everyone: asyncio.Event = everyone) -> None:
-            if trace.in_flight == 3:
-                everyone.set()
-            await everyone.wait()
-
-        async with _store(tmp_path / f"l{lookahead}" / "m.db", monkeypatch):
-            settings = {"consolidationLookahead": lookahead, "consolidationMaxConcurrency": 5}
-            await _seed(3, {**settings, **KNOWN_FACTS_ON})
-            _install(monkeypatch, Stub(trace, hold=hold), trace)
-            with caplog.at_level(logging.INFO, logger="memtrunk_memory"):
-                assert await _drain() == 3
-            peaks.append(trace.max_in_flight)
-            rows.append(_without_ids(await _rows()))
-    assert peaks == [3, 3]
-    assert rows[0] == rows[1]
-    assert any("Known facts:" in str(row) for row in rows[0])
-    assert groups == []
-    assert sum("consolidationLookahead=4 not applied" in m for m in caplog.messages) == 1
 
 
 async def test_the_calls_of_one_user_overlap_up_to_the_lookahead_and_never_beyond(

@@ -1184,15 +1184,23 @@ A hook needs the model for the vectors of new facts. It gives the model the same
   current one. Those early calls pass the same `consolidationMaxRequestsPerMinute` pacing. All of
   them share `lookahead` slots in one batch. A batch has at most `lookahead` early calls in flight,
   plus up to `consolidationMaxConcurrency` inline calls of the sessions that the engine stores.
-- With known facts on (`memoryKnownFactsEnabled` and `memoryKnownFactsK` above 0), the lookahead
-  has no effect. The batch then runs exactly as it runs with a lookahead of 1. A digest reads the
-  [known facts](#known-facts-in-a-prompt) that earlier digests of its session stored.
+- An early call reads the [known facts](#known-facts-in-a-prompt) of its session when it starts.
+  A digest of an earlier session can correct one of them. So the engine reads them again before the
+  later calls of that session, and in its store transaction. When the facts differ, it drops the
+  early result and makes the call again. A correction that commits after that last read changes
+  nothing, because a run with a value of 1 reads the facts before its call too.
+- A value above 1 can cost a few more calls, because a dropped early call is paid. So the daily cap
+  can stop the queue earlier. After a drop, the engine makes no second call when the memory gate is
+  off, a turn is erased or the stored spend is at the cap. That stored spend leaves out what the
+  batch reserved for other sessions. One log line for each batch counts the early results that the
+  engine stored and dropped, with the reasons.
 - Before each early call, the engine reads the memory gate of the user again. It starts no more
   early calls for that user when the gate is off, when the read fails, when a call fails, or when
   a session is not consolidated. An early call that is already in flight when an admin turns
   memory off still completes, as an inline call does today.
 - The stall window and the item ceiling of a session open when the engine applies the session,
-  not when its call starts. The stall floor formula is unchanged.
+  not when its call starts. The stall floor formula is unchanged. A second call runs under the same
+  window and ceiling. A ceiling that ends it counts as a failure of the session.
 
 ### `memtrunk status`
 

@@ -309,7 +309,7 @@ async def test_a_lookahead_with_known_facts_on_stops_before_any_ingest(
     out = tmp_path / "run"
     assert await _qa(*_smoke(out, "--consolidation-lookahead", "4")) == 1
     err = capsys.readouterr().err
-    assert "no effect while known facts are on" in err
+    assert "needs known facts off" in err
     assert "MEMORY_KNOWN_FACTS_ENABLED=false" in err and "MEMORY_KNOWN_FACTS_K=0" in err
     assert not (out / "ingest.jsonl").exists() and not (out / "manifest.json").exists()
 

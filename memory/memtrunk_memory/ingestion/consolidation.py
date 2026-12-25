@@ -39,7 +39,7 @@ from typing import Any, NamedTuple
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..clients.embedder_client import current_embedder_model, embed_documents_off_loop, get_embedder
-from ..repositories.erase_guard import SourceErasedError, require_sources, shown_fact_rows
+from ..repositories.erase_guard import SourceErasedError, require_sources
 from ..repositories.events import emit_memory_event
 from ..repositories.restatement import facts_of_session, require_targets
 from ..repositories.session_memory import is_statement_timeout
@@ -105,6 +105,14 @@ from .digest_input import (
     _record_contamination_error,
     _split_promotable,
 )
+from .early_digest import (
+    EarlyResults,
+    PromptFacts,
+    StaleDigest,
+    may_call_again,
+    ranked_facts,
+    require_same_facts,
+)
 from .fact_quality import claim_reject_reason
 from .ingest_apply import apply_ingest_plan
 from .ingest_plan import (
@@ -132,7 +140,6 @@ from .summarizer import (
     ProgressCallback,
     Summarizer,
     SummarizerUnavailableError,
-    _known_facts_block,
     digest_chunk_settings,
     pack_digest_chunks,
 )
@@ -628,14 +635,6 @@ def _digest_known_facts_k() -> int:
     return effective_known_facts_k() if known_facts_enabled() else 0
 
 
-def digest_input_is_session_local() -> bool:
-    """True when the digest prompt holds no stored fact, so the digest call depends on its own
-    turns alone. The known facts come from what earlier digests of the same session stored.
-    ``_known_facts_for_digest`` reads the same count, so this answer and the prompt cannot drift
-    apart."""
-    return _digest_known_facts_k() <= 0
-
-
 async def _known_facts_for_digest(
     sm: async_sessionmaker[AsyncSession],
     *,
@@ -643,6 +642,7 @@ async def _known_facts_for_digest(
     turns: list[dict[str, Any]],
     project: str | None,
     session_id: str | None,
+    prompt: PromptFacts | None = None,
 ) -> tuple[list[str], list[Mapping[Any, Any]]]:
     """The stored facts of the session (*project*, *session_id*) closest to *turns*, for the
     digest prompt's ``<known_facts>`` block: the texts and the rows behind them.
@@ -662,11 +662,11 @@ async def _known_facts_for_digest(
     no block at all. The texts are secret-scrubbed on the way out: they
     are attacker-influenced (a stored fact can carry markup planted in the session that
     produced it) and the summarizer prompt is a new place for them to surface.
+
+    An early call passes *prompt*, which then keeps the query and the result for the later check.
     """
     if (k := _digest_known_facts_k()) <= 0 or not session_id:
         return [], []
-    from ..repositories.session_memory import top_known_facts  # noqa: PLC0415
-
     if (model := current_embedder_model()) is None:
         return [], []
     try:
@@ -680,35 +680,25 @@ async def _known_facts_for_digest(
         )
         if not vecs or vecs[0] is None:
             return [], []
-        rows = await top_known_facts(
+        if prompt is not None:
+            prompt.vector, prompt.model = vecs[0], model
+        facts, shown = await ranked_facts(
             sm,
             user_id=user_id,
             session_id=session_id,
             project=project,
-            query_vector=vecs[0],
-            embedding_model=model,
+            vector=vecs[0],
+            model=model,
             limit=k,
         )
-        facts = [
-            (row["id"], row["content"], text)
-            for row in rows
-            if (text := scrub_derived_text(row["content"]))
-        ]
-        # The character budget can cut the list, and an erase of a cut fact must not discard.
-        # The neutralizer escapes a closing tag inside a fact, so each tag ends one rendered fact.
-        rendered = _known_facts_block([text for _, _, text in facts]).count("</known_fact>")
-        if not (facts := facts[:rendered]):
-            return [], []
-        async with sm() as session:
-            contents = {fact_id: content for fact_id, content, _ in facts}
-            shown = await shown_fact_rows(session, user_id, contents)
     except Exception as exc:  # noqa: BLE001 — fail open: no block, digest unchanged
         logger.warn(
             f"[MemoryConsolidation] known-facts lookup failed: {scrub_secrets_text(str(exc))}"
         )
         return [], []
-    present = {row["id"] for row in shown}
-    return [text for fact_id, _, text in facts if fact_id in present], shown
+    if prompt is not None:
+        prompt.facts, prompt.shown = facts, shown
+    return [text for _, text in facts], shown
 
 
 class _Runnable(NamedTuple):
@@ -755,6 +745,7 @@ class _ProgressRelay:
 class _DigestResult:
     digest: dict[str, Any]
     served: Summarizer
+    prompt: PromptFacts
 
 
 @dataclass(frozen=True, slots=True)
@@ -762,16 +753,21 @@ class _DigestPrefetch:
     task: asyncio.Task[_DigestResult]
     relay: _ProgressRelay
     meter: SpendMeter
+    results: EarlyResults
 
 
 def _start_digest_prefetch(
-    item: _Runnable, limiter: RateLimiter, slots: asyncio.Semaphore
+    item: _Runnable,
+    limiter: RateLimiter,
+    slots: asyncio.Semaphore,
+    sm: async_sessionmaker[AsyncSession],
+    results: EarlyResults,
 ) -> _DigestPrefetch:
-    """Start the failover digest call of *item* ahead of its job. It holds no database session
-    and reads no known facts, so it is valid only while ``digest_input_is_session_local``.
+    """Start the failover digest call of *item* ahead of its job. It reads the known facts of
+    its session first, so ``_digest_and_store`` reads them again before it stores the result.
 
-    The task takes one of the batch-wide *slots* around the call only, so starting a prefetch
-    never blocks the caller.
+    The task takes one of the batch-wide *slots* around the read and the call only, so starting a
+    prefetch never blocks the caller.
 
     The prefetch owns a spend meter from its start, and the job of *item* uses it as its own
     meter. So the call is charged like the call of a sequential job, also when it fails or when
@@ -779,20 +775,32 @@ def _start_digest_prefetch(
     promotable, _ = _split_promotable(item.turns)
     relay = _ProgressRelay()
     meter = SpendMeter()
-
-    async def _digest_call(s: Summarizer) -> dict[str, Any]:
-        await limiter.acquire()
-        return await s.digest_session(promotable, known_facts=[], progress=relay)
+    prompt = PromptFacts()
 
     async def _run() -> _DigestResult:
         async with slots:
             with spend_meter_scope(meter):
+                known_facts, _ = await _known_facts_for_digest(
+                    sm,
+                    user_id=item.job["userId"],
+                    turns=promotable,
+                    project=item.project,
+                    session_id=item.job["sessionId"],
+                    prompt=prompt,
+                )
+
+                async def _digest_call(s: Summarizer) -> dict[str, Any]:
+                    await limiter.acquire()
+                    return await s.digest_session(
+                        promotable, known_facts=known_facts, progress=relay
+                    )
+
                 digest, served = await _run_with_failover_served(
                     item.candidates, "digest", _digest_call
                 )
-        return _DigestResult(digest, served)
+        return _DigestResult(digest, served, prompt)
 
-    return _DigestPrefetch(asyncio.create_task(_run()), relay, meter)
+    return _DigestPrefetch(asyncio.create_task(_run()), relay, meter, results)
 
 
 async def _add_digest_spend(
@@ -1088,8 +1096,11 @@ async def _digest_and_store(
     *prefetched* (the ordered lookahead of ``_process_user_group``) is a digest call that
     already started for this job. The function awaits it in place of the known-facts read and the
     failover call, so a failure of that call surfaces here and takes the failure path of a
-    sequential call. A cancel of this function cancels the awaited call too. Everything after the
-    call is unchanged.
+    sequential call. A cancel of this function cancels the awaited call too.
+
+    The known facts of such a call can be old. So the function reads them again before the later
+    paid calls, and again in the write transaction before the first insert. The second read
+    decides the store. It raises ``StaleDigest``, and nothing is stored.
     """
     user_id, session_id, job_id = job["userId"], job["sessionId"], job["id"]
     from ..repositories import consolidation_jobs  # noqa: PLC0415
@@ -1113,8 +1124,23 @@ async def _digest_and_store(
             except Exception:  # noqa: BLE001 — measurement cannot abort or retry promotion
                 _record_contamination_error()
 
+    async def _require_same_facts(session: AsyncSession | None = None) -> None:
+        """Raise ``StaleDigest`` when the prompt of the early call is not the prompt of now."""
+        if early is not None:
+            await require_same_facts(
+                sm,
+                early,
+                user_id=user_id,
+                session_id=session_id,
+                project=project,
+                limit=_digest_known_facts_k(),
+                model=current_embedder_model(),
+                session=session,
+            )
+
     digest: dict[str, Any] = {}
     shown: list[Mapping[Any, Any]] = []
+    early: PromptFacts | None = None
     if promotable:
         if prefetched is None:
             known_facts, shown = await _known_facts_for_digest(
@@ -1130,9 +1156,12 @@ async def _digest_and_store(
         else:
             prefetched.relay.bind(_step)
             ready = await prefetched.task
-            digest, served = ready.digest, ready.served
+            digest, served, early = ready.digest, ready.served, ready.prompt
+            shown = early.shown
         if (meter := current_spend_meter()) is not None:
             meter.served_llm = _is_llm_summarizer(served)
+    # Before the synthesis and adjudicator calls, so a result that will be dropped pays no more.
+    await _require_same_facts()
     promotable = covered_turns(promotable, digest)
     stamp = now_iso()
     turn_ids = [t["id"] for t in promotable]
@@ -1259,9 +1288,17 @@ async def _digest_and_store(
         )
         await _step("synthesis_embedding")
 
+    sources = [{**r, "sessionId": session_id} for r in (*turns, *(prior if rollup_text else ()))]
     digest_id: int | None = None
     async with sm() as session:
         await _apply_worker_statement_timeout(session, statement_timeout_ms)
+        if early is not None:
+            # The locks of the two checks come first. The read is before the first insert, so it
+            # holds no row of this digest. A correction that commits after it is the case of the
+            # sequential run, which reads the facts before its call.
+            await require_memory_on(session, user_id, project)
+            await require_sources(session, user_id, sources)
+            await _require_same_facts(session)
         if digest_row is not None:
             digest_id = await _insert_derived_row(sm, digest_row, session=session)
             if digest_id is None:
@@ -1284,10 +1321,7 @@ async def _digest_and_store(
         # The user can withdraw and an erase can commit during the calls above. No slow call
         # follows these checks, and an erase then waits for the commit.
         await require_memory_on(session, user_id, project)
-        sources = [*turns, *(prior if rollup_text else ())]
-        await require_sources(
-            session, user_id, [{**r, "sessionId": session_id} for r in sources], shown=shown
-        )
+        await require_sources(session, user_id, sources, shown=shown)
         await require_targets(session, user_id)
         # Promote the source turns even for an empty digest (nothing worth summarizing is
         # still a closed episode).
@@ -1712,6 +1746,19 @@ async def _process_claimed_job(
     fault_alert_threshold = int(cfg["consolidationFaultDeferAlertThreshold"])
     meter = SpendMeter() if prefetched is None else prefetched.meter
 
+    async def _charge_digest() -> None:
+        """Add the cost of the digest of *meter* to the daily spend, one time."""
+        # A digest without an LLM candidate can still hold the attempts of a failed synthesis.
+        if not meter.settled and (has_llm or meter.attempts):
+            llm_served = has_llm if meter.served_llm is None else meter.served_llm
+            await _add_digest_spend(
+                sm,
+                meter,
+                user_id=job["userId"],
+                bucket_day=bucket_day,
+                cost_usd=meter.charge(est, llm_served=llm_served),
+            )
+
     async def _charge_failed() -> None:
         """Charge the paid calls of this item before its job goes back to the queue. A cancel
         during the charge stops the caller, so the job goes back here."""
@@ -1743,27 +1790,56 @@ async def _process_claimed_job(
         stall_cm = asyncio.timeout(stall_sec)
         progress = _ItemProgress(sm, job_id=job["id"], stall_sec=stall_sec, deadline=stall_cm)
         discarded: MemoryGateDiscard | SourceErasedError | None = None
+        measurement: tuple[int, str] | None = None
+        capped = False
+
+        async def _store() -> tuple[int, str] | None:
+            with spend_meter_scope(meter):
+                return await _digest_and_store(
+                    sm,
+                    job=job,
+                    turns=turns,
+                    project=project,
+                    candidates=candidates,
+                    promote_chunk_size=_promote_chunk_size(cfg),
+                    statement_timeout_ms=int(cfg["consolidationStatementTimeoutMs"]),
+                    progress=progress,
+                    synthesis_candidates=synthesis_candidates,
+                    bucket_day=bucket_day,
+                    limiter=limiter,
+                    prefetched=prefetched,
+                    remainder=remainder,
+                    failed_next=failed_next,
+                )
+
         try:
             try:
+                # Both limits also bound the second call of a dropped early result.
                 async with ceiling_cm, stall_cm:
                     await progress.start("start")
-                    with spend_meter_scope(meter):
-                        measurement = await _digest_and_store(
+                    try:
+                        measurement = await _store()
+                        if prefetched is not None:
+                            prefetched.results.used += 1
+                    except StaleDigest as stale:
+                        assert prefetched is not None
+                        prefetched.results.dropped[stale.reason] += 1
+                        await _charge_digest()
+                        await progress.report("early_digest_dropped")
+                        if await may_call_again(
                             sm,
-                            job=job,
-                            turns=turns,
+                            user_id=job["userId"],
+                            session_id=job["sessionId"],
                             project=project,
-                            candidates=candidates,
-                            promote_chunk_size=_promote_chunk_size(cfg),
-                            statement_timeout_ms=int(cfg["consolidationStatementTimeoutMs"]),
-                            progress=progress,
-                            synthesis_candidates=synthesis_candidates,
+                            turns=turns,
                             bucket_day=bucket_day,
-                            limiter=limiter,
-                            prefetched=prefetched,
-                            remainder=remainder,
-                            failed_next=failed_next,
-                        )
+                            spend_cap=float(cfg["dailyDigestSpendCapUsd"]),
+                        ):
+                            # The second call reads the facts itself, so it cannot be dropped.
+                            meter, prefetched = SpendMeter(), None
+                            measurement = await _store()
+                        else:
+                            capped = True
             except (MemoryGateDiscard, SourceErasedError) as exc:
                 discarded = exc
             except TimeoutError as exc:
@@ -1867,22 +1943,18 @@ async def _process_claimed_job(
             )
             return False
 
-        # A digest without an LLM candidate can still hold the attempts of a failed synthesis.
-        if has_llm or meter.attempts:
-            llm_served = has_llm if meter.served_llm is None else meter.served_llm
-            try:
-                await _add_digest_spend(
-                    sm,
-                    meter,
-                    user_id=job["userId"],
-                    bucket_day=bucket_day,
-                    cost_usd=meter.charge(est, llm_served=llm_served),
-                )
-            except asyncio.CancelledError:
-                # A discarded digest still holds its claim. A stored one is done and stays done.
-                with contextlib.suppress(Exception):
-                    await consolidation_jobs.release(sm, job["id"], reason="cancelled")
-                raise
+        try:
+            await _charge_digest()
+        except asyncio.CancelledError:
+            # A discarded digest still holds its claim. A stored one is done and stays done.
+            with contextlib.suppress(Exception):
+                await consolidation_jobs.release(sm, job["id"], reason="cancelled")
+            raise
+        if capped:
+            await consolidation_jobs.release(
+                sm, job["id"], reason="budget_cap", defer_sec=_seconds_until_next_utc_day()
+            )
+            return False
         if isinstance(discarded, SourceErasedError):
             logger.info(
                 f"[MemoryConsolidation] digest discarded, a source was erased "
@@ -1946,14 +2018,16 @@ async def _process_user_group(
     limiter: RateLimiter,
     lookahead: int,
     prefetch_slots: asyncio.Semaphore,
+    results: EarlyResults,
 ) -> list[bool]:
     """Apply the jobs of one user strictly in claim order, with their digest calls overlapped.
 
     The call of the job that is applied and the calls of the next ``lookahead - 1`` jobs may run
     together. The job in front runs its own call inline, under the semaphore, unless an earlier
-    window already started it. The calls ahead hold no semaphore slot and no database session.
-    They share the batch-wide *prefetch_slots*. Each store step runs only after the store step
-    of the previous job, so the stored result equals the sequential run.
+    window already started it. The calls ahead hold no semaphore slot. Each one holds a database
+    session for its known-facts read only. They share the batch-wide *prefetch_slots*. Each store
+    step runs only after the store step of the previous job. A call ahead whose known facts
+    changed is dropped and made again, so the stored result equals the sequential run.
 
     Before each prefetch the group reads the memory gate of its user again, because a prefetch
     sends the transcript to the provider ahead of the check of its own job. The latch closes, and
@@ -1978,7 +2052,7 @@ async def _process_user_group(
         if closed or off or error is not None:
             closed = True
             return
-        prefetch = _start_digest_prefetch(item, limiter, prefetch_slots)
+        prefetch = _start_digest_prefetch(item, limiter, prefetch_slots, sm, results)
         prefetch.task.add_done_callback(_note_outcome)
         prefetches[index] = prefetch
 
@@ -2021,39 +2095,37 @@ async def _execute_consolidation_batch(
 ) -> int:
     """Digest pass (bounded-concurrent): digest and store all admitted jobs.
 
-    With ``consolidationLookahead`` above 1, a digest prompt without known facts and a user that
-    holds 2 or more jobs, the users run as concurrent groups and each group applies its jobs in
-    order (``_process_user_group``). Every other batch takes the unchanged path below."""
+    With ``consolidationLookahead`` above 1 and a user that holds 2 or more jobs, the users run
+    as concurrent groups and each group applies its jobs in order (``_process_user_group``).
+    Every other batch takes the unchanged path below."""
     semaphore = asyncio.Semaphore(max(1, int(cfg["consolidationMaxConcurrency"])))
     limiter = limiter_for(_digest_rate_limit(cfg))
     lookahead = _lookahead_for(cfg)
     groups = _user_groups(runnable)
-    overlap_possible = len(groups) < len(runnable)
-    if lookahead > 1 and overlap_possible and not digest_input_is_session_local():
-        logger.info(
-            f"[MemoryConsolidation] consolidationLookahead={lookahead} not applied: "
-            "the digest prompt carries known facts, so the batch runs as with a value of 1"
-        )
-        lookahead = 1
-    if lookahead > 1 and overlap_possible:
+    if lookahead > 1 and len(groups) < len(runnable):
         # Every job after the first of a group is itself a prefetch, so one user needs
         # `lookahead` slots to keep `lookahead` calls in flight.
         prefetch_slots = asyncio.Semaphore(lookahead)
-        by_group = await asyncio.gather(
-            *(
-                _process_user_group(
-                    sm,
-                    group,
-                    cfg=cfg,
-                    bucket_day=bucket_day,
-                    semaphore=semaphore,
-                    limiter=limiter,
-                    lookahead=lookahead,
-                    prefetch_slots=prefetch_slots,
+        results = EarlyResults()
+        try:
+            by_group = await asyncio.gather(
+                *(
+                    _process_user_group(
+                        sm,
+                        group,
+                        cfg=cfg,
+                        bucket_day=bucket_day,
+                        semaphore=semaphore,
+                        limiter=limiter,
+                        lookahead=lookahead,
+                        prefetch_slots=prefetch_slots,
+                        results=results,
+                    )
+                    for group in groups
                 )
-                for group in groups
             )
-        )
+        finally:
+            results.log()
         return sum(1 for outcomes in by_group for ok in outcomes if ok)
     outcomes = await asyncio.gather(
         *(
