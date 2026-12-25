@@ -92,6 +92,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- A consolidation process that hands back its claims no longer deletes the heartbeat of a job that another worker claimed again ([#234](https://github.com/pythonlessons/memtrunk/issues/234)).
+- The periodic worker now reads at most 16 pages of old digests in one tick, and a later tick reads on. So held digests no longer make each tick read all of them. A digest behind many held ones can wait some ticks. Only a process that runs the periodic worker has this limit. Every other process reads without it, for example the one-tick local hooks and the stdio MCP server ([#226](https://github.com/pythonlessons/memtrunk/issues/226)).
+- The code docs of the claim heartbeat now state that a write can fail or be skipped, and that the next write then waits one interval ([#235](https://github.com/pythonlessons/memtrunk/issues/235)).
 - A late cancel or error of a consolidation worker no longer frees or fails the claim that another worker holds. For code that imports the package: `consolidation_jobs.release` and `fail` take the claimed job dict in place of the job id.
 - Digests of a memory-off user or of a project with Deep memory off no longer fill the mining batch. Before, they could hold back the digests of other users for ever. They stay unmined until the switch opens.
 - The paired comparison test of the LongMemEval benchmark now compares inputs that differ in one abstention row ([#145](https://github.com/pythonlessons/memtrunk/issues/145)).
