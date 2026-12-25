@@ -26,6 +26,7 @@ import argparse
 import asyncio
 import logging
 import os
+import sqlite3
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -136,7 +137,13 @@ def _db(args: argparse.Namespace) -> int:
         except Exception as exc:  # noqa: BLE001 - any failed check refuses the upgrade, by type name only
             raise CommandError(f"configuration check failed ({type(exc).__name__})") from exc
         ensure_memory_database()
-        run_memory_migrations_upgrade_head()
+        try:
+            run_memory_migrations_upgrade_head(rebuild_any_size=True)
+        except sqlite3.Error as exc:
+            raise CommandError(
+                f"the SQLite file could not be rebuilt ({type(exc).__name__}). Stop each process "
+                "that uses it, then run db upgrade again"
+            ) from exc
         print(f"memory: {memory_current_revision()}")
         converted = convert_sqlite_vectors()
         if count := sum(converted.values()):

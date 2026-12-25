@@ -81,12 +81,12 @@ async def _reuse_a_deleted_id(
 ) -> None:
     """Name two rows of s2 as parents, delete them and write one row of s1.
 
-    session_memory has no AUTOINCREMENT on SQLite, so the new row takes the first deleted id."""
+    A SQLite file of an older release can give the first deleted id to the new row."""
     parents = await _seed(_row("s2", project=project), _row("s2", project=project))
     await name_parents(parents)
     async with get_memory_sessionmaker()() as session, session.begin():
         await session.execute(delete(SessionMemory).where(SessionMemory.id.in_(parents)))
-    assert await _seed(_row()) == parents[:1]
+    assert await _seed(_row(id=parents[0])) == parents[:1]
 
 
 async def _assert_refused(*, rows: tuple[int, int]) -> None:

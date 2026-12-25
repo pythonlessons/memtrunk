@@ -87,6 +87,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- A user purge now also deletes the add-on rows that a hook stored from a turn, a memory or an injection event while the purge ran. On SQLite, a new memory no longer gets the id of a deleted memory.
+  - The purge calls `erase_user` of the erasure provider three times, so a provider must be safe to repeat. A turn, a memory or an event that arrives after the purge drained its table stays until the next purge.
+  - Each batch of memories deletes its chunks, concepts and entity mentions in the same transaction.
+  - An existing SQLite file gets a rebuilt memory table. See the [upgrade notes](docs/upgrading.md#upgrade-notes).
 - The digest no longer reads user turns that a client program wrote, such as helper prompts and continuation texts. They add no source, no importance and no event time to a digest. They stay stored and searchable, and retention can expire them. A turn that a person typed and that starts like one of these texts is not digested either.
 - A Deep memory switch now holds for linked projects and their subfolders. Before, a project that was off under its git key was still digested under a linked path when a parent folder or the admin default was on. This covers the digest, the mining of old digests, the agent reports and the subagent turn facts, with `AUTH_ENABLED` on or off.
 - The background jobs no longer hold a database transaction open while they wait for an embedding call or a model call. Before, PostgreSQL could not remove rows that died during such a call, in any table of the database. This covers the session digest, the semantic stage, the typed claims of an agent report and the subagent turn facts.

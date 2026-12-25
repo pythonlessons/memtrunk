@@ -30,7 +30,8 @@ ids of the rows that remain. For captured turns (``memory_capture_turn``), call
 
 The identity columns are ``ts``, ``role``, ``content``, ``project``, ``sessionId``,
 ``sessionContentId`` and ``enrichedAt``. The check compares each one that a row carries. The
-``id`` alone is not enough, because SQLite can give a deleted id to a new row.
+``id`` alone is not enough. An older SQLite file can have given one id to two rows in turn. A file
+that has no table rebuild yet can still do that.
 
 On PostgreSQL the guard takes a shared lock of the user and never waits. On SQLite it takes the
 write lock. Call it before any ``repositories.graph.upsert_entities``. Commit soon after the call,
@@ -53,18 +54,26 @@ The hooks:
   row ``event_id`` before its slow call. In the write transaction it calls
   ``repositories.erase_guard.require_no_erase(session, evidence.user_id)``. Then it stores
   nothing unless that row still has both values. A session erase of its session and a project
-  delete of its project remove the row in their own transaction. A user purge removes it late,
-  after it drains ``session_memory``. So this check does not stop a write while a purge of this
-  user runs.
+  delete of its project remove the row in their own transaction. A user purge can remove it late.
+  So the purge calls ``erase_user`` in the transaction that deletes the last event of the user.
+  After that commit, a row that the hook stored before is gone, and a later check finds no event.
 * ``dedup_labels``: no own check is necessary. Core checks the sources in the transaction that
   calls the hook. A write whose source is gone rolls that transaction back. A dry-run sweep does
   not roll back. It drops the claims of the erased seeds before it calls the hook. This holds
   only for writes through the session that the hook receives.
 
 The guard covers only the race with an erase. The registered ``ErasureProvider`` still erases the
-rows that exist when an erase runs. A user purge drains only the tables in
-``repositories.purge.PURGE_TABLES``. For other tables it calls only ``before_erasure``, so it does
-not remove a row that a hook stores after that call.
+rows that exist when an erase runs. A user purge drains the tables in
+``repositories.purge.PURGE_TABLES``. For other tables it calls ``before_erasure`` and then
+``erase_user``. A hook checks its sources in ``memory_capture_turn``, ``session_memory`` or
+``memory_injection_event``. ``erase_user`` runs in the transaction that deletes the last rows of
+each of these three tables. So after that transaction commits, a check on a row that the purge
+deleted fails, and each add-on row that a hook stored from such a row is gone.
+
+A purge does not stop capture or recall. A turn, a memory or an event that a live writer adds after
+the purge drained its table stays, and a hook can store a row from it. The count that the purge
+returns after the drain (``PurgeReport.remaining``) shows the source row. A second purge removes
+the source row and calls ``erase_user`` again.
 """
 
 from __future__ import annotations
@@ -146,7 +155,13 @@ class ErasureProvider(Protocol):
     ) -> int:
         """Runs before core deletes the project's memory rows. Returns the count of excerpts."""
 
-    async def erase_user(self, session: AsyncSession, *, user_id: str) -> None: ...
+    async def erase_user(self, session: AsyncSession, *, user_id: str) -> None:
+        """Delete every add-on row of *user_id*. A user purge calls this under the erase lock of
+        the user, in the transaction that deletes the last rows of ``memory_capture_turn``, of
+        ``session_memory`` and of ``memory_injection_event``, each time before the delete. It also
+        calls it for a table with no row of the user. So one purge calls it three times, and the
+        method must be safe to repeat. An exception rolls that transaction back and stops the purge
+        with ``MemoryPurgeError``."""
 
 
 @dataclass(frozen=True, slots=True)

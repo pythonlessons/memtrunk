@@ -4,8 +4,8 @@ Each recall writes both fields, unless the daily mode is in effect. Then a row i
 once for each UTC day. The process remembers the rows that have the stamp of the day, so a recall
 that shows only such rows opens no database connection.
 
-SQLite can give the id of a deleted row to a new row. The new row can then miss its stamp until the
-next day. The stamp is advisory, so this is acceptable. The remembered ids belong to the one memory
+A SQLite file with no table rebuild yet (shared/platform/sqlite_ids.py) can give the id of a
+deleted row to a new row. The new row can then miss its stamp until the next day. The stamp is advisory, so this is acceptable. The remembered ids belong to the one memory
 database of the process. A process that changes the database on the same day can miss stamps too.
 """
 

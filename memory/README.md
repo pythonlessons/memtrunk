@@ -203,6 +203,18 @@ each later erase. With auth on, such a block is not sent again, because nothing 
 The next request drops the saved blocks of the session and runs its own recall. For another way to
 delete rows, call `reset_owner(user_id=...)` after the commit.
 
+### A user purge in batches
+
+A user purge deletes in batches, and each batch commits on its own. The chunks, concepts and entity
+mentions of a memory go in the transaction that deletes the memory. So a purge that stops part-way
+leaves none of them behind. Run it again to delete the rest.
+
+An add-on can store rows of its own from the captured turns, the memories and the injection events.
+The purge calls `erase_user` of its erasure provider in the transaction that deletes the last rows
+of each of these three tables. A purge does not stop capture or recall. A turn, a memory or an event
+that a live writer adds after the purge drained its table stays. A count after the purge shows it.
+A second purge deletes it and calls `erase_user` again.
+
 ## Facts and sessions
 
 A session is one user, one project and one session id. The wording of a stored fact comes from one
@@ -395,6 +407,9 @@ in the section "Run and test".
 each one. The database defaults to SQLite under `./data`. `MEMTRUNK_CONFIG_DIR` moves that
 directory. On PostgreSQL, set `MEMORY_DATABASE_URL`. Behind PgBouncer, also set
 `MEMORY_DATABASE_DIRECT_URL`. Some [optional settings](https://github.com/pythonlessons/memtrunk/blob/main/docs/how-it-works.md#optional-settings-for-the-blocks) change the recall and live-sessions blocks.
+
+On SQLite, a new memory never gets the id of a deleted memory. A file from an older release gets
+this by a rebuild of its memory table. See the [upgrade notes](../docs/upgrading.md#upgrade-notes).
 
 The service has no embedder until you set one, so its recall is lexical only. Dense recall needs
 a model. The setting `MEMORY_EMBEDDING_PROVIDER` takes one of four values. Any other value is a
