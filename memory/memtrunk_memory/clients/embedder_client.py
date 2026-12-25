@@ -334,9 +334,26 @@ def effective_embedder_provider() -> str:
     return env if env != "none" else "remote"
 
 
+def _no_answer(status: str, last_error: str | None) -> dict[str, Any]:
+    """The probe result without a /healthz body: no URL, or a failed request."""
+    return {
+        "status": status,
+        "latencyMs": None,
+        "model": None,
+        "dim": None,
+        "reranker": False,
+        "rerankerModel": None,
+        "rerankerEnabled": None,
+        "version": None,
+        "lastError": last_error,
+        "embedderState": None,
+    }
+
+
 async def probe_embedder_health(url: str | None = None, token: str | None = None) -> dict[str, Any]:
     """Probe an embedder's /healthz endpoint. Never raises — a network/HTTP failure
-    reports status "unhealthy" with the error in lastError.
+    reports status "unhealthy" with the error in lastError. embedderState is the model
+    load state as the embedder sends it, or None when there is none.
 
     *url*/*token* default to the EFFECTIVE embedder (admin setting
     first, env fallback) when omitted, preserving every existing zero-arg call
@@ -355,17 +372,7 @@ async def probe_embedder_health(url: str | None = None, token: str | None = None
 
     resolved_url = (url if url is not None else effective_embedder_url()).rstrip("/")
     if not resolved_url:
-        return {
-            "status": "disabled",
-            "latencyMs": None,
-            "model": None,
-            "dim": None,
-            "reranker": False,
-            "rerankerModel": None,
-            "rerankerEnabled": None,
-            "version": None,
-            "lastError": None,
-        }
+        return _no_answer("disabled", None)
     resolved_token = token if token is not None else effective_embedder_token()
     headers = {"Authorization": f"Bearer {resolved_token}"} if resolved_token else {}
     start = time.perf_counter()
@@ -375,17 +382,7 @@ async def probe_embedder_health(url: str | None = None, token: str | None = None
             response.raise_for_status()
             body = response.json()
     except Exception as exc:  # noqa: BLE001 — the whole point is reporting failures
-        return {
-            "status": "unhealthy",
-            "latencyMs": None,
-            "model": None,
-            "dim": None,
-            "reranker": False,
-            "rerankerModel": None,
-            "rerankerEnabled": None,
-            "version": None,
-            "lastError": f"{type(exc).__name__}: {exc}",
-        }
+        return _no_answer("unhealthy", f"{type(exc).__name__}: {exc}")
     # Feed the cached model identity from the probe too, so recall's
     # drift filter + display have a value even before the first /embed of a process.
     if isinstance(body.get("model"), str):
@@ -406,6 +403,7 @@ async def probe_embedder_health(url: str | None = None, token: str | None = None
         "rerankerEnabled": body.get("rerankerEnabled"),
         "version": body.get("version"),
         "lastError": None,
+        "embedderState": body.get("embedderState"),
     }
 
 
