@@ -10,7 +10,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from ..shared.models import ConsolidationJob
 from ..shared.platform import clock
 
-# A success, a requeue and new turns give the job all its later chances again.
+# A requeue, new turns and a success give the job all its later chances again. A success of another
+# project than the failing one does not.
 NO_REVIVES: Final[dict[str, Any]] = {"reviveCount": 0, "deadAt": None, "reviveNotBefore": None}
 
 
