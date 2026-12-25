@@ -53,7 +53,6 @@ Test gate: full (fallback: uncovered file `embedder/embedder_service/prometheus.
 | Log queues written from worker threads | https://github.com/pythonlessons/memtrunk/issues/81 | guarded | ghcp-dedupe-120fbb226ea3 |
 | No test that a refused request starts no load | https://github.com/pythonlessons/memtrunk/issues/82 | guarded | ghcp-dedupe-fa6802b4ba5d |
 | Memory benchmark fixture runs close to the test limit | https://github.com/pythonlessons/memtrunk/issues/83 | guarded | ghcp-dedupe-e539ad72b6e4 |
-| Framework gap in the testing skill | https://github.com/pythonlessons/ghcp-agent/issues/481 | guarded | ghcp-dedupe-82da9b5c5ac9 |
 
 ## Notes
 

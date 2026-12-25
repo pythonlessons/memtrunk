@@ -1,9 +1,10 @@
 """Guard that keeps internal references out of the tracked files of this repository.
 
 The guard checks generic shapes only: an internal decision number, a home directory path, a
-public IPv4 address and an internal directory name. It reads the tracked files through
-``git ls-files`` and skips when no Git checkout of this repository is present, for example in an
-installed wheel or in a copy of this file inside another repository.
+public IPv4 address, an internal directory name and a ``sibling-repository-link``. That last kind
+is a web link to an issue or a pull request of another repository of the same owner. The guard
+reads the tracked files through ``git ls-files`` and skips when no Git checkout of this repository
+is present, for example in an installed wheel or in a copy of this file inside another repository.
 
 If a four-part version number trips the guard, write the word "version" before it. If a
 container home path trips the guard, use a path such as ``/srv/app`` instead.
@@ -33,12 +34,19 @@ _DECISION_NUMBER = "decision-number"
 _HOME_PATH = "home-path"
 _PUBLIC_IP = "public-ip"
 _INTERNAL_DIRECTORY = "internal-directory"
+_SIBLING_LINK = "sibling-repository-link"
+_OWNER = "pythonlessons"
+_REPOSITORY = "memtrunk"
 
 _PATTERNS: dict[str, re.Pattern[str]] = {
     _DECISION_NUMBER: re.compile(r"\bADR-[0-9]+"),
     _HOME_PATH: re.compile(r"/(?:Users|home)/[A-Za-z0-9._-]+/"),
     _INTERNAL_DIRECTORY: re.compile(
         r"(?<![\w-])(?:[.]project/|plans/[0-9]{4}-?[0-9]{2}-?[0-9]{2}-)"
+    ),
+    _SIBLING_LINK: re.compile(
+        rf"github[.]com/{_OWNER}/(?!{_REPOSITORY}/)[A-Za-z0-9._-]+/(?:issues|pull)/[0-9]+",
+        re.IGNORECASE,
     ),
 }
 _IPV4 = re.compile(r"(?<![\w.-])([0-9]{1,3}(?:[.][0-9]{1,3}){3})(?![\w-]|[.][0-9])")
@@ -156,6 +164,10 @@ def test_tree_has_no_internal_directory_name(tree_violations: list[Violation]) -
     assert_no_violation(tree_violations, frozenset({_INTERNAL_DIRECTORY}))
 
 
+def test_tree_has_no_link_to_a_sibling_repository(tree_violations: list[Violation]) -> None:
+    assert_no_violation(tree_violations, frozenset({_SIBLING_LINK}))
+
+
 def _planted(kind: str) -> str:
     return {
         _DECISION_NUMBER: "see " + "ADR" + "-" + "123 for details",
@@ -163,6 +175,11 @@ def _planted(kind: str) -> str:
         _PUBLIC_IP: "host " + ".".join(["8", "8", "4", "4"]),
         _INTERNAL_DIRECTORY: "read " + "".join([".proj", "ect/"]) + "notes.md",
     }[kind]
+
+
+def _link(owner: str, path: str) -> str:
+    """Build a web link from parts, so the guard does not flag its own source."""
+    return "https://git" + f"hub.com/{owner}/{path}"
 
 
 @pytest.mark.parametrize(
@@ -176,6 +193,23 @@ def test_guard_detects_planted_violation(kind: str, tmp_path: Path) -> None:
     assert [(v.path, v.line, v.kind) for v in violations] == [("planted.txt", 2, expected)]
     with pytest.raises(AssertionError, match="internal reference"):
         assert_no_violation(violations, frozenset({expected}))
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        _link(_OWNER, "example-repository/issues/1"),
+        _link(_OWNER, "example-repository/pull/2"),
+        _link(_OWNER, _REPOSITORY + "-example/issues/3"),
+        _link(_OWNER.upper(), "Example-Repository/Issues/4"),
+    ],
+)
+def test_guard_detects_a_planted_sibling_link(link: str, tmp_path: Path) -> None:
+    (tmp_path / "planted.txt").write_text(f"first line\nsee {link}\n", encoding="utf-8")
+    violations = scan_files(tmp_path, ["planted.txt"])
+    assert [(v.path, v.line, v.kind) for v in violations] == [("planted.txt", 2, _SIBLING_LINK)]
+    with pytest.raises(AssertionError, match="internal reference"):
+        assert_no_violation(violations, frozenset({_SIBLING_LINK}))
 
 
 @pytest.mark.parametrize(
@@ -212,6 +246,11 @@ def test_guard_skips_a_lock_file(tmp_path: Path) -> None:
         "version 1.2.3.4 and pin==8.8.4.4 and v9.9.9.9 and 1.2.3.4.5",
         "the word ADR alone, and ADR-xyz, and a path such as plans/ or the project/ folder",
         "a /Users/ folder name or the /home/ folder without a user",
+        "own issue " + _link(_OWNER, _REPOSITORY + "/issues/170"),
+        "own pull " + _link(_OWNER.upper(), _REPOSITORY.upper() + "/pull/212"),
+        "another owner " + _link("example-owner", "example-repository/issues/1"),
+        "a longer owner " + _link(_OWNER + "-example", "example-repository/pull/2"),
+        "a root link " + _link(_OWNER, "example-repository"),
     ],
 )
 def test_guard_accepts_public_shapes(text: str) -> None:

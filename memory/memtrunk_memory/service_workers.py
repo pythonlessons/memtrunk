@@ -212,9 +212,10 @@ async def _sample_embedders() -> None:
         for endpoint in endpoints:
             health = await probe_embedder_health(endpoint.url, endpoint.auth_token)
             prior = await embedder_health.get_by_url(session, endpoint.url)
+            # A disabled embedder is a deliberate setup, so it counts no failure and never alerts.
             failures = (
                 (prior.consecutiveFailures + 1 if prior and prior.status == "unhealthy" else 1)
-                if health["status"] == "unhealthy"
+                if health["status"] == "unhealthy" and health.get("embedderState") != "disabled"
                 else 0
             )
             checked_at = now_iso()
