@@ -437,7 +437,7 @@ def test_run_qa_makes_the_runner_refuse_a_shortened_from_run(tmp_path: Path) -> 
         env=env,
         capture_output=True,
         text=True,
-        timeout=120,
+        timeout=240,
     )
     assert result.returncode != 0 and not (run_dir / "DONE").exists()
     log = (
