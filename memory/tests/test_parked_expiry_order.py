@@ -20,7 +20,7 @@ from memtrunk_memory.shared.platform.logs import logger
 from tests import parked_expiry_support as parked
 from tests import test_digest_chunk_coverage as coverage
 from tests.erase_race_support import Sessionmaker
-from tests.test_parked_expiry_failures import Failure, warnings
+from tests.test_parked_expiry_failures import Failure
 
 sm = coverage.sm
 
@@ -125,16 +125,13 @@ def deletes(monkeypatch) -> list[tuple[str, bool, int]]:
     return calls
 
 
-def _gate_reads(monkeypatch, fails_at: dict[str, int]) -> list[str]:
-    """Record the user of each gate read. The read of a user in *fails_at* fails when it has that
-    number, counted from 1 since the last clear of the list."""
+def _gate_reads(monkeypatch) -> list[str]:
+    """Record the user of each gate read."""
     reads: list[str] = []
     real = parked_expiry.read_expiry_scope
 
     async def read(session, user_id: str) -> Any:
         reads.append(user_id)
-        if reads.count(user_id) == fails_at.get(user_id):
-            raise Failure(SECRET)
         return await real(session, user_id)
 
     monkeypatch.setattr(parked_expiry, "read_expiry_scope", read)
@@ -238,7 +235,7 @@ async def test_a_user_with_more_than_its_share_ends_in_the_same_sweep(
     await parked.settings()
     monkeypatch.setattr(parked_expiry, "_USER_BATCHES", 2)
     monkeypatch.setattr(enrichment, "_SWEEP_BATCH", 1)
-    reads = _gate_reads(monkeypatch, {})
+    reads = _gate_reads(monkeypatch)
 
     assert await parked.sweep(sm) == 5
 
@@ -493,7 +490,7 @@ async def test_the_row_budget_ends_with_a_share_and_the_next_user_keeps_its_plac
     monkeypatch.setattr(parked_expiry, "_USER_BATCHES", 2)
     monkeypatch.setattr(enrichment, "_SWEEP_BATCH", 1)
     monkeypatch.setattr(enrichment, "_SWEEP_MAX_BATCHES", 2)
-    reads = _gate_reads(monkeypatch, {})
+    reads = _gate_reads(monkeypatch)
 
     assert await parked.sweep(sm) == 2
 
@@ -536,10 +533,12 @@ async def _stays(sm: Sessionmaker, user: str, number: int) -> list[int]:
     return [old, loose]
 
 
-def _slow_deletes(monkeypatch, slow: str, seconds: float) -> list[tuple[str, str | None, bool]]:
-    """Each delete call of a user whose name starts with *slow* takes *seconds*. Return the user,
-    the project and the step of each call."""
-    now = _clock(monkeypatch)
+def _slow_deletes(
+    monkeypatch, slow: str, seconds: float, now: list[float] | None = None
+) -> list[tuple[str, str | None, bool]]:
+    """Each delete call of a user whose name starts with *slow* takes *seconds* of the clock *now*,
+    or of a new one. Return the user, the project and the step of each call."""
+    now = now or _clock(monkeypatch)
     calls: list[tuple[str, str | None, bool]] = []
     real = parked_turns.delete_parked_turns
 
@@ -652,3 +651,29 @@ async def test_many_users_whose_steps_all_delete_nothing_do_not_stop_the_users_b
     assert await parked.sweep(sm) == 1
     assert await parked.kept(sm, [waits]) == []
     assert len(stops) == 3
+
+
+async def test_the_time_of_the_sweep_ends_a_turn_after_its_first_pair(
+    sm, monkeypatch, stops
+) -> None:
+    """The turn of *slow* begins at 55 of the 60 seconds of a sweep, and its share lasts to 65. A
+    delete call takes 1.5 seconds. So its first pair ends at 58 and its second one at 61, and no
+    call follows."""
+    stays = [turn_id for n in range(5) for turn_id in await _stays(sm, "slow", n)]
+    await parked.settings()
+    now = _clock(monkeypatch)
+    calls = _slow_deletes(monkeypatch, "slow", 1.5, now)
+    real = parked_turns.old_parked_turns
+
+    async def read_slowly(*args: Any, **kwargs: Any) -> Any:
+        found = await real(*args, **kwargs)
+        now[0] += 55.0
+        return found
+
+    monkeypatch.setattr(parked_turns, "old_parked_turns", read_slowly)
+
+    assert await parked.sweep(sm) == 0
+
+    assert len(calls) == 4
+    assert await parked.kept(sm, stays) == stays
+    assert len(stops) == 1

@@ -12,7 +12,8 @@ The second part of the file proves four more things on PostgreSQL: the erase of 
 retention rule of enrichment, a failed read of a sweep or a count, and the plan of the first read
 of the parked sweep. Its cases use the ``sm`` fixture, and the archive cases do not request it.
 
-The file also runs the cases of the memory graph in ``graph_lock_pg_cases.py``.
+The file also runs the cases of the memory graph in ``graph_lock_pg_cases.py`` and the cases of
+the parked sweep in ``parked_expiry_pg_cases.py``. The latter use their ``bed`` fixture.
 """
 
 # ruff: noqa: F401, F811 -- the imported tests and fixtures are collected and requested by name
@@ -59,6 +60,13 @@ from tests.graph_lock_pg_cases import (
     test_the_next_sweep_repeats_a_delete_that_a_deadlock_ended,
 )
 from tests.graph_pg_support import short_timeout
+from tests.parked_expiry_pg_cases import (
+    bed,
+    test_a_session_of_two_projects_is_read_and_expired_by_project,
+    test_a_switch_waits_for_the_delete_that_read_the_gate,
+    test_an_open_switch_wakes_the_job_and_keeps_the_turns,
+    test_the_turns_of_a_closed_project_expire,
+)
 from tests.settings_support import reset_settings_caches
 from tests.test_digest_chunk_coverage import QUIET
 from tests.test_enrichment_retention_skip import (

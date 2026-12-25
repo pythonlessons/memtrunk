@@ -497,7 +497,7 @@ async def test_a_user_whose_placed_turns_are_not_due_deletes_nothing(
     await _turn(sm, "b", sessionId="s-newer", project=None, ts=parked.NEWER)
     await parked.settings("active-days")
     placed = _placings(monkeypatch)
-    reads = _gate_reads(monkeypatch, {})
+    reads = _gate_reads(monkeypatch)
 
     assert await parked.sweep(sm) == 1
 
