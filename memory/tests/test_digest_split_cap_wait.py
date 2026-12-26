@@ -46,6 +46,13 @@ _job, _digests, _due = coverage._job, coverage._digests, revive._due
 JOB, REQUEST = 0.01, 0.005
 
 
+@pytest.fixture(autouse=True)
+def _no_retry_wait(monkeypatch):
+    """A retry wait that passes midnight UTC would decide the next chance in place of the cap."""
+    for key in ("consolidationBackoffBaseSec", "consolidationGateDeferSec"):
+        monkeypatch.setitem(consolidation._QUEUE_DEFAULTS, key, 0.0)
+
+
 def _setup(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(consolidation, "_estimate_digest_cost_usd", lambda *_a, **_k: JOB)
     monkeypatch.setattr(summarizer, "digest_chunk_settings", lambda: (60, 60))

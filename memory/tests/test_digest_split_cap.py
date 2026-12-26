@@ -52,6 +52,13 @@ JOB, REQUEST = 0.01, 0.005
 RUNS_TO_THE_END = revive.THRESHOLD + consolidation._QUEUE_DEFAULTS["consolidationDeadReviveMax"]
 
 
+@pytest.fixture(autouse=True)
+def _no_retry_wait(monkeypatch):
+    """A retry wait that passes midnight UTC would decide the next chance in place of the cap."""
+    for key in ("consolidationBackoffBaseSec", "consolidationGateDeferSec"):
+        monkeypatch.setitem(consolidation._QUEUE_DEFAULTS, key, 0.0)
+
+
 async def _worker(
     monkeypatch: pytest.MonkeyPatch, reply: Reply, *, cap: float, **settings: Any
 ) -> StandIn:
@@ -196,7 +203,7 @@ async def test_a_job_that_dies_on_the_cap_gets_no_new_chance_today(sm, monkeypat
     await _worker(
         monkeypatch, _one_fact, cap=JOB + REQUEST / 2, consolidationDeadLetterThreshold=1
     )
-    # The usual wait ends in the past, so only the cap decides the time, at each hour of the day.
+    # The wait for a dead job ends in the past, so only the cap decides the time.
     past = "2000-01-01T00:00:00.000Z"
     monkeypatch.setattr(consolidation_jobs.clock, "iso_after_seconds", lambda _seconds: past)
 
