@@ -52,17 +52,14 @@ JOB, REQUEST = 0.01, 0.005
 RUNS_TO_THE_END = revive.THRESHOLD + consolidation._QUEUE_DEFAULTS["consolidationDeadReviveMax"]
 
 
-@pytest.fixture(autouse=True)
-def _no_retry_wait(monkeypatch):
-    """A retry wait that passes midnight UTC would decide the next chance in place of the cap."""
-    for key in ("consolidationBackoffBaseSec", "consolidationGateDeferSec"):
-        monkeypatch.setitem(consolidation._QUEUE_DEFAULTS, key, 0.0)
+# A retry wait that passes midnight UTC would decide the next chance in place of the cap.
+NO_WAIT = {"consolidationBackoffBaseSec": 0, "consolidationGateDeferSec": 0}
 
 
 async def _worker(
     monkeypatch: pytest.MonkeyPatch, reply: Reply, *, cap: float, **settings: Any
 ) -> StandIn:
-    await api.set_memory_settings({"dailyDigestSpendCapUsd": cap, **settings})
+    await api.set_memory_settings({"dailyDigestSpendCapUsd": cap, **NO_WAIT, **settings})
     monkeypatch.setattr(consolidation, "_estimate_digest_cost_usd", lambda *_a, **_k: JOB)
     monkeypatch.setattr(summarizer, "digest_chunk_settings", lambda: (60, 60))
     stand_in = StandIn(reply)

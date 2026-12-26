@@ -46,22 +46,19 @@ _job, _digests, _due = coverage._job, coverage._digests, revive._due
 JOB, REQUEST = 0.01, 0.005
 
 
-@pytest.fixture(autouse=True)
-def _no_retry_wait(monkeypatch):
-    """A retry wait that passes midnight UTC would decide the next chance in place of the cap."""
-    for key in ("consolidationBackoffBaseSec", "consolidationGateDeferSec"):
-        monkeypatch.setitem(consolidation._QUEUE_DEFAULTS, key, 0.0)
-
-
 def _setup(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(consolidation, "_estimate_digest_cost_usd", lambda *_a, **_k: JOB)
     monkeypatch.setattr(summarizer, "digest_chunk_settings", lambda: (60, 60))
 
 
+# A retry wait that passes midnight UTC would decide the next chance in place of the cap.
+NO_WAIT = {"consolidationBackoffBaseSec": 0, "consolidationGateDeferSec": 0}
+
+
 async def _worker(
     monkeypatch: pytest.MonkeyPatch, reply: Reply, *, cap: float, **settings: Any
 ) -> StandIn:
-    await api.set_memory_settings({"dailyDigestSpendCapUsd": cap, **settings})
+    await api.set_memory_settings({"dailyDigestSpendCapUsd": cap, **NO_WAIT, **settings})
     _setup(monkeypatch)
     stand_in = StandIn(reply)
     install(monkeypatch, model_of(monkeypatch, stand_in), "digest")
@@ -72,7 +69,7 @@ async def _fallback_worker(
     monkeypatch: pytest.MonkeyPatch, reply: Reply, *, fallback_cap: float
 ) -> StandIn:
     """A worker with the real resolver, where the instance default is the fallback summarizer."""
-    await api.set_memory_settings({"dailyDigestSpendCapUsd": 100.0})
+    await api.set_memory_settings({"dailyDigestSpendCapUsd": 100.0, **NO_WAIT})
     _setup(monkeypatch)
     monkeypatch.setattr(fallback_summarizer, "DEFAULT_DAILY_CAP_USD", fallback_cap)
     stand_in = StandIn(reply)
