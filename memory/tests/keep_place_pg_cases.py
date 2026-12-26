@@ -11,12 +11,13 @@ from typing import Any
 
 import pytest
 from sqlalchemy import event, select, text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from memtrunk_memory import api
 from memtrunk_memory.ingestion import enrichment
-from memtrunk_memory.repositories import erased_turns, session_memory
+from memtrunk_memory.repositories import erased_turns, session_memory, stored_places
 from memtrunk_memory.repositories.erase_guard import lock_for_erase
-from memtrunk_memory.shared.models import SessionMemory
+from memtrunk_memory.shared.models import MemoryCaptureTurn, SessionMemory
 from tests import erase_race_support as race
 from tests.capture_support import capture_turn
 from tests.test_memory_retention_batches import _seed, _stamp, _turn
@@ -117,6 +118,89 @@ async def test_a_sweep_and_an_enrichment_of_one_turn_see_each_other_on_postgresq
             SessionMemory.sessionContentId == captured.id
         )
         assert (await session.execute(statement)).one() == (None, "/work/project-a")
+
+
+def _captured(user_id: str) -> MemoryCaptureTurn:
+    return capture_turn(
+        userId=user_id,
+        sessionId="s",
+        ts=_stamp(0),
+        role="user",
+        content="The user asked about the invoices of the billing service.",
+        project=None,
+    )
+
+
+async def _lock_one(session: AsyncSession, turn_id: int, *, read: bool, nowait: bool) -> None:
+    statement = select(MemoryCaptureTurn.id).where(MemoryCaptureTurn.id == turn_id)
+    await session.execute(statement.with_for_update(read=read, nowait=nowait))
+
+
+async def test_a_sweep_locks_the_captured_turns_of_all_users_in_id_order_on_postgresql(
+    pg_sessionmaker,
+) -> None:
+    """The turn of the first user by name has the higher id. An enrichment holds the lower id, so
+    the sweep waits for it and holds no higher id. The enrichment then gets that one too."""
+    await api.set_memory_settings(
+        {
+            "memoryRetentionDays": 1,
+            "memoryRetentionMode": "calendar-days",
+            "memoryRetentionAction": "delete",
+        }
+    )
+    anchors = [_turn("anchor", days_ago=10, project="/work/project-a") for _ in "ab"]
+    for anchor, user in zip(anchors, "ab", strict=True):
+        anchor.userId, anchor.sessionId, anchor.consolidatedAt = user, "s", _stamp(9)
+    await _seed(*anchors)
+    lower, higher = _captured("b"), _captured("a")
+    async with pg_sessionmaker() as session, session.begin():
+        for turn in (lower, higher):
+            session.add(turn)
+            await session.flush()
+
+    async def sweep() -> int:
+        async with pg_sessionmaker() as session, session.begin():
+            return await session_memory.delete_old(session, _stamp(5), limit=10)
+
+    async with pg_sessionmaker() as enrich, enrich.begin():
+        await _lock_one(enrich, lower.id, read=True, nowait=False)
+        swept = asyncio.create_task(sweep())
+        waited = await _waits_for_a_lock(pg_sessionmaker, swept)
+        await _lock_one(enrich, higher.id, read=True, nowait=True)
+
+    assert await asyncio.wait_for(swept, timeout=30) == 2
+    assert waited
+
+
+async def test_an_enrichment_locks_the_captured_turns_of_all_chunks_in_id_order_on_postgresql(
+    pg_sessionmaker, monkeypatch
+) -> None:
+    """The first new memory row has the turn with the higher id, and each chunk holds one row. A
+    sweep holds the lower id, so the insert waits for it and holds no higher id."""
+    monkeypatch.setattr(stored_places, "_IDS_PER_STATEMENT", 1)
+    lower, higher = _captured("a"), _captured("a")
+    async with pg_sessionmaker() as session, session.begin():
+        for turn in (lower, higher):
+            session.add(turn)
+            await session.flush()
+    rows = [
+        {"userId": "a", "ts": _stamp(0), "role": "user", "content": "text", "enrichedAt": _stamp(0)}
+        | {"sessionContentId": turn.id}
+        for turn in (higher, lower)
+    ]
+
+    async def insert() -> list[int]:
+        async with pg_sessionmaker() as session, session.begin():
+            return await session_memory.insert_memories(session, rows)
+
+    async with pg_sessionmaker() as sweep, sweep.begin():
+        await _lock_one(sweep, lower.id, read=False, nowait=False)
+        inserted = asyncio.create_task(insert())
+        waited = await _waits_for_a_lock(pg_sessionmaker, inserted)
+        await _lock_one(sweep, higher.id, read=False, nowait=True)
+
+    assert len(await asyncio.wait_for(inserted, timeout=30)) == 2
+    assert waited
 
 
 def test_revision_0027_adds_the_column_to_filled_tables_on_postgresql() -> None:

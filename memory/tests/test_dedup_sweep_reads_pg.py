@@ -79,7 +79,6 @@ from tests.restated_support import (
     S3,
     TWO,
     adjudicate_with,
-    derived,
     nothing,
     nothing_is_stored,
     ready_digest,
@@ -331,22 +330,41 @@ async def test_a_digest_stores_on_its_next_run_after_an_erase_inside_the_adjudic
     assert await shapes(sm) == {TWO: LATEST}
 
 
-async def test_a_digest_stores_on_its_next_run_after_an_erase_after_the_target_read(
-    sm, monkeypatch
+async def _digest_that_an_erase_meets(
+    sm: Sessionmaker, monkeypatch, owner: Any, name: str, *, before: bool = False
 ) -> None:
+    """A digest of the second session restates the fact of the first one. An erase of the first
+    session starts inside its write, at ``owner.name``. The digest holds the erase lock from before
+    its first insert, so the erase waits, and it runs after the commit."""
     await _ready_digest(sm, monkeypatch)
     adjudicate_with(monkeypatch, nothing)
-    during(
-        monkeypatch,
-        restatement,
-        "insert_memories",
-        lambda: erase(sm, "session", session_id=S1),
-        before=True,
-    )
+    erasing: list[asyncio.Task[None]] = []
+    waited: list[bool] = []
 
-    await _discards_and_then_stores(sm)
+    async def start_the_erase() -> None:
+        erasing.append(asyncio.ensure_future(erase(sm, "session", session_id=S1)))
+        waited.append(await waits_for_a_lock(sm, erasing[0]))
 
+    during(monkeypatch, owner, name, start_the_erase, before=before)
+
+    assert await consolidation.consolidate_working_to_episodic(sm) == 1
+    await erasing[0]
+
+    assert waited == [True]
+    # The claim of the second session takes the place of the erased fact.
+    assert await leaks(sm, MARKS[S1]) == []
     assert await shapes(sm) == {TWO: LATEST}
+    async with sm() as session:
+        statement = select(SessionMemory.id).where(SessionMemory.sessionId == S1)
+        assert list(await session.scalars(statement)) == []
+    assert await consolidation.consolidate_working_to_episodic(sm) == 0
+
+
+async def test_an_erase_after_the_target_read_waits_for_the_digest_and_keeps_its_claim(
+    sm, monkeypatch
+) -> None:
+    # The digest has read the fact and has not stored its claim.
+    await _digest_that_an_erase_meets(sm, monkeypatch, restatement, "insert_memories", before=True)
 
 
 async def test_a_digest_stores_on_its_next_run_after_an_erase_of_two_targets(
@@ -432,27 +450,12 @@ async def test_a_fold_and_a_sweep_of_one_fact_do_not_deadlock(sm, monkeypatch) -
     assert (await row(sm, ONE)).tier == "restated"
 
 
-async def test_an_erase_that_meets_a_fold_waits_and_the_writer_discards(sm, monkeypatch) -> None:
-    await _ready_digest(sm, monkeypatch)
-    adjudicate_with(monkeypatch, nothing)
-    erasing: list[asyncio.Task[None]] = []
-    waited: list[bool] = []
-
-    async def start_the_erase() -> None:
-        erasing.append(asyncio.ensure_future(erase(sm, "session", session_id=S1)))
-        waited.append(await waits_for_a_lock(sm, erasing[0]))
-
-    # The fold holds the row lock of the fact now, and the writer has not checked its sources.
-    during(monkeypatch, session_memory, "reinforce_fact", start_the_erase)
-
-    assert await consolidation.consolidate_working_to_episodic(sm) == 0
-    await erasing[0]
-
-    assert waited == [True]
-    assert await derived(sm) == []
-    assert await leaks(sm, MARKS[S1]) == []
-    assert await consolidation.consolidate_working_to_episodic(sm) == 1
-    assert await shapes(sm) == {TWO: LATEST}
+async def test_an_erase_that_meets_a_fold_waits_for_the_digest_and_keeps_its_claim(
+    sm, monkeypatch
+) -> None:
+    # The fold holds the row lock of the fact now. The erase waits at the erase lock, before it
+    # takes a row lock.
+    await _digest_that_an_erase_meets(sm, monkeypatch, session_memory, "reinforce_fact")
 
 
 async def test_a_fold_of_its_own_stores_nothing_while_an_erase_runs(sm, monkeypatch) -> None:

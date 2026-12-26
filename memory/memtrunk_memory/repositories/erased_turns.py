@@ -335,18 +335,21 @@ async def _store_places(session: AsyncSession, ids: Sequence[int]) -> set[str]:
 async def _lock_waiting_captures(session: AsyncSession, sessions: dict[str, list[str]]) -> None:
     """Lock the captured turns of *sessions* that can need a place, before the places are read.
     The enrichment holds a share lock on a captured turn while it gives the new memory row the
-    place (``stored_places.carry_places``). So one of the two sees the other. SQLite has one
-    writer, so it needs no lock."""
+    place (``stored_places.carry_places``). So one of the two sees the other. Both lock in the
+    order of the turn id, so they cannot deadlock. SQLite has one writer, so it needs no lock."""
     if session.get_bind().dialect.name != "postgresql":
         return
-    for user_id, session_ids in sorted(sessions.items()):
-        statement = select(MemoryCaptureTurn.id).where(
-            MemoryCaptureTurn.userId == user_id,
-            MemoryCaptureTurn.sessionId.in_(session_ids),
-            MemoryCaptureTurn.project.is_(None),
-            MemoryCaptureTurn.placedProject.is_(None),
+    # One statement for all users, because a statement for each user would break the id order.
+    of_batch = or_(
+        *(
+            and_(MemoryCaptureTurn.userId == user_id, MemoryCaptureTurn.sessionId.in_(session_ids))
+            for user_id, session_ids in sessions.items()
         )
-        await session.execute(statement.order_by(MemoryCaptureTurn.id).with_for_update())
+    )
+    statement = select(MemoryCaptureTurn.id).where(
+        of_batch, MemoryCaptureTurn.project.is_(None), MemoryCaptureTurn.placedProject.is_(None)
+    )
+    await session.execute(statement.order_by(MemoryCaptureTurn.id).with_for_update())
 
 
 async def _through(

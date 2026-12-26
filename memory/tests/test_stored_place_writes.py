@@ -5,6 +5,7 @@ reads of the session list."""
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 import pytest
@@ -79,8 +80,9 @@ def _digests(rows: list[SessionMemory]) -> list[str | None]:
 @pytest.mark.parametrize("earlier_digest", [False, True], ids=["first", "with_an_earlier_digest"])
 @pytest.mark.parametrize("kind", ["project", "session"])
 async def test_a_delete_inside_the_model_call_stores_nothing_of_the_project(
-    sm, monkeypatch, kind: str, earlier_digest: bool, settings: dict[str, Any]
+    sm, monkeypatch, caplog, kind: str, earlier_digest: bool, settings: dict[str, Any]
 ) -> None:
+    caplog.set_level(logging.INFO, logger="memtrunk_memory")
     await api.set_memory_settings(settings)
     loose = await _turns_of_a(sm, captured_b=True, anchor="read")
     if earlier_digest:
@@ -97,6 +99,11 @@ async def test_a_delete_inside_the_model_call_stores_nothing_of_the_project(
     await consolidation.consolidate_working_to_episodic(sm)
 
     assert deleted == [kind]
+    # No row of these turns is gone. Only their place changed, and the log says that it can.
+    assert [text for text in caplog.messages if "digest discarded" in text] == [
+        "[MemoryConsolidation] digest discarded, a source row is gone, a turn changed its place "
+        f"or an erase runs (session_id={ERASED})"
+    ]
     rows = await _rows(sm)
     assert [row.id for row in rows] == loose
     assert [(row.project, row.placedProject, row.tier) for row in rows] == [

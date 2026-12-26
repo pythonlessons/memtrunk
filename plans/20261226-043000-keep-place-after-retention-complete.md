@@ -28,7 +28,8 @@ Migration `0027_placed_project` adds one nullable column to three tables. It has
 - In the mode `active-days`, the day of the turn counts for its place. So it can expire sooner or later than before.
 - The session list of a project also lists a session whose only turns of the project are turns with that stored place. It keeps its limit of 200 sessions.
 - In the mode `active-days`, the day also moves the cutoff of the project. So other turns of the project can expire sooner.
-- On PostgreSQL, the enrichment holds a share lock on each captured turn that it stores a row for.
+- On PostgreSQL, the enrichment holds a share lock on each captured turn that it stores a row for. The enrichment and the sweep lock captured turns in the order of their id.
+- A digest takes the erase lock before its first insert. So an erase waits from there to the commit of the digest. No model call runs in that time.
 - A batch that must store places locks the rows that it deletes first.
 
 ## Upgrade
@@ -43,12 +44,17 @@ The new version fails on the old schema on PostgreSQL. An old version works on t
 
 A batch with no turn that needs a place makes one more statement. A test holds this for six cases.
 
+A digest write runs one more placing pass. On PostgreSQL 16, with version 0.33.0 of the package and a session of 20,000 turns, one placing pass took 68 ms. It took 49 ms on `develop`.
+
+The count of the waiting work keeps its limit of 2 seconds. A count that takes more time shows the stored counts only.
+
 ## Evidence
 
 - The author ran tests with a direct script and not with pytest, on SQLite. Some also ran on a throwaway PostgreSQL 16 server with pgvector.
 - On PostgreSQL, 8 retention cases of the PostgreSQL file passed, with the migration on filled tables and the order of the lock, the write and the delete. 2 graph lock cases of the archive file passed. 58 new cases that use SQLite by default passed there too.
 - Two tests hold that a sweep changes the place of no waiting turn, in 40 random sessions and in 150 sessions with many rows of one time.
 - One PostgreSQL test holds that a sweep and an enrichment of one turn see each other. It fails without either lock.
+- Two PostgreSQL tests hold the order of those locks, for two users and for more than one statement. Each fails with the old order.
 - One test holds that no member of a pool gets the text after a sweep, and after a project delete that keeps the turn.
 - Two censuses fail when new code reads the memory table, or copies a row, with no entry.
 - `ruff check` and `mypy` pass.
@@ -59,9 +65,9 @@ No local run with pytest was done. The full suite is left to the CI.
 
 The pull request holds the verdict for the last commit.
 
-Revision cycles: 2
+Revision cycles: 3
 
-Reflection rows written: 2
+Reflection rows written: 3
 
 ## Known limits
 
@@ -69,5 +75,6 @@ Reflection rows written: 2
 - A turn that moved in an older version keeps its wrong place, and nothing can tell it apart.
 - An erase of a project in an earlier build of this version could write another project on a turn that it kept. This was a waiting memory turn with no project that the stored turns put in the erased project, while a newer captured or archived turn named the other one. Such a turn now looks like each other turn of that project.
 - A deadlock with the job that stamps agent reports is possible in a very narrow case. PostgreSQL then ends one of the two, and it runs again later.
+- The age delete of the capture inbox removes turns in no fixed order. So a deadlock with a sweep that stores places is possible in a narrow case. PostgreSQL then ends one of the two, and it runs again later.
 - In the mode `calendar-days`, one statement serves all users. So a read that fails for one user stops that batch for all of them, until a later sweep.
 - The public function `session_memory_delete_by_project` still does not take a turn with no project and no stored place whose earlier turn it deletes. Issue 259 covers it.

@@ -429,7 +429,7 @@ async def insert_memories(
     ]
     session.add_all(objs)
     await session.flush()
-    await carry_places(session, [obj.id for obj in objs if obj.sessionContentId is not None])
+    await carry_places(session, objs)
     return [obj.id for obj in objs]
 
 
