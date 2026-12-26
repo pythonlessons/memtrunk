@@ -130,11 +130,10 @@ QUEUE_KNOB_DEFAULTS: dict[str, Any] = {
     "consolidationFaultDeferAlertThreshold": 5,
     "digestMaxTurns": 120,  # cap on ONE summarizer call's transcript (context guard)
     "digestChunkTurns": 60,  # map-reduce chunk size for an oversized session
-    # Gate a ONE-TIME retry with a DOUBLED max-tokens budget (capped at
-    # _TRUNCATION_RETRY_MAX_TOKENS=16384) when a digest completion is detected as
-    # truncated (max_tokens/length stop reason), before falling back to the next
-    # summarizer candidate. Distinct from the separate, always-on stricter-prompt
-    # retry on a failed quality gate (_digest_one) — that one is not gated by this
-    # setting (consumed by summarizer.py).
+    # Gate the further requests of a completion that is cut (max_tokens/length stop reason),
+    # before the next summarizer candidate. A digest splits its chunk (digest_split.py). Each
+    # other completion gets ONE retry with a DOUBLED budget, capped at
+    # _TRUNCATION_RETRY_MAX_TOKENS=16384. The stricter retry of a failed quality gate is not
+    # gated by this setting.
     "digestTruncationRetryEnabled": True,
 }

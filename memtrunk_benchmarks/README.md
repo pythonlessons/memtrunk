@@ -512,8 +512,9 @@ reader, judge or summarizer. It adds a cost for each role. A price without a rol
 role. Use `--price-in summarizer=USD` and `--price-out summarizer=USD` to price the summarizer
 apart. A price is in USD for each million tokens. The estimate lists its assumptions, and its
 token ranges have no allowance for retries. A digest call counts 400 to 2,048 output tokens. The
-memory package reserves 2,048, lets a call return up to 4,096 and repeats a truncated call once
-with up to 8,192. The estimate counts the reserve and no repeat.
+memory package reserves 2,048 and lets a call return up to 4,096. A digest call that is cut there
+splits its chunk, with at most 8 requests for a chunk. Another cut call is sent once more with up to
+8,192. The estimate counts the reserve and no further request.
 
 The estimate turns characters into tokens with a ratio. It assumes 4 characters for each token and
 says that the value is an assumption. A current Claude model can give about 2.8. Use
