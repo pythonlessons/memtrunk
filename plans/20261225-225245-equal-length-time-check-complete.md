@@ -101,7 +101,7 @@ On Linux (aarch64) the three partial scans also failed 20 of 20 times each, with
 - Text with 2 or 4 bytes for each character still gets new pages at a large size of 4,000,000 characters. The highest measured ratio there was 1.21.
 - A scan that is quadratic in a small part can pass, when that part costs under about half of the linear part at the small size. Growth with an exponent under 1.5 passes.
 - `fast_is_linear` rests on an assumption about the input: a quadratic scan of it cannot run under 2 ms. It counts only from a size of 50,000. A scan that is quadratic in a rare part of the input can still pass.
-- The three partial scans in the tests depend on the speed of the text search against the speed of the scrub. The lowest measured ratio was 2.32 with a limit of 2. No x86_64 machine was measured. The CI is the first proof there.
+- The three partial scans in the tests depend on the speed of the text search against the speed of the scrub. They search once for each match. The ratios above are from a weaker form, with one search for each second match. No x86_64 machine was measured.
 
 **Run time:**
 CPU seconds, user plus system, on the same loaded macOS machine.
@@ -121,10 +121,10 @@ CPU seconds, user plus system, on the same loaded macOS machine.
 **Test Coverage:**
 - `memory/tests/test_cpu_ratio.py`, `test_content_filters.py`, `test_skill_load_blocks.py` and `test_memory_query_construction.py`: 443 passed.
 - `memory/tests/test_text_scrub_shapes.py`: 266 passed. `test_text_scrub_dots.py`: 697 passed. `test_text_scrub_escapes.py`: 532 passed. `test_text_scrub_tokens.py`: 151 passed.
-- These runs used the tree with `develop` at `ef943d15a`.
+- These runs used the tree with `develop` at `ef943d15a`. They ran before the partial scans changed to one search for each match. The new form did not run yet.
 - `ruff check`, `ruff format --check` and `mypy` pass.
 - 14 changed copies of the helpers each fail at least one rule test. They are: the median becomes the lowest, the limit becomes 8, one small run, no growth, a floor of 0.2 ms, the wall clock, no upper size (two forms), an exclusive upper size, a scrub time of 2 ms, no lowest size for `fast_is_linear`, no limit on the calls, one call at the upper size, and no stop of a hung run.
-- With a scrub time of 2 ms, all three partial scan tests fail on real CPU time.
+- With a scrub time of 2 ms, the rule test of the scrub helper fails.
 
 The full suite is left to the CI of the pull request.
 
