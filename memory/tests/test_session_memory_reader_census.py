@@ -307,7 +307,8 @@ CLASSIFIED: dict[str, dict[str, tuple[str, ...]]] = {
         "_history": _VECTORS,
         "_sessions": _VECTORS,
         "_places": _VECTORS,
-        "claim_loose_turns": ("archive-or-purge", "writes a project on the turns that an erase takes"),
+        "keep_places": ("archive-or-purge", "writes a project before a retention delete"),
+        "_write_places": ("archive-or-purge", "writes a project on the waiting turns of a delete"),
         "count_in_inventory": _VECTORS,
     },
     f"{REPOS}retention_skip.py": {
@@ -319,7 +320,6 @@ CLASSIFIED: dict[str, dict[str, tuple[str, ...]]] = {
         "old_parked_turns": _VECTORS,
         "_old_loose": _VECTORS,
         "delete_parked_turns": _VECTORS,
-        "left_to_the_normal_expiry": _VECTORS,
         "_capture_turn_exists": _VECTORS,
         "_expired": _PURGE,
     },

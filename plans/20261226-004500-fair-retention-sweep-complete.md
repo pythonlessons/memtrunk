@@ -42,7 +42,7 @@ PostgreSQL 16 on a CI machine. The two runs had different machines. The second o
 
 - The author took each new guard out of the code in a direct script on SQLite. The named test then failed. One guard has a test and no such proof: a failed read of the switches deletes nothing.
 - The first CI run had two failures, both in tests. One new test counted the statements of its own clean-up. One new read of `session_memory` was not in the list of the readers. Both are corrected. The next run passed: 19,080 tests on each Python version and 512 on PostgreSQL.
-- A test compares each answer of the new read of the switches with an answer from single reads. It covers all 16 user flags, both choices of the user and of the admin, and 7 states of the organization. It does not cover each combination of these with each other.
+- A test compares each answer of the new read of the switches with an answer that the test composes itself. It covers all 16 user flags, both choices of the user and of the admin, and 7 states of the organization. It does not cover each combination of these with each other.
 - `ruff check` and `mypy` pass.
 
 No local run of the tests was done. They are left to the CI, as the full suite is.

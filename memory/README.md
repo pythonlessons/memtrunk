@@ -574,8 +574,19 @@ The overview of the waiting work counts each turn under the same project, and it
 by the same Deep memory rule.
 
 The worker finds the earlier turn among the stored turns and digests. So a turn with no project can
-move to the project before it when the rows of its project are gone. The expiry of read turns that
-gave no digest can do this.
+move to the project before it when the rows of its project are gone. **Retention keeps a waiting
+turn in its project.** Before a batch of the retention sweep deletes a turn, it writes the project
+on each waiting turn with no project that belongs to it, in the same transaction. It follows the
+rule of an erase of a project, below. A failed read or write deletes nothing. While an erase of the
+user runs, a batch with such a turn also deletes nothing, and a later sweep tries again.
+
+The written project is then the project of the turn. Recall treats it so, and with project sharing
+the members of the pool can recall it. In `active-days` mode its day counts for that project, so it
+can expire sooner or later than before. These limits apply:
+
+- A turn with no project that memory stores after its earlier turn expired goes to the project
+  before it. An example is a session that goes on after a pause that is longer than the retention.
+- A turn that lost its earlier turn to retention in an older version still has no project.
 
 **An erase of a project takes these turns.** A project delete also deletes the waiting turns with no
 project that belong to the project. A session removal does the same in the sessions that you name.
@@ -690,9 +701,6 @@ new batch. One that is not done goes to the end of the list of that sweep. A bat
   sweep finds the project of a turn with no project when the user of that turn runs, and not
   before. After 5 such reads fail in a row, the sweep starts no more of them. A user that waits for
   such a read keeps its number.
-- While the normal expiry has turns left, a session with such a turn can still hold a turn with no
-  project that takes its project from it. So the parked turns leave each such session for a later
-  sweep. The same turns go in the end.
 
 **The bound.** Take a line of N pairs, and sweeps that each take at least m pairs from it, with m at
 least 1. The cutoff read of each of these sweeps must return the pair. Then a sweep takes the pair

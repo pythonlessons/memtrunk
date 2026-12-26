@@ -56,7 +56,7 @@ def waiting() -> set[Pair]:
 
 
 class NormalExpiry:
-    """The work of the normal expiry in one sweep: the items that are not done. Each error of a
+    """The work of the normal expiry in one sweep: the items that are left. Each error of a
     failed delete goes to *errors*, and the caller raises it."""
 
     def __init__(
@@ -65,13 +65,7 @@ class NormalExpiry:
         self._items = deque(items)
         self._errors = errors
         self._failures_in_a_row = 0
-        self._failed_once = False
         self.deleted = 0
-
-    @property
-    def done(self) -> bool:
-        """Whether each item had its whole delete work."""
-        return not (self._items or self._failed_once)
 
     async def run(self, drain: Drain, lasts: Callable[[], bool], limit: int) -> bool:
         """Give the items a turn while *lasts* says that the budget holds one more batch of *limit*
@@ -101,7 +95,6 @@ class NormalExpiry:
             kind = type(exc).__name__
             logger.warn(f"[MemoryEnrichment] expired turns kept, delete failed: {kind}")
         self._failures_in_a_row += 1
-        self._failed_once = True
         self._errors.append(exc)
 
 
@@ -132,15 +125,14 @@ async def in_steps(
     half of *budget*. The parked turns run on what is left. Then the normal expiry goes on with
     what the parked turns left. So each kind of work gets a part of the sweep, and no budget is
     lost. With no *parked* the normal expiry has all of *budget*. *drain* takes the budget, the
-    batch statement and the share. The parked turns learn whether the normal expiry is done, so
-    that they take no session in which it has a turn left (``parked_expiry.py``)."""
+    batch statement and the share."""
     deleted, parked_drained = 0, True
     if parked is not None and half is not None:
         granted = half.rows
         await normal.run(partial(drain, half), half.allows_batch, limit)
         budget.rows -= granted - half.rows
         deleted, parked_drained = await parked(
-            drain=partial(drain, budget), lasts=budget.allows_batch, normal_done=normal.done
+            drain=partial(drain, budget), lasts=budget.allows_batch
         )
     drained = await normal.run(partial(drain, budget), budget.allows_batch, limit)
     return deleted + normal.deleted, drained and parked_drained

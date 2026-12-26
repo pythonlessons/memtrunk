@@ -2670,7 +2670,7 @@ async def _delete_doomed_batch(
 ) -> int:
     """Delete at most *limit* SessionMemory rows that match *clause*, with their concept,
     chunk and entity-mention children, and their place in the sources of the relations. Return
-    the SessionMemory rowcount. The caller commits.
+    the SessionMemory rowcount. The caller commits. ``erased_turns.keep_places`` runs first.
 
     The ids are read once. The parent delete then applies *clause* again to those ids, so a memory
     that a recall or a retention hold protected after the read survives. The children go by the
@@ -2687,7 +2687,10 @@ async def _delete_doomed_batch(
     the caller nothing to commit: no memory is deleted without its archive row.
     """
     ids = list((await session.scalars(select(SessionMemory.id).where(clause).limit(limit))).all())
-    if not ids:
+    # Circular import: erased_turns imports erase_guard, which imports this module.
+    from .erased_turns import keep_places  # noqa: PLC0415
+
+    if not ids or not await keep_places(session, ids):
         return 0
     doomed_stmt = delete(SessionMemory).where(SessionMemory.id.in_(ids), clause)
     returning = _ARCHIVE_COLUMNS if archive else (SessionMemory.id, SessionMemory.userId)

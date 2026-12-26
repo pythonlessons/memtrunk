@@ -1,0 +1,403 @@
+"""A turn with no project keeps its project when retention deletes its earlier turn."""
+
+# ruff: noqa: F811 -- the imported fixtures are requested by name
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from typing import Any
+
+import pytest
+from sqlalchemy import event, select, update
+
+from memtrunk_memory.ingestion import enrichment, parked_expiry, scope_expiry
+from memtrunk_memory.repositories import erased_turns, session_memory, unread_turns
+from memtrunk_memory.shared import extensions
+from memtrunk_memory.shared.extensions import MemoryExtension
+from memtrunk_memory.shared.models import (
+    MemoryCaptureTurn,
+    SessionMemory,
+    SessionMemoryArchive,
+    SessionMemoryChunk,
+)
+from memtrunk_memory.shared.platform.engine import get_memory_engine
+from tests import parked_expiry_support as parked
+from tests import test_digest_chunk_coverage as coverage
+from tests.capture_support import capture_turn
+from tests.erase_race_support import ERASED, USER, Sessionmaker
+from tests.test_parked_expiry_failures import Failure
+
+sm = coverage.sm
+
+A, B = "/work/project-a", "/work/project-b"
+DAY_1, DAY_2, DAY_3 = (f"2020-01-0{day}T00:00:00.000Z" for day in (1, 2, 3))
+# Never old in either mode.
+FRESH = "2999-01-01T00:00:00.000Z"
+
+
+async def _expiring(sm: Sessionmaker, **fields: Any) -> int:
+    """A turn that no digest reads, so the normal expiry deletes it with consolidation on."""
+    return await parked.turn(sm, **({"project": A, "consolidatedAt": parked.OLD} | fields))
+
+
+async def _follower(sm: Sessionmaker, **fields: Any) -> int:
+    """A turn with no project that the sweep keeps."""
+    return await parked.turn(sm, **({"project": None, "ts": FRESH} | fields))
+
+
+async def _project_of(sm: Sessionmaker, row_id: int, model: Any = SessionMemory) -> str | None:
+    async with sm() as session:
+        return (await session.execute(select(model.project).where(model.id == row_id))).scalar_one()
+
+
+async def _digest_reads(sm: Sessionmaker, project: str) -> list[int]:
+    async with sm() as session:
+        return await unread_turns.placed_ids(
+            session, user_id=USER, session_id=ERASED, project=project, limit=None
+        )
+
+
+@pytest.fixture
+def statements(sm) -> Iterator[list[str]]:
+    seen: list[str] = []
+
+    def record(_conn, _cursor, statement, *_rest) -> None:
+        seen.append(statement)
+
+    engine = get_memory_engine().sync_engine
+    event.listen(engine, "before_cursor_execute", record)
+    yield seen
+    event.remove(engine, "before_cursor_execute", record)
+
+
+async def _sweep_until_idle(sm: Sessionmaker) -> None:
+    idle = 0
+    for _ in range(40):
+        idle = 0 if await parked.sweep(sm) else idle + 1
+        if idle == 3:
+            return
+    raise AssertionError("the sweep does not get idle")
+
+
+@pytest.mark.parametrize("off", [A, B], ids=["a_off", "b_off"])
+@pytest.mark.parametrize("small", [True, False], ids=["small_budget", "default_budget"])
+@pytest.mark.parametrize("action", parked.ACTIONS)
+@pytest.mark.parametrize("mode", parked.MODES)
+async def test_the_turn_with_no_project_stays_with_the_project_before_it(
+    sm, monkeypatch, mode: str, action: str, small: bool, off: str
+) -> None:
+    """A turn of A, then a turn of B that goes with no digest, then a turn with no project."""
+    scope_expiry.reset_for_testing()
+    parked_expiry.reset_for_testing()
+    for project in (A, B):
+        await parked.switch(sm, on=project != off, project=project)
+        await parked.turn(sm, project=project, sessionId=f"s-{project}", ts=parked.NEWER)
+    of_a = await parked.turn(sm, project=A, ts=DAY_1)
+    of_b = await _expiring(sm, project=B, ts=DAY_2)
+    loose = await parked.turn(sm, project=None, ts=DAY_3)
+    await parked.park(sm)
+    await parked.settings(mode, action)
+    if small:
+        monkeypatch.setattr(enrichment, "_SWEEP_BATCH", 1)
+        monkeypatch.setattr(enrichment, "_SWEEP_MAX_BATCHES", 2)
+
+    await _sweep_until_idle(sm)
+
+    kept = await parked.kept(sm, [of_a, of_b, loose])
+    if off == B:
+        assert kept == [of_a]
+        assert await _digest_reads(sm, A) == [of_a]
+    else:
+        assert kept == [loose]
+        assert await _digest_reads(sm, B) == [loose]
+        assert await _project_of(sm, loose) == B
+
+
+async def test_a_switch_that_goes_off_after_the_capture_still_holds(sm) -> None:
+    """B is on while the turns come. The user then switches B off, and retention deletes the
+    turn of B. No job waits yet."""
+    for project in (A, B):
+        await parked.switch(sm, on=True, project=project)
+    # A recall keeps the turn of A.
+    of_a = await parked.turn(sm, project=A, ts=DAY_1, lastAccessedAt=FRESH)
+    of_b = await _expiring(sm, project=B, ts=DAY_2)
+    loose = await _follower(sm)
+    await parked.switch(sm, on=False, project=B)
+    await parked.settings()
+
+    assert await parked.sweep(sm) == 1
+
+    assert await parked.kept(sm, [of_a, of_b, loose]) == [of_a, loose]
+    assert await _digest_reads(sm, A) == [of_a]
+    assert await _project_of(sm, loose) == B
+
+
+@pytest.mark.parametrize("kind", ["row", "withheld", "captured", "archived"])
+async def test_each_waiting_turn_with_no_project_gets_the_project(sm, kind: str) -> None:
+    await _expiring(sm, ts=DAY_1)
+    async with sm() as session, session.begin():
+        if kind == "captured":
+            # A newer time, so that the sweep of the capture inbox keeps it.
+            follower: Any = capture_turn(
+                userId=USER, sessionId=ERASED, ts=FRESH, role="user", content="text", project=None
+            )
+        elif kind == "archived":
+            follower = SessionMemoryArchive(
+                memoryId=900,
+                userId=USER,
+                sessionId=ERASED,
+                ts=DAY_2,
+                role="user",
+                tier="working",
+                archivedAt=FRESH,
+            )
+        else:
+            follower = SessionMemory(
+                userId=USER,
+                sessionId=ERASED,
+                ts=DAY_2,
+                role="user",
+                tier="working",
+                content="text",
+                enrichedAt=DAY_2,
+                consolidatedAt=parked.OLD if kind == "withheld" else None,
+                lastAccessedAt=FRESH,
+            )
+        session.add(follower)
+        await session.flush()
+        if kind == "row":
+            session.add(
+                SessionMemoryChunk(memoryId=follower.id, chunkIndex=0, text="t", userId=USER)
+            )
+    await parked.settings()
+
+    assert await parked.sweep(sm) == 1
+
+    assert await _project_of(sm, follower.id, type(follower)) == A
+    if kind == "row":
+        async with sm() as session:
+            assert list(await session.scalars(select(SessionMemoryChunk.project))) == [A]
+
+
+async def test_a_turn_that_the_same_batch_deletes_keeps_the_project_in_its_copies(sm) -> None:
+    """The archive row and the captured turn of the turn with no project stay after the batch.
+    The write must come before the delete, so that both hold the project."""
+    async with sm() as session, session.begin():
+        captured = capture_turn(
+            userId=USER, sessionId=ERASED, ts=FRESH, role="user", content="text", project=None
+        )
+        session.add(captured)
+    await _expiring(sm, ts=DAY_1)
+    loose = await _expiring(sm, project=None, ts=DAY_2, sessionContentId=captured.id)
+    await parked.settings(action="retain-inactive")
+
+    assert await parked.sweep(sm) == 2
+
+    async with sm() as session:
+        archived = select(SessionMemoryArchive.project).where(
+            SessionMemoryArchive.memoryId == loose
+        )
+        assert list(await session.scalars(archived)) == [A]
+    assert await _project_of(sm, captured.id, MemoryCaptureTurn) == A
+
+
+async def test_a_captured_turn_that_no_digest_sees_gives_the_project(sm) -> None:
+    """A captured turn of B with no memory row follows the turn of A. A digest places by the
+    stored turns, so it puts the turn with no project in A until the sweep writes B on it."""
+    async with sm() as session, session.begin():
+        session.add(
+            capture_turn(
+                userId=USER, sessionId=ERASED, ts=FRESH, role="user", content="text", project=B
+            )
+        )
+    await _expiring(sm, ts=DAY_1)
+    loose = await _follower(sm, ts="2999-01-02T00:00:00.000Z")
+    assert await _digest_reads(sm, A) == [loose]
+    await parked.settings()
+
+    assert await parked.sweep(sm) == 1
+
+    assert await _project_of(sm, loose) == B
+
+
+async def test_only_the_sessions_of_the_owner_get_the_project(sm) -> None:
+    """Two users have a session with one id. The first one also has a second session, of B."""
+    await _expiring(sm, ts=DAY_1)
+    await _expiring(sm, ts=DAY_1, project=B, sessionId="s-second")
+    first = await _follower(sm)
+    second = await _follower(sm, sessionId="s-second")
+    await parked.turn(sm, userId="other", project=A, ts=FRESH)
+    other = await _follower(sm, userId="other")
+    await parked.settings()
+
+    assert await parked.sweep(sm) == 2
+
+    assert await _project_of(sm, first) == A
+    assert await _project_of(sm, second) == B
+    assert await _project_of(sm, other) is None
+
+
+async def test_a_turn_of_a_subagent_places_nothing(sm) -> None:
+    await _expiring(sm, ts=DAY_1)
+    await parked.turn(sm, project=B, ts=FRESH, sessionKind="subagent")
+    loose = await _follower(sm)
+    await parked.settings()
+
+    assert await parked.sweep(sm) == 1
+
+    assert await _project_of(sm, loose) == A
+
+
+@pytest.mark.parametrize("digest_ts", [DAY_2, parked.OLD], ids=["between", "before"])
+async def test_the_nearer_of_a_digest_and_a_turn_places(sm, digest_ts: str) -> None:
+    """A digest of B stays. The turn of A expires, after the digest or before it."""
+    turn_ts = DAY_2 if digest_ts == parked.OLD else DAY_1
+    await _expiring(sm, ts=turn_ts)
+    await parked.turn(sm, project=B, role="summary", tier="episodic", ts=digest_ts)
+    loose = await _follower(sm)
+    await parked.settings()
+
+    assert await parked.sweep(sm) == 1
+
+    nearer = B if digest_ts == DAY_2 else A
+    assert await _digest_reads(sm, nearer) == [loose]
+    assert await _project_of(sm, loose) == (None if nearer == B else A)
+
+
+@pytest.mark.parametrize("protection", ["hold", "recall"])
+async def test_a_turn_that_retention_keeps_still_places(sm, monkeypatch, protection: str) -> None:
+    """A hold keeps the turn from the read of the batch on. A recall comes after the write."""
+    anchor = await _expiring(sm, ts=DAY_1)
+    loose = await _follower(sm)
+    await parked.settings()
+    if protection == "hold":
+        extension = MemoryExtension(retention_hold=lambda: SessionMemory.id == anchor)
+        monkeypatch.delenv(extensions.ENV_VAR, raising=False)
+        monkeypatch.setattr(extensions, "_registered", [extension])
+    real = erased_turns.keep_places
+
+    async def keep(session: Any, ids: Any) -> bool:
+        kept = await real(session, ids)
+        stmt = update(SessionMemory).where(SessionMemory.id == anchor)
+        await session.execute(stmt.values(lastAccessedAt=FRESH))
+        return kept
+
+    monkeypatch.setattr(erased_turns, "keep_places", keep)
+
+    assert await parked.sweep(sm) == 0
+
+    assert await parked.kept(sm, [anchor]) == [anchor]
+    assert await _digest_reads(sm, A) == [loose]
+    assert await _project_of(sm, loose) == (A if protection == "recall" else None)
+
+
+async def test_a_failed_delete_leaves_no_project_written(sm, statements) -> None:
+    anchor = await _expiring(sm, ts=DAY_1)
+    loose = await _follower(sm)
+    await parked.settings()
+
+    def fail(_conn, _cursor, statement, *_rest) -> None:
+        if statement.startswith("DELETE FROM session_memory "):
+            raise Failure
+
+    engine = get_memory_engine().sync_engine
+    event.listen(engine, "before_cursor_execute", fail)
+    try:
+        with pytest.raises(Failure):
+            await parked.sweep(sm)
+    finally:
+        event.remove(engine, "before_cursor_execute", fail)
+
+    assert any(
+        statement.startswith("UPDATE session_memory SET project") for statement in statements
+    )
+    assert await parked.kept(sm, [anchor]) == [anchor]
+    assert await _project_of(sm, loose) is None
+
+
+@pytest.mark.parametrize("step", ["keep_places", "_places"])
+async def test_a_failed_read_of_a_place_deletes_nothing(sm, monkeypatch, step: str) -> None:
+    """The read fails for one user. The pair of another user still expires."""
+    scope_expiry.reset_for_testing()
+    anchor = await _expiring(sm, ts=DAY_1)
+    loose = await _follower(sm)
+    other = await _expiring(sm, userId="other", ts=DAY_1)
+    for user in (USER, "other"):
+        await parked.turn(sm, userId=user, project=A, sessionId=f"s-{user}", ts=parked.NEWER)
+    await parked.settings("active-days")
+    real = erased_turns._places
+
+    async def places(session: Any, user_id: str, *args: Any) -> Any:
+        if user_id == USER:
+            raise Failure
+        return await real(session, user_id, *args)
+
+    def fail(_conn, _cursor, statement, parameters, *_rest) -> None:
+        if statement.startswith("WITH ") and anchor in parameters:
+            raise Failure
+
+    engine = get_memory_engine().sync_engine
+    if step == "_places":
+        monkeypatch.setattr(erased_turns, "_places", places)
+    else:
+        event.listen(engine, "before_cursor_execute", fail)
+    try:
+        with pytest.raises(Failure):
+            await parked.sweep(sm)
+    finally:
+        if step == "keep_places":
+            event.remove(engine, "before_cursor_execute", fail)
+
+    assert await parked.kept(sm, [anchor, other]) == [anchor]
+    assert await _project_of(sm, loose) is None
+
+
+async def test_a_batch_keeps_its_turns_while_an_erase_of_the_user_runs(sm, monkeypatch) -> None:
+    anchor = await _expiring(sm, ts=DAY_1)
+    loose = await _follower(sm)
+    await parked.settings()
+
+    async def busy(_session: Any, _user_id: str) -> bool:
+        return False
+
+    monkeypatch.setattr(erased_turns, "try_writer_lock", busy)
+
+    assert await parked.sweep(sm) == 0
+
+    assert await parked.kept(sm, [anchor]) == [anchor]
+    assert await _project_of(sm, loose) is None
+
+
+@pytest.mark.parametrize(
+    "loose_in",
+    ["no_session", "another_session", "a_session_of_another_user", "a_read_turn", "only_the_batch"],
+)
+async def test_a_batch_with_no_such_turn_runs_one_more_statement(
+    sm, monkeypatch, statements, loose_in: str
+) -> None:
+    doomed: dict[str, Any] = {}
+    if loose_in == "another_session":
+        await _follower(sm, sessionId="s-loose")
+    elif loose_in == "a_session_of_another_user":
+        await _follower(sm, userId="other")
+    elif loose_in == "a_read_turn":
+        await _follower(sm, tier="episodic")
+    elif loose_in == "only_the_batch":
+        doomed["project"] = None
+        await _follower(sm)
+
+    async def keep_nothing(_session: Any, _ids: Any) -> bool:
+        return True
+
+    async def batch() -> int:
+        await _expiring(sm, ts=DAY_1, **doomed)
+        statements.clear()
+        async with sm() as session:
+            assert await session_memory.delete_old(session, parked.NEWER, limit=10) == 1
+            await session.commit()
+        return len(statements)
+
+    with_places = await batch()
+    monkeypatch.setattr(erased_turns, "keep_places", keep_nothing)
+
+    assert with_places == await batch() + 1
