@@ -43,3 +43,17 @@ Risk: MEDIUM
 ## Phase 2: review
 
 Risk: MEDIUM. One independent review of the whole change.
+
+## Phase 3: repairs after the review
+
+Risk: HIGH. The change touches the daily spend cap and the check that guards stored facts.
+
+- **Files-touched:** `memory/memtrunk_memory/ingestion/digest_split.py`, `digest_cap.py`, `tagged_claims.py`, the job handling beside them when the repair needs it, `memory/tests/` digest test files, `CHANGELOG.md`, `memory/README.md`
+- **Parallel-safe:** no
+- **Leaves system working:** YES
+- **Acceptance criteria:**
+  - When the cap refuses a further request, the job stays pending until the next UTC day, also when a part is stored. A second run on the same day takes no unread turn without a model.
+  - The claim check takes linear time on each input shape. A test fails on the quadratic form.
+  - A database error in the reservation reaches the normal fault path of the job. It sets no wait until the next day and no request goes out.
+  - The module docstrings state the real cost rule of a served request and that the first request to a second model has no reservation.
+  - At the cap, the stricter retry of an answer that is not cut is refused. The PR text says so.
