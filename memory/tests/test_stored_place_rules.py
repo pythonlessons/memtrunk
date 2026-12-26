@@ -187,6 +187,74 @@ async def test_the_enrichment_skips_a_captured_turn_that_is_old_in_its_place(
     assert await enrichment.enrich_batch(sm) == 0
 
 
+async def test_a_turn_with_a_stored_place_hides_no_turn_of_the_same_time(sm) -> None:
+    """A turn of C that a recall keeps, a turn with the stored place A and a digest of B have one
+    time. The later turn belongs to C, before and after the turn with the stored place goes."""
+    await _expiring(sm, C, lastAccessedAt=NEW_1)
+    await _expiring(sm, None, placedProject=A)
+    await _digest(sm, B, OLD_1)
+    later = await _turn(sm, None, NEW_1)
+    await parked.settings()
+    assert (await _reads(sm, C), await _reads(sm, B)) == ([later], [])
+
+    assert await parked.sweep(sm) == 1
+
+    assert (await _reads(sm, C), await _reads(sm, B)) == ([later], [])
+
+
+def _turn_of_one_time(rng: random.Random, session_id: str, ts: str) -> Any:
+    """A row of one of the four kinds that place or follow."""
+    kind = rng.choice(["turn", "held", "loose", "digest"])
+    fields: dict[str, Any] = {
+        "userId": USER,
+        "sessionId": session_id,
+        "ts": ts,
+        "project": rng.choice([A, B, C]) if kind in ("turn", "digest") else None,
+        "placedProject": rng.choice([A, B, C]) if kind == "held" else None,
+    }
+    if kind == "digest":
+        return SessionMemory(
+            role="summary", tier="episodic", content="text", enrichedAt=OLD_1, **fields
+        )
+    # A recall keeps each turn that follows, so that its place can be compared after the sweep.
+    return SessionMemory(
+        role="user",
+        tier="working",
+        content="text",
+        enrichedAt=OLD_1,
+        lastAccessedAt=NEW_1 if kind == "loose" else rng.choice([None, NEW_1]),
+        **fields,
+    )
+
+
+async def test_a_sweep_changes_no_place_among_turns_of_one_time(sm) -> None:
+    """150 random sessions. Each of their one or two times holds 6 to 9 rows."""
+    rng = random.Random(260)
+    async with sm() as session, session.begin():
+        for number in range(150):
+            for ts in [OLD_1, OLD_1 if rng.random() < 0.3 else NEW_1]:
+                for _ in range(rng.randint(6, 9)):
+                    session.add(_turn_of_one_time(rng, f"s{number}", ts))
+                    await session.flush()
+    history, _stored, _projects = await _places(sm)
+
+    async with sm() as session:
+        # The grace cutoff keeps each turn that a recall read.
+        deleted = await session_memory.delete_old(
+            session, "2021-01-01", limit=10_000, grace_cutoff_iso="2021-01-01"
+        )
+        await session.commit()
+    assert deleted > 100
+
+    after, _stored, projects = await _places(sm)
+    changed = {
+        key: (place, after.get(key))
+        for key, place in history.items()
+        if key in projects and place != after.get(key)
+    }
+    assert changed == {}
+
+
 def _random_turn(rng: random.Random, user: str, session_id: str) -> Any:
     kind = rng.choices(["row", "captured", "archived", "digest"], [7, 1, 1, 1])[0]
     fields: dict[str, Any] = {

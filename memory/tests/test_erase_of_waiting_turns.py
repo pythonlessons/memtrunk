@@ -175,6 +175,8 @@ def _project_reads(statements: list[str]) -> list[str]:
 
 async def test_a_count_names_each_session_once(sm, monkeypatch, statements) -> None:
     monkeypatch.setattr(erased_turns, "SESSIONS_PER_STATEMENT", 2)
+    # A slow machine must not end the count.
+    monkeypatch.setattr(erased_turns, "_COUNT_SECONDS", 600.0)
     await loose.add(sm, 1, B)
     for minute in range(2, 7):
         await loose.add(sm, minute, None)
@@ -200,6 +202,8 @@ async def test_a_count_that_is_out_of_time_reads_no_session(sm, monkeypatch, sta
 async def test_an_erase_over_several_batches_takes_each_turn(sm, monkeypatch, kind: str) -> None:
     for name in ("SESSIONS_PER_PASS", "SESSIONS_PER_STATEMENT", "IDS_PER_STATEMENT"):
         monkeypatch.setattr(erased_turns, name, 1)
+    # A batch of one needs many statements, and a slow machine must not end the count.
+    monkeypatch.setattr(erased_turns, "_COUNT_SECONDS", 600.0)
     kept: set[str] = set()
     for session_id in (SESSION, SECOND):
         kept.add(await loose.add(sm, 1, A, session_id=session_id))

@@ -5,14 +5,20 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
+from typing import Any
 
-from sqlalchemy import event, select
+import pytest
+from sqlalchemy import event, select, text
 
 from memtrunk_memory import api
 from memtrunk_memory.ingestion import enrichment
+from memtrunk_memory.repositories import erased_turns, session_memory
 from memtrunk_memory.repositories.erase_guard import lock_for_erase
 from memtrunk_memory.shared.models import SessionMemory
+from tests import erase_race_support as race
+from tests.capture_support import capture_turn
 from tests.test_memory_retention_batches import _seed, _stamp, _turn
 from tests.test_migration_revisions_pg import _columns, _execute, _fetch, _migrate, _url, _version
 
@@ -31,6 +37,86 @@ _OLD_INSERTS = {
         "VALUES (md5(random()::text), 'n', 'u', 'user', 'text')"
     ),
 }
+
+
+async def _waits_for_a_lock(sm, task: asyncio.Task) -> bool:
+    """Whether a statement of the database waits for a lock, before *task* ends."""
+    waiting = text(
+        "SELECT count(*) FROM pg_stat_activity "
+        "WHERE datname = current_database() AND wait_event_type = 'Lock'"
+    )
+    for _ in range(200):
+        async with sm() as session:
+            if await session.scalar(waiting):
+                return True
+        if task.done():
+            break
+        await asyncio.sleep(0.02)
+    return False
+
+
+@pytest.mark.parametrize("first", ["sweep", "enrichment"])
+async def test_a_sweep_and_an_enrichment_of_one_turn_see_each_other_on_postgresql(
+    pg_sessionmaker, monkeypatch, first: str
+) -> None:
+    """The sweep has read the places, or the enrichment has read the place of the captured turn,
+    and neither has committed. The other one waits, so the new memory row gets the place."""
+    race.configure(monkeypatch)
+    await api.set_memory_settings(
+        {
+            "memoryRetentionDays": 1,
+            "memoryRetentionMode": "calendar-days",
+            "memoryRetentionAction": "delete",
+        }
+    )
+    anchor = _turn("anchor", days_ago=10, project="/work/project-a", consolidatedAt=_stamp(9))
+    anchor.sessionId = "s"
+    await _seed(anchor)
+    async with pg_sessionmaker() as session, session.begin():
+        captured = capture_turn(
+            userId="a",
+            sessionId="s",
+            ts=_stamp(0),
+            role="user",
+            content="The user asked about the invoices of the billing service.",
+            project=None,
+        )
+        session.add(captured)
+    paused, resume = asyncio.Event(), asyncio.Event()
+    owner, name = (
+        (erased_turns, "_through") if first == "sweep" else (session_memory, "carry_places")
+    )
+    real = getattr(owner, name)
+
+    async def pause(*args: Any) -> Any:
+        result = await real(*args)
+        paused.set()
+        await resume.wait()
+        return result
+
+    monkeypatch.setattr(owner, name, pause)
+
+    async def sweep() -> int:
+        async with pg_sessionmaker() as session, session.begin():
+            return await session_memory.delete_old(session, _stamp(5), limit=10)
+
+    async def enrich() -> int:
+        return await enrichment.enrich_batch(pg_sessionmaker)
+
+    one, two = (sweep, enrich) if first == "sweep" else (enrich, sweep)
+    held = asyncio.create_task(one())
+    await asyncio.wait_for(paused.wait(), timeout=30)
+    other = asyncio.create_task(two())
+    waited = await _waits_for_a_lock(pg_sessionmaker, other)
+    resume.set()
+
+    assert await held == 1 and await asyncio.wait_for(other, timeout=30) == 1
+    assert waited
+    async with pg_sessionmaker() as session:
+        statement = select(SessionMemory.project, SessionMemory.placedProject).where(
+            SessionMemory.sessionContentId == captured.id
+        )
+        assert (await session.execute(statement)).one() == (None, "/work/project-a")
 
 
 def test_revision_0027_adds_the_column_to_filled_tables_on_postgresql() -> None:

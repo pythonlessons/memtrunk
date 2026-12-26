@@ -17,7 +17,7 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..repositories import digest_spend, session_memory
-from ..repositories.erase_guard import require_sources, shown_fact_rows
+from ..repositories.erase_guard import require_place, require_sources, shown_fact_rows
 from ..repositories.restatement import facts_of_session
 from ..shared.platform.logs import logger
 from ..shared.text_scrub import scrub_derived_text
@@ -175,5 +175,6 @@ async def may_call_again(
     await require_memory_still_on(sm, user_id, project)
     async with sm() as session:
         await require_sources(session, user_id, [{**t, "sessionId": session_id} for t in turns])
+        await require_place(session, user_id, session_id, project, [t["id"] for t in turns])
     spent = await digest_spend.get_daily_cost(sm, user_id=user_id, bucket_day=bucket_day)
     return spent < spend_cap

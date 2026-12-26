@@ -26,7 +26,15 @@ from __future__ import annotations
 import asyncio
 import functools
 import random
-from collections.abc import Awaitable, Callable, Coroutine, Iterable, Mapping, Sequence
+from collections.abc import (
+    Awaitable,
+    Callable,
+    Collection,
+    Coroutine,
+    Iterable,
+    Mapping,
+    Sequence,
+)
 from itertools import batched
 from typing import Any, Final, ParamSpec, TypeVar
 
@@ -38,6 +46,7 @@ from ..shared.models import MemoryCaptureTurn, SessionMemory
 from ..shared.platform.logs import logger
 from .lock_wait import wait_for_lock
 from .session_memory import not_subagent_hidden
+from .unread_turns import placed_turns
 
 P = ParamSpec("P")
 R = TypeVar("R")
@@ -207,6 +216,27 @@ async def require_sources(
         alive = await surviving(session, user_id, group, with_hidden=with_hidden)
         if {row["id"] for row in group} - alive:
             raise SourceErasedError
+
+
+async def require_place(
+    session: AsyncSession,
+    user_id: str,
+    session_id: str,
+    project: str | None,
+    turn_ids: Collection[int],
+) -> None:
+    """Raise ``SourceErasedError`` when an unread turn of *turn_ids* no longer belongs to
+    *project*, also when its row did not change, and when an erase of the user runs.
+
+    A turn with no project belongs to a place that a delete can change (``unread_turns``). This
+    reads the place as the digest run read it. So the same place passes, also when a sweep stored
+    it meanwhile. Call it before the transaction inserts a row, because a new row can place a turn.
+    """
+    await require_no_erase(session, user_id)
+    turns = placed_turns(user_id, [session_id])
+    rows = await session.execute(select(turns.c.id, turns.c.placed))
+    if {turn_id for turn_id, placed in rows if placed != project}.intersection(turn_ids):
+        raise SourceErasedError
 
 
 async def surviving_turns(session: AsyncSession, turns: Iterable[tuple[str, int]]) -> set[int]:

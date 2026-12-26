@@ -48,6 +48,7 @@ from ..shared.models import (
 from ..shared.platform.logs import logger
 from .enrichment_backlog import _ARCHIVED_TURN
 from .erase_guard import try_writer_lock
+from .stored_places import has_read_row
 from .unread_turns import (
     IDS_PER_STATEMENT,
     SESSIONS_PER_PASS,
@@ -61,6 +62,8 @@ Place = tuple[int, str, str]
 # The history gives one id to each row: a memory id as it is, a captured turn id as a negative
 # number and an archive id above this one.
 _ARCHIVE_IDS: Final = 2**40
+# The sessions that ``session_erasure.inventory`` lists.
+_LISTED: Final = 200
 # A person waits for a count, and a large store needs many passes.
 _COUNT_SECONDS: Final = 2.0
 
@@ -256,6 +259,17 @@ async def claim_loose_turns(
             elif model is SessionMemory and row_id in in_rows:
                 writes[model, "placedProject", owner].append(row_id)
     await _write(session, user_id, writes)
+    # A captured turn whose read memory row is in the archive is not in the history. It goes with
+    # the project all the same, as in the project delete of the inbox.
+    rest = update(MemoryCaptureTurn).where(
+        MemoryCaptureTurn.userId == user_id,
+        MemoryCaptureTurn.project.is_(None),
+        MemoryCaptureTurn.placedProject == project,
+        ~has_read_row(),
+    )
+    if session_ids is not None:
+        rest = rest.where(MemoryCaptureTurn.sessionId.in_(session_ids))
+    await session.execute(rest.values(project=project))
 
 
 async def keep_places(
@@ -307,6 +321,7 @@ async def _store_places(session: AsyncSession, ids: Sequence[int]) -> set[str]:
     # The doomed rows are locked first, in id order, as the writers that stamp rows lock them.
     rows = select(SessionMemory.id).where(SessionMemory.id.in_(ids)).order_by(SessionMemory.id)
     await session.execute(rows.with_for_update())
+    await _lock_waiting_captures(session, sessions)
     gone = set(ids)
     for user_id in sorted(sessions):
         writes: dict[tuple[Any, str, str], list[int]] = defaultdict(list)
@@ -315,6 +330,23 @@ async def _store_places(session: AsyncSession, ids: Sequence[int]) -> set[str]:
                 writes[model, "placedProject", place].append(row_id)
         await _write(session, user_id, writes)
     return set()
+
+
+async def _lock_waiting_captures(session: AsyncSession, sessions: dict[str, list[str]]) -> None:
+    """Lock the captured turns of *sessions* that can need a place, before the places are read.
+    The enrichment holds a share lock on a captured turn while it gives the new memory row the
+    place (``stored_places.carry_places``). So one of the two sees the other. SQLite has one
+    writer, so it needs no lock."""
+    if session.get_bind().dialect.name != "postgresql":
+        return
+    for user_id, session_ids in sorted(sessions.items()):
+        statement = select(MemoryCaptureTurn.id).where(
+            MemoryCaptureTurn.userId == user_id,
+            MemoryCaptureTurn.sessionId.in_(session_ids),
+            MemoryCaptureTurn.project.is_(None),
+            MemoryCaptureTurn.placedProject.is_(None),
+        )
+        await session.execute(statement.order_by(MemoryCaptureTurn.id).with_for_update())
 
 
 async def _through(
@@ -374,8 +406,9 @@ async def count_in_inventory(
     session: AsyncSession, *, user_id: str, project: str | None, result: dict[str, Any]
 ) -> None:
     """Add to the session counts of ``session_erasure.inventory`` the waiting turns with no
-    project that an erase of *project* takes. A session whose rows of the project are all gone
-    enters the list when a turn has the project as its stored place."""
+    project that an erase of *project* takes. A session with no row of the project enters the
+    list when a turn has the project as its stored place. The list keeps its limit. A session that
+    the limit cut off does not enter it, because the list would not count its rows."""
     if project is None:
         return
     listed = {entry["sessionId"]: entry for entry in result["sessions"]}
@@ -383,8 +416,17 @@ async def count_in_inventory(
         SessionMemory.userId == user_id, SessionMemory.placedProject == project
     )
     held = {sid for sid in await session.scalars(stored.distinct()) if sid is not None}
-    held |= set(listed)
-    followers = await loose_rows(session, user_id=user_id, project=project, session_ids=held)
+    stored_only = held - set(listed)
+    for sids in batched(stored_only, SESSIONS_PER_STATEMENT):
+        of_project = select(SessionMemory.sessionId).where(
+            SessionMemory.userId == user_id,
+            SessionMemory.project == project,
+            SessionMemory.sessionId.in_(sids),
+        )
+        stored_only -= set(await session.scalars(of_project.distinct()))
+    followers = await loose_rows(
+        session, user_id=user_id, project=project, session_ids=stored_only | set(listed)
+    )
     row_ids = [row_id for row_id, _, _ in followers]
     for chunk in batched(row_ids, IDS_PER_STATEMENT):
         statement = select(
@@ -396,6 +438,7 @@ async def count_in_inventory(
         ).where(SessionMemory.userId == user_id, SessionMemory.id.in_(chunk))
         for sid, ts, origin, kind, place in await session.execute(statement):
             if (entry := listed.get(sid)) is None:
+                # Only a stored place lists a session that has no row of the project.
                 if place != project:
                     continue
                 entry = listed[sid] = {
@@ -419,3 +462,5 @@ async def count_in_inventory(
                 entry[key][label] = entry[key].get(label, 0) + 1
     result["sessions"].sort(key=lambda entry: entry["sessionId"])
     result["sessions"].sort(key=lambda entry: entry["lastTs"], reverse=True)
+    result["truncated"] = result["truncated"] or len(result["sessions"]) > _LISTED
+    del result["sessions"][_LISTED:]

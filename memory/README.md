@@ -582,14 +582,19 @@ when one of them needs a place stored, and a later sweep tries again.
 
 The place of a waiting turn is its own project, else its stored place, else the project of the
 nearest earlier turn or digest. A turn with a stored place also places the turns after it. At one
-time, a turn with a project places before a digest, and a digest places before a turn with a stored
-place only.
+time they rank in this order: a turn with a project, a digest, a turn with a stored place only. A
+digest run that meets a new place for one of its turns stores nothing, and a later run reads the
+turns in their new place.
 
 **A stored place is not the project of the turn.** Its project stays empty. So recall, the console,
 the counts of the stored rows, the exports and the project pool treat the turn as before. The
-digest, the Deep memory switches, the retention and the erase read the place. In `active-days` mode
-the day of the turn counts for that place, so it can expire sooner or later than before. An export
+digest, the Deep memory switches, the retention and the erase read the place. So do the session
+list of a project and the overview of the waiting work, and both show only your own data. An export
 holds no place, so turns that you import again have none.
+
+In `active-days` mode the day of the turn counts for that place. So the turn can expire sooner or
+later than before. The day also moves the cutoff of that project, so other turns of the project can
+expire sooner.
 
 The stored place is the column `placedProject`, so each install must upgrade its database. Do these
 steps in this order:
@@ -604,6 +609,8 @@ limits apply:
 
 - A turn with no project that memory stores after its earlier turn expired takes the place of the
   last turn before it that has one. When no turn has the expired place, it goes to an older project.
+  So does a turn that arrives when a digest and a turn with a stored place have one time. It goes to
+  the project of the digest.
 - A turn that moved in an older version keeps its wrong place. Nothing can tell it apart.
 - An erase of a project in an earlier build of this version could write another project on a turn
   that it kept, see below. That turn looks like each other turn of that project, so it stays so.
@@ -623,7 +630,9 @@ The delete is final.
   place that a digest read stays, and it loses the place.
 - A turn that a digest read stays in the group with no project.
 - An erase names one project key. The turns of a linked key stay, and so do the turns that they place.
-- The session list of a project counts these turns in the sessions that it lists. The project counts
+- The session list of a project counts these turns in the sessions that it lists. It also lists a
+  session whose only turns of the project have it as their place, within its limit of 200 sessions.
+  The project counts
   include them too. The group with no project also counts them, because its erase deletes them. So
   the project counts can add up to more than the number of memories.
 - When the read of these turns for a count fails or takes more than about 2 seconds, the count

@@ -62,9 +62,10 @@ def placed_turns(user_id: str, session_ids: Sequence[str], *, history: Any = Non
     ``placed`` comes from one pass over each session, never from a search for each turn. A count
     of the turns that have a project, in the order of the session, gives each such turn and the
     turns behind it one number. The digests have their own count. So a turn with no project finds
-    the nearest earlier turn and the nearest earlier digest, and the newer of the two places it.
-    At one time, a turn with a project places before a digest, and a digest before a turn with a
-    stored place only.
+    the nearest earlier turn with a project, the nearest earlier digest and the nearest earlier
+    turn with a stored place, and the newest of the three places it. At one time they rank in that
+    order. So the rows that can place have one order, and the delete of a row changes only the
+    turns that it placed.
 
     Do not join this subquery to the table, also not with ``IN``. With old statistics PostgreSQL
     then runs the pass one time for each turn.
@@ -78,8 +79,10 @@ def placed_turns(user_id: str, session_ids: Sequence[str], *, history: Any = Non
     subagent = func.coalesce(row.sessionKind, "").in_(MEMORY_NON_PROMOTABLE_SESSION_KINDS)
     place = func.coalesce(row.project, row.placedProject)
     places = and_(place.is_not(None), row.role.in_(_PLACING_ROLES), ~subagent)
-    turn = and_(places, row.role != "summary")
     digest = and_(places, row.role == "summary")
+    turn = and_(places, row.role != "summary", row.project.is_not(None))
+    # A turn that places by its stored place only.
+    held = and_(places, row.role != "summary", row.project.is_(None))
     counted = (
         select(
             row.id,
@@ -92,7 +95,9 @@ def placed_turns(user_id: str, session_ids: Sequence[str], *, history: Any = Non
             case((turn, row.ts)).label("turn_ts"),
             case((turn, place)).label("turn_project"),
             case((turn, row.id)).label("turn_id"),
-            case((and_(turn, row.project.is_(None)), 1)).label("turn_stored"),
+            case((held, row.ts)).label("held_ts"),
+            case((held, place)).label("held_project"),
+            case((held, row.id)).label("held_id"),
             case((digest, row.ts)).label("digest_ts"),
             case((digest, place)).label("digest_project"),
             case((digest, row.id)).label("digest_id"),
@@ -102,6 +107,9 @@ def placed_turns(user_id: str, session_ids: Sequence[str], *, history: Any = Non
             func.count(case((digest, 1)))
             .over(partition_by=row.sessionId, order_by=order)
             .label("digests_before"),
+            func.count(case((held, 1)))
+            .over(partition_by=row.sessionId, order_by=order)
+            .label("helds_before"),
         )
         .where(
             row.userId == user_id,
@@ -112,6 +120,7 @@ def placed_turns(user_id: str, session_ids: Sequence[str], *, history: Any = Non
     )
     since_turn = (counted.c.session_id, counted.c.turns_before)
     since_digest = (counted.c.session_id, counted.c.digests_before)
+    since_held = (counted.c.session_id, counted.c.helds_before)
     near = select(
         counted.c.id,
         counted.c.session_id,
@@ -123,18 +132,30 @@ def placed_turns(user_id: str, session_ids: Sequence[str], *, history: Any = Non
         *(
             func.max(counted.c[name]).over(partition_by=since).label(name)
             for since, names in (
-                (since_turn, ("turn_ts", "turn_project", "turn_id", "turn_stored")),
+                (since_turn, ("turn_ts", "turn_project", "turn_id")),
                 (since_digest, ("digest_ts", "digest_project", "digest_id")),
+                (since_held, ("held_ts", "held_project", "held_id")),
             )
             for name in names
         ),
     ).subquery()
-    turn_is_nearer = or_(
-        near.c.digest_ts.is_(None),
-        near.c.turn_ts > near.c.digest_ts,
-        and_(near.c.turn_ts == near.c.digest_ts, near.c.turn_stored.is_(None)),
+    turn_is_nearer = and_(
+        near.c.turn_ts.is_not(None),
+        or_(near.c.digest_ts.is_(None), near.c.turn_ts >= near.c.digest_ts),
+        or_(near.c.held_ts.is_(None), near.c.turn_ts >= near.c.held_ts),
     )
-    earlier = case((turn_is_nearer, near.c.turn_project), else_=near.c.digest_project)
+    digest_is_nearer = and_(
+        near.c.digest_ts.is_not(None),
+        or_(near.c.held_ts.is_(None), near.c.digest_ts >= near.c.held_ts),
+    )
+
+    def nearest(of: str) -> ColumnElement[Any]:
+        return case(
+            (turn_is_nearer, near.c[f"turn_{of}"]),
+            (digest_is_nearer, near.c[f"digest_{of}"]),
+            else_=near.c[f"held_{of}"],
+        )
+
     return (
         select(
             near.c.id,
@@ -143,8 +164,8 @@ def placed_turns(user_id: str, session_ids: Sequence[str], *, history: Any = Non
             near.c.stored,
             near.c.ts,
             near.c.chars,
-            func.coalesce(near.c.project, near.c.stored, earlier).label("placed"),
-            case((turn_is_nearer, near.c.turn_id), else_=near.c.digest_id).label("anchor"),
+            func.coalesce(near.c.project, near.c.stored, nearest("project")).label("placed"),
+            nearest("id").label("anchor"),
         )
         .where(near.c.unread)
         .subquery()

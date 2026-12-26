@@ -61,11 +61,13 @@ async def remove_session_memory(
     runs its whole transaction again."""
     clear_on_commit(session).add(user_id)
     await lock_for_erase(session, user_id)
-    await claim_loose_turns(session, user_id=user_id, project=project, session_ids=session_ids)
-    await forget_places(session, user_id=user_id, project=project, session_ids=session_ids)
-    return await session_erasure.remove(
-        session, user_id=user_id, project=project, session_ids=session_ids
-    )
+    # A refused removal leaves no written project behind, also when the caller commits.
+    async with session.begin_nested():
+        await claim_loose_turns(session, user_id=user_id, project=project, session_ids=session_ids)
+        await forget_places(session, user_id=user_id, project=project, session_ids=session_ids)
+        return await session_erasure.remove(
+            session, user_id=user_id, project=project, session_ids=session_ids
+        )
 
 
 async def session_memory_delete_by_project(

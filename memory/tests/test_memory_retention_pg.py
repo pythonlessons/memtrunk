@@ -70,6 +70,7 @@ from tests import erase_race_support as race
 from tests import test_failed_digest_spend as spend
 from tests.capture_support import insert_capture_turns
 from tests.keep_place_pg_cases import (  # noqa: F401
+    test_a_sweep_and_an_enrichment_of_one_turn_see_each_other_on_postgresql,
     test_revision_0027_adds_the_column_to_filled_tables_on_postgresql,
     test_the_sweep_stores_the_place_under_its_locks_on_postgresql,
 )

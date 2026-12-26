@@ -56,7 +56,11 @@ CENSUS: dict[str, dict[str, tuple[str, str]]] = {
     "repositories/agent_report.py": {"persist": _DERIVED},
     "repositories/capture_inbox.py": {"insert_turns": _NEW},
     "repositories/erased_turns.py": {
-        "_write": ("copies", "the erase claim and the retention write, also to the captured turn")
+        "_write": ("copies", "the erase claim and the retention write, also to the captured turn"),
+        "claim_loose_turns": (
+            "copies",
+            "the stored place of a captured turn becomes its project before the delete takes it",
+        ),
     },
     "repositories/restatement.py": {"place_claim": _DERIVED, "hand_over": _DERIVED},
     "repositories/session_memory.py": {

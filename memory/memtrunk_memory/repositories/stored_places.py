@@ -73,11 +73,17 @@ async def forget_places(
 
 async def carry_places(session: AsyncSession, ids: Sequence[int]) -> None:
     """Give each new memory row of *ids* the stored place of its captured turn. It reads the turn
-    after the insert, so a place that a sweep wrote since the turn was read is not lost."""
+    after the insert. On PostgreSQL it first takes a share lock on the turn, until the commit. So a
+    sweep that stores the place waits for this row, or this read waits for the sweep."""
+    postgres = session.get_bind().dialect.name == "postgresql"
     of_turn = select(MemoryCaptureTurn.placedProject).where(
         MemoryCaptureTurn.id == SessionMemory.sessionContentId
     )
     for chunk in batched(ids, _IDS_PER_STATEMENT):
+        if postgres:
+            contents = select(SessionMemory.sessionContentId).where(SessionMemory.id.in_(chunk))
+            turns = select(MemoryCaptureTurn.id).where(MemoryCaptureTurn.id.in_(contents))
+            await session.execute(turns.order_by(MemoryCaptureTurn.id).with_for_update(read=True))
         await session.execute(
             update(SessionMemory)
             .where(SessionMemory.id.in_(chunk), of_turn.scalar_subquery().is_not(None))
