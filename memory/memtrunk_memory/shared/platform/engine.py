@@ -340,7 +340,10 @@ async def dispose_memory_engine() -> None:
 def use_memory_engine(engine: AsyncEngine, sessionmaker: async_sessionmaker[AsyncSession]) -> None:
     """Point memory at an engine that already exists: a test fixture's, or, for one SQLite file
     shared with the application, the application's own. Memory does not dispose a borrowed
-    engine; its owner does. Reset with ``reset_memory_engine_for_testing``."""
+    engine; its owner does. Reset with ``reset_memory_engine_for_testing``.
+
+    The engine must give each session its own connection, because on one shared connection a
+    rollback of one session also undoes the work of another."""
     global _engine, _sessionmaker, _untimed_sessionmaker, _borrowed
     with _singleton_lock:
         _engine = engine

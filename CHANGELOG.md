@@ -101,6 +101,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- The tests that run an erase beside a recall now use one connection for each session, as a real install does. Before, they shared one connection. A test could then fail, or pass although the delete got lost. The docs of `use_memory_engine` now state this rule.
 - The retention sweep no longer moves a waiting turn with no project to the project before it. Before, a digest could then read the text of a project with Deep memory off. Before it deletes the earlier turn, the sweep now stores the place of that turn on the waiting one. The stored place is not the project of the turn, so recall, the console, the counts of the stored rows, the exports and the project pool show the turn as before. A turn that already moved in an older version keeps its wrong place, and nothing can tell it apart. **Upgrade the database before you start the new version**, see the [upgrade notes](docs/upgrading.md#upgrade-notes) and [The digest queue](memory/README.md#the-digest-queue) ([issue 258](https://github.com/pythonlessons/memtrunk/issues/258)).
 - A batch of the retention sweep that meets an erase of one user now leaves the rows of that user only.
 - The test of the place wait against the deadline of the caller no longer depends on the speed of the runner. It controls its clocks ([#247](https://github.com/pythonlessons/memtrunk/issues/247)).

@@ -69,7 +69,8 @@ async def link_keys(db: Any, links: dict[str, str] = LINKS, *users: str) -> None
     for user_id in users or (ANN, BOB):
         await write_principal(user_id, links=links)
         await memory_project_share.join(db, GIT, user_id)
-    await db.commit()
+        # The next principal is written in another session, which needs the write lock.
+        await db.commit()
 
 
 async def setup(db: Any, *, rows: bool = True, **knobs: Any) -> None:

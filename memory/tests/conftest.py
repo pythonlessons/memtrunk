@@ -25,6 +25,8 @@ from sqlalchemy.pool import StaticPool
 
 from memtrunk_memory.shared.models import MemoryBase
 from memtrunk_memory.shared.platform.engine import (
+    dispose_memory_engine,
+    get_memory_engine,
     get_memory_sessionmaker,
     reset_memory_engine_for_testing,
     use_memory_engine,
@@ -317,6 +319,18 @@ def _schema_template() -> sqlite3.Connection:
     return conn
 
 
+async def _drain_recall_writes() -> None:
+    """Drain the producers BEFORE the engine is disposed ("stop producers -> flush buffers ->
+    dispose resources"): recall schedules fire-and-forget summary and access-bump writes that no
+    test awaits, and disposing StaticPool's single shared connection while one is mid-checkout
+    closes it twice and raises "KeyError: 'connection'" from the pool, failing teardown of a test
+    whose body passed. Bounded because a hung teardown is strictly worse than a noisy one."""
+    from memtrunk_memory.injection.recall_injection import drain_pending_writes
+
+    with contextlib.suppress(TimeoutError):
+        await asyncio.wait_for(drain_pending_writes(), timeout=5)
+
+
 async def _sqlite_engine_fixture(
     url: str, *, apply_transaction_fix: bool
 ) -> AsyncIterator[AsyncEngine]:
@@ -355,15 +369,7 @@ async def _sqlite_engine_fixture(
                 )
             )
     yield engine
-    # Drain producers BEFORE disposing the engine ("stop producers -> flush buffers -> dispose
-    # resources"): recall schedules fire-and-forget summary and access-bump writes that no test
-    # awaits, and disposing StaticPool's single shared connection while one is mid-checkout closes
-    # it twice and raises "KeyError: 'connection'" from the pool, failing teardown of a test whose
-    # body passed. Bounded because a hung teardown is strictly worse than a noisy one.
-    from memtrunk_memory.injection.recall_injection import drain_pending_writes
-
-    with contextlib.suppress(TimeoutError):
-        await asyncio.wait_for(drain_pending_writes(), timeout=5)
+    await _drain_recall_writes()
     # reset in finally so a dispose() that raises (e.g. "Event loop is closed" on a torn-down
     # loop) cannot leak this engine into the next test.
     try:
@@ -381,7 +387,8 @@ async def db_engine():
     time or strictly sequential sessions. Tests that need two sessions to genuinely overlap (a
     background subscriber writing while a request handler reads, concurrent asyncio.gather
     callers) must use db_engine_concurrent: a single shared connection cannot give two
-    simultaneously-open sessions independent transaction state.
+    simultaneously-open sessions independent transaction state. Use install_engine when a second
+    session writes while a recall or a hop waits with its read session open.
     """
     async for engine in _sqlite_engine_fixture(
         "sqlite+aiosqlite:///:memory:", apply_transaction_fix=False
@@ -415,6 +422,32 @@ async def db_file(tmp_path):
         f"sqlite+aiosqlite:///{tmp_path}/test_file.db", apply_transaction_fix=False
     ):
         yield engine
+
+
+@pytest_asyncio.fixture
+async def install_engine(tmp_path):
+    """The connection setup of a real SQLite install: a file, and the engine that memory builds
+    from its settings, with its own pragmas and pool. Each session gets its own connection, and a
+    transaction does not start with BEGIN IMMEDIATE. Use it when a second session runs while a
+    recall or a hop waits."""
+    database = tmp_path / "memtrunk.db"
+    with contextlib.closing(sqlite3.connect(database)) as dst:
+        _schema_template().backup(dst)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("MEMORY_DATABASE_URL", f"sqlite+aiosqlite:///{database}")
+        mp.delenv("MEMORY_DATABASE_DIRECT_URL", raising=False)
+        reset_settings_caches()
+        yield get_memory_engine()
+        await _drain_recall_writes()
+        await dispose_memory_engine()
+    reset_settings_caches()
+
+
+@pytest_asyncio.fixture
+async def install_session(install_engine):
+    """Yield a single AsyncSession on the engine of ``install_engine``."""
+    async with get_memory_sessionmaker()() as session:
+        yield session
 
 
 @pytest_asyncio.fixture

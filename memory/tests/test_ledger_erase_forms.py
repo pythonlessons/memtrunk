@@ -28,9 +28,11 @@ from memtrunk_memory.shared.memory_service_wire import (
     HopServiceResponse,
     RecallServiceResponse,
 )
+from memtrunk_memory.shared.models import SessionMemory
 from memtrunk_memory.shared.platform.clock import now_iso
 from memtrunk_memory.shared.platform.engine import get_memory_sessionmaker
 from memtrunk_memory.shared.principal import OrgSnapshot, PrincipalSnapshot
+from tests.erase_gate_support import _Gate, erase_and_check
 from tests.service_support import AUTH, ServiceFactory
 from tests.test_recall_loop_scope import (  # noqa: F401
     OTHER_PROJECT,
@@ -139,6 +141,15 @@ async def _erase_sessions() -> None:
 
 async def _delete_project() -> None:
     await admin_projects.delete_project(_actor(ERASED), AdminCall(body={"project": PROJECT}))
+
+
+async def _checked_delete_project() -> None:
+    rows = (SessionMemory.userId == ERASED, SessionMemory.project == PROJECT)
+    await erase_and_check(_delete_project, *rows)
+
+
+async def _checked_purge(user_id: str) -> None:
+    await erase_and_check(lambda: api.purge_user(user_id), SessionMemory.userId == user_id)
 
 
 async def _admin_purge(*, dry_run: bool = False) -> Any:
@@ -279,40 +290,16 @@ async def test_a_held_ledger_reference_is_emptied(db_session):
     assert (held.entries, held.seen_ids, held.eager_recall_done) == ([], set(), False)
 
 
-class _Gate:
-    """Stops one call of a patched coroutine after its real body, until the test releases it."""
-
-    def __init__(self, monkeypatch: pytest.MonkeyPatch, module: Any, name: str) -> None:
-        self.reached, self.release = asyncio.Event(), asyncio.Event()
-        real = getattr(module, name)
-
-        async def gated(*args: Any, **kwargs: Any) -> Any:
-            result = await real(*args, **kwargs)
-            self.reached.set()
-            await self.release.wait()
-            return result
-
-        monkeypatch.setattr(module, name, gated)
-
-    async def run(self, call: Awaitable[Any], meanwhile: Callable[[], Awaitable[Any]]) -> Any:
-        """Run *call*, run *meanwhile* while the call waits and return the result of the call."""
-        task = asyncio.ensure_future(call)
-        await asyncio.wait_for(self.reached.wait(), 30)
-        await meanwhile()
-        self.release.set()
-        return await task
-
-
 @pytest.mark.parametrize("ledger", [True, False], ids=["ledger", "no-ledger"])
 @pytest.mark.parametrize("runner", [ERASED, READER], ids=["own-recall", "teammate-recall"])
 async def test_a_recall_in_flight_saves_and_sends_nothing_of_the_erased_user(
-    db_session, monkeypatch, runner, ledger
+    install_session, monkeypatch, runner, ledger
 ):
-    await _setup(db_session)
+    await _setup(install_session)
     await _configure(memoryLedgerEnabled=ledger, memoryProjectSharingEnabled=True)
     gate = _Gate(monkeypatch, recall_injection, "recall")
 
-    reply = await gate.run(_ask(runner, "p"), _delete_project)
+    reply = await gate.run(_ask(runner, "p"), _checked_delete_project)
 
     assert not _found(_text(reply), {"bee"})
     assert not _found(_saved_text(runner, "p"), {"bee"})
@@ -320,11 +307,11 @@ async def test_a_recall_in_flight_saves_and_sends_nothing_of_the_erased_user(
     assert saved is None or not saved.eager_recall_done
 
 
-async def test_an_erase_of_another_user_keeps_a_recall_in_flight(db_session, monkeypatch):
-    await _setup(db_session)
+async def test_an_erase_of_another_user_keeps_a_recall_in_flight(install_session, monkeypatch):
+    await _setup(install_session)
     gate = _Gate(monkeypatch, recall_injection, "recall")
 
-    reply = await gate.run(_ask(READER, "p"), lambda: api.purge_user(BYSTANDER))
+    reply = await gate.run(_ask(READER, "p"), lambda: _checked_purge(BYSTANDER))
 
     assert _found(_text(reply), {"bee"})
     assert _found(_saved_text(READER, "p"), {"bee"})
@@ -365,11 +352,11 @@ async def test_a_saved_hop_result_is_cleared(db_session):
     assert _held() == set()
 
 
-async def test_a_hop_in_flight_returns_and_saves_nothing(db_session, monkeypatch):
-    await _setup(db_session)
+async def test_a_hop_in_flight_returns_and_saves_nothing(install_session, monkeypatch):
+    await _setup(install_session)
     gate = _Gate(monkeypatch, loop_reading, "recall")
 
-    hop = await gate.run(_hop(pin="p"), _delete_project)
+    hop = await gate.run(_hop(pin="p"), _checked_delete_project)
 
     assert (hop.rendered, hop.new_ids) == (None, [])
     assert _held() == set()
@@ -377,16 +364,16 @@ async def test_a_hop_in_flight_returns_and_saves_nothing(db_session, monkeypatch
 
 @pytest.mark.parametrize("evicted", [False, True], ids=["stored", "evicted"])
 async def test_a_request_that_holds_a_ledger_replays_nothing_after_the_erase(
-    db_session, monkeypatch, evicted
+    install_session, monkeypatch, evicted
 ):
-    await _setup(db_session)
+    await _setup(install_session)
     await _hold_pooled()
     gate = _Gate(monkeypatch, recall_injection, "_recall_scope")
 
     async def erase() -> None:
         if evicted:
             ledger_module.reset_ledger(user_id=READER, pin_key="pooled")
-        await _delete_project()
+        await _checked_delete_project()
 
     reply = await gate.run(_ask(READER, "pooled", later=True), erase)
 
@@ -402,8 +389,8 @@ _BLOCKING_POINTS = {
 
 
 @pytest.mark.parametrize("form", _BLOCKING_POINTS)
-async def test_a_cancelled_erase_still_clears_the_ledgers(db_session, monkeypatch, form):
-    await _setup(db_session)
+async def test_a_cancelled_erase_still_clears_the_ledgers(install_session, monkeypatch, form):
+    await _setup(install_session)
     await _hold_pooled()
     gate = _Gate(monkeypatch, *_BLOCKING_POINTS[form])
     task = asyncio.ensure_future(ERASES[form]())

@@ -104,8 +104,8 @@ async def test_a_hop_reads_the_pool_again(db_session, change):
 
 
 @pytest.mark.parametrize("change", ALL_CHANGES)
-async def test_a_change_during_a_hop_keeps_only_the_own_rows(db_session, monkeypatch, change):
-    await setup(db_session)
+async def test_a_change_during_a_hop_keeps_only_the_own_rows(install_session, monkeypatch, change):
+    await setup(install_session)
     loop_reply = await ask(pin="loop")
     gate = _Gate(monkeypatch, loop_reading, "recall")
 
@@ -118,8 +118,10 @@ async def test_a_change_during_a_hop_keeps_only_the_own_rows(db_session, monkeyp
 
 @pytest.mark.parametrize("ledger", [True, False], ids=["ledger", "no-ledger"])
 @pytest.mark.parametrize("change", ALL_CHANGES)
-async def test_a_change_during_a_recall_drops_the_block(db_session, monkeypatch, change, ledger):
-    await setup(db_session)
+async def test_a_change_during_a_recall_drops_the_block(
+    install_session, monkeypatch, change, ledger
+):
+    await setup(install_session)
     if not ledger:
         await setup_without_ledger()
     gate = _Gate(monkeypatch, recall_injection, "recall")
@@ -139,9 +141,9 @@ async def setup_without_ledger() -> None:
 @pytest.mark.parametrize("max_chars", [None, 4000], ids=["all-items", "shown-items"])
 @pytest.mark.parametrize("change", ALL_CHANGES)
 async def test_a_change_during_a_tool_recall_returns_nothing_of_the_member(
-    db_session, monkeypatch, change, max_chars
+    install_session, monkeypatch, change, max_chars
 ):
-    await setup(db_session)
+    await setup(install_session)
     gate = _Gate(monkeypatch, recall_injection, "recall")
 
     result = await gate.run(tool_recall(max_chars=max_chars), CHANGES[change])
