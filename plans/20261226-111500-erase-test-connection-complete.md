@@ -2,7 +2,7 @@
 
 **Plan:** `20261226-101000-erase-test-connection-plan.md`
 **Branch:** fix/erase-test-connection
-**Pull request:** PR_URL
+**Pull request:** https://github.com/pythonlessons/memtrunk/pull/261
 
 Test gate: targeted, full suite left to the CI of the pull request.
 
