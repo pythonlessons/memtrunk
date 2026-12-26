@@ -151,9 +151,11 @@ async def test_a_subagent_copies_no_shared_block_with_the_option(db_session):
     assert mine(sent(child)) and not theirs(sent(child))
 
 
-async def test_a_shared_block_saved_meanwhile_is_not_sent_with_the_option(db_session, monkeypatch):
+async def test_a_shared_block_saved_meanwhile_is_not_sent_with_the_option(
+    install_session, monkeypatch
+):
     # The directive is in the block of a message only with the note outside the system zone.
-    await setup(db_session, memoryMechanismNoteInSystem=False)
+    await setup(install_session, memoryMechanismNoteInSystem=False)
     await ask(query_text="")
     real = recall_injection.recall
     other: list[RecallServiceResponse] = []
@@ -332,9 +334,9 @@ _HOLDS = {
 @pytest.mark.parametrize("own_first", [True, False], ids=["own_waits", "pooled_waits"])
 @pytest.mark.parametrize("hold", _HOLDS)
 async def test_two_builds_of_one_request_keep_their_own_option(
-    db_session, monkeypatch, hold, own_first
+    install_session, monkeypatch, hold, own_first
 ):
-    await setup(db_session)
+    await setup(install_session)
     pin_key, module, name = _HOLDS[hold]
     real = getattr(module, name)
     gate = _Gate(monkeypatch, module, name)

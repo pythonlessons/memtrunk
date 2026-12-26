@@ -18,10 +18,11 @@ from memtrunk_memory.repositories import summarizer_config
 from memtrunk_memory.retrieval import recall as recall_mod
 from memtrunk_memory.shared import knob_store
 from memtrunk_memory.shared.memory_service_wire import HopServiceRequest, RecallServiceResponse
-from memtrunk_memory.shared.models import SessionMemory
+from memtrunk_memory.shared.models import MemoryPrincipal, SessionMemory
 from memtrunk_memory.shared.platform.clock import iso_after_seconds, now_iso
 from memtrunk_memory.shared.platform.engine import get_memory_sessionmaker
 from tests.agent_recall_support import add, set_scores
+from tests.erase_gate_support import erase_and_check
 from tests.test_ledger_erase_forms import (
     BYSTANDER,
     ERASED,
@@ -232,6 +233,32 @@ _STAGES = {
 }
 
 
+_OWN = SessionMemory.userId == ERASED
+_IN_PROJECT = (_OWN, SessionMemory.project == PROJECT)
+_IN_SESSION = (*_IN_PROJECT, SessionMemory.sessionId == "s-b")
+_MIRROR = MemoryPrincipal.userId == ERASED
+# What each form removes. A principal delete and the loss of an organization keep the memory rows.
+_GONE = {
+    "erase_sessions": _IN_SESSION,
+    "delete_project": _IN_PROJECT,
+    "admin_purge": (_OWN,),
+    "facade_purge": (_OWN,),
+    "principal_delete": (_MIRROR,),
+    "principal_prune": (_MIRROR,),
+    "organization_loss": (_MIRROR, MemoryPrincipal.orgId.is_not(None)),
+    "remove_session_memory": _IN_SESSION,
+    "session_memory_delete_by_project": _IN_PROJECT,
+    "session_memory_delete_null_project": (_OWN, SessionMemory.project.is_(None)),
+}
+
+
+async def _checked_erase(form: str) -> None:
+    if form == "session_memory_delete_null_project":
+        async with get_memory_sessionmaker()() as db:
+            await _seed(db, _row("no-project", user_id=ERASED, project=None))
+    await erase_and_check(ERASES[form], *_GONE[form])
+
+
 def _visible(runner: str) -> set[str]:
     return {"bee", "rep", "rule"} if runner == ERASED else {"bee", "rule"}
 
@@ -240,15 +267,15 @@ def _visible(runner: str) -> set[str]:
 @pytest.mark.parametrize("stage", _STAGES)
 @pytest.mark.parametrize("runner", [ERASED, READER], ids=["own", "teammate"])
 async def test_an_erase_during_a_recall_sends_and_saves_nothing(
-    db_session, monkeypatch, form, stage, runner
+    install_session, monkeypatch, form, stage, runner
 ):
-    await _prepare(db_session)
+    await _prepare(install_session)
     call, make_gate = _STAGES[stage]
     assert _found(await call(runner), ALL_ERASED) == _visible(runner)
     ledger_module.reset_for_testing()
     gate = make_gate(monkeypatch)
 
-    sent = await gate.run(call(runner), ERASES[form])
+    sent = await gate.run(call(runner), lambda: _checked_erase(form))
 
     assert _found(sent, ALL_ERASED) == set()
     assert _found(_all_saved(), ALL_ERASED) == set()
@@ -256,16 +283,18 @@ async def test_an_erase_during_a_recall_sends_and_saves_nothing(
 
 @pytest.mark.parametrize("form", ERASES)
 @pytest.mark.parametrize("runner", [ERASED, READER], ids=["own", "teammate"])
-async def test_an_erase_during_a_hop_sends_and_saves_nothing(db_session, monkeypatch, form, runner):
-    await _prepare(db_session)
+async def test_an_erase_during_a_hop_sends_and_saves_nothing(
+    install_session, monkeypatch, form, runner
+):
+    await _prepare(install_session)
     reply = await _ask(runner, "p")
-    await _seed(db_session, _row("hoprow", user_id=ERASED, session_id="s-b"))
+    await _seed(install_session, _row("hoprow", user_id=ERASED, session_id="s-b"))
     await _report("hoprep", ERASED, "s-b")
     expected = {"hoprow", "hoprep"} if runner == ERASED else {"hoprow"}
     assert _found(await _service_hop(reply), ALL_ERASED) == expected
     gate = _Gate(monkeypatch, loop_reading, "recall")
 
-    sent = await gate.run(_service_hop(reply), ERASES[form])
+    sent = await gate.run(_service_hop(reply), lambda: _checked_erase(form))
 
     assert sent == ""
     assert _found(_all_saved(), ALL_ERASED) == set()

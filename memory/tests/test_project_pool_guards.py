@@ -8,7 +8,6 @@ from typing import Any
 import pytest
 from sqlalchemy import delete, event, select
 
-from memtrunk_memory import api
 from memtrunk_memory.injection import ledger as ledger_module
 from memtrunk_memory.injection import loop_reading, recall_injection, share_check
 from memtrunk_memory.injection.ledger_erase import RowSources, ShareRecord, erase_number
@@ -37,7 +36,7 @@ from tests.project_pool_support import (
     write_principal,
 )
 from tests.settings_support import enable_auth
-from tests.test_ledger_erase_forms import _Gate, _principal
+from tests.test_ledger_erase_forms import _checked_purge, _Gate, _principal
 from tests.test_recall_loop_scope import (  # noqa: F401
     OTHER_PROJECT,
     PROJECT,
@@ -135,8 +134,8 @@ async def test_a_saved_hop_block_is_replayed_while_the_pool_holds(db_session):
     assert theirs(sent(await ask(later=True, is_side_request=True)))
 
 
-async def test_an_uncovered_block_saved_during_the_check_is_not_sent(db_session, monkeypatch):
-    await setup(db_session)
+async def test_an_uncovered_block_saved_during_the_check_is_not_sent(install_session, monkeypatch):
+    await setup(install_session)
     enable_auth(monkeypatch)
     await ask(proxy_memory_enabled=True)
     gate = _Gate(monkeypatch, share_check, "_members_now")
@@ -229,8 +228,8 @@ async def test_a_second_build_on_one_request_reads_the_pool_again(db_session):
 
 
 @pytest.mark.parametrize("side", [False, True], ids=["main", "side"])
-async def test_a_block_saved_during_the_check_is_not_sent(db_session, monkeypatch, side):
-    await setup(db_session)
+async def test_a_block_saved_during_the_check_is_not_sent(install_session, monkeypatch, side):
+    await setup(install_session)
     await ask()
     gate = _Gate(monkeypatch, share_check, "_members_now")
 
@@ -252,8 +251,8 @@ async def _hold_a_shared_hop_entry() -> None:
     assert theirs(saved())
 
 
-async def test_a_change_during_a_recall_drops_the_saved_hop_block_too(db_session, monkeypatch):
-    await setup(db_session)
+async def test_a_change_during_a_recall_drops_the_saved_hop_block_too(install_session, monkeypatch):
+    await setup(install_session)
     await _hold_a_shared_hop_entry()
     gate = _Gate(monkeypatch, recall_injection, "recall")
 
@@ -478,36 +477,38 @@ async def test_a_hop_with_one_owner_reads_no_pool(db_session, monkeypatch):
         assert (pool.users, pool.authorized) == (user_id, None)
 
 
-async def test_an_erase_during_the_check_of_a_tool_recall_returns_nothing(db_session, monkeypatch):
-    await setup(db_session)
+async def test_an_erase_during_the_check_of_a_tool_recall_returns_nothing(
+    install_session, monkeypatch
+):
+    await setup(install_session)
     gate = _Gate(monkeypatch, recall_injection, "shares_hold")
 
-    result = await gate.run(tool_recall(), lambda: api.purge_user(ANN))
+    result = await gate.run(tool_recall(), lambda: _checked_purge(ANN))
 
     assert not theirs(tool_text(result))
 
 
-async def test_an_erase_during_the_check_of_a_recall_sends_nothing(db_session, monkeypatch):
-    await setup(db_session)
+async def test_an_erase_during_the_check_of_a_recall_sends_nothing(install_session, monkeypatch):
+    await setup(install_session)
     gate = _Gate(monkeypatch, recall_injection, "check_recalled_block")
 
-    reply = await gate.run(ask(), lambda: api.purge_user(ANN))
+    reply = await gate.run(ask(), lambda: _checked_purge(ANN))
 
     assert not theirs(sent(reply) + saved())
 
 
-async def test_an_erase_during_the_check_of_a_hop_returns_nothing(db_session, monkeypatch):
-    await setup(db_session)
+async def test_an_erase_during_the_check_of_a_hop_returns_nothing(install_session, monkeypatch):
+    await setup(install_session)
     loop_reply = await ask(pin="loop")
     gate = _Gate(monkeypatch, share_check.HopPool, "admit")
 
-    result = await gate.run(hop(loop_reply, pin=None), lambda: api.purge_user(ANN))
+    result = await gate.run(hop(loop_reply, pin=None), lambda: _checked_purge(ANN))
 
     assert not theirs(result.rendered or "")
 
 
-async def test_a_refused_block_stores_no_id_and_reads_as_abstained(db_session, monkeypatch):
-    await setup(db_session)
+async def test_a_refused_block_stores_no_id_and_reads_as_abstained(install_session, monkeypatch):
+    await setup(install_session)
     gate = _Gate(monkeypatch, recall_injection, "recall")
 
     await gate.run(ask(), CHANGES["member_leaves"])
@@ -523,8 +524,10 @@ async def test_a_refused_block_stores_no_id_and_reads_as_abstained(db_session, m
 
 
 @pytest.mark.parametrize("change", [None, "member_leaves"], ids=["holds", "fails"])
-async def test_the_rows_that_the_in_block_drop_removed_are_checked(db_session, monkeypatch, change):
-    await setup(db_session)
+async def test_the_rows_that_the_in_block_drop_removed_are_checked(
+    install_session, monkeypatch, change
+):
+    await setup(install_session)
     handed: list[Any] = []
 
     async def hook(evidence: Any) -> None:

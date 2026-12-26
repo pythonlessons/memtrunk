@@ -29,7 +29,8 @@ from tests.test_ledger_erase_forms import (
     READER,
     _actor,
     _ask,
-    _delete_project,
+    _checked_delete_project,
+    _checked_purge,
     _Gate,
     _held,
     _hold_pooled,
@@ -413,9 +414,9 @@ async def _mcp_recall() -> dict[str, Any]:
     ("erased", "sent"), [(ERASED, set()), (BYSTANDER, {"bee"})], ids=["owner", "other-user"]
 )
 async def test_an_mcp_recall_in_flight_returns_nothing_of_the_erased_user(
-    db_session, monkeypatch, erased, sent
+    install_session, monkeypatch, erased, sent
 ):
-    await _setup(db_session)
+    await _setup(install_session)
     gate = _Gate(monkeypatch, recall_injection, "recall")
     stored: list[Any] = []
     persist = recall_injection._persist_mcp_recall
@@ -426,15 +427,15 @@ async def test_an_mcp_recall_in_flight_returns_nothing_of_the_erased_user(
 
     monkeypatch.setattr(recall_injection, "_persist_mcp_recall", spy)
 
-    result = await gate.run(_mcp_recall(), lambda: api.purge_user(erased))
+    result = await gate.run(_mcp_recall(), lambda: _checked_purge(erased))
 
     assert _found(result["formatted"], {"bee"}) == sent
     assert _found("".join(item["content"] for item in result["items"]), {"bee"}) == sent
     assert bool(stored) == bool(sent)
 
 
-async def test_an_mcp_recall_in_flight_keeps_its_selection_field(db_session, monkeypatch):
-    await _setup(db_session)
+async def test_an_mcp_recall_in_flight_keeps_its_selection_field(install_session, monkeypatch):
+    await _setup(install_session)
 
     async def provider() -> object:
         return object()
@@ -442,7 +443,7 @@ async def test_an_mcp_recall_in_flight_keeps_its_selection_field(db_session, mon
     field = {"applied": True, "pool": 1, "kept": 1}
 
     async def erase_during_the_gate(*_args: Any, **_kwargs: Any) -> Any:
-        await api.purge_user(ERASED)
+        await _checked_purge(ERASED)
         return [{"id": 1, "userId": ERASED, "content": "x", "ts": "", "role": "user"}], False, field
 
     monkeypatch.setattr(recall_injection, "_mcp_local_provider", provider)
@@ -493,18 +494,18 @@ _ROW_CONSUMERS = {"snapshot", "score_control", "dropped_hook", "query_record", "
 
 
 @pytest.mark.parametrize("erased", [True, False], ids=["refused", "sent"])
-async def test_a_refused_recall_calls_no_consumer_of_its_rows(db_session, monkeypatch, erased):
-    await _setup(db_session)
+async def test_a_refused_recall_calls_no_consumer_of_its_rows(install_session, monkeypatch, erased):
+    await _setup(install_session)
     called = _spy_on_row_consumers(monkeypatch)
     gate = _Gate(monkeypatch, recall_injection, "recall")
 
     async def meanwhile() -> None:
         if erased:
-            await _delete_project()
+            await _checked_delete_project()
 
     await gate.run(_ask(READER, "p"), meanwhile)
 
-    event = (await db_session.scalars(select(MemoryInjectionEvent))).one()
+    event = (await install_session.scalars(select(MemoryInjectionEvent))).one()
     if erased:
         assert called == set()
         assert (event.outcome, event.injectedChars) == ("abstained", 0)
@@ -515,13 +516,13 @@ async def test_a_refused_recall_calls_no_consumer_of_its_rows(db_session, monkey
 
 
 @pytest.mark.parametrize("ledger", [True, False], ids=["ledger", "no-ledger"])
-async def test_a_refused_recall_marks_no_row_as_seen(db_session, monkeypatch, ledger):
-    await _setup(db_session)
+async def test_a_refused_recall_marks_no_row_as_seen(install_session, monkeypatch, ledger):
+    await _setup(install_session)
     await _configure(memoryLedgerEnabled=ledger, memoryProjectSharingEnabled=True)
-    await _seed(db_session, _row("own", user_id=READER, session_id="s-own"))
+    await _seed(install_session, _row("own", user_id=READER, session_id="s-own"))
     gate = _Gate(monkeypatch, recall_injection, "recall")
 
-    reply = await gate.run(_ask(READER, "p"), _delete_project)
+    reply = await gate.run(_ask(READER, "p"), _checked_delete_project)
 
     assert reply.block is None and reply.loop is not None
     assert reply.loop["seen_ids"] == []

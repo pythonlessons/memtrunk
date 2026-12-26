@@ -319,9 +319,9 @@ async def test_one_of_two_members_who_leaves_takes_the_rows_along(db_session, us
 
 
 @pytest.mark.parametrize("use", ["recall", "hop", "tool"])
-async def test_one_of_two_members_leaves_during_a_search(db_session, monkeypatch, use):
-    await setup(db_session)
-    await _add_cat(db_session)
+async def test_one_of_two_members_leaves_during_a_search(install_session, monkeypatch, use):
+    await setup(install_session)
+    await _add_cat(install_session)
     first = await ask(pin="loop")
     module = loop_reading if use == "hop" else recall_injection
     gate = _Gate(monkeypatch, module, "recall")
