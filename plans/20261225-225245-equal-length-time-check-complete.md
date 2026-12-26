@@ -77,11 +77,11 @@ The first table holds ns for each character, then page faults for each run. The 
 | Linear scrub, `upper-run` | 50 | passed 50 | 0.95 | 1.07 |
 | Linear scrub, `jwt-near-miss` | 50 | passed 50 | 0.93 | 1.06 |
 | Linear scrub, `vendor-prefix-repeated` | 50 | passed 50 | 0.91 | 1.08 |
-| Scrub plus partial scan, `jwt-near-miss` | 20 | failed 20 | 2.69 | 3.28 |
-| Scrub plus partial scan, `vendor-prefix-repeated` | 20 | failed 20 | 2.32 | 2.95 |
-| Scrub plus partial scan, `pem-header-repeated` | 20 | failed 20 | 3.02 | 3.37 |
+| Scrub plus partial scan, `jwt-near-miss` | 20 | failed 20 | 3.05 | 3.35 |
+| Scrub plus partial scan, `vendor-prefix-repeated` | 20 | failed 20 | 2.88 | 3.10 |
+| Scrub plus partial scan, `pem-header-repeated` | 20 | failed 20 | 2.85 | 3.68 |
 
-On Linux (aarch64) the three partial scans also failed 20 of 20 times each, with ratios from 2.40 to 3.67, 2.33 to 2.63 and 2.53 to 3.29.
+On Linux (aarch64) the three partial scans also failed 20 of 20 times each, with ratios from 3.02 to 3.57, 2.77 to 3.32 and 2.82 to 3.95. Each partial scan searches once for each match.
 
 **Model grids.** The host model is in `memory/tests/test_cpu_ratio.py`. A small run takes 30 ms of CPU time at the fast speed. The table has one row for each change of speed.
 - One fast moment: 50 starts and 40 lengths, 2,000 models for each speed. The start is `n * gain * 30 ms` and the length is `m * 45 ms`.
@@ -101,7 +101,7 @@ On Linux (aarch64) the three partial scans also failed 20 of 20 times each, with
 - Text with 2 or 4 bytes for each character still gets new pages at a large size of 4,000,000 characters. The highest measured ratio there was 1.21.
 - A scan that is quadratic in a small part can pass, when that part costs under about half of the linear part at the small size. Growth with an exponent under 1.5 passes.
 - `fast_is_linear` rests on an assumption about the input: a quadratic scan of it cannot run under 2 ms. It counts only from a size of 50,000. A scan that is quadratic in a rare part of the input can still pass.
-- The three partial scans in the tests depend on the speed of the text search against the speed of the scrub. They search once for each match. The ratios above are from a weaker form, with one search for each second match. No x86_64 machine was measured.
+- The three partial scans in the tests depend on the speed of the text search against the speed of the scrub. The lowest measured ratio was 2.77 with a limit of 2. On x86_64 their tests passed in CI, and the run records no ratios.
 
 **Run time:**
 CPU seconds, user plus system, on the same loaded macOS machine.
@@ -109,24 +109,27 @@ CPU seconds, user plus system, on the same loaded macOS machine.
 | Files | `develop` at `ef943d15a` | This head |
 |---|---|---|
 | rule, content filter, skill block and query files | 26 s (348 passed) | 31 s (443 passed) |
-| `test_text_scrub_shapes.py` | 133 s (263 passed) | 150 s (266 passed) |
+| `test_text_scrub_shapes.py` | 133 s (263 passed) | 159 s (266 passed) |
 | `test_text_scrub_dots.py` | 52 s (697 passed) | 56 s (697 passed) |
 | `test_text_scrub_escapes.py` | 85 s (532 passed) | 89 s (532 passed) |
 | `test_text_scrub_tokens.py` | 41 s (151 passed) | 48 s (151 passed) |
-| Total | 337 s | 375 s |
+| Total | 337 s | 384 s |
 
 - The two sides do not hold the same tests in the first row and in the shapes row.
-- The slowest case took 11.8 s of wall time under load: `upper-key-declined-value-resume-chain`. The limit for each test is 120 s.
+- The slowest case took 16.8 s of wall time under load: the partial scan test for `pem-header-repeated`. The limit for each test is 120 s.
 
 **Test Coverage:**
 - `memory/tests/test_cpu_ratio.py`, `test_content_filters.py`, `test_skill_load_blocks.py` and `test_memory_query_construction.py`: 443 passed.
 - `memory/tests/test_text_scrub_shapes.py`: 266 passed. `test_text_scrub_dots.py`: 697 passed. `test_text_scrub_escapes.py`: 532 passed. `test_text_scrub_tokens.py`: 151 passed.
-- These runs used the tree with `develop` at `ef943d15a`. They ran before the partial scans changed to one search for each match. The new form did not run yet.
+- These runs used the tree with `develop` at `ef943d15a`. The shapes file ran again after the partial scans changed to one search for each match.
 - `ruff check`, `ruff format --check` and `mypy` pass.
 - 14 changed copies of the helpers each fail at least one rule test. They are: the median becomes the lowest, the limit becomes 8, one small run, no growth, a floor of 0.2 ms, the wall clock, no upper size (two forms), an exclusive upper size, a scrub time of 2 ms, no lowest size for `fast_is_linear`, no limit on the calls, one call at the upper size, and no stop of a hung run.
 - With a scrub time of 2 ms, the rule test of the scrub helper fails.
 
-The full suite is left to the CI of the pull request.
+**CI.** The run on `9d72d17` used x86_64 machines. The commits after it change only this report.
+- All run time checks passed on Python 3.12, 3.13 and 3.14. The run records no ratios.
+- Python 3.12 and 3.13 passed 19,188 tests each. Python 3.14 passed 19,187 tests and failed 1.
+- The failed test is `test_a_failed_or_slow_read_of_waiting_turns_keeps_the_project_counts[pass]` in `test_erase_of_loose_turns.py`. This change does not touch that test or its code. The read behind it has a limit of 2 s of wall time.
 
 **Notes**
 - The measurements of the earlier failed runs hold only the fastest times. One fast moment of the machine that helped only the short runs is a likely cause of those failures and not a proof.
