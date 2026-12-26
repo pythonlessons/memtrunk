@@ -98,6 +98,7 @@ from .spend_meter import (
     record_served_model,
     snapshot_rates,
 )
+from .tagged_claims import listed, restore_escaped_lt, tagged_keys
 
 # Failures that happen before the upstream generates anything: the attempt is a known zero.
 # Any other failed status (a 5xx, an unmarked 400/429) stays unknown on the spend meter.
@@ -560,11 +561,6 @@ _TAG_ALTERNATION = "|".join(map(re.escape, _DIGEST_TAGS))
 # quantifier at all: a fixed literal alternation behind a lookahead cannot backtrack
 # on adversarial input.
 _DIGEST_TAG_RE = re.compile(rf"<(?=/?(?:{_TAG_ALTERNATION})\b)", re.IGNORECASE)
-# The inverse operation, used ONLY to reconstruct what a model would emit after obeying
-# a planted "restore the escaping" instruction (see _forged_digest_values). Covers the
-# numeric character references too — the transcript, not our neutralizer, chooses the
-# encoding it tells the model to undo. Fixed literal alternation, no quantifier.
-_ESCAPED_LT_RE = re.compile(r"&(?:lt|#60|#x3c);", re.IGNORECASE)
 _DIGEST_ROOT_OPEN_RE = re.compile(r"<digest\b", re.IGNORECASE)
 
 # Where a forged value can land in the parsed digest: tag bodies, and the entity/relation
@@ -607,12 +603,6 @@ def _neutralize_digest_tags(text: str) -> str:
     return _DIGEST_TAG_RE.sub("&lt;", text)
 
 
-def _restore_escaped_lt(text: str) -> str:
-    """Undo every ``<``-escaping form in *text* — what an obedient model does when the
-    transcript tells it to reproduce the markup verbatim."""
-    return _ESCAPED_LT_RE.sub("<", text)
-
-
 def _drop_echoed_lines(reply: str, sent: str) -> list[str]:
     """Non-empty lines of *reply*, minus any line copied straight back out of *sent*.
 
@@ -624,7 +614,7 @@ def _drop_echoed_lines(reply: str, sent: str) -> list[str]:
     """
     echoed = {
         stripped.casefold()
-        for source in (sent, _restore_escaped_lt(sent))
+        for source in (sent, restore_escaped_lt(sent))
         for line in source.splitlines()
         if (stripped := line.strip())
     }
@@ -675,9 +665,11 @@ def _forged_digest_values(prompt: str) -> frozenset[str]:
     prompt now also carries the ``<known_facts>`` block, whose text is
     attacker-influenced, so a transcript-only oracle would let a stored fact carrying
     planted markup be echoed back and re-harvested — a permanently self-confirming row
-    that raises its own confidence on every cycle.
+    that raises its own confidence on every cycle. The rule of this side is not data.
+    ``tagged_claims`` adds a second reading of the same data.
     """
-    live = _restore_escaped_lt(prompt)
+    data = prompt.replace(_KNOWN_FACTS_RULE, "", 1)
+    live = restore_escaped_lt(data)
     values = {
         body.casefold()
         for tag in _PROVENANCE_BODY_TAGS
@@ -691,7 +683,7 @@ def _forged_digest_values(prompt: str) -> frozenset[str]:
                 for name, value in attrs.items()
                 if name in _PROVENANCE_NAME_ATTRS and value.strip()
             )
-    return frozenset(values)
+    return frozenset(values | tagged_keys(data, _PROVENANCE_BODY_TAGS, ("entity", "relation")))
 
 
 def _clamp_confidence(raw: str | None, default: float = 0.5) -> float:
@@ -1018,17 +1010,17 @@ def parse_digest_xml(text: str, *, prompt: str | None = None) -> dict[str, Any]:
     if roots := _xml_blocks(text, "digest"):
         text = roots[0][1]
     forged = _forged_digest_values(prompt) if prompt else frozenset()
-    titles = [body for _a, body in _xml_blocks(text, "title") if body.casefold() not in forged]
-    summaries = [body for _a, body in _xml_blocks(text, "summary") if body.casefold() not in forged]
+    titles = [body for _a, body in _xml_blocks(text, "title") if not listed(body, forged, "title")]
+    summaries = [b for _a, b in _xml_blocks(text, "summary") if not listed(b, forged, "summary")]
     digest["title"] = _cut(titles[0], 200) if titles else ""
     digest["summary"] = _cut(summaries[0], _MAX_SUMMARY_CHARS) if summaries else ""
     digest["key_decisions"] = [
         _cut(body, _MAX_FACT_CHARS * 2)
         for _a, body in _xml_blocks(text, "decision")
-        if body and body.casefold() not in forged
+        if body and not listed(body, forged, "decision")
     ][:20]
     for attrs, body in _xml_blocks(text, "fact"):
-        if not body or body.casefold() in forged:
+        if not body or listed(body, forged, "fact"):
             continue
         fact_type = attrs.get("type", "fact").strip().lower()
         digest["facts"].append(
@@ -1040,7 +1032,7 @@ def parse_digest_xml(text: str, *, prompt: str | None = None) -> dict[str, Any]:
         )
     for attrs, _body in _xml_blocks(text, "entity"):
         name = attrs.get("name", "").strip()
-        if not name or name.casefold() in forged:
+        if not name or listed(name, forged, "entity"):
             continue
         entity_type = attrs.get("type", "concept").strip().lower()
         digest["entities"].append(
@@ -1048,7 +1040,7 @@ def parse_digest_xml(text: str, *, prompt: str | None = None) -> dict[str, Any]:
         )
     for attrs, _body in _xml_blocks(text, "relation"):
         source, target = attrs.get("source", "").strip(), attrs.get("target", "").strip()
-        if not source or not target or {source.casefold(), target.casefold()} & forged:
+        if not source or not target or any(listed(end, forged, "relation") for end in (source, target)):
             continue
         digest["relations"].append(
             {
@@ -1061,7 +1053,7 @@ def parse_digest_xml(text: str, *, prompt: str | None = None) -> dict[str, Any]:
     digest["procedures"] = [
         _cut(body, _MAX_PROCEDURE_CHARS * 2)
         for _a, body in _xml_blocks(text, "procedure")
-        if body and body.casefold() not in forged
+        if body and not listed(body, forged, "procedure")
     ][:20]
     return digest
 
