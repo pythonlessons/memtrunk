@@ -1,10 +1,12 @@
 """The turns of a session that no digest has read yet, and the project that each belongs to.
 
 A turn belongs to its own project. A turn with no project is unattributed, and no Deep memory
-switch names it. It belongs to the project of the nearest earlier turn of its session that has one.
-So a turn that follows the text of one project does not go into the digest of another. A turn of a
-subagent places no other turn, because it can run in another project than the session. A turn with
-no project and no such earlier turn belongs to none, so no digest reads it.
+switch names it. It belongs to its stored place (``stored_places``), and with none to the project
+of the nearest earlier turn or digest of its session that has one. So a turn that follows the text
+of one project does not go into the digest of another. A turn with a stored place also places the
+later turns. A turn of a subagent places no other turn, because it can run in another project than
+the session. A turn with no project, no stored place and no such earlier turn belongs to none, so no
+digest reads it.
 
 A digest run takes the turns of one project (``ingestion/project_run.py``), and the retention
 sweep expires the turns of one project (``ingestion/parked_expiry.py``). Nothing here returns the
@@ -55,11 +57,15 @@ def unread_turns(user_id: str, session_ids: Sequence[str]) -> ColumnElement[bool
 
 def placed_turns(user_id: str, session_ids: Sequence[str], *, history: Any = None) -> Subquery:
     """The unread turns of the sessions, each with ``placed``: the project that it belongs to.
+    ``anchor`` is the id of the earlier turn or digest that places a turn with no project.
 
     ``placed`` comes from one pass over each session, never from a search for each turn. A count
     of the turns that have a project, in the order of the session, gives each such turn and the
     turns behind it one number. The digests have their own count. So a turn with no project finds
-    the nearest earlier turn and the nearest earlier digest, and the newer of the two places it.
+    the nearest earlier turn with a project, the nearest earlier digest and the nearest earlier
+    turn with a stored place, and the newest of the three places it. At one time they rank in that
+    order. So the rows that can place have one order, and the delete of a row changes only the
+    turns that it placed.
 
     Do not join this subquery to the table, also not with ``IN``. With old statistics PostgreSQL
     then runs the pass one time for each turn.
@@ -71,27 +77,39 @@ def placed_turns(user_id: str, session_ids: Sequence[str], *, history: Any = Non
     order = (row.ts, row.id) if history is None else (row.ts, row.inbox, row.seq)
     unread = and_(row.tier == "working", row.consolidatedAt.is_(None))
     subagent = func.coalesce(row.sessionKind, "").in_(MEMORY_NON_PROMOTABLE_SESSION_KINDS)
-    places = and_(row.project.is_not(None), row.role.in_(_PLACING_ROLES), ~subagent)
-    turn = and_(places, row.role != "summary")
+    place = func.coalesce(row.project, row.placedProject)
+    places = and_(place.is_not(None), row.role.in_(_PLACING_ROLES), ~subagent)
     digest = and_(places, row.role == "summary")
+    turn = and_(places, row.role != "summary", row.project.is_not(None))
+    # A turn that places by its stored place only.
+    held = and_(places, row.role != "summary", row.project.is_(None))
     counted = (
         select(
             row.id,
             row.sessionId.label("session_id"),
             row.project,
+            row.placedProject.label("stored"),
             row.ts,
             unread.label("unread"),
             case((unread, func.length(row.content)), else_=0).label("chars"),
             case((turn, row.ts)).label("turn_ts"),
-            case((turn, row.project)).label("turn_project"),
+            case((turn, place)).label("turn_project"),
+            case((turn, row.id)).label("turn_id"),
+            case((held, row.ts)).label("held_ts"),
+            case((held, place)).label("held_project"),
+            case((held, row.id)).label("held_id"),
             case((digest, row.ts)).label("digest_ts"),
-            case((digest, row.project)).label("digest_project"),
+            case((digest, place)).label("digest_project"),
+            case((digest, row.id)).label("digest_id"),
             func.count(case((turn, 1)))
             .over(partition_by=row.sessionId, order_by=order)
             .label("turns_before"),
             func.count(case((digest, 1)))
             .over(partition_by=row.sessionId, order_by=order)
             .label("digests_before"),
+            func.count(case((held, 1)))
+            .over(partition_by=row.sessionId, order_by=order)
+            .label("helds_before"),
         )
         .where(
             row.userId == user_id,
@@ -102,29 +120,52 @@ def placed_turns(user_id: str, session_ids: Sequence[str], *, history: Any = Non
     )
     since_turn = (counted.c.session_id, counted.c.turns_before)
     since_digest = (counted.c.session_id, counted.c.digests_before)
+    since_held = (counted.c.session_id, counted.c.helds_before)
     near = select(
         counted.c.id,
         counted.c.session_id,
         counted.c.project,
+        counted.c.stored,
         counted.c.ts,
         counted.c.unread,
         counted.c.chars,
-        func.max(counted.c.turn_ts).over(partition_by=since_turn).label("turn_ts"),
-        func.max(counted.c.turn_project).over(partition_by=since_turn).label("turn_project"),
-        func.max(counted.c.digest_ts).over(partition_by=since_digest).label("digest_ts"),
-        func.max(counted.c.digest_project).over(partition_by=since_digest).label("digest_project"),
+        *(
+            func.max(counted.c[name]).over(partition_by=since).label(name)
+            for since, names in (
+                (since_turn, ("turn_ts", "turn_project", "turn_id")),
+                (since_digest, ("digest_ts", "digest_project", "digest_id")),
+                (since_held, ("held_ts", "held_project", "held_id")),
+            )
+            for name in names
+        ),
     ).subquery()
-    # At one time, a turn places before a digest.
-    turn_is_nearer = or_(near.c.digest_ts.is_(None), near.c.turn_ts >= near.c.digest_ts)
-    earlier = case((turn_is_nearer, near.c.turn_project), else_=near.c.digest_project)
+    turn_is_nearer = and_(
+        near.c.turn_ts.is_not(None),
+        or_(near.c.digest_ts.is_(None), near.c.turn_ts >= near.c.digest_ts),
+        or_(near.c.held_ts.is_(None), near.c.turn_ts >= near.c.held_ts),
+    )
+    digest_is_nearer = and_(
+        near.c.digest_ts.is_not(None),
+        or_(near.c.held_ts.is_(None), near.c.digest_ts >= near.c.held_ts),
+    )
+
+    def nearest(of: str) -> ColumnElement[Any]:
+        return case(
+            (turn_is_nearer, near.c[f"turn_{of}"]),
+            (digest_is_nearer, near.c[f"digest_{of}"]),
+            else_=near.c[f"held_{of}"],
+        )
+
     return (
         select(
             near.c.id,
             near.c.session_id,
             near.c.project,
+            near.c.stored,
             near.c.ts,
             near.c.chars,
-            func.coalesce(near.c.project, earlier).label("placed"),
+            func.coalesce(near.c.project, near.c.stored, nearest("project")).label("placed"),
+            nearest("id").label("anchor"),
         )
         .where(near.c.unread)
         .subquery()

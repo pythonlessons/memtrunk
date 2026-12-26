@@ -11,10 +11,9 @@ those, one time for each user. A second read gives the projects of the turns wit
 runs for one user, directly before the gate read of that user, so a sweep with many users deletes
 soon.
 
-The normal expiry can end its part of the budget with turns left. Such a turn can still place a
-turn with no project. So the sweep then skips each session in which the normal expiry has a turn of
-a project left to delete. It neither wakes the job nor deletes a turn of that session. So the same
-turns go in the end as when the normal expiry is done first.
+Each delete batch first stores the place of the turns with no project that would else pass to an
+earlier project (``repositories/erased_turns.py``). So the parked turns do not wait for the normal
+expiry, also when it ends its part of the budget with turns left.
 
 A job keeps the reason ``gate_off`` until its next claim, so a person can open the switch before
 that. The sweep reads the gate again and wakes each of those jobs that can run a project now. A job
@@ -213,30 +212,6 @@ async def _wake_open(
     return closed
 
 
-async def _drop_unfinished(
-    sm: async_sessionmaker[AsyncSession],
-    work: _UserTurns,
-    expiry: _Expiry,
-    latest_cutoff_iso: str,
-) -> None:
-    """Take out of *work* the jobs whose session holds a turn of a project that the normal expiry
-    has left to delete."""
-    async with sm() as session:
-        left = await parked_turns.left_to_the_normal_expiry(
-            session,
-            user_id=work.user_id,
-            session_ids=[job.sessionId for job in work.jobs],
-            cutoff_iso=latest_cutoff_iso,
-            grace_cutoff_iso=expiry.grace_cutoff_iso,
-        )
-    unfinished = {
-        session_id
-        for session_id, project, oldest_ts in left
-        if (cutoff := expiry.cutoff_of((work.user_id, project))) is not None and oldest_ts < cutoff
-    }
-    work.jobs = {job: old for job, old in work.jobs.items() if job.sessionId not in unfinished}
-
-
 async def _delete_batch(
     session: AsyncSession,
     *,
@@ -333,7 +308,6 @@ async def expire_parked_turns(
     limit: int,
     deadline: float,
     errors: list[Exception],
-    normal_done: bool,
 ) -> tuple[int, bool]:
     """Expire the old turns of the parked sessions, and wake those of their jobs that are open
     now. Return the rows deleted and whether the work is drained.
@@ -341,8 +315,7 @@ async def expire_parked_turns(
     *latest_cutoff_iso* is the latest cutoff of any scope, or None when nothing can expire.
     *limit* is the rows of one batch. *lasts* says whether the budget of the sweep holds one more
     batch, and *deadline* is the end of its time. Each error of a failed read or delete goes to
-    *errors* after the work of the other users. *normal_done* says that the normal expiry has no
-    turn left to delete.
+    *errors* after the work of the other users.
     """
     if latest_cutoff_iso is None:
         _line.waiting.clear()
@@ -371,13 +344,6 @@ async def expire_parked_turns(
             if not (work.loose and reads.ended):
                 _line.take(work.user_id)
                 await _place(reads, work, cutoff_of)
-            if work.jobs and not normal_done:
-                try:
-                    await _drop_unfinished(sm, work, expiry, latest_cutoff_iso)
-                except Exception as exc:  # noqa: BLE001 - an unread session expires nothing
-                    work.log_kept("read failed", exc)
-                    failures.append(exc)
-                    continue
             try:
                 closed = await _wake_open(sm, work.user_id, work.jobs) if work.jobs else {}
                 work.pairs = _pairs(closed)

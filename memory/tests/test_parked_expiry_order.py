@@ -13,9 +13,11 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from sqlalchemy import and_
 
 from memtrunk_memory.ingestion import enrichment, parked_expiry, scope_expiry, sweep_line
 from memtrunk_memory.repositories import parked_turns, session_memory
+from memtrunk_memory.shared.models import SessionMemory
 from memtrunk_memory.shared.platform.logs import logger
 from tests import parked_expiry_support as parked
 from tests import test_digest_chunk_coverage as coverage
@@ -26,6 +28,20 @@ sm = coverage.sm
 
 NEVER_OLD = "2999-01-01T00:00:00.000Z"
 SECRET = "quasarmarker"
+# The sessions whose delete steps take no row, as when another writer keeps their turns.
+_held: set[str] = set()
+
+
+@pytest.fixture(autouse=True)
+def held_sessions(monkeypatch) -> None:
+    _held.clear()
+    real = parked_turns._expired
+
+    def expired(user_id: str, session_ids: Any, **kwargs: Any) -> Any:
+        doomed = real(user_id, session_ids, **kwargs)
+        return and_(doomed, SessionMemory.sessionId.not_in(_held))
+
+    monkeypatch.setattr(parked_turns, "_expired", expired)
 
 
 def _ts(day: int) -> str:
@@ -93,9 +109,9 @@ def _placings(monkeypatch, broken: tuple[str, ...] = ()) -> list[str]:
 
 
 async def _stuck_user(sm: Sessionmaker, user: str) -> list[int]:
-    """The oldest turn of *user* stays, because a newer turn with no project needs it."""
-    old = await _parked_user(sm, user)
-    return [old, await _turn(sm, user, project=None, ts=NEVER_OLD)]
+    """The oldest turn of *user* is found old, and each delete step leaves it."""
+    _held.add(f"s-{user}")
+    return [await _parked_user(sm, user)]
 
 
 @pytest.fixture
@@ -523,15 +539,15 @@ async def test_a_taken_user_deletes_one_batch_after_the_time_of_the_sweep_ended(
 
 
 async def _stays(sm: Sessionmaker, user: str, number: int) -> list[int]:
-    """One project of *user* whose old turn stays, because a newer turn with no project needs it.
-    Its pair deletes no row."""
+    """One project of *user* with an old turn that each delete step leaves. Its pair deletes no
+    row."""
     project, session_id = f"/w/p{number}", f"s-{user}-{number}"
     await parked.switch(sm, on=False, user=user, project=project)
     values: dict[str, Any] = {"project": project, "sessionId": session_id}
     old = await _turn(sm, user, **values)
-    loose = await _turn(sm, user, ts=NEVER_OLD, sessionId=session_id, project=None)
+    _held.add(session_id)
     await parked.park(sm, session_id, userId=user)
-    return [old, loose]
+    return [old]
 
 
 def _slow_deletes(
@@ -597,7 +613,7 @@ async def test_the_pairs_of_a_user_give_the_same_end_in_each_order(
     sm, monkeypatch, backwards: bool
 ) -> None:
     """Two closed projects in one session, each with a turn that has no project behind it. A recall
-    keeps the last one, so the older turn of its project stays too."""
+    keeps the last one. It keeps /w/p1 as its stored place when the older turns of /w/p1 go."""
     await parked.switch(sm, on=False, user="a", project="/w/p1")
     await parked.switch(sm, on=False, user="a", project="/w/p2")
     recalled = {"lastAccessedAt": NEVER_OLD}
@@ -620,12 +636,13 @@ async def test_the_pairs_of_a_user_give_the_same_end_in_each_order(
     monkeypatch.setattr(parked_expiry, "_random", shuffle)
     calls = _slow_deletes(monkeypatch, "nobody", 0.0)
 
-    assert await parked.sweep(sm) == 4
+    assert await parked.sweep(sm) == 6
 
     order = list(dict.fromkeys(project for _, project, _ in calls))
     assert order == (["/w/p2", "/w/p1"] if backwards else ["/w/p1", "/w/p2"])
-    # The recalled turn belongs to /w/p1, so the two turns of /w/p1 stay with it.
-    assert await parked.kept(sm, ids) == [ids[0], ids[5], ids[6]]
+    assert await parked.kept(sm, ids) == [ids[6]]
+    async with sm() as session:
+        assert (await session.get(SessionMemory, ids[6])).placedProject == "/w/p1"
 
 
 async def test_many_users_whose_steps_all_delete_nothing_do_not_stop_the_users_behind(

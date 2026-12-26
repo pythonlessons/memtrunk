@@ -237,32 +237,6 @@ async def old_parked_turns(
     return sorted(turns, key=lambda old: (old.job.userId, old.job.id))
 
 
-async def left_to_the_normal_expiry(
-    session: AsyncSession,
-    *,
-    user_id: str,
-    session_ids: Sequence[str],
-    cutoff_iso: str,
-    grace_cutoff_iso: str | None,
-) -> list[tuple[str, str, str]]:
-    """(session, project, oldest ts) of the turns of a project in the sessions that the normal
-    expiry deletes, with consolidation on, before *cutoff_iso*."""
-    found: list[tuple[str, str, str]] = []
-    for chunk in batched(session_ids, SESSIONS_PER_STATEMENT):
-        stmt = (
-            select(SessionMemory.sessionId, SessionMemory.project, func.min(SessionMemory.ts))
-            .where(
-                SessionMemory.userId == user_id,
-                SessionMemory.sessionId.in_(chunk),
-                SessionMemory.project.is_not(None),
-                _expiry_clause(cutoff_iso, grace_cutoff_iso, require_digest=True),
-            )
-            .group_by(SessionMemory.sessionId, SessionMemory.project)
-        )
-        found += [(row[0], row[1], row[2]) for row in await session.execute(stmt)]
-    return found
-
-
 async def wake(session: AsyncSession, job_ids: Sequence[int], *, now: str) -> None:
     """Make the parked jobs of *job_ids* due, with no reason. The caller commits."""
     for chunk in batched(job_ids, SESSIONS_PER_STATEMENT):
@@ -338,9 +312,8 @@ async def delete_parked_turns(
     With *archive* each one first goes to the archive. Returns the rows deleted. The caller
     commits.
 
-    The caller drains the turns with no project first. A turn of *project* stays while such a turn
-    of its session still belongs to the project through it. Else that turn would pass to an earlier
-    project.
+    The caller drains the turns with no project first. A turn with no project that stays gets its
+    place stored when the batch deletes its earlier turn (``erased_turns.keep_places``).
 
     A call deletes one batch, and a transaction holds one call. The batch delete takes the graph
     lock at its end, and no delete may follow that lock (``repositories/graph.py``).
@@ -348,21 +321,17 @@ async def delete_parked_turns(
     clause = _expired(
         user_id, session_ids, cutoff_iso=cutoff_iso, grace_cutoff_iso=grace_cutoff_iso
     )
-    places = await loose_places(session, user_id=user_id, session_ids=session_ids)
-    owned = [(turn_id, session_id) for turn_id, session_id, owner in places if owner == project]
     if loose:
+        places = await loose_places(session, user_id=user_id, session_ids=session_ids)
+        owned = [turn_id for turn_id, _, owner in places if owner == project]
         # The ids of each chunk come first, so that the one batch takes them all.
         chosen: list[int] = []
-        for chunk in batched(owned, IDS_PER_STATEMENT):
-            ids = [turn_id for turn_id, _ in chunk]
+        for ids in batched(owned, IDS_PER_STATEMENT):
             found = select(SessionMemory.id).where(clause, SessionMemory.id.in_(ids))
             chosen += await session.scalars(found.limit(limit - len(chosen)))
             if len(chosen) >= limit:
                 break
         batch = and_(clause, SessionMemory.id.in_(chosen))
     else:
-        needed = {session_id for _, session_id in owned}
-        batch = and_(
-            clause, SessionMemory.project == project, SessionMemory.sessionId.not_in(needed)
-        )
+        batch = and_(clause, SessionMemory.project == project)
     return await _delete_doomed_batch(session, batch, limit, archive=archive)

@@ -79,8 +79,8 @@ This page lists the changes that need action when you upgrade.
   their names, defaults and bounds. The first digest of a session shows none. A correction across
   sessions now depends on the duplicate check. See
   [Known facts in a prompt](../memory/README.md#known-facts-in-a-prompt).
-- **The memory database has eight new migrations since 0.8.0.** The new head is
-  `0026_consolidation_job_revive`. They add tables, indexes and columns, drop one duplicate index and
+- **The memory database has nine new migrations since 0.8.0.** The new head is
+  `0027_placed_project`. They add tables, indexes and columns, drop one duplicate index and
   change no stored row.
   - On PostgreSQL, the memory service does not migrate when it starts. Run
     `memtrunk-memory db upgrade` before you start the new version. The Docker Compose stack runs
@@ -119,9 +119,14 @@ This page lists the changes that need action when you upgrade.
     | The claim of the old version repeats | 100 to 130 ms | 5 to 32 ms |
 
     The whole upgrade command took 0.6 seconds while the claim repeated.
+  - `0027_placed_project` adds one nullable column to `session_memory`, `session_memory_archive` and
+    `memory_capture_turn`. It rewrites no table and builds no index. It takes an
+    `ACCESS EXCLUSIVE` lock on each of the three tables. If it cannot get a lock in 3 seconds, the
+    command fails and changes nothing. Run it again.
   - On SQLite, these migrations do not run. The hooks, `memtrunk mcp` and `memtrunk db upgrade`
-    create the two new tables. An existing table gets none of the new indexes. For the HTTP service,
-    copy the file, run `memtrunk-memory db upgrade`, then start it. That command is also one-way.
+    create the two new tables and add the new columns. An existing table gets none of the new
+    indexes. For the HTTP service, copy the file, run `memtrunk-memory db upgrade`, then start it.
+    That command is also one-way.
 - **Behind a transaction pooler such as PgBouncer, set `MEMORY_DATABASE_DIRECT_URL` before you
   upgrade.** The re-embed pass and the injection signal scan now end the transaction of their lock
   at once. Without a direct connection, the lock can stay held on a server connection of the pooler.
@@ -135,6 +140,21 @@ This page lists the changes that need action when you upgrade.
     `MEMTRUNK_CONFIG_DIR=~/.memtrunk memtrunk db upgrade`.
   - A file that you do not convert keeps working. The scan stays as slow as before for each
     unconverted row.
+- **Stop each old process before you start the new version.** Do these steps in this order.
+  1. Stop the memory service, its workers and each other process that uses the database. For a
+     local install, also run `memtrunk service stop`.
+  2. Run the upgrade with the new version: `memtrunk-memory db upgrade`, or `memtrunk db upgrade`
+     for a local install. The Docker Compose stack runs it for you.
+  3. Start the new version.
+  - **The new version does not work on the old schema.** On PostgreSQL, each read and write of the
+    memories fails until the upgrade ran.
+  - **Do not run an old and a new process together.** An old process starts and works on the new
+    schema, but it ignores the stored place. Its retention sweep and its digest can then give a
+    turn to the project before it.
+- **The way back from `0027_placed_project`.** An old version works on the new schema, but it
+  ignores each stored place. So each turn with one belongs to the project before it again, also for
+  a digest. On PostgreSQL, its `db current` and `db upgrade` stop with `Can't locate revision`, as
+  below. A downgrade of the database drops the column, and the stored places are lost.
 - **The way back from `0026_consolidation_job_revive`.** A build whose head is
   `0025_facts_hnsw_index` works on the new schema. Its service starts, and its jobs run.
   - Its `db current` and `db upgrade` stop with

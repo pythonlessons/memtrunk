@@ -574,8 +574,46 @@ The overview of the waiting work counts each turn under the same project, and it
 by the same Deep memory rule.
 
 The worker finds the earlier turn among the stored turns and digests. So a turn with no project can
-move to the project before it when the rows of its project are gone. The expiry of read turns that
-gave no digest can do this.
+move to the project before it when the rows of its project are gone. **Retention keeps a waiting
+turn in its place.** Before a batch of the retention sweep deletes a turn, it stores on each waiting
+turn with no project that belongs to it the place of that turn, in the same transaction. A failed
+read or write deletes nothing. While an erase of a user runs, the batch leaves the rows of that user
+when one of them needs a place stored, and a later sweep tries again.
+
+The place of a waiting turn is its own project, else its stored place, else the project of the
+nearest earlier turn or digest. A turn with a stored place also places the turns after it. At one
+time they rank in this order: a turn with a project, a digest, a turn with a stored place only. A
+digest run that meets a new place for one of its turns stores nothing, and a later run reads the
+turns in their new place.
+
+**A stored place is not the project of the turn.** Its project stays empty. So recall, the console,
+the counts of the stored rows, the exports and the project pool treat the turn as before. The
+digest, the Deep memory switches, the retention and the erase read the place. So do the session
+list of a project and the overview of the waiting work, and both show only your own data. An export
+holds no place, so turns that you import again have none.
+
+In `active-days` mode the day of the turn counts for that place. So the turn can expire sooner or
+later than before. The day also moves the cutoff of that project, so other turns of the project can
+expire sooner.
+
+The stored place is the column `placedProject`, so each install must upgrade its database. Do these
+steps in this order:
+
+1. Stop each process that uses the database. For a local install, also run `memtrunk service stop`.
+2. Run `memtrunk-memory db upgrade` with the new version. For a local install, run
+   `memtrunk db upgrade`. The Docker Compose stack runs it for you.
+3. Start the new version.
+
+Do not run an old and a new process together, because an old process ignores the stored place. These
+limits apply:
+
+- A turn with no project that memory stores after its earlier turn expired takes the place of the
+  last turn before it that has one. When no turn has the expired place, it goes to an older project.
+  So does a turn that arrives when a digest and a turn with a stored place have one time. It goes to
+  the project of the digest.
+- A turn that moved in an older version keeps its wrong place. Nothing can tell it apart.
+- An erase of a project in an earlier build of this version could write another project on a turn
+  that it kept, see below. That turn looks like each other turn of that project, so it stays so.
 
 **An erase of a project takes these turns.** A project delete also deletes the waiting turns with no
 project that belong to the project. A session removal does the same in the sessions that you name.
@@ -586,10 +624,15 @@ The delete is final.
   of a turn.
 - A digest run places a turn by the stored turns only. So a captured turn with no memory row places
   nothing there. When the stored turns put a turn in the erased project and the captured turns name
-  another one, the erase writes that other project on the turn. It deletes nothing of it.
+  another one, the erase stores that other project as the place of the turn. It deletes nothing of
+  it, and the project of the turn stays empty.
+- An erase also takes each waiting turn whose stored place is the project. A turn with that stored
+  place that a digest read stays, and it loses the place.
 - A turn that a digest read stays in the group with no project.
 - An erase names one project key. The turns of a linked key stay, and so do the turns that they place.
-- The session list of a project counts these turns in the sessions that it lists. The project counts
+- The session list of a project counts these turns in the sessions that it lists. It also lists a
+  session whose only turns of the project have it as their place, within its limit of 200 sessions.
+  The project counts
   include them too. The group with no project also counts them, because its erase deletes them. So
   the project counts can add up to more than the number of memories.
 - When the read of these turns for a count fails or takes more than about 2 seconds, the count
@@ -690,9 +733,6 @@ new batch. One that is not done goes to the end of the list of that sweep. A bat
   sweep finds the project of a turn with no project when the user of that turn runs, and not
   before. After 5 such reads fail in a row, the sweep starts no more of them. A user that waits for
   such a read keeps its number.
-- While the normal expiry has turns left, a session with such a turn can still hold a turn with no
-  project that takes its project from it. So the parked turns leave each such session for a later
-  sweep. The same turns go in the end.
 
 **The bound.** Take a line of N pairs, and sweeps that each take at least m pairs from it, with m at
 least 1. The cutoff read of each of these sweeps must return the pair. Then a sweep takes the pair

@@ -107,6 +107,8 @@ TARGET_ONLY_COLUMNS = frozenset(
         ("consolidation_job", "reviveCount"),
         ("consolidation_job", "deadAt"),
         ("consolidation_job", "reviveNotBefore"),
+        ("session_memory", "placedProject"),
+        ("memory_capture_turn", "placedProject"),
     }
 )
 

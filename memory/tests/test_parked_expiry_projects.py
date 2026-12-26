@@ -5,9 +5,11 @@
 from __future__ import annotations
 
 import pytest
+from sqlalchemy import select
 
 from memtrunk_memory.ingestion import enrichment
 from memtrunk_memory.repositories import parked_turns, unread_turns
+from memtrunk_memory.shared.models import SessionMemory
 from tests import parked_expiry_support as parked
 from tests import test_digest_chunk_coverage as coverage
 from tests.erase_race_support import ERASED, OTHER_PROJECT, PROJECT, USER, Sessionmaker
@@ -71,7 +73,8 @@ async def test_a_sweep_that_ends_between_two_projects_moves_no_turn(
 
 
 async def test_the_turns_with_no_project_expire_over_several_reads(sm, monkeypatch) -> None:
-    """The first reads find turns that a recent recall keeps. The later ones still count."""
+    """The first reads find turns that a recent recall keeps. The later ones still count. The turn
+    of PROJECT expires too, and each kept turn keeps PROJECT as its stored place."""
     await _closed(sm)
     monkeypatch.setattr(parked_turns, "IDS_PER_STATEMENT", 2)
     monkeypatch.setattr(enrichment, "_SWEEP_BATCH", 3)
@@ -82,9 +85,12 @@ async def test_the_turns_with_no_project_expire_over_several_reads(sm, monkeypat
     await parked.park(sm, project=PROJECT)
     await parked.settings()
 
-    assert await parked.sweep(sm) == 5
+    assert await parked.sweep(sm) == 6
 
-    assert await parked.kept(sm, [own, *kept, *old]) == [own, *kept]
+    assert await parked.kept(sm, [own, *kept, *old]) == kept
+    async with sm() as session:
+        statement = select(SessionMemory.placedProject).where(SessionMemory.id.in_(kept))
+        assert list(await session.scalars(statement)) == [PROJECT] * 3
 
 
 async def test_a_budget_that_ends_between_the_two_steps_keeps_the_turns_of_the_project(

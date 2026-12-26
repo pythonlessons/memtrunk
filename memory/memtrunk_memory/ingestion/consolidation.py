@@ -39,7 +39,7 @@ from typing import Any, NamedTuple
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..clients.embedder_client import current_embedder_model, embed_documents_off_loop, get_embedder
-from ..repositories.erase_guard import SourceErasedError, require_sources
+from ..repositories.erase_guard import SourceErasedError, require_place, require_sources
 from ..repositories.events import emit_memory_event
 from ..repositories.restatement import facts_of_session, require_targets
 from ..repositories.session_memory import is_statement_timeout
@@ -1318,6 +1318,8 @@ async def _digest_and_store(
     digest_id: int | None = None
     async with sm() as session:
         await _apply_worker_statement_timeout(session, statement_timeout_ms)
+        # Before the first insert, as a new row can place a turn. An erase waits until the commit.
+        await require_place(session, user_id, session_id, project, [t["id"] for t in turns])
         if early is not None:
             # The locks of the two checks come first. The read is before the first insert, so it
             # holds no row of this digest. A correction that commits after it is the case of the
@@ -2004,8 +2006,8 @@ async def _process_claimed_job(
             return False
         if isinstance(discarded, SourceErasedError):
             logger.info(
-                f"[MemoryConsolidation] digest discarded, a source was erased "
-                f"(session_id={job['sessionId']})"
+                f"[MemoryConsolidation] digest discarded, a source row is gone, a turn changed "
+                f"its place or an erase runs (session_id={job['sessionId']})"
             )
             await consolidation_jobs.release(sm, job, reason="cancelled")
             return False

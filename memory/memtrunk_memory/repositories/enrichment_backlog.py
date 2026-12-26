@@ -11,6 +11,7 @@ from typing import Any, cast
 from sqlalchemy import ColumnElement, and_, case, func, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.orm import defer
 from sqlalchemy.sql.expression import FunctionElement
 from sqlalchemy.types import Integer
 
@@ -278,6 +279,8 @@ async def get_unenriched(
     """
     stmt = (
         select(MemoryCaptureTurn)
+        # ``stored_places.carry_places`` reads the place after the insert.
+        .options(defer(MemoryCaptureTurn.placedProject))
         .outerjoin(SessionMemory, SessionMemory.sessionContentId == MemoryCaptureTurn.id)
         .where(*_unenriched_conditions(exclude_pairs, min_content_chars, skip))
         .order_by(MemoryCaptureTurn.ts.asc(), MemoryCaptureTurn.id.asc())

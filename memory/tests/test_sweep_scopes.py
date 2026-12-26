@@ -4,7 +4,7 @@ The first tests run the real loop over the pairs and its batch loop, with fake d
 that the test moves. The others run a whole sweep on a database.
 """
 
-# ruff: noqa: F401, F811 -- the imported fixtures is requested by name
+# ruff: noqa: F401, F811 -- the imported fixtures are requested by name
 
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ from memtrunk_memory.shared.models import (
 from tests import parked_expiry_support as parked
 from tests import test_digest_chunk_coverage as coverage
 from tests.erase_race_support import USER, Sessionmaker
-from tests.test_parked_expiry_failures import Failure, warnings
+from tests.test_parked_expiry_failures import Failure
 
 sm = coverage.sm
 
@@ -141,20 +141,6 @@ async def test_the_ended_pairs_stay_ended_in_a_later_step_of_the_sweep(monkeypat
         assert await normal.run(drain, budget.allows_batch, 1)
 
     assert len(world.calls) == 5
-    assert not normal.done
-
-
-async def test_one_failed_pair_with_no_other_item_is_not_done(monkeypatch) -> None:
-    world = _World(monkeypatch, {"a": 1})
-    world.failing = {"a"}
-    normal = world.normal([])
-    budget = enrichment._SweepBudget(100, 60.0)
-
-    assert await normal.run(
-        partial(enrichment._drain_batches, _Session, budget), budget.allows_batch, 1
-    )
-
-    assert not normal.done
 
 
 def test_a_new_line_orders_at_random_until_it_gives_a_turn() -> None:
@@ -417,12 +403,12 @@ async def _placed_turns_left(sm: Sessionmaker, closed: str) -> list[str]:
     return [name for name, turn_id in turns.items() if turn_id in kept]
 
 
-@pytest.mark.parametrize(("closed", "left"), [("B", ["of A", "loose"]), ("A", [])])
+@pytest.mark.parametrize(("closed", "left"), [("B", ["of A"]), ("A", ["loose"])])
 async def test_the_same_turns_go_with_a_small_and_the_default_budget(
     sm, monkeypatch, closed: str, left: list[str]
 ) -> None:
-    """The turn of B places the turn with no project until the normal expiry deletes it. With the
-    small budget the parked turns run before that, and they must not take the session then."""
+    """The turn with no project belongs to B, also after the normal expiry deleted the turn of B.
+    With the small budget the parked turns run before that, and the result is the same."""
     assert await _placed_turns_left(sm, closed) == left
     monkeypatch.setattr(enrichment, "_SWEEP_BATCH", 1)
     monkeypatch.setattr(enrichment, "_SWEEP_MAX_BATCHES", 2)
@@ -502,11 +488,9 @@ async def test_a_large_parked_backlog_leaves_the_normal_expiry_its_part(
     assert len(await parked.kept(sm, waiting)) == 18
 
 
-async def test_a_session_whose_normal_delete_failed_waits_for_a_later_sweep(
-    sm, monkeypatch
-) -> None:
-    """The turn of B places the turn with no project. Its delete fails, and it is the only item of
-    the normal expiry. So the parked turns must not take the session in this sweep."""
+async def test_a_failed_normal_delete_leaves_the_parked_turns_their_work(sm, monkeypatch) -> None:
+    """The turn of B places the turn with no project, and its delete fails. The turn with no
+    project expires with B in the same sweep, and the sweep raises the error."""
     await parked.switch(sm, on=False, project="/w/B")
     ids = [
         await parked.turn(sm, project="/w/B", consolidatedAt=parked.OLD),
@@ -522,35 +506,6 @@ async def test_a_session_whose_normal_delete_failed_waits_for_a_later_sweep(
         patch.setattr("memtrunk_memory.repositories.session_memory.delete_old", fail)
         with pytest.raises(Failure):
             await parked.sweep(sm)
-    assert await parked.kept(sm, ids) == ids
+    assert await parked.kept(sm, ids) == ids[:1]
 
-    assert await parked.sweep(sm) == 2
-
-
-async def test_a_failed_read_of_the_unfinished_sessions_fails_the_sweep(
-    sm, monkeypatch, warnings
-) -> None:
-    """The normal expiry has turns left, so the parked turns ask for them. The read of *a* fails."""
-    users = {}
-    for user in ("a", "b"):
-        await parked.switch(sm, on=False, user=user)
-        users[user] = await parked.turn(sm, userId=user, sessionId=f"s-{user}")
-        await parked.park(sm, f"s-{user}", userId=user)
-    await _withheld(sm, "w", 20)
-    await parked.settings()
-    monkeypatch.setattr(enrichment, "_SWEEP_BATCH", 1)
-    monkeypatch.setattr(enrichment, "_SWEEP_MAX_BATCHES", 4)
-    real = parked_turns.left_to_the_normal_expiry
-
-    async def read(session: Any, *, user_id: str, **kwargs: Any) -> Any:
-        if user_id == "a":
-            raise Failure
-        return await real(session, user_id=user_id, **kwargs)
-
-    monkeypatch.setattr(parked_turns, "left_to_the_normal_expiry", read)
-
-    with pytest.raises(Failure):
-        await parked.sweep(sm)
-
-    assert warnings == ["[MemoryEnrichment] parked turns kept, read failed: Failure"]
-    assert await parked.kept(sm, list(users.values())) == [users["a"]]
+    assert await parked.sweep(sm) == 1

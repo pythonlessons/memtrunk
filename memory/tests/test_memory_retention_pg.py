@@ -69,6 +69,13 @@ from memtrunk_memory.shared.settings import get_memory_settings
 from tests import erase_race_support as race
 from tests import test_failed_digest_spend as spend
 from tests.capture_support import insert_capture_turns
+from tests.keep_place_pg_cases import (  # noqa: F401
+    test_a_sweep_and_an_enrichment_of_one_turn_see_each_other_on_postgresql,
+    test_a_sweep_locks_the_captured_turns_of_all_users_in_id_order_on_postgresql,
+    test_an_enrichment_locks_the_captured_turns_of_all_chunks_in_id_order_on_postgresql,
+    test_revision_0027_adds_the_column_to_filled_tables_on_postgresql,
+    test_the_sweep_stores_the_place_under_its_locks_on_postgresql,
+)
 from tests.scope_expiry_pg_cases import (  # noqa: F401
     test_one_read_of_the_switches_takes_two_statements_after_the_locks_on_postgresql,
     test_the_pairs_take_turns_over_two_sweeps_on_postgresql,

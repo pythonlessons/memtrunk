@@ -22,6 +22,9 @@ from ..injection.ledger_erase import clear_on_commit, erasing
 from ..shared.platform.engine import get_memory_sessionmaker
 from ..owner_export import OwnerExportError, admit_export, build_export
 from ..repositories import purge, session_erasure, session_memory
+from ..repositories.erase_guard import lock_for_erase
+from ..repositories.erased_turns import claim_loose_turns
+from ..repositories.stored_places import forget_places
 from ..repositories.agent_report import delete_for_scope as agent_report_delete_for_scope
 from ..repositories.capture_inbox import (
     delete_by_project as capture_inbox_delete_by_project,
@@ -51,14 +54,20 @@ async def purge_user(user_id: str, *, dry_run: bool = False) -> PurgeReport:
 async def remove_session_memory(
     session: AsyncSession, *, user_id: str, project: str | None, session_ids: list[str]
 ) -> dict[str, int]:
-    """``repositories.session_erasure.remove``. The caller commits.
+    """``repositories.session_erasure.remove``. It also takes the waiting turns with no project
+    that belong to the project. The caller commits.
 
     PostgreSQL can end the transaction because of a deadlock (SQLSTATE 40P01). The caller then
     runs its whole transaction again."""
     clear_on_commit(session).add(user_id)
-    return await session_erasure.remove(
-        session, user_id=user_id, project=project, session_ids=session_ids
-    )
+    await lock_for_erase(session, user_id)
+    # A refused removal leaves no written project behind, also when the caller commits.
+    async with session.begin_nested():
+        await claim_loose_turns(session, user_id=user_id, project=project, session_ids=session_ids)
+        await forget_places(session, user_id=user_id, project=project, session_ids=session_ids)
+        return await session_erasure.remove(
+            session, user_id=user_id, project=project, session_ids=session_ids
+        )
 
 
 async def session_memory_delete_by_project(

@@ -151,7 +151,6 @@ class _World:
             limit=limit,
             deadline=budget.deadline,
             errors=errors,
-            normal_done=True,
         )
         assert all(isinstance(error, Failure) for error in errors)
 

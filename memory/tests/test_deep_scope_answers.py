@@ -121,7 +121,7 @@ def _oracle(user_id: str, row: Any, off: bool, auth: bool) -> tuple[Any, Any]:
 
 
 @pytest.mark.parametrize("auth", [True, False], ids=["auth_on", "auth_off"])
-async def test_each_combination_of_the_switches_gives_the_answer_of_the_single_reads(
+async def test_each_combination_of_the_switches_gives_the_composed_answer(
     db_engine, monkeypatch, auth: bool
 ) -> None:
     monkeypatch.setattr(get_memory_settings(), "auth_enabled", auth)

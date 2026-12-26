@@ -62,12 +62,11 @@ def _run(direction: str, dialect: str = "postgresql") -> list[tuple[str, tuple[A
     return recorder.calls
 
 
-def test_the_revision_follows_the_facts_index_and_is_the_only_head() -> None:
+def test_the_revision_follows_the_facts_index() -> None:
     script_dir = ScriptDirectory.from_config(make_memory_alembic_config())
     script = script_dir.get_revision(_REVISION)
     assert script is not None
     assert script.down_revision == _PARENT_REVISION
-    assert script_dir.get_heads() == [_REVISION]
     assert len(_REVISION) <= 32
 
 

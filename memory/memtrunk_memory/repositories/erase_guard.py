@@ -2,11 +2,13 @@
 
 A worker reads source rows, calls a model and then writes derived rows. An erase can commit in
 between. So each erase takes a lock of the user first, and each such writer checks its sources
-under that lock in its write transaction, after its last slow call.
+under that lock in its write transaction, after its last slow call. A digest takes the lock before
+its first insert, with the check of the place of its turns (``require_place``). So an erase waits
+from there to its commit.
 
 * ``lock_for_erase`` is the first call of each erase transaction. On PostgreSQL it takes an
-  exclusive advisory lock of the user. It waits for the writers that passed their check, and the
-  next statement sees their rows. The wait has a time limit of its own (``lock_wait``). Before
+  exclusive advisory lock of the user. It waits for the writers that hold the lock, and the next
+  statement sees their rows. The wait has a time limit of its own (``lock_wait``). Before
   the lock, the call reads and sets only that limit, and no table.
 * A writer takes the same lock in shared mode and never waits. A failed try means that an erase
   holds or waits for the lock, so the writer discards its rows.
@@ -26,7 +28,15 @@ from __future__ import annotations
 import asyncio
 import functools
 import random
-from collections.abc import Awaitable, Callable, Coroutine, Iterable, Mapping, Sequence
+from collections.abc import (
+    Awaitable,
+    Callable,
+    Collection,
+    Coroutine,
+    Iterable,
+    Mapping,
+    Sequence,
+)
 from itertools import batched
 from typing import Any, Final, ParamSpec, TypeVar
 
@@ -38,6 +48,7 @@ from ..shared.models import MemoryCaptureTurn, SessionMemory
 from ..shared.platform.logs import logger
 from .lock_wait import wait_for_lock
 from .session_memory import not_subagent_hidden
+from .unread_turns import placed_turns
 
 P = ParamSpec("P")
 R = TypeVar("R")
@@ -59,7 +70,8 @@ _IDENTITY: Final = (
 
 
 class SourceErasedError(Exception):
-    """A source row of a derived write is gone, or an erase of its user runs."""
+    """A source row of a derived write is gone, a turn changed its place, or an erase of the user
+    runs."""
 
 
 def retry_on_deadlock(erase: Callable[P, Awaitable[R]]) -> Callable[P, Coroutine[Any, Any, R]]:
@@ -207,6 +219,29 @@ async def require_sources(
         alive = await surviving(session, user_id, group, with_hidden=with_hidden)
         if {row["id"] for row in group} - alive:
             raise SourceErasedError
+
+
+async def require_place(
+    session: AsyncSession,
+    user_id: str,
+    session_id: str,
+    project: str | None,
+    turn_ids: Collection[int],
+) -> None:
+    """Raise ``SourceErasedError`` when an unread turn of *turn_ids* no longer belongs to
+    *project*, also when its row did not change, and when an erase of the user runs.
+
+    A turn with no project belongs to a place that a delete can change (``unread_turns``). This
+    reads the place as the digest run read it. So the same place passes, also when a sweep stored
+    it meanwhile. Call it before the transaction inserts a row, because a new row can place a turn.
+    It takes the erase lock in shared mode, so an erase waits until the transaction ends. No model
+    call may follow it in that transaction.
+    """
+    await require_no_erase(session, user_id)
+    turns = placed_turns(user_id, [session_id])
+    rows = await session.execute(select(turns.c.id, turns.c.placed))
+    if {turn_id for turn_id, placed in rows if placed != project}.intersection(turn_ids):
+        raise SourceErasedError
 
 
 async def surviving_turns(session: AsyncSession, turns: Iterable[tuple[str, int]]) -> set[int]:
