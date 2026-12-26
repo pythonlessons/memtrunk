@@ -1,13 +1,17 @@
-"""The waiting turns with no project keep their project when their earlier turn is deleted.
+"""The waiting turns with no project when their earlier turn is deleted.
 
 Such a turn belongs to the project of an earlier turn (``unread_turns``). A delete of the earlier
-turn passes it to a project before it. So an erase of a project and a batch of the retention sweep
-first write the project on it, and each later read finds it by the project.
+turn passes it to a project before it. So each delete first writes its place on it.
+
+* The retention sweep stores the place (``keep_places``, ``stored_places``). It never writes the
+  project, so no text becomes visible to more people.
+* An erase of a project writes the project on each turn of that project (``claim_loose_turns``).
+  The delete in the same transaction takes each such row.
 
 A turn waits while its tier is ``working``, also after a digest withheld it. The history decides
-its project: the stored rows, the archive rows and the captured turns with no memory row. A digest
+its place: the stored rows, the archive rows and the captured turns with no memory row. A digest
 places a turn by the stored rows only. Where they name the erased project and the history names
-another one, the erase writes that other project on the turn. So no digest moves it, and the erase
+another one, the erase stores that other place on the turn. So no digest moves it, and the erase
 takes no turn of another project. Nothing here returns the text of a turn.
 """
 
@@ -26,6 +30,7 @@ from sqlalchemy import (
     and_,
     literal,
     null,
+    or_,
     select,
     true,
     union,
@@ -76,6 +81,7 @@ def _history(user_id: str, session_ids: Sequence[str]) -> Subquery:
             model.sessionId,
             model.ts,
             model.project,
+            model.placedProject,
             model.role,
             model.sessionKind,
             tier.label("tier"),
@@ -135,7 +141,8 @@ async def _sessions(
     deadline: float | None = None,
 ) -> list[str]:
     """The sessions, of *session_ids* or of all, that hold a waiting turn with no project and a
-    row of *project*, or of any project. ``_waiting_tables`` says what *copies* adds."""
+    row with *project* as its project or stored place, or with any. ``_waiting_tables`` says what
+    *copies* adds."""
     waiting: Any = union(
         *(
             select(model.sessionId)
@@ -157,12 +164,21 @@ async def _sessions(
             select(model.sessionId).where(
                 model.userId == user_id,
                 model.sessionId.in_(chunk),
-                model.project.is_not(None) if project is None else model.project == project,
+                or_(model.project.is_not(None), model.placedProject.is_not(None))
+                if project is None
+                else or_(model.project == project, model.placedProject == project),
             )
             for model in (SessionMemory, SessionMemoryArchive, MemoryCaptureTurn)
         ]
         found.update(await session.scalars(union(*holds)))
     return sorted(found)
+
+
+def _in_table(number: int) -> tuple[Any, int]:
+    """The table and the row id of *number*, an id of the history."""
+    if number > _ARCHIVE_IDS:
+        return SessionMemoryArchive, number - _ARCHIVE_IDS
+    return (SessionMemory, number) if number > 0 else (MemoryCaptureTurn, -number)
 
 
 async def _places(
@@ -178,13 +194,42 @@ async def _places(
             turns.c.project.is_(None), turns.c.placed.is_not(None)
         )
         for number, sid, owner in await session.execute(statement):
-            if number > _ARCHIVE_IDS:
-                places[SessionMemoryArchive].add((number - _ARCHIVE_IDS, sid, owner))
-            elif number > 0:
-                places[SessionMemory].add((number, sid, owner))
-            else:
-                places[MemoryCaptureTurn].add((-number, sid, owner))
+            model, row_id = _in_table(number)
+            places[model].add((row_id, sid, owner))
     return places
+
+
+async def _write(
+    session: AsyncSession,
+    user_id: str,
+    writes: dict[tuple[Any, str, str], list[int]],
+) -> None:
+    """Write each (table, column, project) of *writes* on its rows, and on the captured turns of
+    those rows. A project also goes to the chunks."""
+    for (model, column, project), row_ids in writes.items():
+        value = {column: project}
+        for chunk in batched(sorted(row_ids), IDS_PER_STATEMENT):
+            own = (model.userId == user_id, model.id.in_(chunk))
+            await session.execute(update(model).where(*own).values(value))
+            if model is MemoryCaptureTurn:
+                continue
+            if model is SessionMemory and column == "project":
+                await session.execute(
+                    update(SessionMemoryChunk)
+                    .where(
+                        SessionMemoryChunk.userId == user_id,
+                        SessionMemoryChunk.memoryId.in_(chunk),
+                    )
+                    .values(value)
+                )
+            await session.execute(
+                update(MemoryCaptureTurn)
+                .where(
+                    MemoryCaptureTurn.userId == user_id,
+                    MemoryCaptureTurn.id.in_(select(model.sessionContentId).where(*own)),
+                )
+                .values(value)
+            )
 
 
 async def claim_loose_turns(
@@ -195,91 +240,104 @@ async def claim_loose_turns(
     session_ids: Collection[str] | None = None,
 ) -> None:
     """Write *project* on the waiting turns with no project that belong to it, in the sessions of
-    *session_ids* or in all of them. A turn that only the stored rows put there gets the project
-    of the history. The group with no project claims nothing. The caller holds the erase lock and
-    commits."""
+    *session_ids* or in all of them. The caller deletes them in the same transaction. A turn that
+    only the stored rows put there stays, and it gets the place of the history, not its project.
+    The group with no project claims nothing. The caller holds the erase lock and commits."""
     if project is None:
         return
     sessions = await _sessions(session, user_id, project, copies=True, session_ids=session_ids)
-    await _write_places(session, user_id, sessions, {project})
+    by_rows = await loose_places(session, user_id=user_id, session_ids=sessions)
+    in_rows = {row_id for row_id, _, owner in by_rows if owner == project}
+    writes: dict[tuple[Any, str, str], list[int]] = defaultdict(list)
+    for model, places in (await _places(session, user_id, sessions)).items():
+        for row_id, _, owner in places:
+            if owner == project:
+                writes[model, "project", owner].append(row_id)
+            elif model is SessionMemory and row_id in in_rows:
+                writes[model, "placedProject", owner].append(row_id)
+    await _write(session, user_id, writes)
 
 
-async def keep_places(session: AsyncSession, ids: Sequence[int]) -> bool:
-    """``claim_loose_turns`` for a retention batch, which deletes the memory rows *ids*. Call it
-    before the delete, in the same transaction. A batch with no waiting turn with no project in
-    its sessions runs one statement.
+async def keep_places(
+    session: AsyncSession, clause: ColumnElement[bool], limit: int
+) -> tuple[list[int], ColumnElement[bool]]:
+    """The ids of one retention batch of at most *limit* rows of *clause*, and the clause of its
+    delete. Before it returns, it stores the place of each waiting turn that belongs to one of
+    those rows, so the delete changes the place of no turn. Call it in the transaction of the
+    delete. A batch with no waiting turn with no project in its sessions runs one statement more
+    than the read of the ids.
 
-    False means that an erase of one of these users runs, and the caller then deletes nothing. A
-    failed statement raises, and the caller then commits nothing."""
+    The rows of a user whose erase runs are not in the batch. A failed statement raises, and the
+    caller then commits nothing."""
+    while ids := list(await session.scalars(select(SessionMemory.id).where(clause).limit(limit))):
+        if not (busy := await _store_places(session, ids)):
+            return ids, clause
+        # Each pass leaves out one more user, so the loop ends.
+        clause = and_(clause, SessionMemory.userId.not_in(busy))
+    return [], clause
+
+
+async def _store_places(session: AsyncSession, ids: Sequence[int]) -> set[str]:
+    """The work of ``keep_places`` for the rows *ids*. It returns the users whose erase runs, and
+    then it writes nothing."""
+    places = or_(SessionMemory.project.is_not(None), SessionMemory.placedProject.is_not(None))
     doomed = (
-        select(SessionMemory.userId, SessionMemory.sessionId, SessionMemory.project)
-        .where(SessionMemory.id.in_(ids), SessionMemory.project.is_not(None))
+        select(SessionMemory.userId, SessionMemory.sessionId)
+        .where(SessionMemory.id.in_(ids), places)
         .distinct()
         .cte()
     )
     found = [
-        select(doomed.c.userId, doomed.c.sessionId, doomed.c.project)
+        select(doomed.c.userId, doomed.c.sessionId)
         .join_from(
             doomed,
             model,
             and_(model.userId == doomed.c.userId, model.sessionId == doomed.c.sessionId),
         )
-        .where(model.project.is_(None), waits)
+        .where(model.project.is_(None), model.placedProject.is_(None), waits)
         for model, waits in _waiting_tables(copies=True)
     ]
-    sessions: dict[str, set[str]] = defaultdict(set)
-    projects: dict[str, set[str]] = defaultdict(set)
-    for user_id, session_id, project in await session.execute(union(*found)):
-        sessions[user_id].add(session_id)
-        projects[user_id].add(project)
+    sessions: dict[str, list[str]] = defaultdict(list)
+    for user_id, session_id in await session.execute(union(*found)):
+        sessions[user_id].append(session_id)
     if not sessions:
-        return True
-    for user_id in sorted(sessions):
-        if not await try_writer_lock(session, user_id):
-            return False
+        return set()
+    if busy := {user for user in sorted(sessions) if not await try_writer_lock(session, user)}:
+        return busy
     # The doomed rows are locked first, in id order, as the writers that stamp rows lock them.
     rows = select(SessionMemory.id).where(SessionMemory.id.in_(ids)).order_by(SessionMemory.id)
     await session.execute(rows.with_for_update())
+    gone = set(ids)
     for user_id in sorted(sessions):
-        await _write_places(session, user_id, sorted(sessions[user_id]), projects[user_id])
-    return True
+        writes: dict[tuple[Any, str, str], list[int]] = defaultdict(list)
+        for chunk in batched(sorted(sessions[user_id]), SESSIONS_PER_PASS):
+            for model, row_id, place in await _through(session, user_id, chunk, gone):
+                writes[model, "placedProject", place].append(row_id)
+        await _write(session, user_id, writes)
+    return set()
 
 
-async def _write_places(
-    session: AsyncSession, user_id: str, sessions: Sequence[str], projects: Collection[str]
-) -> None:
-    """Write its project on each waiting turn with no project of the *sessions* that belongs to
-    one of the *projects*."""
-    by_rows = await loose_places(session, user_id=user_id, session_ids=sessions)
-    stored = {row_id for row_id, _, owner in by_rows if owner in projects}
-    writes: dict[tuple[Any, str], list[int]] = defaultdict(list)
-    for model, places in (await _places(session, user_id, sessions)).items():
-        for row_id, _, owner in places:
-            if owner in projects or (model is SessionMemory and row_id in stored):
-                writes[model, owner].append(row_id)
-    for (model, owner), row_ids in writes.items():
-        for chunk in batched(sorted(row_ids), IDS_PER_STATEMENT):
-            own = (model.userId == user_id, model.id.in_(chunk))
-            await session.execute(update(model).where(*own).values(project=owner))
-            if model is MemoryCaptureTurn:
-                continue
-            if model is SessionMemory:
-                await session.execute(
-                    update(SessionMemoryChunk)
-                    .where(
-                        SessionMemoryChunk.userId == user_id,
-                        SessionMemoryChunk.memoryId.in_(chunk),
-                    )
-                    .values(project=owner)
-                )
-            await session.execute(
-                update(MemoryCaptureTurn)
-                .where(
-                    MemoryCaptureTurn.userId == user_id,
-                    MemoryCaptureTurn.id.in_(select(model.sessionContentId).where(*own)),
-                )
-                .values(project=owner)
-            )
+async def _through(
+    session: AsyncSession, user_id: str, session_ids: Sequence[str], gone: set[int]
+) -> list[tuple[Any, int, str]]:
+    """(table, row id, place) of each waiting turn with no project and no stored place that
+    belongs to one of the memory rows *gone*, by the history or by the stored rows. The place is
+    the one of the history."""
+
+    async def loose(history: Any = None) -> Sequence[Any]:
+        turns = placed_turns(user_id, session_ids, history=history)
+        statement = select(turns.c.id, turns.c.anchor, turns.c.placed).where(
+            turns.c.project.is_(None), turns.c.stored.is_(None), turns.c.placed.is_not(None)
+        )
+        return (await session.execute(statement)).all()
+
+    in_rows = {row.id for row in await loose() if row.anchor in gone}
+    through = []
+    for row in await loose(_history(user_id, session_ids).c):
+        model, row_id = _in_table(row.id)
+        if row.anchor in gone or (model is SessionMemory and row_id in in_rows):
+            through.append((model, row_id, row.placed))
+    return through
 
 
 async def loose_rows(
@@ -316,11 +374,17 @@ async def count_in_inventory(
     session: AsyncSession, *, user_id: str, project: str | None, result: dict[str, Any]
 ) -> None:
     """Add to the session counts of ``session_erasure.inventory`` the waiting turns with no
-    project that an erase of *project* takes."""
+    project that an erase of *project* takes. A session whose rows of the project are all gone
+    enters the list when a turn has the project as its stored place."""
     if project is None:
         return
     listed = {entry["sessionId"]: entry for entry in result["sessions"]}
-    followers = await loose_rows(session, user_id=user_id, project=project, session_ids=listed)
+    stored = select(SessionMemory.sessionId).where(
+        SessionMemory.userId == user_id, SessionMemory.placedProject == project
+    )
+    held = {sid for sid in await session.scalars(stored.distinct()) if sid is not None}
+    held |= set(listed)
+    followers = await loose_rows(session, user_id=user_id, project=project, session_ids=held)
     row_ids = [row_id for row_id, _, _ in followers]
     for chunk in batched(row_ids, IDS_PER_STATEMENT):
         statement = select(
@@ -328,9 +392,22 @@ async def count_in_inventory(
             SessionMemory.ts,
             SessionMemory.originClass,
             SessionMemory.sessionKind,
+            SessionMemory.placedProject,
         ).where(SessionMemory.userId == user_id, SessionMemory.id.in_(chunk))
-        for sid, ts, origin, kind in await session.execute(statement):
-            entry = listed[sid]
+        for sid, ts, origin, kind, place in await session.execute(statement):
+            if (entry := listed.get(sid)) is None:
+                if place != project:
+                    continue
+                entry = listed[sid] = {
+                    "sessionId": sid,
+                    "rowCount": 0,
+                    "firstTs": ts,
+                    "lastTs": ts,
+                    "tierCounts": {},
+                    "originClassCounts": {"unknown": 0},
+                    "sessionKindCounts": {"unknown": 0},
+                }
+                result["sessions"].append(entry)
             entry["rowCount"] += 1
             entry["firstTs"] = min(entry["firstTs"], ts)
             entry["lastTs"] = max(entry["lastTs"], ts)

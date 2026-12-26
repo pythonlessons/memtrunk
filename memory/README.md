@@ -575,18 +575,30 @@ by the same Deep memory rule.
 
 The worker finds the earlier turn among the stored turns and digests. So a turn with no project can
 move to the project before it when the rows of its project are gone. **Retention keeps a waiting
-turn in its project.** Before a batch of the retention sweep deletes a turn, it writes the project
-on each waiting turn with no project that belongs to it, in the same transaction. It follows the
-rule of an erase of a project, below. A failed read or write deletes nothing. While an erase of the
-user runs, a batch with such a turn also deletes nothing, and a later sweep tries again.
+turn in its place.** Before a batch of the retention sweep deletes a turn, it stores on each waiting
+turn with no project that belongs to it the place of that turn, in the same transaction. A failed
+read or write deletes nothing. While an erase of a user runs, the batch leaves the rows of that user
+when one of them needs a place stored, and a later sweep tries again.
 
-The written project is then the project of the turn. Recall treats it so, and with project sharing
-the members of the pool can recall it. In `active-days` mode its day counts for that project, so it
-can expire sooner or later than before. These limits apply:
+The place of a waiting turn is its own project, else its stored place, else the project of the
+nearest earlier turn or digest. A turn with a stored place also places the turns after it. At one
+time, a turn with a project places before a digest, and a digest places before a turn with a stored
+place only.
 
-- A turn with no project that memory stores after its earlier turn expired goes to the project
-  before it. An example is a session that goes on after a pause that is longer than the retention.
-- A turn that lost its earlier turn to retention in an older version still has no project.
+**A stored place is not the project of the turn.** Its project stays empty. So recall, the console,
+the counts of the stored rows, the exports and the project pool treat the turn as before. The
+digest, the Deep memory switches, the retention and the erase read the place. In `active-days` mode
+the day of the turn counts for that place, so it can expire sooner or later than before. An export
+holds no place, so turns that you import again have none.
+
+The stored place is the column `placedProject`. Each install must run the database upgrade, see the
+[upgrade notes](../docs/upgrading.md#upgrade-notes). These limits apply:
+
+- A turn with no project that memory stores after its earlier turn expired takes the place of the
+  last turn before it that has one. When no turn has the expired place, it goes to an older project.
+- A turn that moved in an older version keeps its wrong place. Nothing can tell it apart.
+- An erase of a project in an earlier build of this version could write another project on a turn
+  that it kept, see below. That turn looks like each other turn of that project, so it stays so.
 
 **An erase of a project takes these turns.** A project delete also deletes the waiting turns with no
 project that belong to the project. A session removal does the same in the sessions that you name.
@@ -597,7 +609,10 @@ The delete is final.
   of a turn.
 - A digest run places a turn by the stored turns only. So a captured turn with no memory row places
   nothing there. When the stored turns put a turn in the erased project and the captured turns name
-  another one, the erase writes that other project on the turn. It deletes nothing of it.
+  another one, the erase stores that other project as the place of the turn. It deletes nothing of
+  it, and the project of the turn stays empty.
+- An erase also takes each waiting turn whose stored place is the project. A turn with that stored
+  place that a digest read stays, and it loses the place.
 - A turn that a digest read stays in the group with no project.
 - An erase names one project key. The turns of a linked key stay, and so do the turns that they place.
 - The session list of a project counts these turns in the sessions that it lists. The project counts

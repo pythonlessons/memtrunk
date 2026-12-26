@@ -89,6 +89,7 @@ from .id_sets import id_select
 from .lexical_query import lexical_statement
 from .principals import hard_off_exists
 from .session_memory_archive import consenting_owners
+from .stored_places import carry_places, forget_places, in_scope, scope_of, taken_with
 from .session_scan import (
     get_idle_working_sessions as get_idle_working_sessions,
 )
@@ -428,6 +429,7 @@ async def insert_memories(
     ]
     session.add_all(objs)
     await session.flush()
+    await carry_places(session, [obj.id for obj in objs if obj.sessionContentId is not None])
     return [obj.id for obj in objs]
 
 
@@ -2605,6 +2607,7 @@ _ARCHIVE_COLUMNS = (
     SessionMemory.userId,
     SessionMemory.sessionId,
     SessionMemory.project,
+    SessionMemory.placedProject,
     SessionMemory.ts,
     SessionMemory.role,
     SessionMemory.tier,
@@ -2627,6 +2630,7 @@ def _archive_row(row: Any, *, archived_at: str, consents: bool) -> dict[str, Any
         "userId": row.userId,
         "sessionId": row.sessionId,
         "project": row.project,
+        "placedProject": row.placedProject,
         "ts": row.ts,
         "role": row.role,
         "tier": row.tier,
@@ -2670,10 +2674,11 @@ async def _delete_doomed_batch(
 ) -> int:
     """Delete at most *limit* SessionMemory rows that match *clause*, with their concept,
     chunk and entity-mention children, and their place in the sources of the relations. Return
-    the SessionMemory rowcount. The caller commits. ``erased_turns.keep_places`` runs first.
+    the SessionMemory rowcount. The caller commits.
 
-    The ids are read once. The parent delete then applies *clause* again to those ids, so a memory
-    that a recall or a retention hold protected after the read survives. The children go by the
+    ``erased_turns.keep_places`` reads the ids and stores the places of the turns that need one.
+    The parent delete then applies *clause* again to those ids, so a memory that a recall or a
+    retention hold protected after the read survives. The children go by the
     ids that the parent delete returned, never by the ids of the read. This schema has no foreign
     keys, so the parent can go first, and the caller commits all four deletes in one transaction.
     A subquery that each statement re-evaluated could pick a different slice, because the planner
@@ -2686,11 +2691,11 @@ async def _delete_doomed_batch(
     archived nor deleted. The archive insert shares the transaction, and an error from it leaves
     the caller nothing to commit: no memory is deleted without its archive row.
     """
-    ids = list((await session.scalars(select(SessionMemory.id).where(clause).limit(limit))).all())
     # Circular import: erased_turns imports erase_guard, which imports this module.
     from .erased_turns import keep_places  # noqa: PLC0415
 
-    if not ids or not await keep_places(session, ids):
+    ids, clause = await keep_places(session, clause, limit)
+    if not ids:
         return 0
     doomed_stmt = delete(SessionMemory).where(SessionMemory.id.in_(ids), clause)
     returning = _ARCHIVE_COLUMNS if archive else (SessionMemory.id, SessionMemory.userId)
@@ -2735,8 +2740,11 @@ async def _delete_scope(
     user_id: str,
     memories: ColumnElement[bool],
     archived: ColumnElement[bool],
+    *,
+    project: str | None = None,
 ) -> int:
-    """The delete of ``delete_by_project`` and ``delete_null_project``."""
+    """The delete of ``delete_by_project`` and ``delete_null_project``. It clears the stored
+    places of *project* on the rows that stay."""
     # Circular import: restatement imports erase_guard, which imports this module.
     from .restatement import hand_over  # noqa: PLC0415
 
@@ -2749,6 +2757,7 @@ async def _delete_scope(
     await session.execute(
         delete(SessionMemoryArchive).where(SessionMemoryArchive.userId == user_id, archived)
     )
+    await forget_places(session, user_id=user_id, project=project)
     await close_delete(session, {user_id: doomed}, await _delete_children(session, doomed))
     return len(doomed)
 
@@ -2768,10 +2777,15 @@ async def delete_by_project(session: AsyncSession, *, user_id: str, project: str
     batch that deleted a memory but has not committed holds its row lock, and the archive row it
     inserted is invisible here. The parent delete waits for that commit, and the archive delete
     that follows sees the committed archive row.
-    A restatement in another project takes the place of its deleted fact.
+    A restatement in another project takes the place of its deleted fact. A waiting turn whose
+    stored place is the project goes too.
     """
     return await _delete_scope(
-        session, user_id, SessionMemory.project == project, SessionMemoryArchive.project == project
+        session,
+        user_id,
+        taken_with(SessionMemory, project, SessionMemory.tier == "working"),
+        taken_with(SessionMemoryArchive, project, SessionMemoryArchive.tier == "working"),
+        project=project,
     )
 
 
@@ -2796,13 +2810,15 @@ async def activity_cutoffs(
 
     Returns (userId, project, cutoff_iso) triples; scopes with fewer than
     *active_days* distinct active days are omitted (nothing expires there yet).
-    Day granularity = the ISO date prefix (UTC), matching the ts idiom.
+    Day granularity = the ISO date prefix (UTC), matching the ts idiom. A turn with a stored place
+    counts for that project (``stored_places.scope_of``).
     """
     day = func.substr(SessionMemory.ts, 1, 10)
+    scope = scope_of(SessionMemory)
     stmt = (
-        select(SessionMemory.userId, SessionMemory.project, day.label("d"))
+        select(SessionMemory.userId, scope, day.label("d"))
         .where(_SWEEPABLE)
-        .group_by(SessionMemory.userId, SessionMemory.project, day)
+        .group_by(SessionMemory.userId, scope, day)
     )
     rows = (await session.execute(stmt)).all()
     by_scope: dict[tuple[str, str | None], list[str]] = {}
@@ -2838,9 +2854,7 @@ async def delete_expired_in_scope(
     clause = and_(
         _expiry_clause(cutoff_iso, grace_cutoff_iso, require_digest=require_digest),
         SessionMemory.userId == user_id,
-        SessionMemory.project == project
-        if project is not None
-        else SessionMemory.project.is_(None),
+        in_scope(SessionMemory, project),
     )
     return await _delete_doomed_batch(session, clause, limit, archive=archive)
 

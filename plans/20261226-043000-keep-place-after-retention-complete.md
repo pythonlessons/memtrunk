@@ -1,4 +1,4 @@
-# Completion report: a turn with no project keeps its project after retention
+# Completion report: a turn with no project keeps its place after retention
 
 **Plan:** `20261226-040500-keep-place-after-retention-plan.md`
 **Branch:** fix/keep-the-place-after-retention
@@ -11,45 +11,59 @@ Test gate: targeted, full suite left to the CI of the pull request.
 
 A turn with no project belongs to the nearest earlier turn of its session that has a project. Before, retention could delete that earlier turn. Then the turn passed to an older project, and a digest could read it there, also when its own project was switched off.
 
-1. **Retention writes the project first.** Before a batch deletes a turn, it writes the project of that turn on each waiting turn with no project that belongs to it. The write and the delete are one transaction. A project delete uses the same rule since issue 151.
-2. **A failure deletes nothing.** When the project cannot be read or written, the batch deletes nothing. While an erase of the user runs, a batch with such a turn deletes nothing, and a later sweep tries again.
-3. **A digest keeps its place.** A digest row behind the deleted turn still places the later turn, and the batch writes nothing there.
-4. **The parked turns no longer wait for the normal expiry of their session.** The new rule makes that rule needless, so its code is gone.
+1. **Retention stores the place first.** Before a batch deletes a turn, it stores the place of that turn on each waiting turn with no project that belongs to it. The write and the delete are one transaction.
+2. **The place is not the project.** It is the new column `placedProject`. No recall, console view, count of stored rows, export or project pool reads it.
+3. **A failure deletes nothing.** While an erase of a user runs, a batch that must store a place for that user leaves the rows of that user. The rows of the other users expire.
+4. **An erase of a project follows the place.** It writes the project on the turns that it deletes. For a turn that it keeps, it stores the place only.
+5. **The parked turns no longer wait** for the normal expiry of their session, or for a later turn of their session.
 
-No migration, no new index and no new setting.
+Migration `0027_placed_project` adds one nullable column to three tables. It has no index and rewrites no table. There is no new setting.
 
-## What the written project changes
+## What the stored place changes
 
-- The turn is then a turn of its project. Recall in that project finds it.
-- **With project sharing, the members of the pool can recall it**, as each other turn of that project. Before, no recall of a project found it.
-- In the mode `active-days`, its day counts for that project. So a turn can expire sooner or later than before.
+- Recall, the console, the counts of stored rows, the exports and the project pool show each turn that stays as before.
+- The digest and the Deep memory switches treat the turn as before the delete of its earlier turn.
+- In the mode `active-days`, the day of the turn counts for its place. So it can expire sooner or later than before.
+- The session list of a project also lists a session whose only turns of the project are turns with that stored place.
+- A batch that must store places locks the rows that it deletes first.
+
+## Upgrade
+
+1. Stop each old process.
+2. Upgrade the database.
+3. Start the new version.
+
+The new version fails on the old schema on PostgreSQL. An old version works on the new schema, but it ignores each stored place, so the fault returns for those turns.
 
 ## Cost
 
-A batch with no such turn in its sessions makes one more statement. A test holds this for five cases.
+A batch with no turn that needs a place makes one more statement. A test holds this for six cases.
 
 ## Evidence
 
-- The author ran the new tests on SQLite with a direct script and not with pytest: 38 cases passed, 0 failed. The 29 cases of `test_sweep_scopes.py` passed too.
-- Without the write, the tests of the issue fail. The author also changed the code in 15 places, one at a time. A test failed each time.
-- One PostgreSQL case checks the order of the lock, the write and the delete, and that a batch deletes nothing during an erase. It is left to the CI.
-- Two expected values of `test_the_same_turns_go_with_a_small_and_the_default_budget` changed, because the old values recorded the defect.
+- The author ran tests with a direct script and not with pytest, on SQLite. Some also ran on a throwaway PostgreSQL 16 server with pgvector.
+- On PostgreSQL, 8 retention cases of the PostgreSQL file passed, with the migration on filled tables and the order of the lock, the write and the delete. 2 graph lock cases of the archive file passed. 58 new cases that use SQLite by default passed there too.
+- One test holds that a sweep changes the place of no waiting turn in 40 random sessions.
+- One test holds that no member of a pool gets the text after a sweep, and after a project delete that keeps the turn.
+- Two censuses fail when new code reads the memory table, or copies a row, with no entry.
 - `ruff check` and `mypy` pass.
 
-No local run with pytest was done. The tests are left to the CI, as the full suite is.
+No local run with pytest was done. The full suite is left to the CI.
 
 ## Review
 
 The pull request holds the verdict for the last commit.
 
-Revision cycles: 0
+Revision cycles: 1
 
-Reflection rows written: 0
+Reflection rows written: 1
 
 ## Known limits
 
-- A turn with no project that memory stores after its earlier turn expired goes to the project before it. An example is a session that goes on after a pause that is longer than the retention.
-- A turn that lost its earlier turn in an older version still has no project.
+- A turn with no project that memory stores after its earlier turn expired takes the place of the last turn before it that has one. When no turn has the expired place, it goes to an older project.
+- A turn that moved in an older version keeps its wrong place, and nothing can tell it apart.
+- An erase of a project in an earlier build of this version could write another project on a turn that it kept. This was a waiting memory turn with no project that the stored turns put in the erased project, while a newer captured or archived turn named the other one. Such a turn now looks like each other turn of that project.
+- The enrichment reads the place of a captured turn after it inserts the memory row. A sweep that commits between those two statements is still missed. This needs a second process that writes.
 - A deadlock with the job that stamps agent reports is possible in a very narrow case. PostgreSQL then ends one of the two, and it runs again later.
 - In the mode `calendar-days`, one statement serves all users. So a read that fails for one user stops that batch for all of them, until a later sweep.
-- Two public delete functions of the package can move a turn in the same way. Issue 259 covers them.
+- The public function `session_memory_delete_by_project` still does not take a turn with no project and no stored place whose earlier turn it deletes. Issue 259 covers it.

@@ -43,8 +43,9 @@ async def test_a_turn_that_only_the_stored_rows_put_in_the_project_moves(sm, kin
 
     assert await loose.stored_texts(sm) >= {before, theirs}
     assert erased not in await loose.captured_texts(sm)
-    assert await loose.projects_of(sm, theirs) == (A, A)
-    assert await loose.chunk_projects(sm) == [A]
+    assert await loose.projects_of(sm, theirs) == (None, None)
+    assert await loose.places_of(sm, theirs) == (A, A)
+    assert await loose.chunk_projects(sm) == [None]
 
 
 async def test_a_turn_behind_a_captured_turn_of_another_project_stays_with_it(sm) -> None:
@@ -55,7 +56,8 @@ async def test_a_turn_behind_a_captured_turn_of_another_project_stays_with_it(sm
     await loose.erase_project(A)
 
     assert theirs in await loose.stored_texts(sm)
-    assert await loose.projects_of(sm, theirs) == (B, B)
+    assert await loose.projects_of(sm, theirs) == (None, None)
+    assert await loose.places_of(sm, theirs) == (B, B)
 
 
 @pytest.mark.parametrize(

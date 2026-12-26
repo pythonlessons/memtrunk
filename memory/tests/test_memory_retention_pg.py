@@ -70,7 +70,8 @@ from tests import erase_race_support as race
 from tests import test_failed_digest_spend as spend
 from tests.capture_support import insert_capture_turns
 from tests.keep_place_pg_cases import (  # noqa: F401
-    test_the_sweep_writes_the_project_under_its_locks_on_postgresql,
+    test_revision_0027_adds_the_column_to_filled_tables_on_postgresql,
+    test_the_sweep_stores_the_place_under_its_locks_on_postgresql,
 )
 from tests.scope_expiry_pg_cases import (  # noqa: F401
     test_one_read_of_the_switches_takes_two_statements_after_the_locks_on_postgresql,

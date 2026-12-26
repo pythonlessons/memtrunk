@@ -971,6 +971,10 @@ class SessionMemory(MemoryBase):
     # their sources' project; knowledge rows are NULL = workspace-global).
     # Recall filters on it when project isolation is on (memoryCrossProject).
     project: Mapped[str | None] = mapped_column(String, nullable=True)
+    # The project that a turn with no project belonged to when its earlier turn was deleted. Only
+    # the digest, the Deep memory switches, the retention and the erase read it, never a response
+    # (repositories/stored_places.py).
+    placedProject: Mapped[str | None] = mapped_column(String, nullable=True)
     ts: Mapped[str] = mapped_column(String, nullable=False)  # ISO — denormalized from source row
     role: Mapped[str] = mapped_column(String, nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)  # redacted copy (FTS/rerank/inject)
@@ -1089,6 +1093,7 @@ class SessionMemoryArchive(MemoryBase):
     userId: Mapped[str] = mapped_column(String, nullable=False)
     sessionId: Mapped[str | None] = mapped_column(String, nullable=True)
     project: Mapped[str | None] = mapped_column(String, nullable=True)
+    placedProject: Mapped[str | None] = mapped_column(String, nullable=True)
     ts: Mapped[str] = mapped_column(String, nullable=False)
     role: Mapped[str] = mapped_column(String, nullable=False)
     tier: Mapped[str] = mapped_column(String, nullable=False)
@@ -1137,6 +1142,7 @@ class MemoryCaptureTurn(MemoryBase):
     ts: Mapped[str] = mapped_column(String, nullable=False)  # ISO timestamp
     userId: Mapped[str] = mapped_column(String, nullable=False)
     project: Mapped[str | None] = mapped_column(String, nullable=True)  # full workspace path
+    placedProject: Mapped[str | None] = mapped_column(String, nullable=True)
     sessionId: Mapped[str | None] = mapped_column(String, nullable=True)
     agentId: Mapped[str | None] = mapped_column(String, nullable=True)
     role: Mapped[str] = mapped_column(String, nullable=False)

@@ -368,10 +368,10 @@ async def test_a_turn_with_no_project_expires_with_the_project_before_it(sm) -> 
 
 
 @pytest.mark.parametrize("batch", [1, 500])
-async def test_a_turn_stays_while_a_newer_turn_with_no_project_needs_it(
+async def test_a_turn_expires_while_a_newer_turn_keeps_its_place(
     sm, monkeypatch, batch: int
 ) -> None:
-    """With the turn of PROJECT gone, the turn after it would belong to OTHER_PROJECT."""
+    """With the turn of PROJECT gone, the turn after it keeps PROJECT as its stored place."""
     monkeypatch.setattr(enrichment, "_SWEEP_BATCH", batch)
     await _two_projects(sm, older_is_open=False)
     ids = [
@@ -382,9 +382,14 @@ async def test_a_turn_stays_while_a_newer_turn_with_no_project_needs_it(
     await parked.park(sm)
     await parked.settings()
 
-    assert await parked.sweep(sm) == 0
+    assert await parked.sweep(sm) == 1
 
-    assert await parked.kept(sm, ids) == ids
+    assert await parked.kept(sm, ids) == [ids[0], ids[2]]
+    async with sm() as session:
+        statement = select(SessionMemory.project, SessionMemory.placedProject).where(
+            SessionMemory.id == ids[2]
+        )
+        assert (await session.execute(statement)).one() == (None, PROJECT)
 
 
 async def test_a_later_project_expires_while_an_older_closed_one_has_no_cutoff(sm) -> None:

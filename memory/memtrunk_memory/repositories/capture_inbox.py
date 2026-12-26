@@ -32,6 +32,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from ..shared.capture import CaptureTurn
 from ..shared.models import MemoryCaptureTurn
 from ..shared.platform.logs import logger
+from .stored_places import has_read_row, taken_with
 
 LIVE_KEY_PREFIX = "rt:"
 CROSS_PATH_WINDOW_SECONDS = 120
@@ -201,11 +202,11 @@ async def delete_old(session: AsyncSession, cutoff_iso: str, *, limit: int) -> i
 
 
 async def delete_by_project(session: AsyncSession, *, user_id: str, project: str) -> int:
-    """Hard-delete this user's own inbox turns for one project; return the rowcount. Caller commits."""
+    """Hard-delete this user's own inbox turns for one project; return the rowcount. Caller commits.
+    A waiting turn whose stored place is the project goes too."""
+    taken = taken_with(MemoryCaptureTurn, project, ~has_read_row())
     result = await session.execute(
-        delete(MemoryCaptureTurn).where(
-            MemoryCaptureTurn.userId == user_id, MemoryCaptureTurn.project == project
-        )
+        delete(MemoryCaptureTurn).where(MemoryCaptureTurn.userId == user_id, taken)
     )
     return cast(CursorResult[Any], result).rowcount or 0
 

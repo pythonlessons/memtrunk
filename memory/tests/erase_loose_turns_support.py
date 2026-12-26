@@ -119,6 +119,18 @@ async def projects_of(sm: Sessionmaker, text: str) -> tuple[str | None, str | No
     return row, turn
 
 
+async def places_of(sm: Sessionmaker, text: str) -> tuple[str | None, str | None]:
+    """The stored place of the memory row and of the captured turn that hold *text*."""
+    async with sm() as session:
+        row = await session.scalar(
+            select(SessionMemory.placedProject).where(SessionMemory.content == text)
+        )
+        turn = await session.scalar(
+            select(MemoryCaptureTurn.placedProject).where(MemoryCaptureTurn.content == text)
+        )
+    return row, turn
+
+
 def actor(user: str = USER) -> MemoryActor:
     return MemoryActor(
         user_id=user,

@@ -11,7 +11,7 @@ those, one time for each user. A second read gives the projects of the turns wit
 runs for one user, directly before the gate read of that user, so a sweep with many users deletes
 soon.
 
-Each delete batch first writes the project on the turns with no project that would else pass to an
+Each delete batch first stores the place of the turns with no project that would else pass to an
 earlier project (``repositories/erased_turns.py``). So the parked turns do not wait for the normal
 expiry, also when it ends its part of the budget with turns left.
 

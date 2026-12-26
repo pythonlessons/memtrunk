@@ -312,8 +312,8 @@ async def delete_parked_turns(
     With *archive* each one first goes to the archive. Returns the rows deleted. The caller
     commits.
 
-    The caller drains the turns with no project first. A turn of *project* stays while such a turn
-    of its session still belongs to the project through it.
+    The caller drains the turns with no project first. A turn with no project that stays gets its
+    place stored when the batch deletes its earlier turn (``erased_turns.keep_places``).
 
     A call deletes one batch, and a transaction holds one call. The batch delete takes the graph
     lock at its end, and no delete may follow that lock (``repositories/graph.py``).
@@ -321,21 +321,17 @@ async def delete_parked_turns(
     clause = _expired(
         user_id, session_ids, cutoff_iso=cutoff_iso, grace_cutoff_iso=grace_cutoff_iso
     )
-    places = await loose_places(session, user_id=user_id, session_ids=session_ids)
-    owned = [(turn_id, session_id) for turn_id, session_id, owner in places if owner == project]
     if loose:
+        places = await loose_places(session, user_id=user_id, session_ids=session_ids)
+        owned = [turn_id for turn_id, _, owner in places if owner == project]
         # The ids of each chunk come first, so that the one batch takes them all.
         chosen: list[int] = []
-        for chunk in batched(owned, IDS_PER_STATEMENT):
-            ids = [turn_id for turn_id, _ in chunk]
+        for ids in batched(owned, IDS_PER_STATEMENT):
             found = select(SessionMemory.id).where(clause, SessionMemory.id.in_(ids))
             chosen += await session.scalars(found.limit(limit - len(chosen)))
             if len(chosen) >= limit:
                 break
         batch = and_(clause, SessionMemory.id.in_(chosen))
     else:
-        needed = {session_id for _, session_id in owned}
-        batch = and_(
-            clause, SessionMemory.project == project, SessionMemory.sessionId.not_in(needed)
-        )
+        batch = and_(clause, SessionMemory.project == project)
     return await _delete_doomed_batch(session, batch, limit, archive=archive)

@@ -270,10 +270,6 @@ CLASSIFIED: dict[str, dict[str, tuple[str, ...]]] = {
         ),
         "get_knowledge_doc_hashes": ("other-tier-only", "reads knowledge documents", "knowledge"),
         "_expiry_clause": _PURGE,
-        "_delete_doomed_batch": (
-            "tier-limited-sweep",
-            "retention removes or archives verbatim tiers only",
-        ),
         "_delete_scope": _PURGE,
         "activity_cutoffs": _COUNTER,
         "pending_agent_runs": _PENDING,
@@ -306,10 +302,14 @@ CLASSIFIED: dict[str, dict[str, tuple[str, ...]]] = {
     f"{REPOS}erased_turns.py": {
         "_history": _VECTORS,
         "_sessions": _VECTORS,
-        "_places": _VECTORS,
-        "keep_places": ("archive-or-purge", "writes a project before a retention delete"),
-        "_write_places": ("archive-or-purge", "writes a project on the waiting turns of a delete"),
+        "_write": ("archive-or-purge", "writes a project or a place on the turns of a delete"),
+        "keep_places": ("tier-limited-sweep", "reads the ids of a retention batch"),
+        "_store_places": _VECTORS,
         "count_in_inventory": _VECTORS,
+    },
+    f"{REPOS}stored_places.py": {
+        "carry_places": _VECTORS,
+        "has_read_row": _VECTORS,
     },
     f"{REPOS}retention_skip.py": {
         "_no_digest_left": _VECTORS,

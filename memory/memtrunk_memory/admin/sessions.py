@@ -11,6 +11,7 @@ from ..repositories.session_erasure import (
     other_project_sessions,
     remove,
 )
+from ..repositories.stored_places import forget_places
 from ..shared import extensions
 from ..shared.platform.engine import get_memory_sessionmaker
 from .envelope import AdminCall, AdminResult, MemoryActor, MemoryAdminError
@@ -48,6 +49,12 @@ async def erase_sessions(actor: MemoryActor, call: AdminCall) -> AdminResult:
         ):
             await lock_for_erase(session, actor.user_id)
             await claim_loose_turns(
+                session,
+                user_id=actor.user_id,
+                project=project,
+                session_ids=call.body["sessionIds"],
+            )
+            await forget_places(
                 session,
                 user_id=actor.user_id,
                 project=project,

@@ -43,6 +43,7 @@ from ..shared.request_literals import _HARNESS_TURN_LITERALS, _SIDE_REQUEST_LITE
 from ..shared.runtime_config import MEMORY_RETENTION_DAYS_MAX, server_settings
 from .enrichment_backlog import _ARCHIVED_TURN
 from .session_memory import _SWEEPABLE
+from .stored_places import in_scope, scope_of
 
 # The read of the active days groups each row of a user.
 _CACHE_SECONDS = 600
@@ -193,7 +194,7 @@ async def _before_active_days(
     ]
     by_user: dict[str, list[tuple[ColumnElement[bool], str]]] = defaultdict(list)
     for user_id, project, start in scopes[:_MAX_SCOPES]:
-        same = turn.project.is_(None) if project is None else turn.project == project
+        same = in_scope(turn, project)
         by_user[user_id].append((same, start))
     if not by_user:
         return None
@@ -213,10 +214,11 @@ async def _read_scope_starts(
     active: dict[tuple[str, str | None], list[str]] = defaultdict(list)
     async with sm() as session:
         for chunk in batched(user_ids, _USERS_PER_STATEMENT):
+            scope = scope_of(SessionMemory)
             statement = (
-                select(SessionMemory.userId, SessionMemory.project, day)
+                select(SessionMemory.userId, scope, day)
                 .where(_SWEEPABLE, SessionMemory.userId.in_(chunk))
-                .group_by(SessionMemory.userId, SessionMemory.project, day)
+                .group_by(SessionMemory.userId, scope, day)
             )
             for user_id, project, used in await session.execute(statement):
                 active[user_id, project].append(used)
