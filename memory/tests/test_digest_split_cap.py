@@ -196,6 +196,9 @@ async def test_a_job_that_dies_on_the_cap_gets_no_new_chance_today(sm, monkeypat
     await _worker(
         monkeypatch, _one_fact, cap=JOB + REQUEST / 2, consolidationDeadLetterThreshold=1
     )
+    # The usual wait ends in the past, so only the cap decides the time, at each hour of the day.
+    past = "2000-01-01T00:00:00.000Z"
+    monkeypatch.setattr(consolidation_jobs.clock, "iso_after_seconds", lambda _seconds: past)
 
     await consolidation.consolidate_working_to_episodic(sm)
 
