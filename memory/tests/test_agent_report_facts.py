@@ -7,7 +7,7 @@ database.
 
 from __future__ import annotations
 
-import time
+from functools import partial
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -32,6 +32,7 @@ from memtrunk_memory.shared.models import (
     SessionMemory,
 )
 from memtrunk_memory.shared.platform.engine import get_memory_sessionmaker
+from tests._cpu_ratio import cpu_seconds
 from tests.settings_support import reset_settings_caches
 
 KNOB = "memoryAgentReportFactsEnabled"
@@ -385,9 +386,10 @@ def test_the_derived_origin_class_is_not_a_non_promotable_origin():
 )
 def test_a_50000_character_adversarial_reply_parses_in_under_a_second(payload):
     reply = payload[:50_000]
-    started = time.perf_counter()
-    assert facts_stage.parse_claims(reply, prompt="prompt") == ([], [])
-    assert time.perf_counter() - started < 1.0
+    parsed: list[object] = []
+    parse = partial(facts_stage.parse_claims, reply, prompt="prompt")
+    assert cpu_seconds(lambda: parsed.append(parse())) < 1.0
+    assert parsed == [([], [])]
 
 
 @pytest.mark.parametrize(
@@ -395,9 +397,7 @@ def test_a_50000_character_adversarial_reply_parses_in_under_a_second(payload):
 )
 def test_the_worst_reply_under_both_bounds_parses_in_under_a_second(tag):
     reply = (tag * facts_stage.MAX_REPLY_TAGS).ljust(facts_stage.MAX_REPLY_CHARS, "x")
-    started = time.perf_counter()
-    facts_stage.parse_claims(reply, prompt="prompt")
-    assert time.perf_counter() - started < 1.0
+    assert cpu_seconds(partial(facts_stage.parse_claims, reply, prompt="prompt")) < 1.0
 
 
 def test_a_reply_with_too_many_tags_is_refused_before_the_parser_runs(monkeypatch):
@@ -433,10 +433,6 @@ def test_a_credential_shaped_string_is_scrubbed_from_every_derived_claim():
 
 def test_an_adversarial_10000_character_prompt_parses_in_under_a_second():
     prompt = ("<fact>" * 2_000)[:10_000]
-    started = time.perf_counter()
-    facts_stage.parse_claims(REPLY, prompt=prompt)
-    assert time.perf_counter() - started < 1.0
+    assert cpu_seconds(partial(facts_stage.parse_claims, REPLY, prompt=prompt)) < 1.0
     hostile = "<fact>" + "&lt;" * 2_500
-    started = time.perf_counter()
-    facts_stage.parse_claims(REPLY, prompt=hostile)
-    assert time.perf_counter() - started < 1.0
+    assert cpu_seconds(partial(facts_stage.parse_claims, REPLY, prompt=hostile)) < 1.0

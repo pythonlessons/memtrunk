@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import time
+from functools import partial
 from typing import Any
 
 import pytest
@@ -13,6 +13,7 @@ from memtrunk_memory.shared import home_paths
 from memtrunk_memory.shared.home_paths import shorten_home
 from memtrunk_memory.shared.models import SessionMemory
 from memtrunk_memory.shared.platform.engine import get_memory_sessionmaker
+from tests._cpu_ratio import cpu_seconds
 from tests.project_pool_support import (
     ANN,
     BOB,
@@ -181,11 +182,7 @@ def test_a_path_that_is_no_home_folder_stays(text):
     ],
 )
 def test_a_long_hostile_note_takes_a_linear_time(text):
-    start = time.perf_counter()
-
-    shorten_home(text)
-
-    assert time.perf_counter() - start < 3.0
+    assert cpu_seconds(partial(shorten_home, text)) < 3.0
 
 
 def test_a_note_without_the_words_of_a_home_folder_is_not_searched(monkeypatch):

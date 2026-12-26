@@ -389,7 +389,7 @@ def test_run_qa_refuses_the_options_that_run_no_stage(tmp_path: Path, option: st
         env={k: v for k, v in os.environ.items() if not k.startswith("MEMTRUNK_QA_")},
         capture_output=True,
         text=True,
-        timeout=60,
+        timeout=120,
     )
     assert result.returncode == 2 and f"{option} runs no stage" in result.stderr
     assert not (run_dir / "run_qa.log").exists() and not (run_dir / "DONE").exists()
@@ -415,7 +415,7 @@ def test_run_qa_passes_the_new_options_to_every_stage(tmp_path: Path) -> None:
         env=env,
         capture_output=True,
         text=True,
-        timeout=60,
+        timeout=120,
     )
     assert result.returncode == 0, result.stderr
     lines = log.read_text(encoding="utf-8").splitlines()

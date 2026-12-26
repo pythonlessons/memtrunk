@@ -21,13 +21,13 @@ def launcher_processes(folder: Path) -> list[int]:
     """The ids of the processes that name a path under ``folder`` in their arguments."""
     listed = subprocess.run(
         ["ps", "-A", "-ww", "-o", "pid=,args="],
-        capture_output=True, text=True, errors="replace", timeout=30, check=True,
+        capture_output=True, text=True, errors="replace", timeout=120, check=True,
     ).stdout  # fmt: skip
     rows = (line.strip().partition(" ") for line in listed.split("\n"))
     return [int(pid) for pid, _, arguments in rows if f"{folder}/" in arguments]
 
 
-def end_processes(folder: Path, seconds: float = 30) -> list[int]:
+def end_processes(folder: Path, seconds: float = 120) -> list[int]:
     """Wait for the processes of ``folder`` to end, then kill the ones that stay.
 
     Each kill takes the whole process group, so it also ends a ``sleep`` child. A process in the

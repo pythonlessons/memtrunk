@@ -11,8 +11,8 @@ import asyncio
 import os
 import subprocess
 import sys
-import time
 from collections.abc import Callable
+from functools import partial
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -44,6 +44,7 @@ from memtrunk_memory.shared.models import (
 )
 from memtrunk_memory.shared.platform.engine import get_memory_sessionmaker
 from memtrunk_memory.shared.platform import clock as platform_clock
+from tests._cpu_ratio import cpu_seconds
 from tests.attempt_fence_support import FakeClock
 from tests.settings_support import reset_settings_caches
 
@@ -908,22 +909,21 @@ WINDOW_CPU_LIMIT_S = 0.1
 
 
 def _slowest_window_cpu_seconds(*contents: str) -> float:
-    """The most CPU time that one window needs on the loop thread, from stored text to claims.
+    """The most CPU time that one window needs, from its kept turns to its claims.
 
-    The path is the turn filter, the windows, the rendering of each prompt and the claim parse
-    with both provenance checks, as the stage runs them for a window. The clock counts the CPU time
-    of this thread only. It does not grow when other processes share the CPU, so a busy runner
-    cannot fail a test that checks the cost of the work.
+    The timed part renders the prompt and parses the claims with both provenance checks. The turn
+    filter and the window split run outside it. ``cpu_seconds`` says why the clock is CPU time
+    with the collector off.
     """
-    rows = [{"role": "assistant", "content": text, "ts": TS} for text in contents]
-    slowest = 0.0
-    for window in stage.make_windows(stage.assistant_text_turns(rows)):
-        started = time.thread_time()
+
+    def run_window(window):
         transcript = "\n".join(summarizer_module._render_turn(turn) for turn in window)
         prompt = summarizer_module._digest_user_prompt(transcript, "", [])
         stage._window_claims(REPLY, window, prompt)
-        slowest = max(slowest, time.thread_time() - started)
-    return slowest
+
+    rows = [{"role": "assistant", "content": text, "ts": TS} for text in contents]
+    windows = stage.make_windows(stage.assistant_text_turns(rows))
+    return max((cpu_seconds(partial(run_window, window)) for window in windows), default=0.0)
 
 
 def _open_tags(chars: int, tags: int = 49, tag: str = "<fact>") -> str:

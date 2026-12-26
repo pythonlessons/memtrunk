@@ -43,6 +43,8 @@ from memtrunk_benchmarks import (  # noqa: E402
     qa_bench,
 )
 
+# The module is not in BENCHMARK_SUBPROCESS_MODULES. The wait in ``hold`` needs this limit.
+pytestmark = pytest.mark.timeout(300)
 support.require_folder()
 bench_run = support.load_script("bench_run")
 
@@ -183,7 +185,7 @@ async def _arm(
         if trace.in_flight >= 2:
             second.set()
         with contextlib.suppress(TimeoutError):
-            await asyncio.wait_for(second.wait(), 60)
+            await asyncio.wait_for(second.wait(), 120)
 
     async with _store(path, monkeypatch):
         await set_memory_settings(

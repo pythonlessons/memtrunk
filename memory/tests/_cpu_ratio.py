@@ -24,6 +24,7 @@ run can call the work more than one time.
 
 from __future__ import annotations
 
+import gc
 import math
 import time
 from collections.abc import Callable
@@ -69,6 +70,22 @@ def _cpu_seconds(call: Callable[[], object]) -> float:
     start = time.thread_time()
     call()
     return time.thread_time() - start
+
+
+def cpu_seconds(call: Callable[[], object]) -> float:
+    """The CPU time of *call* on this thread, with the garbage collector off.
+
+    A wall clock also counts the time that other processes hold the CPU. A busy runner can then
+    fail a check of the run time. A live collector can start a full collection inside the call.
+    That time counts on this thread, and it grows with the heap of the test worker.
+    """
+    enabled = gc.isenabled()
+    gc.disable()
+    try:
+        return _cpu_seconds(call)
+    finally:
+        if enabled:
+            gc.enable()
 
 
 def _run_seconds(call: Callable[[], object], calls: int) -> float:

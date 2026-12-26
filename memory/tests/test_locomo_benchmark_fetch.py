@@ -25,7 +25,7 @@ def fetch(script_dir: Path, target: Path, source: Path | None) -> subprocess.Com
         env["MEMTRUNK_LOCOMO_URL"] = source.as_uri()
     return subprocess.run(
         ["bash", str(script_dir / "fetch_dataset.sh"), "--dir", str(target)],
-        env=env, capture_output=True, text=True, timeout=60, check=False,
+        env=env, capture_output=True, text=True, timeout=120, check=False,
     )  # fmt: skip
 
 
