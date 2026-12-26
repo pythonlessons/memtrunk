@@ -1258,22 +1258,21 @@ async def run_memory_sweep(sm: async_sessionmaker[AsyncSession], *, early: bool 
     return value). With ``memoryRetentionAction`` set to ``retain-inactive`` each deleted row
     first goes to the archive in the same transaction. An *early* sweep runs the live sweep alone.
 
-    An archive sweep error does not skip the live-memory sweep. The error is raised after that
-    sweep, so the tick still fails in ``run_periodic`` and the failure counter keeps rising.
+    An inbox or archive sweep error is logged, skips no sweep and is raised last to fail the tick.
     """
-    archive_error: Exception | None = None
-    if not early:
-        await _sweep_capture_inbox(sm)
+    sweep_error: Exception | None = None
+    for sweep in () if early else (_sweep_capture_inbox, _sweep_archive):
         try:
-            await _sweep_archive(sm)
+            await sweep(sm)
         except Exception as exc:  # noqa: BLE001 - re-raised below, once the live sweep has run
-            archive_error = exc
+            logger.warn(f"[MemoryEnrichment] {sweep.__name__} failed: {type(exc).__name__}")
+            sweep_error = exc
     try:
         deleted = await _sweep_live_memory(sm, early=early)
     finally:
         retention_skip.forget()
-    if archive_error is not None:
-        raise archive_error
+    if sweep_error is not None:
+        raise sweep_error
     return deleted
 
 

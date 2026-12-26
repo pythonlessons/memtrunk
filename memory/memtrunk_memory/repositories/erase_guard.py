@@ -48,7 +48,7 @@ from ..shared.models import MemoryCaptureTurn, SessionMemory
 from ..shared.platform.logs import logger
 from .lock_wait import wait_for_lock
 from .session_memory import not_subagent_hidden
-from .unread_turns import placed_turns
+from .unread_turns import digest_turns
 
 P = ParamSpec("P")
 R = TypeVar("R")
@@ -238,7 +238,7 @@ async def require_place(
     call may follow it in that transaction.
     """
     await require_no_erase(session, user_id)
-    turns = placed_turns(user_id, [session_id])
+    turns = await digest_turns(session, user_id, [session_id])
     rows = await session.execute(select(turns.c.id, turns.c.placed))
     if {turn_id for turn_id, placed in rows if placed != project}.intersection(turn_ids):
         raise SourceErasedError

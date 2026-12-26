@@ -3,16 +3,17 @@
 Such a turn belongs to the project of an earlier turn (``unread_turns``). A delete of the earlier
 turn passes it to a project before it. So each delete first writes its place on it.
 
-* The retention sweep stores the place (``keep_places``, ``stored_places``). It never writes the
-  project, so no text becomes visible to more people.
+* The retention sweep stores the place (``keep_places``, ``stored_places``), before it deletes
+  memory rows or captured turns. It never writes the project, so no text becomes visible to more
+  people.
 * An erase of a project writes the project on each turn of that project (``claim_loose_turns``).
   The delete in the same transaction takes each such row.
 
 A turn waits while its tier is ``working``, also after a digest withheld it. The history decides
-its place: the stored rows, the archive rows and the captured turns with no memory row. A digest
-places a turn by the stored rows only. Where they name the erased project and the history names
-another one, the erase stores that other place on the turn. So no digest moves it, and the erase
-takes no turn of another project. Nothing here returns the text of a turn.
+its place: the stored rows, the archive rows and the captured turns with no memory row
+(``turn_history``). A digest places a turn by the same history. Where the stored rows alone name the
+erased project and the history names another one, the erase stores that other place on the turn. So
+the erase takes no turn of another project. Nothing here returns the text of a turn.
 """
 
 from __future__ import annotations
@@ -23,20 +24,7 @@ from collections.abc import Collection, Sequence
 from itertools import batched
 from typing import Any, Final
 
-from sqlalchemy import (
-    BigInteger,
-    ColumnElement,
-    Subquery,
-    and_,
-    literal,
-    null,
-    or_,
-    select,
-    true,
-    union,
-    union_all,
-    update,
-)
+from sqlalchemy import ColumnElement, Select, and_, or_, select, text, true, union, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..shared.models import (
@@ -46,9 +34,10 @@ from ..shared.models import (
     SessionMemoryChunk,
 )
 from ..shared.platform.logs import logger
-from .enrichment_backlog import _ARCHIVED_TURN
 from .erase_guard import try_writer_lock
+from .lock_wait import wait_for_lock
 from .stored_places import has_read_row
+from .turn_history import ARCHIVE_IDS, UNSTORED, turn_history
 from .unread_turns import (
     IDS_PER_STATEMENT,
     SESSIONS_PER_PASS,
@@ -59,59 +48,10 @@ from .unread_turns import (
 
 # (row id in its table, session, project that it belongs to)
 Place = tuple[int, str, str]
-# The history gives one id to each row: a memory id as it is, a captured turn id as a negative
-# number and an archive id above this one.
-_ARCHIVE_IDS: Final = 2**40
 # The sessions that ``session_erasure.inventory`` lists.
 _LISTED: Final = 200
 # A person waits for a count, and a large store needs many passes.
 _COUNT_SECONDS: Final = 2.0
-
-_NO_ROW = ~(
-    select(SessionMemory.id).where(SessionMemory.sessionContentId == MemoryCaptureTurn.id).exists()
-)
-
-
-def _history(user_id: str, session_ids: Sequence[str]) -> Subquery:
-    """The rows of the sessions that place a turn or wait. Each waiting row reads as unread. At
-    one time a captured turn comes after each row, because its own row gets a higher id."""
-    legs = [
-        select(
-            number.label("id"),
-            seq.label("seq"),
-            literal(inbox).label("inbox"),
-            model.userId,
-            model.sessionId,
-            model.ts,
-            model.project,
-            model.placedProject,
-            model.role,
-            model.sessionKind,
-            tier.label("tier"),
-            null().label("consolidatedAt"),
-            literal("").label("content"),
-        ).where(model.userId == user_id, model.sessionId.in_(session_ids), extra)
-        for model, number, seq, inbox, tier, extra in (
-            (SessionMemory, SessionMemory.id, SessionMemory.id, 0, SessionMemory.tier, true()),
-            (
-                SessionMemoryArchive,
-                literal(_ARCHIVE_IDS, BigInteger) + SessionMemoryArchive.id,
-                SessionMemoryArchive.memoryId,
-                0,
-                SessionMemoryArchive.tier,
-                true(),
-            ),
-            (
-                MemoryCaptureTurn,
-                -MemoryCaptureTurn.id,
-                MemoryCaptureTurn.id,
-                1,
-                literal("working"),
-                _NO_ROW & ~_ARCHIVED_TURN,
-            ),
-        )
-    ]
-    return union_all(*legs).subquery()
 
 
 def _in_time(deadline: float | None) -> None:
@@ -129,7 +69,7 @@ def _waiting_tables(*, copies: bool) -> list[tuple[Any, ColumnElement[bool]]]:
     if copies:
         tables += [
             (SessionMemoryArchive, SessionMemoryArchive.tier == "working"),
-            (MemoryCaptureTurn, _NO_ROW & ~_ARCHIVED_TURN),
+            (MemoryCaptureTurn, UNSTORED),
         ]
     return tables
 
@@ -179,8 +119,8 @@ async def _sessions(
 
 def _in_table(number: int) -> tuple[Any, int]:
     """The table and the row id of *number*, an id of the history."""
-    if number > _ARCHIVE_IDS:
-        return SessionMemoryArchive, number - _ARCHIVE_IDS
+    if number > ARCHIVE_IDS:
+        return SessionMemoryArchive, number - ARCHIVE_IDS
     return (SessionMemory, number) if number > 0 else (MemoryCaptureTurn, -number)
 
 
@@ -192,7 +132,8 @@ async def _places(
     places: dict[Any, set[Place]] = defaultdict(set)
     for chunk in batched(session_ids, SESSIONS_PER_PASS):
         _in_time(deadline)
-        turns = placed_turns(user_id, chunk, history=_history(user_id, chunk).c)
+        history = turn_history(user_id, chunk, waiting=True)
+        turns = placed_turns(user_id, chunk, history=history.c)
         statement = select(turns.c.id, turns.c.session_id, turns.c.placed).where(
             turns.c.project.is_(None), turns.c.placed.is_not(None)
         )
@@ -249,7 +190,7 @@ async def claim_loose_turns(
     if project is None:
         return
     sessions = await _sessions(session, user_id, project, copies=True, session_ids=session_ids)
-    by_rows = await loose_places(session, user_id=user_id, session_ids=sessions)
+    by_rows = await loose_places(session, user_id=user_id, session_ids=sessions, stored_only=True)
     in_rows = {row_id for row_id, _, owner in by_rows if owner == project}
     writes: dict[tuple[Any, str, str], list[int]] = defaultdict(list)
     for model, places in (await _places(session, user_id, sessions)).items():
@@ -273,44 +214,42 @@ async def claim_loose_turns(
 
 
 async def keep_places(
-    session: AsyncSession, clause: ColumnElement[bool], limit: int
+    session: AsyncSession,
+    clause: ColumnElement[bool],
+    limit: int,
+    *,
+    model: type[SessionMemory | MemoryCaptureTurn] = SessionMemory,
 ) -> tuple[list[int], ColumnElement[bool]]:
-    """The ids of one retention batch of at most *limit* rows of *clause*, and the clause of its
-    delete. Before it returns, it stores the place of each waiting turn that belongs to one of
-    those rows, so the delete changes the place of no turn. Call it in the transaction of the
-    delete. A batch with no waiting turn with no project in its sessions runs one statement more
-    than the read of the ids.
+    """The ids of one retention batch of at most *limit* rows of *model* that match *clause*, and
+    the clause of its delete. Before it returns, it stores the place of each waiting turn that
+    belongs to one of those rows, so the delete changes the place of no turn. Call it in the
+    transaction of the delete. A batch with no waiting turn with no project in its sessions runs one
+    statement more than the read of the ids, and on PostgreSQL also those of ``_lock_places``.
 
     The rows of a user whose erase runs are not in the batch. A failed statement raises, and the
     caller then commits nothing."""
-    while ids := list(await session.scalars(select(SessionMemory.id).where(clause).limit(limit))):
-        if not (busy := await _store_places(session, ids)):
+    while ids := list(await session.scalars(select(model.id).where(clause).limit(limit))):
+        if not (busy := await _store_places(session, ids, model)):
             return ids, clause
         # Each pass leaves out one more user, so the loop ends.
-        clause = and_(clause, SessionMemory.userId.not_in(busy))
+        clause = and_(clause, model.userId.not_in(busy))
     return [], clause
 
 
-async def _store_places(session: AsyncSession, ids: Sequence[int]) -> set[str]:
-    """The work of ``keep_places`` for the rows *ids*. It returns the users whose erase runs, and
-    then it writes nothing."""
-    places = or_(SessionMemory.project.is_not(None), SessionMemory.placedProject.is_not(None))
-    doomed = (
-        select(SessionMemory.userId, SessionMemory.sessionId)
-        .where(SessionMemory.id.in_(ids), places)
-        .distinct()
-        .cte()
-    )
-    found = [
-        select(doomed.c.userId, doomed.c.sessionId)
-        .join_from(
-            doomed,
-            model,
-            and_(model.userId == doomed.c.userId, model.sessionId == doomed.c.sessionId),
-        )
-        .where(model.project.is_(None), model.placedProject.is_(None), waits)
-        for model, waits in _waiting_tables(copies=True)
-    ]
+async def _store_places(
+    session: AsyncSession,
+    ids: Sequence[int],
+    model: type[SessionMemory | MemoryCaptureTurn] = SessionMemory,
+) -> set[str]:
+    """The work of ``keep_places`` for the rows *ids* of *model*. It returns the users whose erase
+    runs, and then it writes nothing."""
+    await _lock_places(session)
+    captured = model is MemoryCaptureTurn
+    places = or_(model.project.is_not(None), model.placedProject.is_not(None))
+    if captured:
+        places = and_(places, UNSTORED)
+    doomed = select(model.userId, model.sessionId).where(model.id.in_(ids), places).distinct().cte()
+    found = [_waits_in(doomed, table, waits) for table, waits in _waiting_tables(copies=True)]
     sessions: dict[str, list[str]] = defaultdict(list)
     for user_id, session_id in await session.execute(union(*found)):
         sessions[user_id].append(session_id)
@@ -318,37 +257,78 @@ async def _store_places(session: AsyncSession, ids: Sequence[int]) -> set[str]:
         return set()
     if busy := {user for user in sorted(sessions) if not await try_writer_lock(session, user)}:
         return busy
-    # The doomed rows are locked first, in id order, as the writers that stamp rows lock them.
-    rows = select(SessionMemory.id).where(SessionMemory.id.in_(ids)).order_by(SessionMemory.id)
-    await session.execute(rows.with_for_update())
-    await _lock_waiting_captures(session, sessions)
-    gone = set(ids)
+    if not captured:
+        # The doomed rows are locked first, in id order, as the writers that stamp rows lock them.
+        rows = select(SessionMemory.id).where(SessionMemory.id.in_(ids)).order_by(SessionMemory.id)
+        await session.execute(rows.with_for_update())
+    await _lock_captures(session, sessions, ids if captured else ())
+    gone = {-number for number in ids} if captured else set(ids)
     for user_id in sorted(sessions):
         writes: dict[tuple[Any, str, str], list[int]] = defaultdict(list)
         for chunk in batched(sorted(sessions[user_id]), SESSIONS_PER_PASS):
-            for model, row_id, place in await _through(session, user_id, chunk, gone):
-                writes[model, "placedProject", place].append(row_id)
+            for table, row_id, place in await _through(session, user_id, chunk, gone):
+                writes[table, "placedProject", place].append(row_id)
         await _write(session, user_id, writes)
     return set()
 
 
-async def _lock_waiting_captures(session: AsyncSession, sessions: dict[str, list[str]]) -> None:
-    """Lock the captured turns of *sessions* that can need a place, before the places are read.
-    The enrichment holds a share lock on a captured turn while it gives the new memory row the
-    place (``stored_places.carry_places``). So one of the two sees the other. Both lock in the
-    order of the turn id, so they cannot deadlock. SQLite has one writer, so it needs no lock."""
+async def _lock_places(session: AsyncSession) -> None:
+    """Let one retention batch at a time run, until its transaction ends. A memory batch locks memory
+    rows and captured turns in one order, and a capture batch in the other. A batch that stores no
+    place locks rows too, with its delete. So each batch takes this lock before its first row
+    lock."""
+    if session.get_bind().dialect.name == "postgresql":
+        statement = text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))")
+        await wait_for_lock(session, statement, {"key": "memory-retention-places"})
+
+
+def _waits_in(doomed: Any, table: Any, waits: ColumnElement[bool]) -> Select[Any]:
+    """The sessions of *doomed* that hold a turn of *table* which waits and has no place."""
+    of_session = (
+        table.userId == doomed.c.userId,
+        table.sessionId == doomed.c.sessionId,
+        table.project.is_(None),
+        table.placedProject.is_(None),
+        waits,
+    )
+    found = select(doomed.c.userId, doomed.c.sessionId)
+    # The archive has no index on the session, so one join reads it one time.
+    if table is SessionMemoryArchive:
+        return found.join_from(doomed, table, and_(*of_session))
+    # The OFFSET keeps PostgreSQL from a join. Without statistics that join can read the whole table
+    # for each session.
+    probe = select(table.id).where(*of_session).correlate(doomed).offset(0)
+    return found.where(probe.exists())
+
+
+async def _lock_captures(
+    session: AsyncSession, sessions: dict[str, list[str]], doomed: Sequence[int]
+) -> None:
+    """Lock the captured turns of *sessions* that can need a place, and the *doomed* captured turns,
+    before the places are read. The enrichment holds a share lock on a captured turn while it gives
+    the new memory row the place (``stored_places.carry_places``). So one of the two sees the other.
+    Both lock in the order of the turn id, so they cannot deadlock. SQLite has one writer, so it
+    needs no lock.
+
+    The locks of one batch, in order: the lock of ``_lock_places``, the erase lock of each user in
+    shared mode, with no wait, the memory rows of a memory batch, these captured turns, then the rows
+    that get a place. A batch of the parked expiry holds the mirror rows of the user before all of
+    them. The delete of a capture batch takes only turns that are locked here."""
     if session.get_bind().dialect.name != "postgresql":
         return
-    # One statement for all users, because a statement for each user would break the id order.
+    # One statement for all rows, because a second statement would break the id order.
     of_batch = or_(
         *(
             and_(MemoryCaptureTurn.userId == user_id, MemoryCaptureTurn.sessionId.in_(session_ids))
             for user_id, session_ids in sessions.items()
         )
     )
-    statement = select(MemoryCaptureTurn.id).where(
+    needs = and_(
         of_batch, MemoryCaptureTurn.project.is_(None), MemoryCaptureTurn.placedProject.is_(None)
     )
+    if doomed:
+        needs = or_(needs, MemoryCaptureTurn.id.in_(doomed))
+    statement = select(MemoryCaptureTurn.id).where(needs)
     await session.execute(statement.order_by(MemoryCaptureTurn.id).with_for_update())
 
 
@@ -356,8 +336,8 @@ async def _through(
     session: AsyncSession, user_id: str, session_ids: Sequence[str], gone: set[int]
 ) -> list[tuple[Any, int, str]]:
     """(table, row id, place) of each waiting turn with no project and no stored place that
-    belongs to one of the memory rows *gone*, by the history or by the stored rows. The place is
-    the one of the history."""
+    belongs to one of the rows *gone*, by the history or by the stored rows. *gone* holds ids of
+    the history. The place is the one of the history."""
 
     async def loose(history: Any = None) -> Sequence[Any]:
         turns = placed_turns(user_id, session_ids, history=history)
@@ -366,9 +346,10 @@ async def _through(
         )
         return (await session.execute(statement)).all()
 
-    in_rows = {row.id for row in await loose() if row.anchor in gone}
+    # A captured turn places no turn by the stored rows alone.
+    in_rows = {row.id for row in await loose() if row.anchor in gone} if max(gone) > 0 else set()
     through = []
-    for row in await loose(_history(user_id, session_ids).c):
+    for row in await loose(turn_history(user_id, session_ids, waiting=True).c):
         model, row_id = _in_table(row.id)
         if row.anchor in gone or (model is SessionMemory and row_id in in_rows):
             through.append((model, row_id, row.placed))

@@ -27,7 +27,7 @@ from datetime import UTC, datetime, timedelta
 from itertools import batched
 from typing import Final
 
-from sqlalchemy import ColumnElement, and_, case, func, or_, select
+from sqlalchemy import ColumnElement, and_, case, false, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import aliased
 
@@ -57,6 +57,9 @@ _USERS_PER_STATEMENT: Final = 500
 _EARLIEST_TURN: Final = datetime(1970, 1, 1, tzinfo=UTC)
 # The text of so many turns is in memory at one time.
 _TURNS_PER_STATEMENT: Final = 100
+# PostgreSQL hashes the ids of an IN subquery only while they fit in its hash memory. Above that
+# it reads the list again for each row.
+_IDS_PER_SUBQUERY: Final = 100_000
 # The turns past this number are read again on each call.
 _MAX_VERDICTS = 200_000
 
@@ -175,7 +178,9 @@ async def _client_turns(
                 known[turn_id] = is_harness_user_turn("user", content)
                 if len(_verdicts) < _MAX_VERDICTS:
                     _verdicts[turn_id] = known[turn_id]
-        return turn.id.in_(id_select(session, [key for key, client in known.items() if client]))
+        skipped = [key for key, client in known.items() if client]
+        chunks = batched(skipped, _IDS_PER_SUBQUERY)
+        return or_(false(), *(turn.id.in_(id_select(session, chunk)) for chunk in chunks))
 
 
 async def _before_active_days(
