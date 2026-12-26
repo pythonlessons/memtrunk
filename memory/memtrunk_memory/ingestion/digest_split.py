@@ -7,8 +7,14 @@ first half as context, and the claims of the first half as known facts. The two 
 
 One chunk sends at most ``MAX_CHUNK_REQUESTS`` requests to one model, with the stricter retry of
 the quality gate. A part does not split when it is under ``MIN_SPLIT_CHARS``, when no request is
-left for each half, or when ``digestTruncationRetryEnabled`` is off. Then the complete XML blocks
+left for each half, when ``digest_cap`` allows no further request, or when
+``digestTruncationRetryEnabled`` is off. Then the complete XML blocks
 of the cut answer count, if they hold a valid summary. If they do not, the part fails.
+
+A refused further request is different, because a later run can send it. Then the cut answer gives
+nothing. A half that has a digest and holds whole turns stays, else the chunk fails with the reason.
+The first request of the chunk to a model has no reservation, also on a second model after a
+failover.
 
 The check of a cut chunk also refuses each value that the prompt of the whole chunk refuses, since
 a part holds only a piece of that prompt.
@@ -31,7 +37,9 @@ from itertools import accumulate
 from typing import Any, Final
 
 from ..shared.platform.logs import logger
+from ..shared.runtime_config import get_settings
 from ..shared.text_scrub import scrub_derived_text, scrub_for_storage
+from . import digest_cap
 from . import summarizer as base
 from .digest_coverage import name_turns
 from .tagged_claims import listed
@@ -57,6 +65,22 @@ Turns = list[dict[str, Any]]
 
 _SPLIT: ContextVar[bool] = ContextVar("digest_split_cut_answers", default=True)
 _PROGRESS: ContextVar[base.ProgressCallback | None] = ContextVar("digest_progress", default=None)
+
+
+class SummarizerDailyCapError(base.SummarizerTransientError):
+    """The daily cap allows no further request of the chunk. It is a counted failure."""
+
+
+class SummarizerReclaimedJobError(base.SummarizerTransientError):
+    """The job was reclaimed, so the chunk sends no further request in this run. No cap stopped
+    it. It is a counted failure."""
+
+
+def stop_error(errors: list[Exception]) -> Exception | None:
+    """The error of *errors* that says why a chunk sent no further request. The cap comes first,
+    since the job then waits for the next day."""
+    kinds = (SummarizerDailyCapError, SummarizerReclaimedJobError)
+    return next((error for kind in kinds for error in errors if isinstance(error, kind)), None)
 
 
 @contextmanager
@@ -156,9 +180,11 @@ class _Part:
 class _Chunk:
     """The requests of one chunk to one model."""
 
-    def __init__(self, model: base.ApiSummarizer, observation_date: str) -> None:
+    def __init__(self, model: base.ApiSummarizer, observation_date: str, key: int) -> None:
         self.model = model
         self.observation_date = observation_date
+        # The chunk in the check of the daily cap. Each model of the failover sees the same key.
+        self.key = key
         # Resolved once so no request of the chunk can land on the other pitfall-gate arm.
         self.system = base.digest_system_prompt()
         self.requests = 0
@@ -171,14 +197,27 @@ class _Chunk:
         was cut."""
         if self.cut:
             await base._report_progress(_PROGRESS.get(), "digest_part")
-        self.requests += 1
-        if not _SPLIT.get():
-            return await self.model._complete(system, prompt), False
-        try:
-            return await self.model._complete(system, prompt, retry_cut=False), False
-        except base.SummarizerTruncatedError as exc:
-            self.cut = True
-            return exc.text, True
+        model = self.model
+        estimate = digest_cap.request_estimate(
+            model._provider or "anthropic",
+            model._model or get_settings().memory_summarizer_model,
+            input_chars=len(system) + len(prompt),
+            output_tokens=max(model._max_tokens or 0, base._DIGEST_MIN_MAX_TOKENS),
+        )
+        further = self.requests > 0
+        async with digest_cap.request(model, self.key, further=further, estimate=estimate) as ok:
+            if not ok:
+                if digest_cap.reclaimed():
+                    raise SummarizerReclaimedJobError("summarizer job was reclaimed", status=None)
+                raise SummarizerDailyCapError("summarizer daily cap reached", status=None)
+            self.requests += 1
+            if not _SPLIT.get():
+                return await model._complete(system, prompt), False
+            try:
+                return await model._complete(system, prompt, retry_cut=False), False
+            except base.SummarizerTruncatedError as exc:
+                self.cut = True
+                return exc.text, True
 
     def prompt(self, part: _Part) -> str:
         """The user prompt of *part*. An uncut chunk gets the plain digest prompt."""
@@ -264,7 +303,7 @@ class _Chunk:
             uncovered += missed
         except base.SummarizerError as exc:
             if inside_turn or not digests:
-                raise failure or exc
+                raise exc if digest_cap.refused(self.key) else failure or exc
             failure, uncovered = exc, uncovered + second
         # A turn without an id cannot be named, so it must not be lost without a word.
         if failure and any("id" not in turn for turn in uncovered):
@@ -280,7 +319,8 @@ async def digest_chunk(
     known_facts: list[str] | None,
 ) -> dict[str, Any]:
     """The digest of one chunk. It names the turns that a failed part left out."""
-    chunk = _Chunk(model, observation_date)
+    key = hash(tuple((turn.get("id"), turn.get("ts")) for turn in turns))
+    chunk = _Chunk(model, observation_date, key)
     part = _Part(turns, list(known_facts or []))
     digest, uncovered = await chunk.digest(part, MAX_CHUNK_REQUESTS)
     # The summaries of two halves join, so the joined one is new to the check.

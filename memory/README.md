@@ -645,14 +645,46 @@ of that turn. No request asks for a larger output than the first one, so no requ
 - The second half reads the end of the first half as context, and the facts and procedures of the
   first half as known facts. The two digests merge into one.
 - One chunk sends at most 8 requests to one model. A part under 8,000 characters does not split.
-  Then the complete parts of its cut answer count, when they hold a summary. If they do not, the part
-  fails.
+  Such a part, and a part with no request left, takes the complete parts of its cut answer when they
+  hold a summary. If they do not, the part fails.
 - When a half of several turns fails, the digest holds the other half, and a later run takes the
   turns of the failed half. When a part of one turn fails, the whole chunk fails.
 - `digestTruncationRetryEnabled` (default true) turns the split off. A cut digest answer then sends
   no further request, and its complete parts count.
 - The roll-up, fact extraction and the duplicate check do not split. They send a cut request once
   more with a larger limit, while the same setting is on.
+
+**A further request stays under the daily cap.** The engine checks the caps before it starts a job.
+The estimate of the job covers the first request of each chunk to the first model. A further request
+comes after a cut answer or a failed quality check.
+
+- Before it goes out, it reserves its estimate in the daily spend, with its full output. Then it
+  records its cost. With a price that is not known, a further request records the smallest digest
+  estimate, in addition to the estimate that its job records.
+- The record of the cost gives the rest of the reservation back. A refused request, or one that
+  opens no connection, gives all of it back. When a process dies, its open reservations stay until
+  the UTC day ends, and the next run of such a job sends no further request.
+- The limit is `dailyDigestSpendCapUsd`, less the estimates of the admitted jobs that are not
+  charged yet, also of a job that waits to start. A request of the fallback summarizer also stays
+  under the cap of that summarizer, without those estimates.
+- When the cap refuses a further request, the chunk takes nothing from a cut answer. A half that has
+  a digest and holds whole turns stays.
+- The job then waits until the next UTC day, also when the run stored a part, and new turns of the
+  session do not end the wait. So a run of the same day does not read the turns that the refusal
+  left. A run on a later day reads them under the same [spend caps](#local-consolidation).
+  When the fallback summarizer is at its cap in that run, the HTTP service gives a user with no
+  stored digest summarizer a digest with no facts, as before. No later run reads those turns.
+- The wait is set when the job ends. When the process dies before that, the job gets no wait. An
+  admin requeue of a dead job ends the wait.
+- When a reservation fails on a database error, the digest call sends no further request to any
+  model. The job handles the error as another database fault, so it is no cap stop.
+- A job that stores nothing because of the cap counts a failure with `SummarizerDailyCapError`. It
+  waits until the next UTC day, so one day costs it one attempt. A job that stores nothing because
+  its run did not end before counts a failure with `SummarizerReclaimedJobError`. Its next run
+  splits as normal.
+- The first request of a chunk to a model is not checked again, also not on a second model after a
+  failover. So a job can pass the cap by what these requests cost above its estimate. Synthesis and
+  the other calls keep their present checks.
 
 **A dead job gets later chances.** A job is dead after `consolidationDeadLetterThreshold` failures.
 It becomes claimable again when its delay is over. The delay is
@@ -1619,6 +1651,8 @@ A hook needs the model for the vectors of new facts. It gives the model the same
 - A spend read that fails keeps the job queued too. The job tries again after a short delay.
 - A second cap, `dailyDigestSpendCapUsd` (default 100 USD), stops the queue for the day when the
   estimated spend of the digests reaches it. The jobs stay queued.
+- A further request of a digest chunk also stays under these caps. See
+  [The digest queue](#the-digest-queue).
 - The engine starts at most 60 digest calls each minute and runs at most 5 jobs at a time
   (`consolidationMaxRequestsPerMinute`, `consolidationMaxConcurrency`). A retry or a split inside one
   call sends more requests.

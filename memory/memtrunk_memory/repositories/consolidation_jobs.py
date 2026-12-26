@@ -108,6 +108,8 @@ from .consolidation_views import DEFER_KIND, consolidation_gate_health, list_dea
 # The releases that follow a paid model call. They share one streak, so a job that changes
 # between them reaches the cap of its free defers.
 PAID_DEFER_REASONS: Final = ("stalled", "connection_lost", "statement_timeout", "summarizer_unavailable")  # fmt: skip
+# The mark of a job whose claim the reaper took back, in ``lastDeferError``.
+RECLAIMED: Final = "Reclaimed"
 
 
 class _Stored(Enum):
@@ -183,7 +185,7 @@ _CLAIM_SQL_PG = f"""
         FOR UPDATE SKIP LOCKED
     )
     RETURNING id, "userId", "sessionId", project, attempts, deferrals, "lastDeferReason",
-        "reviveCount", "claimedAt", "claimedBy"
+        "lastDeferError", "reviveCount", "claimedAt", "claimedBy"
 """
 
 # SQLite (test engine): no SKIP LOCKED. The single atomic UPDATE + the status re-check
@@ -194,7 +196,7 @@ _CLAIM_SQL_SQLITE = f"""
     SET status = 'claimed', "claimedAt" = :now, "claimedBy" = :claimed_by, "updatedAt" = :now
     WHERE id IN ({_CANDIDATE_CTE})
     RETURNING id, "userId", "sessionId", project, attempts, deferrals, "lastDeferReason",
-        "reviveCount", "claimedAt", "claimedBy"
+        "lastDeferError", "reviveCount", "claimedAt", "claimedBy"
 """
 
 
@@ -270,7 +272,7 @@ async def claim_batch(
     """Atomically claim up to *limit* claimable jobs (round-robin fair across users).
 
     Returns the claimed jobs as dicts (id, userId, sessionId, project, attempts,
-    deferrals, lastDeferReason, reviveCount, claimedAt, claimedBy). ``deferrals`` and
+    deferrals, lastDeferReason, lastDeferError, reviveCount, claimedAt, claimedBy). ``deferrals`` and
     ``lastDeferReason`` travel together on purpose. With a reason, ``deferrals`` is a per-reason
     CONSECUTIVE streak, so a caller deriving fault backoff must compare ``lastDeferReason`` against
     the reason it is about to defer on, and treat a mismatch as a streak of 0. With no reason, a
@@ -301,11 +303,13 @@ async def complete(
     session: AsyncSession | None = None,
     remainder: bool = False,
     failed_next: bool | None = None,
+    not_before: str | None = None,
 ) -> None:
     """Mark a claimed job done. Persists *project* (resolved at process time) when given.
 
     With *remainder* the run stored a part of the session. The job goes back to ``pending`` with
-    no attempt, and it waits from now, so it goes behind each job that already waits.
+    no attempt, and it waits from now, so it goes behind each job that already waits. With
+    *not_before* it goes back in the same way, and it does not run before that time.
 
     *failed_next* says that the counted failures belong to another project, so they stay. Then
     ``deferrals`` with no reason holds it, and True sends that project next (``project_run``).
@@ -328,11 +332,11 @@ async def complete(
     }
     if project is not None:
         values["project"] = project
-    if remainder:
+    if remainder or not_before:
         values |= {
             "status": "pending",
             "attempts": 0,
-            "nextAttemptAt": values["updatedAt"],
+            "nextAttemptAt": not_before or values["updatedAt"],
             "claimedAt": None,
             "claimedBy": None,
         }
@@ -359,6 +363,7 @@ async def fail(
     dead_threshold: int,
     project: str | None = None,
     revive_backoff_sec: float = 3600.0,
+    not_before: str | None = None,
 ) -> bool:
     """Record a processing failure: attempts++, then either dead-letter or schedule a retry.
 
@@ -367,7 +372,8 @@ async def fail(
     *revive_backoff_sec* times 2 to the power of the earlier revives, at most one day. Otherwise
     it becomes ``failed`` with ``nextAttemptAt = now + min(backoff_base * 2**attempts,
     backoff_max)`` (exponential backoff). ``lastError`` stores *error_type* — the exception TYPE
-    name only, never a raw message (no credential surface). The read and the write use SEPARATE
+    name only, never a raw message (no credential surface). The retry, or the revive chance, does not
+    come before *not_before*. The read and the write use SEPARATE
     short transactions (never a read snapshot held across the write) so the write is a fresh
     single UPDATE — robust under SQLite single-writer contention as well as Postgres.
 
@@ -409,12 +415,11 @@ async def fail(
         values["status"] = "dead"
         values["nextAttemptAt"] = None
         values["deadAt"] = values["updatedAt"]
-        values["reviveNotBefore"] = clock.iso_after_seconds(delay)
+        values["reviveNotBefore"] = max(clock.iso_after_seconds(delay), not_before or "")
     else:
         values["status"] = "failed"
-        values["nextAttemptAt"] = clock.iso_after_seconds(
-            min(backoff_base * (2**attempts), backoff_max)
-        )
+        backoff = clock.iso_after_seconds(min(backoff_base * (2**attempts), backoff_max))
+        values["nextAttemptAt"] = max(backoff, not_before or "")
     if project is not None:
         values["project"] = project
     async with sm() as session:
@@ -492,7 +497,10 @@ async def release(
     if reason != "cancelled":
         values["lastDeferReason"] = reason
         values["lastDeferAt"] = clock.now_iso()
-        values["lastDeferError"] = error_type
+        # The mark of a reclaimed job holds until a run of the job ends.
+        values["lastDeferError"] = case(
+            (ConsolidationJob.lastDeferError == RECLAIMED, RECLAIMED), else_=error_type
+        )
         same_streak = PAID_DEFER_REASONS if reason in PAID_DEFER_REASONS else (reason,)
         values["deferrals"] = case(
             (ConsolidationJob.lastDeferReason.in_(same_streak), ConsolidationJob.deferrals + 1),
@@ -585,6 +593,8 @@ async def reclaim_stale_claimed(
 
     An orphan is NOT a failure: ``attempts`` is left UNTOUCHED (unlike ``fail()``), so
     reclaiming never nudges a session toward the dead-letter threshold for an infra event.
+    The row gets ``RECLAIMED`` in ``lastDeferError``. The next claim returns it. A deferral keeps
+    it, and the end of a run removes it.
     A SEPARATE statement from ``claim_batch``'s atomic claim — this never touches a
     ``pending``/``done``/``failed``/``dead`` row.
 
@@ -619,7 +629,13 @@ async def reclaim_stale_claimed(
         result = await session.execute(
             update(ConsolidationJob)
             .where(ConsolidationJob.id.in_(job_ids), stale)
-            .values(status="pending", claimedAt=None, claimedBy=None, updatedAt=now_iso)
+            .values(
+                status="pending",
+                claimedAt=None,
+                claimedBy=None,
+                lastDeferError=RECLAIMED,
+                updatedAt=now_iso,
+            )
         )
         await delete_unclaimed_progress(session, job_ids)
         await session.commit()

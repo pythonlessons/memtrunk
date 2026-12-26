@@ -1489,7 +1489,7 @@ class ApiSummarizer:
         fixed deadline big enough for it is also big enough to let a wedged item squat a
         concurrency slot. Reporting the fast path too is not symmetry for its own sake — a
         normal-size session emits NO chunk units, and would look stalled without it."""
-        from .digest_split import reporting  # noqa: PLC0415
+        from .digest_split import reporting, stop_error  # noqa: PLC0415
         observation_date = _observation_date(turns)
         chunks = pack_digest_chunks(turns)
         if len(chunks) <= 1:
@@ -1499,7 +1499,7 @@ class ApiSummarizer:
                 )
             await _report_progress(progress, "digest")
             return digest
-        sem = asyncio.Semaphore(_DIGEST_CHUNK_CONCURRENCY)
+        sem, errors = asyncio.Semaphore(_DIGEST_CHUNK_CONCURRENCY), []
 
         async def _digest_guarded(
             chunk: list[dict[str, Any]],
@@ -1533,6 +1533,7 @@ class ApiSummarizer:
                     )
                     result = None, True
                 except Exception as exc:  # noqa: BLE001 — transient/unknown: skip this chunk
+                    errors.append(exc)
                     logger.warn(
                         f"[memory] chunk digest failed, skipping chunk: {type(exc).__name__}"
                     )
@@ -1549,6 +1550,8 @@ class ApiSummarizer:
         results = await asyncio.gather(*(_digest_guarded(chunk) for chunk in chunks))
         digests = [d for d, _unavailable in results if d is not None]
         if not digests:
+            if stop := stop_error(errors):
+                raise stop
             # Every chunk failed. Raise the MORE SPECIFIC SummarizerUnavailableError only
             # when EVERY failure was gateway-class — a mix of a real failure and a
             # rate-limited one must not get consolidation.py's free-retry treatment.

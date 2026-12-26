@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 
 from memtrunk_memory.ingestion import summarizer
+from memtrunk_memory.ingestion.spend_meter import current_spend_meter
 from memtrunk_memory.ingestion.summarizer import ApiSummarizer, SummarizerTransientError
 
 MARK = re.compile(r"claim-(\d+)")
@@ -102,6 +103,9 @@ class StandIn:
         self, client: Any, base: str, key: str, model: str, system: str, prompt: str,
         max_tokens: int, *args: Any, **kwargs: Any
     ) -> tuple[str, bool]:  # fmt: skip
+        # A real request counts on the spend meter of its caller.
+        if (meter := current_spend_meter()) is not None:
+            meter.begin_attempt()
         request = Request(system, prompt, max_tokens)
         self.requests.append(request)
         self.events.append("request")
