@@ -21,6 +21,8 @@ The run time check of the memory tests compares two sides that do the same work.
 - `memory/tests/test_text_scrub_shapes.py`
 - `CHANGELOG.md`
 
+`memory/tests/test_content_filters.py` is over 800 lines. It keeps the line count of `develop`.
+
 **The red CI run.** The first CI run of the pull request was on `e4c5c7c`. One case failed on Python 3.12, `test_the_scaling_guard_passes_for_a_linear_scrub_even_when_it_is_fast`. `str.upper` took 0.0178 s for 4 runs at size 12,800,000 and 0.0375 s for one run at size 51,200,000, so the ratio was 2.11. Python 3.13 and 3.14 passed.
 
 **Measurement on Linux.** A `python:3.12` container, aarch64, glibc 2.41, on a loaded host. Page faults are the minor faults of the thread. Time is the median CPU time.
