@@ -478,35 +478,21 @@ async def entity_subgraph(
             MemoryRelation.targetEntityId.in_(in_project),
         ]
     async with sm() as session:
-        center = await session.scalar(select(MemoryEntity).where(*center_where))
+        matches = select(MemoryEntity).where(*center_where).order_by(MemoryEntity.id)
+        center = await session.scalar(matches)
         if center is None:
             return {"nodes": [], "edges": []}
-        edges = (
-            (
-                await session.execute(
-                    select(MemoryRelation)
-                    .where(
-                        *edge_where,
-                        or_(
-                            MemoryRelation.sourceEntityId == center.id,
-                            MemoryRelation.targetEntityId == center.id,
-                        ),
-                    )
-                    .limit(limit)
-                )
-            )
-            .scalars()
-            .all()
+        touches = or_(
+            MemoryRelation.sourceEntityId == center.id, MemoryRelation.targetEntityId == center.id
         )
+        linked = select(MemoryRelation).where(*edge_where, touches)
+        edges = (await session.scalars(linked.order_by(MemoryRelation.id).limit(limit))).all()
         neighbor_ids = {center.id}
         for e in edges:
             neighbor_ids.add(e.sourceEntityId)
             neighbor_ids.add(e.targetEntityId)
-        nodes = (
-            await session.scalars(
-                select(MemoryEntity).where(MemoryEntity.id.in_(list(neighbor_ids)))
-            )
-        ).all()
+        named = select(MemoryEntity).where(MemoryEntity.id.in_(list(neighbor_ids)))
+        nodes = (await session.scalars(named.order_by(MemoryEntity.id))).all()
     return {
         "centerId": center.id,
         "nodes": [

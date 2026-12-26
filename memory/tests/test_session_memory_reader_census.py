@@ -313,7 +313,7 @@ CLASSIFIED: dict[str, dict[str, tuple[str, ...]]] = {
     },
     f"{REPOS}retention_skip.py": {
         "_no_digest_left": _VECTORS,
-        "_before_active_days": _VECTORS,
+        "_waiting": _VECTORS,
         "_read_scope_starts": _VECTORS,
     },
     f"{REPOS}parked_turns.py": {

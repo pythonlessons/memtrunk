@@ -941,8 +941,8 @@ old:
 With consolidation on, the sweep deletes a turn only after a digest covers it. So an old turn is
 skipped only when no digest reads it, or when a digest covers it. No digest reads a turn with no
 session id, a turn of untrusted origin, a turn of a subagent or the text of a client program. The
-worker finds such a text by its first words. A text behind an injected block, such as a
-`<system-reminder>`, or behind a no-break space can still get its row again. A digest covers a turn
+worker finds such a text by the same rule as the digest. So an injected block, such as a
+`<system-reminder>`, or a no-break space before the text does not hide it. A digest covers a turn
 when it belongs to the same session and project and is as new as the turn. For a turn with no
 project, a digest of any project of the session counts. A late turn that is older than such a digest
 counts as covered, also when no digest read it.

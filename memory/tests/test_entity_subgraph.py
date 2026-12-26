@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
-from sqlalchemy.ext.asyncio import AsyncSession
+from collections.abc import Iterator
+from contextlib import contextmanager
+from typing import Any
+
+from sqlalchemy import event
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from memtrunk_memory.repositories.stats import entity_subgraph
 from memtrunk_memory.shared.models import MemoryEntity, MemoryRelation
@@ -38,6 +43,22 @@ def _relation(source: MemoryEntity, target: MemoryEntity, user_id: str = "u1") -
 async def _seed(session: AsyncSession, *entities: MemoryEntity) -> None:
     session.add_all(entities)
     await session.flush()
+
+
+@contextmanager
+def _reversed_scans(engine: AsyncEngine) -> Iterator[None]:
+    """SQLite reads each statement without ORDER BY in the reverse order."""
+
+    def reverse(connection: Any, *_args: Any) -> None:
+        cursor = connection.cursor()
+        cursor.execute("PRAGMA reverse_unordered_selects = ON")
+        cursor.close()
+
+    event.listen(engine.sync_engine, "checkout", reverse)
+    try:
+        yield
+    finally:
+        event.remove(engine.sync_engine, "checkout", reverse)
 
 
 async def test_center_id_matches_the_entity_the_edges_hang_off(db_engine):
@@ -79,3 +100,30 @@ async def test_missing_center_has_no_center_id(db_engine):
     graph = await entity_subgraph(get_memory_sessionmaker(), user_id="u1", entity_name="nope")
 
     assert graph == {"nodes": [], "edges": []}
+
+
+async def test_two_equal_reads_return_the_same_graph_above_the_limit(db_engine):
+    sm = get_memory_sessionmaker()
+    async with sm() as session:
+        # "tool" goes in first. The index on the name and the type then reads against the id order.
+        center, namesake = _entity("Redis", "tool"), _entity("Redis", "concept")
+        others = [_entity(f"service-{n}") for n in range(4)]
+        await _seed(session, center, namesake, *others)
+        relations = [_relation(center, other) for other in others[:2]]
+        relations += [_relation(other, center) for other in others[2:]]
+        for relation in relations:
+            session.add(relation)
+            await session.flush()
+        await session.commit()
+
+    async def read() -> dict:
+        return await entity_subgraph(sm, user_id="u1", entity_name="redis", limit=3)
+
+    first = await read()
+    with _reversed_scans(db_engine):
+        second = await read()
+
+    assert first == second
+    assert first["centerId"] == center.id
+    assert [e["id"] for e in first["edges"]] == [r.id for r in relations[:3]]
+    assert [n["id"] for n in first["nodes"]] == [center.id, *(other.id for other in others[:3])]
