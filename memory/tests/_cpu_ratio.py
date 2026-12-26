@@ -19,7 +19,7 @@ the linear part.
 
 Work that costs more for each character at a larger size, for example a copy of many megabytes,
 can fail. So a str input does not grow past ``MAX_SMALL_LENGTH`` characters. At that length a
-run calls the work more than one time.
+run can call the work more than one time.
 """
 
 from __future__ import annotations
@@ -120,9 +120,9 @@ def measure(
     scan that is quadratic in a rare part of the input can still pass. Set it only where
     quadratic work on that input cannot be that fast, and say why at the call.
 
-    Without that early end, *size* grows until a small run takes *wanted* CPU seconds. Both sides
-    then get the same number of calls in a run. A large run of ``HANG_CEILING_SEC`` ends the
-    rounds and fails the check."""
+    Without that early end, *size* grows until a small run takes *wanted* CPU seconds. A str input
+    stops at the upper size, and a run then makes more calls. Both sides then get the same number
+    of calls in a run. A large run of ``HANG_CEILING_SEC`` ends the rounds and fails the check."""
     if fast_is_linear and size >= FAST_MIN_SIZE:
         run = partial(work, build(size * SCALE))
         if (spent := _cpu_seconds(run)) < FLOOR_SEC or (spent := _cpu_seconds(run)) < FLOOR_SEC:

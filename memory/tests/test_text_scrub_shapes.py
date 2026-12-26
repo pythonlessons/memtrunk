@@ -660,14 +660,13 @@ def test_adversarial_input_scales_linearly(build: Builder, count: int) -> None:
 
 
 def _scrub_and_search_from(trigger: str) -> Callable[[str], object]:
-    """The real scrub, plus one search of the rest of the text for each second *trigger*."""
+    """The real scrub, plus one search of the rest of the text for each *trigger*."""
     pattern = re.compile(re.escape(trigger))
 
     def scrub(text: str) -> None:
         scrub_for_storage(text)
-        for index, match in enumerate(pattern.finditer(text)):
-            if not index % 2:
-                text.find("\x00", match.end())
+        for match in pattern.finditer(text):
+            text.find("\x00", match.end())
 
     return scrub
 
