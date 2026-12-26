@@ -10,6 +10,11 @@ Self-hosted long-term memory for coding agents. Two services: `memory/` (package
   `python -m mypy memtrunk_memory ../memtrunk_launcher`,
   `MEMTRUNK_MEMORY_EXTENSIONS=off python -m pytest -n auto --dist=worksteal -p no:cacheprovider -q`.
 - In `embedder/`: `ruff check embedder_service`, `python -m pytest -q`.
+- Before each push, add new files to git. Then run the guard in `embedder/`:
+  `python -m pytest -q tests/test_public_surface_hygiene.py`. Do this also for a push that carries only a
+  plan or a report. The guard checks the tracked files of the whole repository, `plans/` files included.
+  An untracked file passes. The targeted test selection does not add this test for a plan, report or doc
+  change.
 
 ## Git workflow
 

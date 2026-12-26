@@ -52,7 +52,7 @@ def _loading() -> dict[str, Any]:
 
 
 def _disabled() -> dict[str, Any]:
-    return _health(status="unhealthy", embedderState="disabled")
+    return _health(status="disabled", embedderState="disabled")
 
 
 @pytest.mark.parametrize(
@@ -176,15 +176,15 @@ async def test_an_alert_outside_a_load_does_not_name_a_load(
 
 @respx.mock
 async def test_a_disabled_embedder_never_alerts(probe, clock) -> None:
-    """The real probe reports a disabled embedder as unhealthy, so the sampler counts nothing."""
+    """The real probe reports a disabled embedder as disabled, so the sampler counts nothing."""
     body = BODY | {"embedder": False, "embedderState": "disabled"}
     respx.get(f"{URL}/healthz").mock(return_value=Response(200, json=body))
     disabled = await probe_embedder_health(URL, "tok")
-    assert disabled["status"] == "unhealthy"
+    assert disabled["status"] == "disabled"
     await _tick(probe, disabled, times=LOAD_LIMIT + 1)
     assert await _events() == []
     row = await _row()
-    assert (row.status, row.consecutiveFailures, row.lastAlertBucket) == ("unhealthy", 0, None)
+    assert (row.status, row.consecutiveFailures, row.lastAlertBucket) == ("disabled", 0, None)
 
 
 async def test_a_failed_probe_after_disabled_samples_alerts_at_the_knob_value(probe, clock) -> None:

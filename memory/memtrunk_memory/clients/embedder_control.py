@@ -32,19 +32,27 @@ def _no_answer(status: str, last_error: str | None) -> dict[str, Any]:
     }
 
 
+def _of_type(body: dict[str, Any], key: str, kind: type) -> Any:
+    """The value of *key* only when its JSON type is *kind*, else None. A bool is not an int."""
+    return value if type(value := body.get(key)) is kind else None
+
+
 async def probe_embedder_health(url: str | None = None, token: str | None = None) -> dict[str, Any]:
     """Probe an embedder's /healthz endpoint. Never raises — a network/HTTP failure, or an
     answer that is not a JSON object, reports status "unhealthy" with the error in lastError.
-    embedderState is the model load state as the embedder sends it, or None when there is none.
+
+    A field with a wrong JSON type reads as if the embedder did not send it. model, rerankerModel,
+    version and embedderState (the model load state) are a string, else None. dim is an integer
+    that is not a bool, else None. rerankerEnabled is a bool, else None. reranker is True only for
+    JSON true.
+
+    status is "ok" only when the embedder field is JSON true. Else it is "disabled" when
+    embedderState is "disabled". Else it is "unhealthy". status is also "disabled", with no
+    embedderState, when there is no URL to probe.
 
     *url*/*token* default to the EFFECTIVE embedder (admin setting
-    first, env fallback) when omitted, preserving every existing zero-arg call
-    site unchanged: the Memory page "Test connection" button
-    and the gateway's background health sampler, both of
-    which still probe only the single effective endpoint. Pass both explicitly to
-    probe a SPECIFIC configured endpoint instead — this module's own
-    validate_embedder_dim() loop below does, and a future per-endpoint sampler/
-    test-connection route will too.
+    first, env fallback) when omitted. The connection test, the health sampler and
+    the dimension checks pass both, to probe one specific endpoint.
 
     NEVER put the auth token in lastError or any log: it is only ever sent as a
     header value, never interpolated into a message, so an httpx exception string
@@ -71,25 +79,30 @@ async def probe_embedder_health(url: str | None = None, token: str | None = None
         return _no_answer("unhealthy", "the /healthz answer is not a JSON object")
     # Feed the cached model identity from the probe too, so recall's
     # drift filter + display have a value even before the first /embed of a process.
-    if isinstance(body.get("model"), str):
-        _set_effective_model(body["model"])
+    if (model := _of_type(body, "model", str)) is not None:
+        _set_effective_model(model)
+    state = _of_type(body, "embedderState", str)
+    if body.get("embedder") is True:
+        status = "ok"
+    else:
+        status = "disabled" if state == "disabled" else "unhealthy"
     return {
-        "status": "ok" if body.get("embedder") else "unhealthy",
+        "status": status,
         "latencyMs": round((time.perf_counter() - start) * 1000, 1),
-        "model": body.get("model"),
-        "dim": body.get("dim"),
-        "reranker": bool(body.get("reranker")),
+        "model": model,
+        "dim": _of_type(body, "dim", int),
+        "reranker": body.get("reranker") is True,
         # The embedder reports which reranker model actually
         # loaded (which cascade tier won) — the gateway displays it from here
         # rather than local config, which it no longer carries. None-tolerant: an
         # older embedder that omits the field yields None everywhere.
-        "rerankerModel": body.get("rerankerModel"),
+        "rerankerModel": _of_type(body, "rerankerModel", str),
         # Whether the embedder's effective provider is not "none". None when an older
         # embedder omits the field, so a caller can tell "off" from "unknown".
-        "rerankerEnabled": body.get("rerankerEnabled"),
-        "version": body.get("version"),
+        "rerankerEnabled": _of_type(body, "rerankerEnabled", bool),
+        "version": _of_type(body, "version", str),
         "lastError": None,
-        "embedderState": body.get("embedderState"),
+        "embedderState": state,
     }
 
 
