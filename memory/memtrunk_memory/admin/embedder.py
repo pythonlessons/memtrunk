@@ -16,6 +16,11 @@ from .envelope import AdminCall, AdminResult, AdminStream, MemoryActor
 # 60s read timeout is 4x the embedder's 15s SSE keepalive, bounding idle stalls without
 # dropping healthy streams.
 _LOGS_STREAM_TIMEOUT = httpx.Timeout(connect=5.0, read=60.0, write=10.0, pool=5.0)
+_DISABLED_ERROR = (
+    "the embedder is disabled because its embedding provider is none "
+    "(embedder env MEMORY_EMBEDDING_PROVIDER)"
+)
+_NO_URL_ERROR = "no embedder URL configured (in-process mode)"
 
 
 async def probe_connection(actor: MemoryActor, call: AdminCall) -> AdminResult:
@@ -23,7 +28,9 @@ async def probe_connection(actor: MemoryActor, call: AdminCall) -> AdminResult:
     console has always received. Never raises on an unreachable embedder: the payload carries the failure."""
     health = await probe_embedder_health(call.body["url"], call.body["authToken"])
     if health["status"] == "disabled":
-        return AdminResult({"ok": False, "error": "no embedder URL configured (in-process mode)"})
+        # A missing URL gives the same status, with no load state.
+        error = _DISABLED_ERROR if health.get("embedderState") == "disabled" else _NO_URL_ERROR
+        return AdminResult({"ok": False, "error": error})
     if health["lastError"] is not None:
         return AdminResult({"ok": False, "error": health["lastError"]})
     return AdminResult(

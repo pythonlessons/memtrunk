@@ -93,7 +93,7 @@ class RemoteReranker(_RemoteModelClient):
 # --- N-endpoint weighted-concurrent routing --------------------------------------
 #
 # Health-preference cache: which configured endpoint(s) the health sampler
-# most recently probed as unhealthy, so the router can EXCLUDE a known-down
+# most recently probed as unhealthy or disabled, so the router can EXCLUDE such a
 # candidate from the weighted draw entirely instead of drawing it cold. Absent/
 # never-probed data fails open to "believed healthy" — a fresh candidate is always
 # worth including. TTL-gated (cadence: EMBEDDER_HEALTH_SAMPLE_INTERVAL_SEC, the same
@@ -147,9 +147,8 @@ def _refresh_health_cache_if_stale() -> None:
     for model discovery and pool burn rate) — refreshes _health_cache at most once per
     EMBEDDER_HEALTH_SAMPLE_INTERVAL_SEC, regardless of call volume. Not role-gated like
     those two precedents: they skip entirely on role=all/jobs because THEIR cache is
-    already kept warm in-process by a same-role periodic writer; this cache has no
-    such writer yet (the health sampler probes only the effective endpoint, not every
-    configured one) — every role reads through on the same TTL until it does.
+    already kept warm in-process by a same-role periodic writer. This cache has no
+    in-process writer, so every role reads through on the same TTL.
     Fails open on any error: the previous (possibly stale or still-empty) cache is
     left untouched, never raised.
     """
@@ -173,11 +172,11 @@ def reset_health_cache() -> None:
 
 
 def _endpoint_believed_healthy(url: str) -> bool:
-    """True unless *url*'s cached health snapshot says "unhealthy" — an unknown or
-    never-probed url defaults to healthy (fail-open bias toward including a
+    """True unless *url*'s cached health snapshot says "unhealthy" or "disabled" — an unknown
+    or never-probed url defaults to healthy (fail-open bias toward including a
     fresh candidate in the routing pool)."""
     _refresh_health_cache_if_stale()
-    return _health_cache.get(url) != "unhealthy"
+    return _health_cache.get(url) not in ("unhealthy", "disabled")
 
 
 def _healthy_candidate_indices(endpoints: list[EmbedderEndpointConfig]) -> list[int]:

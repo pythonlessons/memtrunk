@@ -186,9 +186,9 @@ class DenseState:
 
 def dense_state() -> DenseState:
     """Whether the embedder can serve now. It loads no model, downloads nothing and sends no
-    request. A remote embedder counts as live unless its cached health probe says unhealthy, so the
-    answer can be one probe interval old. It reads that cache with ``asyncio.run``, so call it
-    off the event loop."""
+    request. A remote embedder counts as live unless its cached probe says unhealthy or disabled,
+    so the answer can be one probe interval old. It reads that cache with ``asyncio.run``, so call
+    it off the event loop."""
     provider = effective_embedder_provider()
     embedder = get_embedder()
     model = current_embedder_model()
@@ -222,7 +222,7 @@ def dense_state() -> DenseState:
         for endpoint in embedder_endpoints.effective_embedder_endpoints()
     ):
         return state(
-            "the embedder failed its last health probe",
+            "the embedder is disabled or failed its last health probe",
             "Check the embedder and MEMORY_EMBEDDER_URL.",
         )
     return state()

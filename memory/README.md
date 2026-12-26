@@ -1675,8 +1675,12 @@ warning: Recall is lexical only: the embedding model is not in the cache. Run: m
     copied in and never checked has no stamp, so it is not live either. `memtrunk model fetch`
     checks every file, names the one that fails and writes the stamp. A first successful model
     load writes it too. The process must also not have dropped the model.
-  - For `remote`, the last cached health probe must not say unhealthy. `fake` is always live and
-    `none` never is.
+  - For `remote`, the last cached health probe must not say `unhealthy` or `disabled`. `fake` is
+    always live and `none` never is.
+  - A remote embedder with the provider `none` (embedder env `MEMORY_EMBEDDING_PROVIDER`) is a
+    disabled embedder. Its health probe says `disabled`, not `unhealthy`, and it raises no outage
+    alert. The connection test fails and says that the embedder is disabled. An embedder older than
+    1.13.0 does not report this state, so it shows as `unhealthy`.
 - `consolidationEnabled`, `summarizerProtocol` and `summarizerHost` tell whether the engine writes
   digests and where it sends the turns. The host is the host name only. The output never shows a
   key, a port, a path or a query. When the spend cap pauses consolidation, `consolidationEnabled`
