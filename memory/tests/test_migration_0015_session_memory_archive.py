@@ -99,7 +99,8 @@ def test_upgrade_creates_the_table_its_four_indexes_then_the_external_storage() 
 def test_the_migration_table_matches_the_model_columns_and_nullability() -> None:
     table, model = _built_table(), SessionMemoryArchive.__table__
     assert table.name == model.name
-    assert set(table.c.keys()) == set(model.c.keys())
+    # 0027_placed_project adds its column later.
+    assert set(table.c.keys()) == set(model.c.keys()) - {"placedProject"}
     for column in table.c:
         assert column.nullable == model.c[column.name].nullable, column.name
         assert type(column.type) is type(model.c[column.name].type), column.name

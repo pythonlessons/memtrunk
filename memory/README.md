@@ -591,8 +591,16 @@ digest, the Deep memory switches, the retention and the erase read the place. In
 the day of the turn counts for that place, so it can expire sooner or later than before. An export
 holds no place, so turns that you import again have none.
 
-The stored place is the column `placedProject`. Each install must run the database upgrade, see the
-[upgrade notes](../docs/upgrading.md#upgrade-notes). These limits apply:
+The stored place is the column `placedProject`, so each install must upgrade its database. Do these
+steps in this order:
+
+1. Stop each process that uses the database. For a local install, also run `memtrunk service stop`.
+2. Run `memtrunk-memory db upgrade` with the new version. For a local install, run
+   `memtrunk db upgrade`. The Docker Compose stack runs it for you.
+3. Start the new version.
+
+Do not run an old and a new process together, because an old process ignores the stored place. These
+limits apply:
 
 - A turn with no project that memory stores after its earlier turn expired takes the place of the
   last turn before it that has one. When no turn has the expired place, it goes to an older project.

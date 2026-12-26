@@ -886,7 +886,7 @@ def test_the_archive_revision_creates_the_table_with_its_check_and_indexes(bed) 
         bed,
         "SELECT count(*) FROM information_schema.columns "
         "WHERE table_name = 'session_memory_archive'",
-    ) == [(len(SessionMemoryArchive.__table__.c),)]
+    ) == [(len(SessionMemoryArchive.__table__.c) - 1,)]  # 0027_placed_project adds one later
     assert _fetch(
         bed,
         "SELECT conname FROM pg_constraint "
