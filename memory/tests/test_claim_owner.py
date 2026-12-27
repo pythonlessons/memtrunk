@@ -20,6 +20,7 @@ from sqlalchemy import select, update
 
 from memtrunk_memory import api
 from memtrunk_memory.ingestion import consolidation
+from memtrunk_memory.ingestion.item_progress import _INSTANCE_TAG
 from memtrunk_memory.repositories import consolidation_jobs
 from memtrunk_memory.shared.models import ConsolidationJob
 from memtrunk_memory.shared.platform.clock import iso_after_seconds, now_iso
@@ -77,7 +78,7 @@ async def _claim_of_the_job(sm: Sessionmaker) -> tuple[Any, ...]:
     return job.status, job.claimedBy, job.claimedAt, job.attempts, job.lastDeferReason
 
 
-@pytest.mark.parametrize("tag", ["other", consolidation._INSTANCE_TAG], ids=["other_tag", "same"])
+@pytest.mark.parametrize("tag", ["other", _INSTANCE_TAG], ids=["other_tag", "same"])
 @pytest.mark.parametrize("end", ["cancel", "error"])
 async def test_a_late_end_leaves_the_claim_of_the_next_worker(
     sm, monkeypatch, end: str, tag: str
