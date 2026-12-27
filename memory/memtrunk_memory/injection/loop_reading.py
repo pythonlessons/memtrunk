@@ -62,7 +62,7 @@ from .hop_render import (
     wrap_hop_block,
 )
 from .ledger import append_remote_hop_entry
-from .ledger_erase import RowSources, admit_hop, hop_start, pool_projects, row_projects
+from .ledger_erase import FoundIds, RowSources, admit_hop, hop_start, pool_projects, row_projects
 from .share_check import current_hop_pool
 from .principal_gate import request_agent_policy
 from .report_consent import hop_starts
@@ -559,7 +559,7 @@ def filter_new_rows(rows: list[dict[str, Any]], seen_ids: set[Any]) -> list[dict
     """Keep only *rows* whose id isn't already in *seen_ids*, growing it in place
     with the ids of the rows kept."""
     new_rows = [row for row in rows if row["id"] not in seen_ids]
-    seen_ids.update(row["id"] for row in new_rows)
+    seen_ids.update(FoundIds.of(new_rows))
     return new_rows
 
 
@@ -680,7 +680,7 @@ async def execute_service_hop(req: HopServiceRequest) -> HopServiceResponse:
     surfaced evidence, that evidence is frozen into this process's session ledger exactly as
     an in-process hop would have, keeping the service's ledger replay in step with the caller.
     """
-    seen = set(req.seen_ids)
+    seen = FoundIds(req.seen_ids)
     sources = RowSources(saves=req.ledger is not None)
     rendered = await run_hop(
         get_memory_sessionmaker(),
@@ -719,7 +719,7 @@ async def execute_service_hop(req: HopServiceRequest) -> HopServiceResponse:
             anchor_hash=ledger["anchor_hash"],
             messages_len=ledger["messages_len"],
             text=wrap_hop_block(rendered),
-            new_ids=new_ids,
+            new_ids=seen.only(new_ids),
             sources=sources,
         )
     return HopServiceResponse(rendered=rendered, new_ids=new_ids)
