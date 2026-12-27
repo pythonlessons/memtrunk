@@ -38,6 +38,14 @@ Recall can read it in between.
   4. A second extension cannot add a turn predicate to the hold of the first.
   5. Each new guard has a mutant that makes a test fail.
 
+## Phase 1 outcome
+
+- Review verdict: APPROVED. The two MINOR documentation gaps are fixed.
+- One change to the design. The skip uses `coalesce(predicate, true) IS false`.
+  `predicate IS false` gave wrong PostgreSQL SQL for a negated column, so a NULL would skip the turn.
+- `ingestion/backlog_cursor.py` also changed, in its docstring only.
+- The new tests are in `memory/tests/test_retention_skip_hold.py`.
+
 ## Risks and follow-ups
 
 - An outside extension whose hold keeps rows that do not exist yet must now set the new field.

@@ -259,8 +259,9 @@ class MemoryExtension:
     # None says that the hold keeps only rows that exist. Set the field when the hold can keep a row
     # that does not exist yet, such as each row of one user, or a row by a column that is NULL in a
     # new row. Only the field of the extension whose ``retention_hold`` applies counts. In a
-    # subquery over SessionMemory use an alias, because the backlog query joins that table. A
-    # backlog cursor finds a turn that the predicate starts to cover at its next full search.
+    # subquery over SessionMemory use an alias, because the backlog query joins that table. Without
+    # an alias that query raises, and enrichment selects no turn at all. A backlog cursor finds a
+    # turn that the predicate starts to cover at its next full search.
     retention_hold_turns: Callable[[], ColumnElement[bool]] | None = None
     # Receives the rows that the in-block drop removed from one delivery, after the injection
     # event commits. It runs off the request path and best-effort: core logs an exception from it
