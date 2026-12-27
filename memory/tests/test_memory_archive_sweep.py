@@ -9,7 +9,7 @@ from sqlalchemy import select
 
 from memtrunk_memory.admin.settings_view import memory_settings_view
 from memtrunk_memory.ingestion import enrichment
-from memtrunk_memory.repositories import session_memory, session_memory_archive
+from memtrunk_memory.repositories import capture_inbox, session_memory, session_memory_archive
 from memtrunk_memory.shared import extensions, knob_store, settings_store
 from memtrunk_memory.shared.extensions import MemoryExtension
 from memtrunk_memory.shared.knob_defaults import MEMORY_KNOB_DEFAULTS
@@ -212,6 +212,53 @@ async def test_a_failing_archive_purge_does_not_skip_the_live_sweep_and_still_fa
         await enrichment.run_memory_sweep(get_memory_sessionmaker())
 
     assert await _live() == {"new"}
+
+
+async def test_a_failing_capture_sweep_skips_no_other_sweep_and_still_fails_the_tick(
+    db_engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _configure("calendar-days", **{DAYS: 30})
+    await _seed(_turn("old"), _turn("new", days_ago=0))
+    await _seed_archive(40, 1)
+
+    async def broken(*_args: Any, **_kwargs: Any) -> int:
+        raise ZeroDivisionError
+
+    monkeypatch.setattr(capture_inbox, "delete_old", broken)
+
+    with pytest.raises(ZeroDivisionError):
+        await enrichment.run_memory_sweep(get_memory_sessionmaker())
+
+    assert await _live() == {"new"}
+    assert await _archived_ids() == []
+
+
+async def test_each_failed_sweep_is_logged_by_its_error_type(
+    db_engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The error of the live sweep replaces the two others, so each one is logged where it is
+    caught."""
+    await _configure("calendar-days", **{DAYS: 30})
+    lines: list[str] = []
+    monkeypatch.setattr(enrichment.logger, "warn", lambda line, *_a, **_k: lines.append(line))
+
+    def raising(error: type[Exception]) -> Any:
+        async def broken(*_args: Any, **_kwargs: Any) -> int:
+            raise error("quasarmarker")
+
+        return broken
+
+    monkeypatch.setattr(capture_inbox, "delete_old", raising(ValueError))
+    monkeypatch.setattr(session_memory_archive, "delete_older_than", raising(KeyError))
+    monkeypatch.setattr(enrichment, "_sweep_live_memory", raising(ZeroDivisionError))
+
+    with pytest.raises(ZeroDivisionError):
+        await enrichment.run_memory_sweep(get_memory_sessionmaker())
+
+    assert [line for line in lines if "sweep" in line] == [
+        "[MemoryEnrichment] _sweep_capture_inbox failed: ValueError",
+        "[MemoryEnrichment] _sweep_archive failed: KeyError",
+    ]
 
 
 async def _seed_archive(archived_days_ago: float, memory_id: int) -> None:

@@ -12,6 +12,7 @@ from memtrunk_memory import hooks_cli
 from memtrunk_memory.ingestion import backlog_cursor, enrichment, enrichment_backlog_cache
 from memtrunk_memory.repositories import retention_skip, stats
 from memtrunk_memory.shared.content_filters import is_harness_user_turn
+from memtrunk_memory.shared.models import SessionMemoryArchive
 from memtrunk_memory.shared.platform.logs import logger
 from memtrunk_memory.shared.request_literals import _HARNESS_TURN_LITERALS, _SIDE_REQUEST_LITERALS
 from tests import enrichment_retention_support as aged
@@ -95,12 +96,16 @@ async def test_a_turn_that_no_digest_reads_is_not_made_again(sm, fields: dict[st
 async def test_a_turn_of_a_client_program_does_not_come_again(sm, monkeypatch, mode: str) -> None:
     await aged.settings(mode, digests=True)
     await aged.capture(sm, "a turn of the person", 10)
-    await aged.capture(sm, f"{_HARNESS_TURN_LITERALS[0]} and the rest", 9)
+    # Newer than the turn of the person, so that no digest covers them.
+    for content in (f"{_HARNESS_TURN_LITERALS[0]} and the rest", *aged.CLIENT_FORMS):
+        await aged.capture(sm, content, 9)
     await aged.capture(sm, "new turn", 0, session_id=NEW_SESSION)
-    await _one_cycle(sm, monkeypatch, digests=True)
-    assert await aged.rows(sm) == {"new turn"}
+    await aged.tick(sm)
+    assert "a turn of the person" in await aged.rows(sm)
+    await aged.digest(sm, monkeypatch)
+    await enrichment.run_memory_sweep(sm)
 
-    for _ in range(2):
+    for _ in range(3):
         await aged.tick(sm)
         assert await aged.rows(sm) == {"new turn"}
         await aged.digest(sm, monkeypatch)
@@ -115,6 +120,8 @@ async def test_the_skip_rule_reads_client_text_as_the_digest_does(sm) -> None:
     turns += [(f" \n\t{literals[0]} after white space  ", "user")]
     turns += [(f"I wrote: {literals[0]}", "user"), (literals[0].upper(), "user")]
     turns += [(f"{literals[1]} in a reply", "assistant")]
+    turns += [(f"<system-reminder>note</system-reminder>\n{literals[1]} in an answer", "assistant")]
+    turns += [(content, "user") for content in (*aged.CLIENT_FORMS, *aged.PERSON_FORMS)]
     for content, role in turns:
         await aged.capture(sm, content, 10, role=role)
 
@@ -122,8 +129,100 @@ async def test_the_skip_rule_reads_client_text_as_the_digest_does(sm) -> None:
         pass
 
     read = {content for content, role in turns if not is_harness_user_turn(role, content)}
-    assert len(read) == 3
+    assert len(read) == 6
     assert await aged.rows(sm) == read
+
+
+@pytest.fixture
+def judged(monkeypatch) -> list[str]:
+    """The texts that the skip rule judges, one for each judgement."""
+    texts: list[str] = []
+
+    def judge(role: str, content: str) -> bool:
+        texts.append(content)
+        return is_harness_user_turn(role, content)
+
+    monkeypatch.setattr(retention_skip, "is_harness_user_turn", judge)
+    return texts
+
+
+CLIENT = f"{_HARNESS_TURN_LITERALS[0]} of the client"
+
+
+async def test_the_text_of_a_turn_is_read_once_until_a_sweep(sm, judged) -> None:
+    await aged.settings(digests=True)
+    await aged.capture(sm, CLIENT, 10)
+    await aged.capture(sm, "of the person", 10)
+    await aged.capture(sm, "withheld", 10, originClass="untrusted")
+    await aged.capture(sm, "of the assistant", 10, role="assistant")
+    await aged.capture(sm, "imported", 10, retentionExempt=True)
+    await aged.capture(sm, "new turn", 0)
+    archived = await aged.capture(sm, "archived", 10)
+    async with sm() as session, session.begin():
+        place = {"userId": USER, "role": "user", "tier": "working", "ts": aged.days_ago(10)}
+        row = SessionMemoryArchive(memoryId=1, sessionContentId=archived, **place)
+        row.archivedAt = aged.days_ago(0)
+        session.add(row)
+
+    await aged.tick(sm)
+    await retention_skip.deleted_by_retention(sm)
+    assert sorted(judged) == sorted([CLIENT, "of the person"])
+
+    retention_skip.forget()
+    await retention_skip.deleted_by_retention(sm)
+    assert sorted(judged) == sorted([CLIENT, CLIENT, "of the person"])  # The person has a row.
+
+
+async def test_the_verdicts_past_the_limit_are_read_again(sm, judged, monkeypatch) -> None:
+    monkeypatch.setattr(retention_skip, "_MAX_VERDICTS", 1)
+    monkeypatch.setattr(retention_skip, "_TURNS_PER_STATEMENT", 1)
+    await aged.settings(digests=True)
+    await aged.capture(sm, CLIENT, 10)
+    await aged.capture(sm, f"{CLIENT} again", 10)
+
+    await retention_skip.deleted_by_retention(sm)
+    await retention_skip.deleted_by_retention(sm)
+
+    assert len(judged) == 3
+    assert len(retention_skip._verdicts) == 1
+    await aged.tick(sm)
+    assert await aged.rows(sm) == set()
+
+
+async def test_a_sweep_during_the_read_of_the_texts_keeps_the_verdicts(sm, monkeypatch) -> None:
+    await aged.settings(digests=True)
+    await aged.capture(sm, CLIENT, 10)
+    await retention_skip.deleted_by_retention(sm)
+    await aged.capture(sm, f"{CLIENT} again", 10)
+
+    def swept(role: str, content: str) -> bool:
+        retention_skip.forget()
+        return is_harness_user_turn(role, content)
+
+    monkeypatch.setattr(retention_skip, "is_harness_user_turn", swept)
+    await aged.tick(sm)
+
+    assert await aged.rows(sm) == set()
+
+
+async def test_no_client_text_in_the_inbox_keeps_the_other_conditions(sm) -> None:
+    await aged.settings(digests=True)
+    await aged.capture(sm, "of the person", 10)
+    await aged.capture(sm, "withheld", 10, originClass="untrusted")
+
+    await aged.tick(sm)
+
+    assert await aged.rows(sm) == {"of the person"}
+
+
+async def test_without_consolidation_no_text_is_read(sm, judged) -> None:
+    await aged.settings()
+    await aged.capture(sm, CLIENT, 10)
+
+    await aged.tick(sm)
+
+    assert await aged.rows(sm) == set()
+    assert judged == []
 
 
 async def test_a_newer_turn_that_is_no_digest_covers_nothing(sm) -> None:

@@ -44,16 +44,19 @@ async def _captured(sm: Sessionmaker, project: str | None, ts: str, **fields: An
         return turn.id
 
 
-async def _turns_of_a(sm: Sessionmaker, *, captured_b: bool, anchor: str) -> list[int]:
-    """A turn of A, a captured turn of B with no memory row when *captured_b*, then four turns with
-    no project. The stored turns put them in A, and the captured turn puts them in B."""
+async def _capture_b(sm: Sessionmaker) -> None:
+    """A captured turn of B with no memory row, between the turn of A and the turns with no project
+    of ``_turns_of_a``. It puts them in B."""
+    # Idle, and newer than the retention windows.
+    await _captured(sm, B, iso_after_seconds(-4 * 3600))
+
+
+async def _turns_of_a(sm: Sessionmaker, *, anchor: str) -> list[int]:
+    """A turn of A, then four turns with no project. They belong to A until ``_capture_b``."""
     for project in (A, B):
         await race.allow_deep(sm, project=project)
     read = {"tier": "episodic"} if anchor == "read" else {"tier": "working"}
     await race.add_row(sm, project=A, role="user", ts=OLD, consolidatedAt=OLD, **read)
-    # Idle, and newer than the retention windows.
-    if captured_b:
-        await _captured(sm, B, iso_after_seconds(-4 * 3600))
     return [
         await race.add_row(
             sm,
@@ -84,13 +87,14 @@ async def test_a_delete_inside_the_model_call_stores_nothing_of_the_project(
 ) -> None:
     caplog.set_level(logging.INFO, logger="memtrunk_memory")
     await api.set_memory_settings(settings)
-    loose = await _turns_of_a(sm, captured_b=True, anchor="read")
+    loose = await _turns_of_a(sm, anchor="read")
     if earlier_digest:
         await race.add_row(sm, project=A, ts="2020-01-01T00:00:01.000Z", consolidatedAt=OLD)
     deleted: list[str] = []
 
     async def delete() -> None:
         deleted.append(kind)
+        await _capture_b(sm)
         await race.erase(sm, kind, project=A)
 
     model = race.Model(delete)
@@ -119,12 +123,14 @@ async def test_a_delete_inside_the_model_call_stores_nothing_of_the_project(
 async def test_a_sweep_inside_the_model_call(sm, monkeypatch, captured_b: bool) -> None:
     """The sweep deletes the turn of A and stores the place of each later turn. A place that is
     still A keeps the paid digest."""
-    loose = await _turns_of_a(sm, captured_b=captured_b, anchor="withheld")
+    loose = await _turns_of_a(sm, anchor="withheld")
     await parked.settings()
     await api.set_memory_settings({"memoryConsolidationEnabled": True})
     swept: list[int] = []
 
     async def sweep() -> None:
+        if captured_b:
+            await _capture_b(sm)
         swept.append(await enrichment.run_memory_sweep(sm))
 
     model = race.Model(sweep)
@@ -144,7 +150,7 @@ async def test_a_sweep_inside_the_model_call(sm, monkeypatch, captured_b: bool) 
 
 
 async def test_a_second_digest_call_is_not_made_after_the_place_changed(sm) -> None:
-    await _turns_of_a(sm, captured_b=True, anchor="read")
+    loose = await _turns_of_a(sm, anchor="read")
     turns = await project_run._load_turns(
         sm, user_id=USER, session_id=ERASED, project=A, limit=None
     )
@@ -158,8 +164,12 @@ async def test_a_second_digest_call_is_not_made_after_the_place_changed(sm) -> N
     }
     assert len(turns) == 4 and await early_digest.may_call_again(sm, **values)
 
+    await _capture_b(sm)
     await race.erase(sm, "project", project=A)
 
+    # The erase keeps the turns of B, and it stores B on them.
+    kept = [(row.id, row.project, row.placedProject) for row in await _rows(sm)]
+    assert kept == [(row_id, None, B) for row_id in loose]
     with pytest.raises(SourceErasedError):
         await early_digest.may_call_again(sm, **values)
 

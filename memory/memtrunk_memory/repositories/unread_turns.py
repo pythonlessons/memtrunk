@@ -4,9 +4,10 @@ A turn belongs to its own project. A turn with no project is unattributed, and n
 switch names it. It belongs to its stored place (``stored_places``), and with none to the project
 of the nearest earlier turn or digest of its session that has one. So a turn that follows the text
 of one project does not go into the digest of another. A turn with a stored place also places the
-later turns. A turn of a subagent places no other turn, because it can run in another project than
-the session. A turn with no project, no stored place and no such earlier turn belongs to none, so no
-digest reads it.
+later turns. A digest run also places by the archive rows and by the captured turns with no memory
+row (``turn_history``), and it reads none of them. A turn of a subagent places no other turn,
+because it can run in another project than the session. A turn with no project, no stored place and
+no such earlier turn belongs to none, so no digest reads it.
 
 A digest run takes the turns of one project (``ingestion/project_run.py``), and the retention
 sweep expires the turns of one project (``ingestion/parked_expiry.py``). Nothing here returns the
@@ -26,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from ..shared.models import MEMORY_NON_PROMOTABLE_SESSION_KINDS, SessionMemory
+from .turn_history import turn_history
 
 SESSIONS_PER_STATEMENT: Final = 500
 IDS_PER_STATEMENT: Final = 10_000
@@ -172,26 +174,48 @@ def placed_turns(user_id: str, session_ids: Sequence[str], *, history: Any = Non
     )
 
 
+async def digest_turns(session: AsyncSession, user_id: str, session_ids: Sequence[str]) -> Subquery:
+    """``placed_turns`` as a digest run reads it, with the history of ``turn_history``. Only an
+    unread turn with no project and no stored place needs an earlier row. So the history is read
+    only when a session has one. Such a turn can also arrive after that check. The read without the
+    history leaves it out, because the stored rows alone can place it in a wrong project."""
+    unplaced = and_(
+        unread_turns(user_id, session_ids),
+        SessionMemory.project.is_(None),
+        SessionMemory.placedProject.is_(None),
+    )
+    if not await session.scalar(select(exists().where(unplaced))):
+        turns = placed_turns(user_id, session_ids)
+        own = or_(turns.c.project.is_not(None), turns.c.stored.is_not(None))
+        return select(turns).where(own).subquery()
+    history = turn_history(user_id, session_ids, waiting=False)
+    return placed_turns(user_id, session_ids, history=history.c)
+
+
 async def placed_ids(
     session: AsyncSession, *, user_id: str, session_id: str, project: str, limit: int | None
 ) -> list[int]:
     """The ids of the unread turns of the session that belong to *project*, oldest first."""
-    turns = placed_turns(user_id, [session_id])
+    turns = await digest_turns(session, user_id, [session_id])
     stmt = select(turns.c.id).where(turns.c.placed == project)
     return list(await session.scalars(stmt.order_by(turns.c.ts, turns.c.id).limit(limit)))
 
 
 async def loose_places(
-    session: AsyncSession, *, user_id: str, session_ids: Sequence[str]
+    session: AsyncSession, *, user_id: str, session_ids: Sequence[str], stored_only: bool = False
 ) -> list[tuple[int, str, str | None]]:
     """(id, session, project that it belongs to) of each unread turn with no project. A read finds
-    first if there is one, so sessions with none run no pass."""
+    first if there is one, so sessions with none run no pass. With *stored_only* only the rows of
+    ``session_memory`` place, as the claim of an erase needs."""
     places: list[tuple[int, str, str | None]] = []
     for chunk in batched(session_ids, SESSIONS_PER_PASS):
         loose = and_(unread_turns(user_id, chunk), SessionMemory.project.is_(None))
         if not await session.scalar(select(exists().where(loose))):
             continue
-        turns = placed_turns(user_id, chunk)
+        if stored_only:
+            turns = placed_turns(user_id, chunk)
+        else:
+            turns = await digest_turns(session, user_id, chunk)
         stmt = select(turns.c.id, turns.c.session_id, turns.c.placed)
         rows = await session.execute(stmt.where(turns.c.project.is_(None)))
         places += [(row[0], row[1], row[2]) for row in rows]
@@ -205,7 +229,7 @@ async def unread_projects(
     session with no unread turn is absent."""
     projects: dict[str, list[ProjectTurns]] = defaultdict(list)
     for chunk in batched(session_ids, SESSIONS_PER_PASS):
-        turns = placed_turns(user_id, chunk)
+        turns = await digest_turns(session, user_id, chunk)
         oldest = func.min(turns.c.ts)
         stmt = (
             select(

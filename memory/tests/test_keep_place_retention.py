@@ -207,8 +207,8 @@ async def test_a_turn_that_the_same_batch_deletes_keeps_the_place_in_its_copies(
 
 
 async def test_a_captured_turn_that_no_digest_sees_gives_the_place(sm) -> None:
-    """A captured turn of B with no memory row follows the turn of A. A digest places by the
-    stored turns, so it puts the turn with no project in A until the sweep stores B on it."""
+    """A captured turn of B with no memory row follows the turn of A. The turn with no project
+    belongs to B, and the sweep that deletes the turn of A stores B on it."""
     async with sm() as session, session.begin():
         session.add(
             capture_turn(
@@ -217,7 +217,7 @@ async def test_a_captured_turn_that_no_digest_sees_gives_the_place(sm) -> None:
         )
     await _expiring(sm, ts=DAY_1)
     loose = await _follower(sm, ts="2999-01-02T00:00:00.000Z")
-    assert await _digest_reads(sm, A) == [loose]
+    assert (await _digest_reads(sm, A), await _digest_reads(sm, B)) == ([], [loose])
     await parked.settings()
 
     assert await parked.sweep(sm) == 1
@@ -404,6 +404,7 @@ async def test_a_batch_leaves_out_only_the_rows_of_a_user_whose_erase_runs(
 async def test_a_batch_with_no_such_turn_runs_one_more_statement(
     sm, monkeypatch, statements, loose_in: str
 ) -> None:
+    """SQLite takes no lock for the batch, so only the read of the sessions is more."""
     doomed: dict[str, Any] = {}
     if loose_in == "another_session":
         await _follower(sm, sessionId="s-loose")
