@@ -233,6 +233,44 @@ async def test_the_vector_backlog_leaves_out_an_off_user(auth: str, waiting: int
     assert backlog["nullEmbedding"] == waiting
 
 
+async def _failed(user_id: str, *, attempts: int) -> None:
+    """Give the rows of *user_id* that many failed embeddings and a backoff window after _TS."""
+    async with get_memory_sessionmaker()() as session, session.begin():
+        await session.execute(
+            update(SessionMemory)
+            .where(SessionMemory.userId == user_id)
+            .values(embedAttempts=attempts, embedNextAttemptAt="2026-08-18T01:00:00.000Z")
+        )
+
+
+@pytest.mark.parametrize(("auth", "withheld"), [("true", 1), ("false", 2)])
+async def test_the_quarantine_count_leaves_out_an_off_user(auth: str, withheld: int, monkeypatch):
+    await _person("off", memorySelfEnabled=False)
+    await _memories("off", "on")
+    await _failed("off", attempts=1)
+    await _failed("on", attempts=1)
+    monkeypatch.setenv("AUTH_ENABLED", auth)
+    reset_settings_caches()
+
+    backlog = await stats.embed_backlog(get_memory_sessionmaker(), now=_TS)
+
+    assert backlog["quarantined"] == withheld
+
+
+@pytest.mark.parametrize(("auth", "highest"), [("true", 2), ("false", 7)])
+async def test_the_attempts_maximum_leaves_out_an_off_user(auth: str, highest: int, monkeypatch):
+    await _person("off", memorySelfEnabled=False)
+    await _memories("off", "on")
+    await _failed("off", attempts=7)
+    await _failed("on", attempts=2)
+    monkeypatch.setenv("AUTH_ENABLED", auth)
+    reset_settings_caches()
+
+    backlog = await stats.embed_backlog(get_memory_sessionmaker())
+
+    assert backlog["maxAttempts"] == highest
+
+
 async def _stored() -> list[tuple[str, str | None, int, str | None]]:
     """(userId, embeddingModel, embedAttempts, embedLastError) of each memory row, by id."""
     async with get_memory_sessionmaker()() as session:

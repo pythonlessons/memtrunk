@@ -249,32 +249,32 @@ async def embed_backlog(
     window withholds now and the highest attempts count. That count is a severity signal with no cap,
     as the backoff has no dead-letter ceiling. The values are worker state, not user data, with the
     scope of ``enrichment_backlog``. Tests pin time with the keyword-only *now* (ISO string, default
-    ``clock.now_iso()``), as for ``fetch_embedding_stale``. ``nullEmbedding`` leaves out the rows of
-    a user whose memory is off, as the worker does not embed them. The other values still count them.
+    ``clock.now_iso()``), as for ``fetch_embedding_stale``. All three values leave out the rows of a
+    user whose memory is off, as the worker does not embed them.
 
     Each subquery has a PG-only partial index (migration 0001_memory_baseline) on its row predicate,
     so the planner can avoid a full scan at production scale. None of them holds the user. ``content``
     is NOT NULL, so only ``length(content) > 0`` can be false."""
     if now is None:
         now = clock.now_iso()
-    eligible = func.length(SessionMemory.content) > 0
-    memory_on = owner_memory_conditions(SessionMemory.userId)
+    eligible = [func.length(SessionMemory.content) > 0]
+    eligible += owner_memory_conditions(SessionMemory.userId)
     stmt = select(
         select(func.count())
         .select_from(SessionMemory)
-        .where(eligible, SessionMemory.embedding.is_(None), *memory_on)
+        .where(*eligible, SessionMemory.embedding.is_(None))
         .scalar_subquery(),
         select(func.count())
         .select_from(SessionMemory)
         .where(
-            eligible,
+            *eligible,
             SessionMemory.embedNextAttemptAt.is_not(None),
             SessionMemory.embedNextAttemptAt > now,
         )
         .scalar_subquery(),
         select(func.coalesce(func.max(SessionMemory.embedAttempts), 0))
         .select_from(SessionMemory)
-        .where(eligible, SessionMemory.embedAttempts > 0)
+        .where(*eligible, SessionMemory.embedAttempts > 0)
         .scalar_subquery(),
     )
     async with _session_or(sm, session) as session:
