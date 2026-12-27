@@ -68,9 +68,9 @@ from .ingestion.consolidation import (
     _MIN_DIGEST_COST_USD,
     consolidation_work_due,
     llm_summarizer_available_for,
-    release_own_claims,
     run_memory_consolidation_tick,
 )
+from .ingestion.item_progress import claim_run
 from .clients.embedder_client import drop_embedder, get_embedder
 from .clients.embedding_cache import (  # noqa: F401
     embedding_cache_stats,
@@ -1160,10 +1160,8 @@ async def _consolidate_with(
     if not due:
         return
     await _lexical_unless_ready(_CONSOLIDATE_MODEL_SEC)
-    try:
+    async with claim_run(get_memory_sessionmaker()):
         await work()
-    finally:
-        await release_own_claims(get_memory_sessionmaker())
 
 
 async def _consolidate_locally(

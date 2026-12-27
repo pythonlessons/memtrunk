@@ -15,7 +15,7 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from memtrunk_memory.ingestion import consolidation
-from memtrunk_memory.ingestion.item_progress import _ItemProgress
+from memtrunk_memory.ingestion.item_progress import _INSTANCE_TAG, _ItemProgress
 from memtrunk_memory.repositories import consolidation_jobs
 from memtrunk_memory.shared.models import (
     ConsolidationJob,
@@ -430,7 +430,7 @@ async def a_worker_that_lost_its_claim_stores_nothing(
         cutoffs = {"claim_cutoff_iso": later, "heartbeat_cutoff_iso": later}
         assert await consolidation_jobs.reclaim_stale_claimed(sm, later, **cutoffs) == 1
         # Two ticks of one process share the tag, so only ``claimedAt`` differs.
-        await _claim(sm, later, consolidation._INSTANCE_TAG)
+        await _claim(sm, later, _INSTANCE_TAG)
         claims.extend((first, await _row(sm, job_id)))
 
     model = Model(take_the_claim)

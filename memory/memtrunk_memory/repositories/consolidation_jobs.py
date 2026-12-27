@@ -540,7 +540,7 @@ def _stale_claimed_predicate(
     necessarily postdates that claim's ``claimedAt``.
 
     ``claimedBy`` is deliberately NOT part of the correlation. On both tables it records which
-    instance tag held the claim, and it cannot carry the guarantee here, since the same instance tag
+    owner held the claim, and it cannot carry the guarantee here, since the same owner
     can re-claim the same job and would then match its own leftover row. Adding it would also make
     the whole heartbeat mechanism degrade SILENTLY to the legacy leg if a writer ever passed a tag
     spelled differently from the one ``claim_batch`` stamped; the timestamp correlation cannot fail
