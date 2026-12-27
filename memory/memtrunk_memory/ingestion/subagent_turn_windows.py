@@ -1,7 +1,12 @@
-"""The turn filter and the window split of the subagent turn facts stage."""
+"""The turn filter and the window split of the subagent turn facts stage.
+
+Both are lazy, so ``first_windows`` stops the scrub at the last window that the stage keeps. The
+work is CPU work with no I/O, and the stage runs it in a worker thread.
+"""
 
 import re
-from collections.abc import Sequence
+from collections.abc import Iterable, Iterator, Sequence
+from itertools import islice
 from typing import Any, Final
 
 from ..shared.platform.logs import logger
@@ -54,7 +59,11 @@ def assistant_text_turns(rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]
     or text that no digest can use. Each kept turn carries its count of opening grammar tags in
     ``grammarTags``, which ``make_windows`` reads.
     """
-    turns: list[dict[str, Any]] = []
+    return list(_iter_turns(rows))
+
+
+def _iter_turns(rows: Sequence[dict[str, Any]]) -> Iterator[dict[str, Any]]:
+    """The turns of ``assistant_text_turns``, one at a time."""
     for row in rows:
         if row.get("role") != "assistant" or not str(row.get("content") or "").strip():
             continue
@@ -62,8 +71,7 @@ def assistant_text_turns(rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]
         if (tags := len(_GRAMMAR_OPEN_RE.findall(content))) > MAX_TURN_GRAMMAR_TAGS:
             logger.debug(f"[{_LABEL}] turn dropped: {tags} opening grammar tags")
             continue
-        turns.append({**row, "content": content, "grammarTags": tags})
-    return turns
+        yield {**row, "content": content, "grammarTags": tags}
 
 
 def make_windows(turns: Sequence[dict[str, Any]]) -> list[list[dict[str, Any]]]:
@@ -75,19 +83,33 @@ def make_windows(turns: Sequence[dict[str, Any]]) -> list[list[dict[str, Any]]]:
     always inside the budget, because a turn holds at most 50 tags and ``MAX_TURN_CHARS``
     characters.
     """
-    windows: list[list[dict[str, Any]]] = []
+    return list(_iter_windows(turns))
+
+
+def first_windows(rows: Sequence[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    """The first ``MAX_WINDOWS`` windows of ``make_windows(assistant_text_turns(rows))``.
+
+    It reads no row behind the turn that closes the last of these windows. For a close on the scan
+    budget, that is the next kept turn.
+    """
+    return list(islice(_iter_windows(_iter_turns(rows)), MAX_WINDOWS))
+
+
+def _iter_windows(turns: Iterable[dict[str, Any]]) -> Iterator[list[dict[str, Any]]]:
+    """The windows of ``make_windows``, each one as soon as it closes."""
     current: list[dict[str, Any]] = []
     size = tags = 0
     for turn in turns:
         turn_size = len(str(turn.get("content") or ""))
         turn_tags = int(turn.get("grammarTags") or 0)
         if current and (tags + turn_tags) * (size + turn_size) > WINDOW_SCAN_BUDGET:
-            windows.append(current)
+            yield current
             current, size, tags = [], 0, 0
         current.append(turn)
         size += turn_size
         tags += turn_tags
         if len(current) >= WINDOW_TURNS or size >= WINDOW_CHARS or tags >= WINDOW_GRAMMAR_TAGS:
-            windows.append(current)
+            yield current
             current, size, tags = [], 0, 0
-    return [*windows, current] if current else windows
+    if current:
+        yield current

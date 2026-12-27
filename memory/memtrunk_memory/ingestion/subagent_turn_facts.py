@@ -48,6 +48,9 @@ over ``WINDOW_SCAN_BUDGET``. The parser is linear in the text. These bounds are 
 keeps a window cheap if a parser loses that property. The stage starts no new window after
 ``MAX_SECONDS``, and each request stops at the time that is left of that cap.
 
+The turn filter and the window split run in a worker thread, because the scrub is CPU work. They
+stop at the last window that the stage keeps (``MAX_WINDOWS``).
+
 The stage fails open. Nothing it does can fail, retry or remove the report.
 """
 
@@ -89,13 +92,14 @@ from .spend_meter import spend_meter_scope
 from .subagent_turn_windows import (
     MAX_TURN_CHARS as MAX_TURN_CHARS,
     MAX_TURN_GRAMMAR_TAGS as MAX_TURN_GRAMMAR_TAGS,
-    MAX_WINDOWS,
+    MAX_WINDOWS as MAX_WINDOWS,
     WINDOW_CHARS as WINDOW_CHARS,
     WINDOW_GRAMMAR_TAGS as WINDOW_GRAMMAR_TAGS,
     WINDOW_SCAN_BUDGET as WINDOW_SCAN_BUDGET,
     WINDOW_TURNS as WINDOW_TURNS,
-    assistant_text_turns,
-    make_windows,
+    assistant_text_turns as assistant_text_turns,
+    first_windows,
+    make_windows as make_windows,
 )
 from .summarizer import (
     ApiSummarizer,
@@ -452,10 +456,9 @@ async def run_subagent_turn_facts(
         rows = await fetch_assistant_turns_by_ids(
             session, user_id=job.user_id, ids=list(job.turn_ids)
         )
-    if not (turns := assistant_text_turns(rows)):
+    if not (windows := await asyncio.to_thread(first_windows, rows)):
         await _record_skipped(job, sm, mode=mode, arm=arm, prompt_hash=prompt_hash)
         return "no_turns"
-    windows = make_windows(turns)[:MAX_WINDOWS]
     known_facts, shown = await _known_facts_for_digest(
         sm, user_id=job.user_id, turns=windows[0], project=job.project, session_id=job.session_id
     )
