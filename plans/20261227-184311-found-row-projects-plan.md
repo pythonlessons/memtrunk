@@ -55,6 +55,13 @@ The session id list keeps a project key for each found row. When recall is off f
         3. Run the targeted tests, the red controls, ruff and mypy.
         4. Update the README section on recall switches and the changelog.
 
+**Phase outcome**
+
+- Phase 1 review: APPROVED, with two MINOR findings. Both are fixed in a second commit.
+- Files outside the plan list: `memory/memtrunk_memory/injection/loop_context.py`, docstring only.
+- A replaced id set passes later ids to the set that replaced it.
+- Final review of the integrated diff: APPROVED. One MINOR finding about that link needs no fix.
+
 **Open Issues**
 
 None.
