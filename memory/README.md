@@ -694,8 +694,8 @@ pool, can read them. Each call takes the erase lock of the user and the waiting 
 both before it deletes any turn of the project itself. The claim cannot see a deleted turn. So a
 later turn can still move to an older project, and a second run does not repair it. To delete the
 labels of those memories too, call `capture_inbox_delete_by_project`, then
-`delete_memory_labels_for_project`, then `session_memory_delete_by_project`. A host that already
-deleted rows in that transaction can get a deadlock on PostgreSQL. It then runs the whole
+`delete_memory_labels_for_project`, then `session_memory_delete_by_project`. A host that deleted
+rows before the first of these calls can get a deadlock on PostgreSQL. It then runs the whole
 transaction again.
 
 **A cut answer splits its chunk.** A model answer that reaches its output limit is cut. The engine

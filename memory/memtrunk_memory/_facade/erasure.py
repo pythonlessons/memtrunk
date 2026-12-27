@@ -95,9 +95,9 @@ async def session_memory_delete_by_project(
     deletes any turn of the project itself. The claim cannot see a deleted turn. So a later turn can
     still move to an older project, and a second run does not repair it.
 
-    The caller commits. The delete takes the erase lock. So on PostgreSQL a caller that already
-    deleted rows in the transaction can get a deadlock (SQLSTATE 40P01). After a deadlock the caller
-    runs its whole transaction again."""
+    The caller commits. The delete takes the erase lock. So on PostgreSQL a caller that deleted rows
+    in the transaction before the first of these calls can get a deadlock (SQLSTATE 40P01). After a
+    deadlock the caller runs its whole transaction again."""
     return await _claim_then_delete(
         session_memory.delete_by_project, session, user_id=user_id, project=project
     )
@@ -117,9 +117,9 @@ async def capture_inbox_delete_by_project(
     The claim cannot see a deleted turn. So a later turn can still move to an older project, and a
     second run does not repair it.
 
-    The caller commits. The delete takes the erase lock. So on PostgreSQL a caller that already
-    deleted rows in the transaction can get a deadlock (SQLSTATE 40P01). After a deadlock the caller
-    runs its whole transaction again."""
+    The caller commits. The delete takes the erase lock. So on PostgreSQL a caller that deleted rows
+    in the transaction before the first of these calls can get a deadlock (SQLSTATE 40P01). After a
+    deadlock the caller runs its whole transaction again."""
     return await _claim_then_delete(
         capture_inbox.delete_by_project, session, user_id=user_id, project=project
     )
