@@ -281,18 +281,23 @@ if [ "${MEMTRUNK_SMOKE_DENSE:-0}" = "1" ]; then
   run_hook capture-turn --session-id dense-capture --project /dense --role user --content "${turn}"
   # The service gives the turn its vector after the capture reply. Each recall that the service
   # answers also starts that work, so a repeated recall finds the turn.
-  # A hook with no answer from the service searches in its own process. Thus the loop also needs the
-  # service log line of a recall that no time limit cancelled.
+  # A hook with no usable answer from the service searches in its own process. An error reply is
+  # one such case, and the hook then says that the service did not answer. The loop rejects that
+  # attempt. Some cases print no message, so the loop also needs the service log line of a recall
+  # that no time limit cancelled.
   deadline=$((SECONDS + 60))
   until recalled=$(run_hook recall --session-id dense-recall --project /dense \
-    --query "Which pet enjoys fetching toys outdoors?" --raw) &&
+    --query "Which pet enjoys fetching toys outdoors?" --raw 2> "${work}/recall.err") &&
     grep -qF -- "${turn}" <<<"${recalled}" &&
+    ! grep -q 'the warm service did not answer' "${work}/recall.err" &&
     grep -q 'recall timing mcp .* cancel=0 ' "${work}/dense-service.out"; do
     if [ "${SECONDS}" -ge "${deadline}" ]; then
+      cat "${work}/recall.err" >&2
       dense_failed "the warm service did not recall the turn:" "${recalled}"
     fi
     sleep 0.5
   done
+  cat "${work}/recall.err" >&2
   printf 'recalled: %s\n' "$(printf '%s\n' "${recalled}" | grep -F -- "${turn}")"
   offline "${memtrunk}" service stop --data-dir "${data_dir}"
   wait "${service_pid}" || true
