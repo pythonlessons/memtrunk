@@ -418,10 +418,13 @@ def test_a_replaced_set_passes_on_the_ids_of_a_generator() -> None:
 
 @pytest.mark.parametrize("auth", ["true"], ids=["auth_on"])
 async def test_a_hop_over_a_pool_records_the_project_of_the_pool(pool) -> None:
+    in_project = await ids_of(ANN) | await ids_of(BOB)
     await _a_row_of_the_other_project_that_the_block_shows()
     first = await ask()
     ledger_module.reset_for_testing()
 
-    await hop(first, seen_ids=[])
+    # The hop shows no row of PROJECT, so only the pool can add PROJECT.
+    reply = await hop(first, seen_ids=sorted(in_project))
 
+    assert reply.rendered and set(reply.new_ids) == await _ids_in(APART)
     assert ledger_module._ledgers[(BOB, "pin")].projects == {PROJECT, APART}

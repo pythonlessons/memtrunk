@@ -325,8 +325,18 @@ async def test_reset_for_testing_cancels_a_leaked_loop_so_a_later_start_works(db
 
 
 async def test_the_loop_flushes_on_its_interval_and_stop_writes_the_rest(
-    db_engine, monkeypatch: pytest.MonkeyPatch
+    install_engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # The test reads while the loop writes, so each session needs its own connection.
+    real = recall_total.add_totals
+    between: list[int | None] = []
+
+    async def read_before_commit(session: Any, rows: Any) -> None:
+        await real(session, rows)
+        row = await _stored()
+        between.append(row.totalRecalls if row else None)
+
+    monkeypatch.setattr(recall_total, "add_totals", read_before_commit)
     monkeypatch.setattr(recall_totals, "_FLUSH_INTERVAL_SEC", 0.01)
     recall_totals.start_flush(get_memory_sessionmaker())
     try:
@@ -345,6 +355,8 @@ async def test_the_loop_flushes_on_its_interval_and_stop_writes_the_rest(
     assert row is not None
     assert row.totalRecalls == 5
     assert recall_totals._flush_task is None
+    # One read for each write ran before its commit, so it saw only the earlier commits.
+    assert between == [None, 2]
 
 
 async def test_stop_without_start_is_a_no_op_and_a_second_start_is_ignored(db_engine) -> None:
