@@ -13,7 +13,7 @@ A memory test now runs the retrieval runner through `run.sh` with the recall gat
 - `memory/tests/test_benchmark_gate_run.py`
 - `memory/tests/conftest.py`
 - `CHANGELOG.md`
-- `plans/20261227-120319-gate-on-retrieval-run-plan.md`
+- The plan file of this run
 
 **Key Functions/Classes Added:**
 - `test_the_gate_changes_a_row_of_a_retrieval_run`
