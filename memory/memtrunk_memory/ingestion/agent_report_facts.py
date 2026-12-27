@@ -36,7 +36,7 @@ from .consolidation import (
 from .consolidation_throttle import RateLimiter
 from .ingest_apply import apply_ingest_plan
 from .ingest_plan import plan_tiers
-from .job_send_scope import gated, ineligible_when_refused
+from .job_send_scope import gated, ineligible_when_refused, memory_send_scope
 from .spend_meter import spend_meter_scope
 from .summarizer import (
     ApiSummarizer,
@@ -217,6 +217,7 @@ async def _store(
     The plans make the embedding calls and the adjudicator calls. The consent check takes the
     owner-row lock after both writes and just before the commit. A withdrawn consent rolls back.
     So does an erased report row or an erased row of *shown*, which raises ``SourceErasedError``.
+    So does a refused request of the label hook, which raises ``MemoryGateDiscard``.
     """
     timeout_ms = int(_queue_settings()["consolidationStatementTimeoutMs"])
     plans = await gated(job, plan_tiers)(
@@ -233,12 +234,14 @@ async def _store(
     async with sm() as session, session.begin():
         await _apply_worker_statement_timeout(session, timeout_ms)
         source_ids = [job.report_id]
-        changed = sum(
-            [
-                await apply_ingest_plan(sm, plan, source_ids=source_ids, session=session)
-                for plan in plans
-            ]
-        )
+        # The label hook of an extension can send the claims to a model from inside the apply.
+        async with memory_send_scope(sm, job.user_id, job.project):
+            changed = sum(
+                [
+                    await apply_ingest_plan(sm, plan, source_ids=source_ids, session=session)
+                    for plan in plans
+                ]
+            )
         current = await report_repository.enrollment(
             session, user_id=job.user_id, project=job.project, lock=True
         )

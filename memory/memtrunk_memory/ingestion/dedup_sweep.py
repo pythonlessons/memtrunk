@@ -39,6 +39,9 @@ writing — so every property below is a safety property, not a feature:
   `_SPEND_BUCKET_SUFFIX`). Nested, not shared: the adjudicator separately charges the
   daily digest bucket for the same call, so sweep spend is bounded by the smaller of
   the two caps and can never eat the consolidation worker's budget.
+- **Memory off.** The sweep reads the memory state of the user before the scan, before each
+  adjudicator request and after the last one. A refusal there applies no verdict and no stamp. A
+  refused request of the label hook stops the writes. A request that left stays charged.
 - **Clusters never span projects.** The seed's own project (exact, NULL-safe) scopes its
   cluster, so a retro fold can never retire one project's knowledge in favour of another's —
   the leak the ingest path already closed, closed here by construction rather than by the
@@ -61,19 +64,15 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from ..repositories.erase_guard import SourceErasedError, require_sources, surviving
+from ..repositories.erase_guard import SourceErasedError, require_sources
 from ..shared import extensions
 from ..shared.dedup_label_batch import LabelClaim
 from ..shared.platform.logs import logger
 from ..shared.platform.clock import now_iso
 from ..shared.text_scrub import scrub_for_storage
 from ..clients.embedder_client import current_embedder_model
-from ..shared.runtime_config import (
-    bool_setting,
-    get_settings,
-    optional_float_setting,
-    optional_int_setting,
-)
+from ..shared.runtime_config import bool_setting, get_settings, optional_int_setting
+from .consolidation_memory_gate import MemoryGateDiscard
 from .adjudicator import (
     ClaimPair,
     StoredClaim,
@@ -82,8 +81,11 @@ from .adjudicator import (
     effective_adjudicator_confidence_bar,
     effective_dedup_candidate_floor,
 )
-from .dedup_label_hook import LabelRun, claim_for, emit_dedup_labels
+from .dedup_label_hook import LabelRun, claim_for
+from .dedup_sweep_labels import emit_dry_labels, write_sweep_labels
+from .dedup_sweep_spend import _charge_sweep, _sweep_spend, effective_sweep_spend_cap_usd
 from .fact_quality import claim_reject_reason
+from .job_send_scope import require_user_memory, user_send_scope
 from .summarizer_resolution import adjudication_available_for
 
 # Suffix appended to the UTC day in the sweep's `digest_spend_daily` bucket key. That table
@@ -93,10 +95,6 @@ from .summarizer_resolution import adjudication_available_for
 # running dollar estimate and a call count — no content, nothing to erase. Nothing reads
 # bucketDay as a date (only its two writers format it), so a suffixed key is inert.
 _SPEND_BUCKET_SUFFIX = "#dedup-sweep"
-# Charged per adjudicated cluster into the sweep's own bucket. Deliberately the
-# adjudicator's own unpriced-model floor rather than a token estimate: it can only
-# OVER-charge, and over-charging a destructive sweep's budget stops it sooner.
-_ESTIMATED_COST_PER_CLUSTER_USD = 0.005
 # Candidates retrieved per seed — the cluster is seed + neighbours, so this caps cluster
 # width. Sized so a full batch of clusters still fits one adjudication reply.
 _NEIGHBOURS_PER_SEED = 5
@@ -113,6 +111,10 @@ _MAX_SEED_TIMEOUTS_PER_CALL = 3
 # Rows per statement of the debris census. A page of this size reads at most about 1,800 blocks
 # cold through the partial index, far under the statement budget.
 _DEBRIS_CENSUS_PAGE_ROWS = 2_000
+_MEMORY_OFF_REASON = "memory is off for this user, so the sweep stops and folds nothing more"
+_MEMORY_UNREAD_REASON = (
+    "the memory state of this user was not read, so the sweep stops and folds nothing more"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,6 +126,10 @@ class _Cluster:
 
 
 _LabelWrite = Callable[[AsyncSession], Awaitable[None]]
+
+
+def _memory_reason(refusal: MemoryGateDiscard) -> str:
+    return _MEMORY_OFF_REASON if refusal.error is None else _MEMORY_UNREAD_REASON
 
 
 def sweep_enabled() -> bool:
@@ -139,15 +145,6 @@ def effective_sweep_max_clusters() -> int:
         env_default=get_settings().memory_dedup_sweep_max_clusters_per_call,
         lo=1,
         hi=200,
-    )
-
-
-def effective_sweep_spend_cap_usd() -> float:
-    return optional_float_setting(
-        "memoryDedupSweepDailySpendCapUsd",
-        env_default=get_settings().memory_dedup_sweep_daily_spend_cap_usd,
-        lo=0.0,
-        hi=1_000_000.0,
     )
 
 
@@ -598,10 +595,10 @@ async def run_dedup_sweep(
 
     Returns the operator report (see `_report`) — ids, verdicts and counts, never claim text.
     ``complete: false`` means re-fire: the per-call cluster cap truncated the batch, more
-    unswept rows remain, the daily sweep budget stopped it, or the call stopped at its third
-    timed-out seed. One or two timed-out seeds leave ``complete`` true and show only in
-    `seedsTimedOut` and `seedsTimedOutIds`. A dry run stamps nothing, and a real run leaves a
-    timed-out seed unstamped. Both re-fire with *after_id* set to the previous report's
+    unswept rows remain, the daily sweep budget stopped it, the call stopped at its third
+    timed-out seed, or a memory stop after the scan ended it. One or two timed-out seeds leave ``complete``
+    true and show only in `seedsTimedOut` and `seedsTimedOutIds`. A dry run stamps nothing, and a
+    real run leaves a timed-out seed unstamped. Both re-fire with *after_id* set to the previous report's
     ``nextAfterId``. A call with *after_id* skips the debris census and reports
     ``debris: None``, so only the first call of a pass measures it. After ``complete`` is true,
     a new pass with no *after_id* is needed while ``unsweptBeforeCursor`` or ``remaining`` is
@@ -629,6 +626,18 @@ async def run_dedup_sweep(
             dry_run=dry_run,
             next_after_id=after_id,
             reason="no embedder model — stored vectors cannot be compared",
+        )
+    # Before the scan, because a sweep with nothing to adjudicate still stamps its singletons.
+    # enabled stays True, so the frontend shows this reason.
+    try:
+        await require_user_memory(sm, user_id)
+    except MemoryGateDiscard as refusal:
+        return _report(
+            user_id=user_id,
+            project=project,
+            dry_run=dry_run,
+            next_after_id=after_id,
+            reason=_memory_reason(refusal),
         )
     # Ahead of the scan on purpose: without it every pair fail-opens to DISTINCT while
     # _charge_sweep still bills the batch — budget spent to fold nothing.
@@ -681,18 +690,38 @@ async def run_dedup_sweep(
             seeds_timed_out_ids=timed_out_ids,
         )
 
-    verdicts = await adjudicate(sm, user_id=user_id, pairs=pairs)
-    if pairs:
-        spent = await _charge_sweep(
-            sm, user_id=user_id, bucket_day=bucket_day, clusters=len(pairs), spent=spent
+    charge = partial(_charge_sweep, sm, user_id=user_id, bucket_day=bucket_day, clusters=len(pairs))
+    try:
+        # Each request reads the memory state again, also a retry and a failover candidate.
+        async with user_send_scope(sm, user_id) as gate:
+            verdicts = await adjudicate(sm, user_id=user_id, pairs=pairs)
+        # Memory can also go off during the last request.
+        await require_user_memory(sm, user_id)
+    except MemoryGateDiscard as refusal:
+        if gate.sent:
+            spent = await charge(spent=spent)
+        # No verdict applies and no row gets a stamp, so the next call takes these seeds again.
+        return _report(
+            user_id=user_id,
+            project=project,
+            dry_run=dry_run,
+            next_after_id=after_id,
+            reason=_memory_reason(refusal),
+            complete=False,
+            spend_usd=spent,
+            debris=debris,
+            seeds_timed_out_ids=timed_out_ids,
         )
-    views, singletons, merged, retired, stamped = await _apply_verdicts(
+    if pairs:
+        spent = await charge(spent=spent)
+    views, singletons, merged, retired, stamped, refused = await _apply_verdicts(
         sm, user_id=user_id, clusters=clusters, verdicts=verdicts, dry_run=dry_run
     )
     return _report(
         user_id=user_id,
         project=project,
         dry_run=dry_run,
+        reason=None if refused is None else _memory_reason(refused),
         clusters=views,
         singletons=singletons,
         merged=merged,
@@ -702,10 +731,10 @@ async def run_dedup_sweep(
         unswept_before_cursor=await _unswept_before_cursor(
             sm, user_id=user_id, embedding_model=model, project=project, after_id=after_id
         ),
-        complete=not truncated,
+        complete=not truncated and refused is None,
         spend_usd=spent,
         debris=debris,
-        next_after_id=cursor,
+        next_after_id=cursor if refused is None else after_id,
         seeds_timed_out_ids=timed_out_ids,
     )
 
@@ -717,10 +746,12 @@ async def _apply_verdicts(
     clusters: list[_Cluster],
     verdicts: list[Verdict],
     dry_run: bool,
-) -> tuple[list[dict[str, Any]], int, int, int, int]:
+) -> tuple[list[dict[str, Any]], int, int, int, int, MemoryGateDiscard | None]:
     """Apply — or in dry-run merely describe — one verdict per adjudicated cluster.
 
-    Returns (cluster views, singletons, clusters merged, rows retired, rows stamped). Only the
+    Returns (cluster views, singletons, clusters merged, rows retired, rows stamped, refusal).
+    A refused request of the label hook rolls back the write of its cluster and ends the loop.
+    The counts then hold the clusters before it, and *refusal* is not None. Only the
     rows a verdict actually spoke about are stamped: the seed, plus the ONE neighbour its ref
     named (never true of DISTINCT — see `adjudicator.Verdict.ref`). A cluster with no
     neighbour was never adjudicated at all: its seed is stamped as checked and counted as a
@@ -746,6 +777,7 @@ async def _apply_verdicts(
     run = LabelRun.new()
     dry_claims: list[LabelClaim] = []
     dry_seeds: list[dict[str, Any]] = []
+    refused: MemoryGateDiscard | None = None
     for cluster in clusters:
         target: dict[str, Any] | None = None
         survivor: dict[str, Any] | None = None
@@ -809,12 +841,7 @@ async def _apply_verdicts(
             dry_seeds += [cluster.seed] if label_claims else []
             continue
         write_labels = partial(
-            emit_dedup_labels,
-            run=run,
-            user_id=user_id,
-            session_id=None,
-            source_path="retro-sweep",
-            claims=label_claims,
+            write_sweep_labels, sm, run=run, user_id=user_id, claims=label_claims
         )
         stamp_rows = [cluster.seed] if target is None else [cluster.seed, target]
         stamp_ids = [row["id"] for row in stamp_rows]
@@ -846,9 +873,13 @@ async def _apply_verdicts(
                     action="skipped", survivorId=None, loserIds=[], reason="a row was erased"
                 )
             continue
+        except MemoryGateDiscard as refusal:
+            views.pop()  # Only a cluster with a view has labels, and its write rolled back.
+            refused = refusal
+            break
         stamped += len(stamp_ids)
-    await _emit_dry_labels(sm, run=run, user_id=user_id, claims=dry_claims, seeds=dry_seeds)
-    return views, singletons, merged, retired, stamped
+    await emit_dry_labels(sm, run=run, user_id=user_id, claims=dry_claims, seeds=dry_seeds)
+    return views, singletons, merged, retired, stamped, refused
 
 
 def _cluster_label_claim(
@@ -873,73 +904,6 @@ def _cluster_label_claim(
     except Exception as exc:  # fail-open: a label build must never decide the sweep
         logger.warn(f"[MemoryDedupSweep] label build failed: {type(exc).__name__}")
         return None
-
-
-async def _emit_dry_labels(
-    sm: async_sessionmaker[AsyncSession],
-    *,
-    run: LabelRun,
-    user_id: str,
-    claims: list[LabelClaim],
-    seeds: list[dict[str, Any]],
-) -> None:
-    """Hand a dry run's claims to the hook in one short transaction that touches no memory row.
-    A claim holds the text of its seed, so only a seed of *seeds* that survives keeps its claim."""
-    if not claims:
-        return
-    try:
-        async with sm() as session:
-            alive = await surviving(session, user_id, seeds)
-            claims = [claim for claim in claims if claim.incoming_memory_id in alive]
-            await emit_dedup_labels(
-                session,
-                run=run,
-                user_id=user_id,
-                session_id=None,
-                source_path="retro-sweep",
-                claims=claims,
-                dry_run=True,
-            )
-            await session.commit()
-    except Exception as exc:  # fail-open: a preview report must not depend on the label hook
-        logger.warn(f"[MemoryDedupSweep] dry-run label write failed: {type(exc).__name__}")
-
-
-async def _sweep_spend(
-    sm: async_sessionmaker[AsyncSession], *, user_id: str, bucket_day: str
-) -> float:
-    """Today's accrued sweep spend, or the cap itself on a lookup failure — err toward NOT
-    spending, exactly as the daily digest gate does."""
-    from ..repositories import digest_spend  # noqa: PLC0415
-
-    try:
-        return await digest_spend.get_daily_cost(sm, user_id=user_id, bucket_day=bucket_day)
-    except Exception as exc:  # noqa: BLE001 — a budget outage must never authorize spend
-        logger.warn(f"[MemoryDedupSweep] budget lookup failed: {type(exc).__name__}")
-        return effective_sweep_spend_cap_usd()
-
-
-async def _charge_sweep(
-    sm: async_sessionmaker[AsyncSession],
-    *,
-    user_id: str,
-    bucket_day: str,
-    clusters: int,
-    spent: float,
-) -> float:
-    """Accrue this invocation's adjudication estimate and return the new running total.
-
-    Charged whether or not the reply was usable — a prompt that reliably fails still spent
-    tokens, and charging only successes would leave that unbounded.
-    """
-    from ..repositories import digest_spend  # noqa: PLC0415
-
-    cost = _ESTIMATED_COST_PER_CLUSTER_USD * clusters
-    try:
-        await digest_spend.add_daily_cost(sm, user_id=user_id, bucket_day=bucket_day, cost_usd=cost)
-    except Exception as exc:  # noqa: BLE001 — accounting must not decide the verdicts
-        logger.warn(f"[MemoryDedupSweep] spend accounting failed: {type(exc).__name__}")
-    return spent + cost
 
 
 __all__ = ["run_dedup_sweep", "sweep_enabled"]

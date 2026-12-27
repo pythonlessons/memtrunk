@@ -44,6 +44,7 @@ from tests.send_gate_support import (
     switch_memory,
 )
 from tests.test_failed_digest_spend import (
+    ADJUDICATOR_COST,
     DIGEST_COST,
     DIGEST_ESTIMATE,
     FACT,
@@ -335,3 +336,26 @@ async def test_an_early_call_refused_before_its_request_owes_nothing(sm, monkeyp
 
     assert server.calls == []
     assert (prefetch.meter.settled, prefetch.prompt.sent) == (True, False)
+
+
+@pytest.mark.parametrize("off", [True, False], ids=["off", "on"])
+async def test_the_after_digest_hook_sends_nothing_with_memory_off(sm, monkeypatch, off: bool):
+    server = Server(digest=[digest()], adjudicator=[VERDICT_REPLY])
+    await _job(sm, monkeypatch, server)
+
+    async def judge(_sm: Any, **_kwargs: Any) -> None:
+        if off:
+            await switch_memory(sm, on=False)
+        await model().complete_adjudication("Judge the digest.", "stored text", max_tokens=32)
+
+    monkeypatch.setattr(consolidation, "judge_after_digest", judge)
+    monkeypatch.setattr(consolidation, "USEFULNESS_TIMEOUT_S", 5.0)
+
+    await _tick(sm)
+
+    hook = [] if off else ["digest"]  # The server counts an unknown system prompt as a digest.
+    assert server.calls == ["digest", "adjudicator", *hook]
+    # The digest is stored, so a refused hook neither releases the job nor changes its charge.
+    assert (await job_row(sm))[0] == "done"
+    assert len(await derived(sm)) > 1
+    assert await cost(sm) == DIGEST_COST + ADJUDICATOR_COST

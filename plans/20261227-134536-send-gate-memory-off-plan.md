@@ -89,6 +89,7 @@ Each job opens a context-local send gate. The transport reads the gate directly 
 
 **Phase outcomes**
 - Phase 1: APPROVED. Built as planned, with two more test files and a support module. A refused first request owes nothing. Two report test cases now turn Deep memory on, and the reviewer confirmed that production cannot produce the old state. Open MINOR items go into phase 2: the scope of the `judge_after_digest` hook, one docstring and one test deadline.
+- Phase 2: APPROVED after one revision cycle. The first review found the `dedup_labels` hook of the two report stages outside a send scope. Changes against the plan: the sweep also reads the verdict after its last adjudicator request. Both extension hooks run in a send scope. The sweep label code is in `ingestion/dedup_sweep_labels.py`. The census scanner is in `memory/tests/model_send_census_support.py`.
 
 **Risks/Followups**
 - The enrichment worker sends stored turns to a remote embedder and does not read the hard off: `memory/memtrunk_memory/ingestion/enrichment.py:644`.

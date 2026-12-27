@@ -131,7 +131,7 @@ from .item_progress import (
     _ItemStalled,
     claim_owner,
 )
-from .job_send_scope import job_send_scope
+from .job_send_scope import job_send_scope, memory_send_scope
 from .mining_spend import at_a_cap, by_group, charged_group, minable_digests
 from .project_run import RunTriggers, Wait, plan_job_run
 from .spend_meter import SpendMeter, current_spend_meter, spend_meter_scope
@@ -1994,17 +1994,17 @@ async def _process_claimed_job(
             )
             return False
         if measurement is not None and judge_after_digest is not None:
-            digest_id, cutoff_iso = measurement
             try:
                 async with asyncio.timeout(USEFULNESS_TIMEOUT_S):
-                    await judge_after_digest(
-                        sm,
-                        user_id=job["userId"],
-                        session_id=job["sessionId"],
-                        digest_id=digest_id,
-                        cutoff_iso=cutoff_iso,
-                        limiter=limiter,
-                    )
+                    async with memory_send_scope(sm, job["userId"], project):
+                        await judge_after_digest(
+                            sm,
+                            user_id=job["userId"],
+                            session_id=job["sessionId"],
+                            digest_id=measurement[0],
+                            cutoff_iso=measurement[1],
+                            limiter=limiter,
+                        )
             except Exception:  # noqa: BLE001 — a measurement cannot replay its producer
                 logger.warn("[MemoryConsolidation] usefulness measurement unavailable")
         return True

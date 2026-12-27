@@ -20,6 +20,8 @@ from memtrunk_memory.clients import embedder_router
 from memtrunk_memory.clients.embedder_client import FakeEmbedder
 from memtrunk_memory.clients.embedder_endpoints import EmbedderEndpointConfig, _set_effective_model
 from memtrunk_memory.ingestion import adjudicator, consolidation
+from memtrunk_memory.shared import extensions
+from memtrunk_memory.shared.extensions import MemoryExtension
 from memtrunk_memory.shared.models import (
     VECTOR_DIM,
     ConsolidationJob,
@@ -79,6 +81,16 @@ def cut_short(text: str, cost: float) -> Reply:
         return httpx.Response(200, json=body | {"type": "message", "usage": usage})
 
     return reply
+
+
+def register_label_hook(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A ``dedup_labels`` hook that sends one model request."""
+
+    async def label(_session: Any, _batch: Any) -> None:
+        await model().complete_adjudication("Label the pairs.", "stored text", max_tokens=32)
+
+    monkeypatch.delenv(extensions.ENV_VAR, raising=False)
+    monkeypatch.setattr(extensions, "_registered", [MemoryExtension(dedup_labels=label)])
 
 
 def serve_both(monkeypatch: pytest.MonkeyPatch, *tasks: str) -> None:

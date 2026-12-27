@@ -153,7 +153,7 @@ async def test_a_thread_read_that_does_not_end_refuses(monkeypatch):
     with pytest.raises(Refused) as raised:
         async with send_gate.scope(read, refuse=Refused):
             try:
-                await asyncio.wait_for(asyncio.to_thread(send_gate.check_from_thread), timeout=0.6)
+                await asyncio.wait_for(asyncio.to_thread(send_gate.check_from_thread), timeout=5)
             finally:
                 release.set()
 

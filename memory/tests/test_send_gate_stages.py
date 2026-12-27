@@ -25,6 +25,7 @@ from tests.erase_race_support import (
     USER,
     Sessionmaker,
     add_row,
+    during,
     seed_fact,
     seed_turns,
 )
@@ -35,6 +36,7 @@ from tests.send_gate_support import (
     cost,
     cut_short,
     derived,
+    register_label_hook,
     serve_both,
     switch_memory,
 )
@@ -224,6 +226,68 @@ async def test_a_report_stage_embeds_no_known_facts_query_with_memory_off(
         assert len(embedders.requests) == 2
         return
     assert (status, embedders.requests) == ("ineligible", [])
+
+
+def _off_before_the_apply(sm: Sessionmaker, monkeypatch: pytest.MonkeyPatch, stage: Any) -> None:
+    async def turn_off() -> None:
+        await switch_memory(sm, on=False)
+
+    during(monkeypatch, stage, "apply_ingest_plan", turn_off, before=True)
+
+
+@pytest.mark.parametrize("off", [True, False], ids=["off", "on"])
+@pytest.mark.parametrize("name", STAGES)
+async def test_a_report_write_sends_no_label_request_with_memory_off(
+    sm, monkeypatch, name: str, off: bool
+):
+    stage, run = STAGES[name]
+    turn_ids = await _report_stage(sm, monkeypatch, stage)
+    await stored_candidate(sm, monkeypatch)
+    server = Server(adjudicator=[VERDICT_REPLY], digest=[answer("labelled", SMALL_COST)])
+    install(monkeypatch, server, "adjudicator")
+    register_label_hook(monkeypatch)
+    if off:
+        _off_before_the_apply(sm, monkeypatch, stage)
+
+    status = await run(sm, turn_ids)
+
+    # The server counts the unknown system prompt of the hook as a digest.
+    if not off:
+        assert (status, server.calls) == ("written", ["adjudicator", "digest"])
+        assert await derived(sm) == ["fact", "fact"]
+        return
+    assert (status, server.calls) == ("ineligible", ["adjudicator"])
+    assert await derived(sm) == ["fact"]
+    charged = await cost(sm)
+    # The one attempt of the fence is used, so a later run pays for no second report call.
+    await switch_memory(sm, on=True)
+    assert await run(sm, turn_ids) == "already_settled"
+    assert (server.calls, await cost(sm)) == (["adjudicator"], charged)
+
+
+@pytest.mark.parametrize("off", [True, False], ids=["off", "on"])
+async def test_the_fact_stage_write_sends_no_label_request_with_memory_off(sm, monkeypatch, off):
+    server = Server(
+        facts=[answer(FACT, SMALL_COST)],
+        adjudicator=[VERDICT_REPLY],
+        digest=[answer("labelled", SMALL_COST)],
+    )
+    digests = await _digests(sm, monkeypatch, server)
+    await stored_candidate(sm, monkeypatch)
+    register_label_hook(monkeypatch)
+    if off:
+        _off_before_the_apply(sm, monkeypatch, consolidation)
+    retry: set[int] = set()
+
+    await consolidation.consolidate_episodic_to_semantic(sm, digests, retry=retry)
+
+    if not off:
+        assert server.calls == ["facts", "adjudicator", "digest"]
+        assert await derived(sm) == ["fact", "fact", "summary"]
+        return
+    assert server.calls == ["facts", "adjudicator"]
+    assert retry == {digests[0]["id"]}
+    assert await derived(sm) == ["fact", "summary"]
 
 
 async def test_a_window_reads_the_consent_after_the_limiter_wait(sm, monkeypatch):

@@ -18,8 +18,10 @@ never cause a deletion.
 
 The worker asks before it spends. A user can withdraw while a model call runs. So
 `require_memory_still_on` asks again before a later call, and `require_memory_on` asks in the
-write transaction. The send gate of ``job_send_scope`` runs the same read before each model request
-of a job.
+write transaction. The send gate runs the same read before each model request of a digest job and
+of a mining stage. It runs it before each request that the after-digest hook of an extension sends
+through the async model clients of the package, and before the embedding, plan and label hook requests of
+a report stage. The paid calls of the report stages use the consent read of their stage instead.
 
 Fail-open vs fail-safe, decided here so no caller re-derives it:
 - local mode (``auth_enabled`` False) and ids with NO mirror row (the evaluation harness) are never

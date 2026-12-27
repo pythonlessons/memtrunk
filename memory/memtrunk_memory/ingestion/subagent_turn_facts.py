@@ -88,7 +88,7 @@ from .consolidation import (
 from .consolidation_throttle import RateLimiter
 from .ingest_apply import apply_ingest_plan
 from .ingest_plan import plan_outcome, plan_tiers
-from .job_send_scope import gated, ineligible_when_refused
+from .job_send_scope import gated, ineligible_when_refused, memory_send_scope
 from .spend_meter import spend_meter_scope
 from .subagent_turn_windows import (
     MAX_TURN_CHARS as MAX_TURN_CHARS,
@@ -360,8 +360,9 @@ async def _write(
         async with sm() as session, session.begin():
             await _apply_worker_statement_timeout(session, timeout_ms)
             if arm == "on":
-                for plan in plans:
-                    await apply_ingest_plan(sm, plan, source_ids=source_ids, session=session)
+                async with memory_send_scope(sm, job.user_id, job.project):  # For the label hook.
+                    for plan in plans:
+                        await apply_ingest_plan(sm, plan, source_ids=source_ids, session=session)
             outcomes = [plan_outcome(plan) for plan in plans]
             if arm != "on" and (rows := [row for outcome in outcomes for row in outcome.rows]):
                 await insert_memories(

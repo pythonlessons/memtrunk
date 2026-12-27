@@ -1,8 +1,9 @@
 """The memory send gate of the jobs that send stored text to a model (``shared/send_gate.py``).
 
-Each request of a scope reads the memory state of the user and the project first. When memory is
-off, or the read fails, the request and each later one do not leave, and the scope raises
-``MemoryGateDiscard``.
+Each request of a scope reads the memory state of the user and the project first. A
+``user_send_scope`` is the exception. It reads the state of the user only, because its work has no
+single project. When memory is off, or the read fails, the request and each later one do not leave,
+and the scope raises ``MemoryGateDiscard``.
 """
 
 from __future__ import annotations
@@ -15,7 +16,11 @@ from typing import Concatenate, ParamSpec, Protocol, TypeVar
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..shared import send_gate
-from .consolidation_memory_gate import MemoryGateDiscard, require_memory_still_on
+from .consolidation_memory_gate import (
+    MemoryGateDiscard,
+    memory_off_verdict,
+    require_memory_still_on,
+)
 from .spend_meter import SpendMeter, spend_meter_scope
 
 _Sessionmaker = async_sessionmaker[AsyncSession]
@@ -36,6 +41,23 @@ async def memory_send_scope(
 ) -> AsyncIterator[send_gate.SendGate]:
     """Gate each model request of this context on the memory state of *user_id* and *project*."""
     read = partial(require_memory_still_on, sm, user_id, project)
+    async with send_gate.scope(read, refuse=MemoryGateDiscard) as gate:
+        yield gate
+
+
+async def require_user_memory(sm: _Sessionmaker, user_id: str) -> None:
+    """Raise ``MemoryGateDiscard`` when memory is off for *user_id*, or when the read failed.
+    ``error`` is then the failed read. It reads no project switch, so it serves work that has no
+    single project."""
+    off, error = await memory_off_verdict(sm, {user_id})
+    if off or error is not None:
+        raise MemoryGateDiscard(error)
+
+
+@asynccontextmanager
+async def user_send_scope(sm: _Sessionmaker, user_id: str) -> AsyncIterator[send_gate.SendGate]:
+    """Gate each model request of this context on ``require_user_memory``."""
+    read = partial(require_user_memory, sm, user_id)
     async with send_gate.scope(read, refuse=MemoryGateDiscard) as gate:
         yield gate
 
