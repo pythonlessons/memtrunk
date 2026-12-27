@@ -11,7 +11,7 @@ RANKING_KNOB_DEFAULTS: dict[str, Any] = {
     # MEMORY_DENSE_EXACT_MAX_ROWS /
     # MEMORY_INJECTION_EVENT_SWEEP_INTERVAL_SEC; none is in MEMORY_ENV_SEEDED). Resolved at the
     # read sites (memory/retrieval/recall.py, memory/repositories/session_memory.py,
-    # memory/ingestion/summarizer.py, consolidation.py, memory/observability/
+    # memory/ingestion/extractive_summarizer.py, consolidation.py, memory/observability/
     # injection_signal_worker.py, memory/shared/runtime_config.py).
     "memoryMmrLambda": None,
     "memoryHnswEfSearch": None,
