@@ -24,6 +24,19 @@ from pydantic_core import PydanticCustomError
 from ..repositories.fallback_summarizer import DEFAULT_DAILY_CAP_USD, MAX_DAILY_CAP_USD
 from ..shared.extensions import get_labels
 from ..shared.runtime_config import get_settings
+from .wire_summarizer import (  # noqa: F401  (old imports from this module still work)
+    DigestAvailabilityBody,
+    DigestAvailabilityResponse,
+    MaskedSummarizerCandidate,
+    SummarizerConfigsResponse,
+    SummarizerCrosscheckBody,
+    SummarizerPutBody,
+    SummarizerResolvedCandidate,
+    SummarizerRowCandidate,
+    SummarizerTaskResponse,
+    SummarizerTestBody,
+    SummarizerTestResponse,
+)
 
 K_ABOVE_MAXIMUM: Final = "k_above_maximum"
 ExactKey = Annotated[str, StringConstraints(strict=True, min_length=1, max_length=4096)]
@@ -443,99 +456,6 @@ class ProjectSourceRecallBody(BaseModel):
     project: str
     sourceProject: str
     state: Literal["on", "off"]
-
-
-class SummarizerResolvedCandidate(BaseModel):
-    """One candidate as a resolver config: the gateway has already materialised a gateway-coupled key
-    into the concrete endpoint it stands for. ``apiKeyProvided`` says whether the request carried an
-    apiKey of its own, which decides whether a test may fall back on the stored one."""
-
-    id: str | None = None
-    provider: str
-    keySource: str = "raw"
-    baseUrl: str | None = None
-    model: str | None = None
-    maxTokens: int = 2048
-    apiKey: str | None = None
-    keyId: str | None = None
-    apiKeyProvided: bool = False
-    ownerScoped: bool = False
-
-
-class SummarizerRowCandidate(BaseModel):
-    """One candidate as the repository stores it. ``apiKey`` is None to keep the stored key, an
-    empty string to clear it, or a value to seal."""
-
-    id: str | None = None
-    keySource: str
-    provider: str
-    baseUrl: str | None = None
-    model: str | None = None
-    maxTokens: int
-    keyId: str | None = None
-    apiKey: str | None = None
-    ownerScoped: bool = False
-
-
-class SummarizerPutBody(BaseModel):
-    task: str
-    candidates: list[SummarizerRowCandidate]
-
-
-class SummarizerTestBody(BaseModel):
-    task: str
-    candidate: SummarizerResolvedCandidate
-
-
-class SummarizerTestResponse(BaseModel):
-    ok: bool
-    message: str
-    latencyMs: int | None = None
-
-
-class SummarizerCrosscheckBody(BaseModel):
-    candidate: SummarizerResolvedCandidate
-
-
-class DigestAvailabilityBody(BaseModel):
-    """Which users an LLM digest summarizer can serve (and, on request, whether one serves an
-    org-wide default). At most as many ids as one bulk grant may name."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    userIds: list[str] = Field(max_length=250)
-    orgDefault: bool = False
-
-
-class DigestAvailabilityResponse(BaseModel):
-    users: dict[str, bool]
-    orgDefault: bool
-
-
-class MaskedSummarizerCandidate(BaseModel):
-    id: str
-    userId: str
-    task: str
-    ordinal: int
-    provider: str
-    keySource: str
-    baseUrl: str | None
-    model: str | None
-    maxTokens: int
-    keyId: str | None
-    apiKeyConfigured: bool
-    updatedAt: str | None
-
-
-class SummarizerTaskResponse(BaseModel):
-    task: str
-    candidates: list[MaskedSummarizerCandidate]
-
-
-class SummarizerConfigsResponse(BaseModel):
-    configs: list[SummarizerTaskResponse]
-    fallbackAvailable: bool
-    fallbackModel: str | None
 
 
 class FallbackSummarizerPutBody(BaseModel):

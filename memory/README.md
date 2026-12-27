@@ -18,6 +18,7 @@ number lives in `pyproject.toml`.
 - [Saved recall blocks and erases](#saved-recall-blocks-and-erases)
 - [Facts and sessions](#facts-and-sessions)
   - [The entity graph](#the-entity-graph)
+- [Summarizer chain writes](#summarizer-chain-writes)
 - [The digest queue](#the-digest-queue)
 - [Lock files](#lock-files)
 - [Configuration](#configuration)
@@ -526,6 +527,25 @@ python -m memtrunk_memory entities prune [--user ID ...] --delete
   whose erase runs, and then it exits with code 2. Run it again for that user.
 - A SQLite file with no table rebuild yet (`shared/platform/sqlite_ids.py`) can give a deleted id
   to a new memory. An old relation that names such an id looks supported, so it stays.
+
+## Summarizer chain writes
+
+A summarizer chain is the ordered list of model candidates of one user for one task.
+`PUT /v1/admin/summarizer` replaces the whole chain of one task.
+
+`GET /v1/admin/summarizer` gives each task a `version`. Send that value as `expectedVersion` in the
+write. If the chain changed after you read it, the service answers 409 and stores nothing. Read the
+chain again, then save again. Of two writes with the same version that each store a candidate, only
+one works. A write without `expectedVersion` replaces the chain with no version check. An empty chain
+has a version too. It is the same for each empty chain. So an old empty version works again when a
+chain is empty again. A write of an empty list on an empty chain changes nothing, so the same version
+still works.
+
+A write that omits `apiKey` keeps the stored key of the candidate with the same `id` in the same
+task, when the key source stays `raw`. The key is kept only for the same `provider` and `baseUrl`.
+A missing `baseUrl` and an empty one are the same. Otherwise the strings must be equal. If such a
+candidate holds a key and one of the two changes, the service answers 422 and stores nothing. So a
+client that changes the URL or the provider sends the key again. An empty `apiKey` clears the key.
 
 ## The digest queue
 
