@@ -24,7 +24,9 @@ from ..ingestion.summarizer_resolution import (
     resolve_summarizer_key_source,
 )
 from ..repositories.summarizer_config import (
+    EndpointKeyRequired,
     InvalidCandidateIdentity,
+    StaleChainVersion,
     get_candidate_raw as get_summarizer_candidate_raw,
     get_chain as get_summarizer_chain,
     get_chain_raw as get_summarizer_chain_raw,
@@ -40,8 +42,10 @@ __all__: list[str] = [
     "NO_ENDPOINT_WARNING",
     "SUPPORTED_SUMMARIZER_PROVIDERS",
     "EndpointCipherUnavailable",
+    "EndpointKeyRequired",
     "InvalidCandidateIdentity",
     "LLMEndpointStatus",
+    "StaleChainVersion",
     "adjudication_available_for",
     "effective_digest_chunk_chars",
     "effective_digest_pitfall_enabled",
