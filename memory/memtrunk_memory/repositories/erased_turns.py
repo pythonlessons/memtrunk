@@ -313,7 +313,7 @@ async def _lock_captures(
     The locks of one batch, in order: the lock of ``_lock_places``, the erase lock of each user in
     shared mode, with no wait, the memory rows of a memory batch, these captured turns, then the rows
     that get a place. A batch of the parked expiry holds the mirror rows of the user before all of
-    them. The delete of a capture batch takes only turns that are locked here."""
+    them. When a turn waits, the delete of a capture batch takes only turns that are locked here."""
     if session.get_bind().dialect.name != "postgresql":
         return
     # One statement for all rows, because a second statement would break the id order.
