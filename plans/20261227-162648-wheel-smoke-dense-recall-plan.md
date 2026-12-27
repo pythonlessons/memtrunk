@@ -44,6 +44,12 @@ The `recall` hook gives the local model a fixed 2 s load time. After that it run
         3. Run the red controls and the gates.
         4. Add the changelog entry under `## [Unreleased]`.
 
+**Phase outcome**
+- Phase 1 is APPROVED. The dense stage uses the warm service and deadline polls.
+- The same file got a fix for the recorded PID of the stub service stage.
+- The poll also needs a live service and a recall that the service log shows. It rejects an error reply.
+- The final review returned NEEDS_REVISION one time. The re-review is APPROVED.
+
 **Risks/Followups**
 - A user on a slow machine can get an empty recall with no message. The documents state this as a design choice.
 - The service stage with the stub embedder can pass through the in-process path when the service does not answer (`scripts/wheel_smoke.sh`).
