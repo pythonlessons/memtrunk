@@ -46,6 +46,18 @@ Reflection rows written: 0
 | The two documentation gaps of the review | fixed in this run |
 | The PostgreSQL form of the new condition was compiled and not run on a server | not filed: low risk |
 
+## Overlap with PR 267
+
+PR 267 (`fix/loose-turn-and-retention-skip`, head `bf06239`) was open when this report was written.
+It changes the same function in `repositories/retention_skip.py`.
+
+- A merge of the two branches has conflicts in `retention_skip.py` and `CHANGELOG.md`.
+- The fix is to keep both sides. The import list takes `false` and `true`.
+  In `_condition`, the block of PR 267 comes first, then the block for `retention_hold_turns`.
+- A trial merge in a temporary worktree passed: 730 passed, then 4536 passed and 149 skipped.
+  With an outside extension that holds rows by id, four retention files gave 74 passed.
+- The trial merge is not part of this branch. Merge `develop` and test again after PR 267 lands.
+
 ## Upgrade effect
 
 An outside extension whose hold keeps rows that do not exist yet must set the new field.
