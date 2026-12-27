@@ -5,11 +5,10 @@ MemTrunk memory reliability feature. The
 consolidation worker calls ``enqueue_idle_sessions`` (idempotent upsert, one row per
 idle session), then ``claim_batch`` to atomically claim a fair, bounded slice.
 
-CONCURRENCY INVARIANT: a session is claimed by AT MOST one worker at a time, so two
-instances (blue-green colours) never double-digest the same session. ``release`` and
-``fail`` change only the claim that their caller holds (``_own_claim``). ``claim_batch``
-is a SINGLE conditional ``UPDATE ... RETURNING`` whose row set is chosen by a
-round-robin (per-user ``ROW_NUMBER``) candidate sub-select:
+CONCURRENCY INVARIANT: a session is claimed by AT MOST one worker at a time, across the two
+blue-green colours too. ``complete``, ``release`` and ``fail`` change only the claim that their
+caller holds (``_own_claim``), so a worker that lost its claim stores no digest. ``claim_batch``
+is one conditional ``UPDATE ... RETURNING`` over a round-robin (per-user ``ROW_NUMBER``) pick:
 
 - PostgreSQL wraps the candidate id-set in ``FOR UPDATE SKIP LOCKED`` so a concurrent
   claimer skips rows this transaction has locked — the two claimers partition the
@@ -102,6 +101,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from ..shared.platform import clock
 from ..shared.models import ConsolidationJob, ConsolidationJobProgress
 from .consolidation_progress import _own_claim, delete_unclaimed_progress, upsert_progress
+from .consolidation_progress import ClaimLost
 from .consolidation_revive import NO_REVIVES, requeue
 from .consolidation_views import DEFER_KIND, consolidation_gate_health, list_dead, status_counts
 
@@ -297,7 +297,7 @@ async def claim_batch(
 
 async def complete(
     sm: async_sessionmaker[AsyncSession],
-    job_id: int,
+    job: Mapping[str, Any],
     *,
     project: str | None = None,
     session: AsyncSession | None = None,
@@ -305,7 +305,7 @@ async def complete(
     failed_next: bool | None = None,
     not_before: str | None = None,
 ) -> None:
-    """Mark a claimed job done. Persists *project* (resolved at process time) when given.
+    """Mark the claimed *job* done. Persists *project* (resolved at process time) when given.
 
     With *remainder* the run stored a part of the session. The job goes back to ``pending`` with
     no attempt, and it waits from now, so it goes behind each job that already waits. With
@@ -314,11 +314,9 @@ async def complete(
     *failed_next* says that the counted failures belong to another project, so they stay. Then
     ``deferrals`` with no reason holds it, and True sends that project next (``project_run``).
 
-    *session*: when given, the UPDATE flushes onto it and the CALLER commits —
-    job completion joins the same atomic unit as the memory writes that precede it, so a
-    crash between "writes committed" and "job marked done" can no longer happen and cause
-    a retry to re-mine an already-written digest. When omitted (default), unchanged: its
-    own session + its own commit.
+    *session*: the UPDATE joins it and the CALLER commits. Completion and memory writes are one
+    atomic unit, so no retry mines a written digest again. A lost claim (:func:`_own_claim`) then
+    raises ``ClaimLost``. With no session the UPDATE commits itself, and a lost claim is silent.
     """
     values: dict[str, Any] = {
         "status": "done",
@@ -344,9 +342,10 @@ async def complete(
         for kept in ("project", "attempts", *NO_REVIVES):
             values.pop(kept, None)
         values["deferrals"] = int(failed_next)
-    stmt = update(ConsolidationJob).where(ConsolidationJob.id == job_id).values(**values)
+    stmt = update(ConsolidationJob).where(*_own_claim(job)).values(**values)
     if session is not None:
-        await session.execute(stmt)
+        if not cast(CursorResult[Any], await session.execute(stmt)).rowcount:
+            raise ClaimLost
         return
     async with sm() as owned:
         await owned.execute(stmt)
@@ -738,6 +737,7 @@ __all__ = [
     "enqueue_idle_sessions",
     "claim_batch",
     "complete",
+    "ClaimLost",
     "fail",
     "release",
     "upsert_progress",

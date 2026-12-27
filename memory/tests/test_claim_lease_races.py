@@ -1,4 +1,4 @@
-"""The progress heartbeat, the reaper and the release act only for the claim that they belong to.
+"""The heartbeat, the reaper, the release and the completion act only for their own claim.
 
 The scenarios at the end need the row locks of PostgreSQL. ``test_advisory_lock_pg`` runs them.
 """
@@ -14,11 +14,30 @@ import pytest
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from memtrunk_memory.ingestion import consolidation
 from memtrunk_memory.ingestion.item_progress import _ItemProgress
 from memtrunk_memory.repositories import consolidation_jobs
-from memtrunk_memory.shared.models import ConsolidationJob, ConsolidationJobProgress
+from memtrunk_memory.shared.models import (
+    ConsolidationJob,
+    ConsolidationJobProgress,
+    DigestSpendDaily,
+    MemoryConcept,
+    MemoryEntity,
+    MemoryEntityMention,
+    MemoryRelation,
+    SessionMemory,
+)
+from memtrunk_memory.shared.platform.clock import iso_after_seconds
 from tests import test_digest_chunk_coverage as coverage
-from tests.erase_race_support import Sessionmaker, waits_for_a_lock
+from tests.erase_race_support import (
+    Model,
+    Sessionmaker,
+    configure,
+    count,
+    install,
+    seed,
+    waits_for_a_lock,
+)
 
 sm = coverage.sm
 
@@ -208,12 +227,13 @@ async def heartbeat_does_not_wait_for_an_open_completion(
     sm: Sessionmaker, _: pytest.MonkeyPatch
 ) -> None:
     """``complete`` holds the job row until the digest commits, and the digest still reports."""
-    (job_id,) = await _jobs(sm)
+    await _jobs(sm)
     job = await _claim(sm)
+    job_id = job["id"]
     await _beat(sm, job)
 
     async with sm() as session, session.begin():
-        await consolidation_jobs.complete(sm, job_id, session=session)
+        await consolidation_jobs.complete(sm, job, session=session)
         await asyncio.wait_for(_beat(sm, job, LATER), timeout=10)
 
     assert await _beats(sm) == {job_id: ("w1", BEAT, "digest", 0, BEAT)}
@@ -319,10 +339,11 @@ async def reaper_never_waits_for_an_erase(sm: Sessionmaker, _: pytest.MonkeyPatc
 async def reaper_skips_a_job_that_a_writer_holds(sm: Sessionmaker, _: pytest.MonkeyPatch) -> None:
     """``complete`` holds the job row until the digest commits, so the reaper does not wait."""
     (job_id,) = await _jobs(sm)
-    await _beat(sm, await _claim(sm))
+    job = await _claim(sm)
+    await _beat(sm, job)
 
     async with sm() as session, session.begin():
-        await consolidation_jobs.complete(sm, job_id, session=session)
+        await consolidation_jobs.complete(sm, job, session=session)
         assert await asyncio.wait_for(_reclaim(sm), timeout=10) == 0
 
     assert (await _claim_of(sm, job_id))[0] == "done"
@@ -380,7 +401,74 @@ async def test_the_release_frees_its_jobs_and_their_rows(sm) -> None:
     assert await _beats(sm) == {other["id"]: ("w2", BEAT, "digest", 0, BEAT)}
 
 
+_GRAPH = (MemoryEntity, MemoryEntityMention, MemoryRelation)
+
+
+async def _row(sm: Sessionmaker, job_id: int) -> dict[str, Any]:
+    table = ConsolidationJob.__table__
+    async with sm() as session:
+        rows = await session.execute(select(table).where(table.c.id == job_id))
+        return dict(rows.mappings().one())
+
+
+async def a_worker_that_lost_its_claim_stores_nothing(
+    sm: Sessionmaker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A second worker takes the job during the digest call, so before the first one stores."""
+    configure(monkeypatch)
+    written = (*reversed(_GRAPH), MemoryConcept, SessionMemory, DigestSpendDaily)
+    async with sm() as session, session.begin():
+        for table in (ConsolidationJobProgress, ConsolidationJob, *written):
+            await session.execute(delete(table))
+    await seed(sm, "digest")
+    claims: list[dict[str, Any]] = []
+
+    async def take_the_claim() -> None:
+        async with sm() as session:
+            job_id = (await session.scalars(select(ConsolidationJob.id))).one()
+        first, later = await _row(sm, job_id), iso_after_seconds(60)
+        cutoffs = {"claim_cutoff_iso": later, "heartbeat_cutoff_iso": later}
+        assert await consolidation_jobs.reclaim_stale_claimed(sm, later, **cutoffs) == 1
+        # Two ticks of one process share the tag, so only ``claimedAt`` differs.
+        await _claim(sm, later, consolidation._INSTANCE_TAG)
+        claims.extend((first, await _row(sm, job_id)))
+
+    model = Model(take_the_claim)
+    install(monkeypatch, model, "digest")
+    info: list[str] = []
+    warned: list[str] = []
+    monkeypatch.setattr(consolidation.logger, "info", lambda line, *_, **__: info.append(line))
+    monkeypatch.setattr(consolidation.logger, "warn", lambda line, *_, **__: warned.append(line))
+
+    assert await consolidation.consolidate_working_to_episodic(sm) == 0
+    first, second = claims
+    await consolidation_jobs.complete(sm, first)  # With no session, it changes nothing too.
+
+    assert model.calls == ["digest"]
+    assert await _row(sm, second["id"]) == second
+    # No digest, fact or entity is stored, and the turns stay working and unstamped.
+    unread = (SessionMemory.tier == "working", SessionMemory.consolidatedAt.is_(None))
+    assert (await count(sm, SessionMemory), await count(sm, SessionMemory, *unread)) == (2, 2)
+    assert [await count(sm, table) for table in _GRAPH] == [0, 0, 0]
+    # The paid call stays charged, and the lost claim is no failure of the session.
+    assert await count(sm, DigestSpendDaily) == 1
+    assert sum("claim is lost" in line for line in info) == 1
+    assert not any("digest failed" in line for line in warned)
+
+    # Positive control: the next run of the job stores what the lost claim did not.
+    model.hook = None
+    await consolidation_jobs.release(sm, second, reason="cancelled")
+    assert await consolidation.consolidate_working_to_episodic(sm) == 1
+    assert await count(sm, SessionMemory, *unread) == 0
+    assert all([await count(sm, table) for table in _GRAPH])
+
+
+async def test_a_worker_that_lost_its_claim_stores_nothing(sm, monkeypatch) -> None:
+    await a_worker_that_lost_its_claim_stores_nothing(sm, monkeypatch)
+
+
 PG_SCENARIOS = (
+    a_worker_that_lost_its_claim_stores_nothing,
     heartbeat_does_not_wait_for_an_open_completion,
     heartbeat_does_not_deadlock_with_an_erase,
     heartbeat_and_reaper_follow_the_claim,

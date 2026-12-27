@@ -39,6 +39,7 @@ from typing import Any, NamedTuple
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..clients.embedder_client import current_embedder_model, embed_documents_off_loop, get_embedder
+from ..repositories.consolidation_jobs import ClaimLost
 from ..repositories.erase_guard import SourceErasedError, require_place, require_sources
 from ..repositories.events import emit_memory_event
 from ..repositories.restatement import facts_of_session, require_targets
@@ -1019,12 +1020,12 @@ async def _digest_and_store(
 ) -> tuple[int, str] | None:
     """Digest one claimed session and store the results, then mark the job done.
 
-    Preserves the per-session semantics exactly: ONE structured digest ->
-    one episodic ``role='summary'`` row (consumed at creation) -> best-effort
-    facts/procedures/graph ingestion -> promote the source turns working->episodic.
-    RAISES on any digest/insert failure so the caller records a retryable job failure
-    (backoff); a successful run ends by completing the job. The final promotion UPDATE
-    is chunked in *promote_chunk_size*-sized slices regardless of session size.
+    Preserves the per-session semantics exactly: ONE structured digest -> one episodic
+    ``role='summary'`` row (consumed at creation) -> best-effort facts/procedures/graph ingestion
+    -> promote the source turns working->episodic. RAISES on any digest/insert failure so the
+    caller records a retryable job failure (backoff). A successful run ends by completing the
+    job, and on ``ClaimLost`` there the transaction stores nothing. The final promotion UPDATE is
+    chunked in *promote_chunk_size*-sized slices regardless of session size.
 
     Order: every model call and every embedding call runs first, with no transaction open. That
     is the digest call, the synthesis call, the two embeddings of the digest and the roll-up, and
@@ -1051,39 +1052,32 @@ async def _digest_and_store(
     Postgres-cancelled mid-transaction and misclassified as a bare connection loss (see
     ``is_statement_timeout``). The short sessions that read for the plans do the same.
 
-    *progress* (when the caller supplies one — the worker always does) is reported
-    after each slow call and at each step of the write, plus once per map-phase chunk inside the
-    summarizer, which is what keeps the item's stall deadline rearmed and its claim
-    heartbeat fresh for as long as it is advancing. Deliberately NOT plumbed further down
-    into ``session_memory``'s internal chunk loops: every statement there is already bounded
-    by ``consolidationStatementTimeoutMs``, so a step cannot hang silently, and the stall
-    window sits well above that cap.
+    *progress* (optional, the worker always gives one) is reported after each slow call, at each
+    write step and once per map-phase chunk in the summarizer. That rearms the stall deadline and
+    keeps the claim heartbeat fresh while the item advances. The chunk loops of ``session_memory``
+    do not report: ``consolidationStatementTimeoutMs``, by default well below the stall window,
+    bounds each statement there, so a step cannot hang silently.
 
-    *limiter* paces digest CALL-STARTS (``consolidationMaxRequestsPerMinute``),
-    acquired inside the failover driver's callable so a retry onto the next candidate
-    summarizer is paced exactly like a first attempt. It covers BOTH LLM calls this function
-    makes — the map-phase digest and the optional ``_synthesize`` reduce pass — since
-    a digest is two calls, not one, and pacing only the first would leave the newer
-    one unbounded. ``None`` — the default, and what a direct call from a unit test gets —
-    means unthrottled.
+    *limiter* paces the CALL-STARTS (``consolidationMaxRequestsPerMinute``) of the map-phase digest
+    and of the optional ``_synthesize`` reduce pass. The digest call acquires it in the failover
+    callable, so a retry on the next summarizer is paced like a first attempt.
+    ``None`` (the default, as in a direct call from a unit test) means unthrottled.
 
-    Turns failing the ``_origin_promotable`` precondition are split off BEFORE the digest:
-    they never reach the summarizer (so no spend, and no path to a durable derived row) and
-    stay in the working tier. They are still ``consolidatedAt``-stamped — the queue selects
-    on that column, so leaving them unstamped would re-enqueue their session every tick
-    forever — via ``stamp_consolidated``, which records "consolidation is finished with this
-    row" without touching its tier.
+    Turns that fail ``_origin_promotable`` are split off BEFORE the digest: they never reach the
+    summarizer (no spend, no path to a durable derived row) and stay in the working tier.
+    ``stamp_consolidated`` still sets their ``consolidatedAt`` ("consolidation is finished with
+    this row"), with no tier change. The queue selects on that column, so an unstamped turn would
+    re-enqueue its session every tick forever.
 
     A chunked digest can leave turns uncovered (``digest_coverage``). They are neither
     promoted nor stamped, so the next run reads them. The digest row, the synthesis input and
     the judge cutoff come from the covered turns only. The erase check keeps every turn.
 
-    *synthesis_candidates* (non-None only on the IDLE reconciliation pass of a
-    session that already carries window digests, and only with ``memorySynthesisEnabled``
-    on) adds ONE reduce call over those digests plus this pass's own — see
-    ``_synthesize_and_supersede``. It is best-effort in the strict sense: it runs after the
-    digest call and before the transaction opens, and any failure leaves the windows
-    standing, which is exactly the result without synthesis rather than a lost digest.
+    *synthesis_candidates* (non-None only on an IDLE reconciliation pass with
+    ``memorySynthesisEnabled`` on) adds ONE reduce call when the session then has 2 or more
+    digests. The call reads the earlier digests and this one. It runs after the digest call and
+    before the transaction. A failed ``_synthesize`` call leaves the windows standing, as without
+    synthesis, and keeps the digest.
 
     *remainder* and *failed_next* go to ``consolidation_jobs.complete``, in the same transaction.
 
@@ -1344,7 +1338,7 @@ async def _digest_and_store(
         await _step("stamp")
         await consolidation_jobs.complete(
             sm,
-            job_id,
+            job,
             project=project,
             session=session,
             remainder=remainder,
@@ -1543,7 +1537,7 @@ async def _admit_claimed_jobs(
             )
             continue
         if planned is None:
-            await consolidation_jobs.complete(sm, job["id"])
+            await consolidation_jobs.complete(sm, job)
             continue
         if isinstance(planned, Wait):
             if deep_forbidden(gate_cache, user_id):
@@ -1803,7 +1797,7 @@ async def _process_claimed_job(
         ceiling_cm = asyncio.timeout(float(cfg["consolidationItemDeadlineMaxSec"]))
         stall_cm = asyncio.timeout(stall_sec)
         progress = _ItemProgress(sm, job=job, stall_sec=stall_sec, deadline=stall_cm)
-        discarded: MemoryGateDiscard | SourceErasedError | None = None
+        discarded: MemoryGateDiscard | SourceErasedError | ClaimLost | None = None
         measurement: tuple[int, str] | None = None
         capped = False
 
@@ -1857,9 +1851,9 @@ async def _process_claimed_job(
                             measurement = await _store()
                         else:
                             capped = True
-            except (MemoryGateDiscard, SourceErasedError) as exc:
-                erased = isinstance(exc, SourceErasedError)
-                _count_early("source_erased" if erased else "consent_discard")
+            except (MemoryGateDiscard, SourceErasedError, ClaimLost) as exc:
+                drop_reasons = {ClaimLost: "claim_lost", SourceErasedError: "source_erased"}
+                _count_early(drop_reasons.get(type(exc), "consent_discard"))
                 discarded = exc
             except TimeoutError as exc:
                 if stall_cm.expired():
@@ -1965,8 +1959,8 @@ async def _process_claimed_job(
         try:
             await _charge_digest()
         except asyncio.CancelledError:
-            # A discarded digest and a job at the cap still hold their claim. A stored digest left
-            # it, and another worker can hold the job now.
+            # A stored digest left its claim, so another worker can hold the job now. A discarded
+            # one and a job at the cap go back. ``release`` writes nothing for a lost claim.
             if discarded is not None or capped:
                 with contextlib.suppress(Exception):
                     await digest_charge.release(sm, job, reason="cancelled")
@@ -1974,6 +1968,12 @@ async def _process_claimed_job(
         if capped:
             await digest_charge.release(
                 sm, job, reason="budget_cap", defer_sec=_seconds_until_next_utc_day()
+            )
+            return False
+        if isinstance(discarded, ClaimLost):
+            logger.info(
+                f"[MemoryConsolidation] digest discarded, its claim is lost "
+                f"(session_id={job['sessionId']})"
             )
             return False
         if isinstance(discarded, SourceErasedError):

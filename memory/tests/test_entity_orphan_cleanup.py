@@ -25,6 +25,7 @@ from memtrunk_memory.shared.models import (
     SessionMemory,
 )
 from memtrunk_memory.shared.platform.engine import get_memory_sessionmaker
+from tests.claim_support import claimed_job
 
 _TS = "2026-01-01T10:00:00.000Z"
 _PROJECT = "/p"
@@ -377,9 +378,11 @@ async def test_the_digest_writes_only_graph_rows_after_the_shared_lock(sql_log, 
     async def report(phase: str) -> None:
         sql_log.append(f"step {phase}")
 
+    job = await claimed_job("a", "s1")
+    sql_log.clear()  # The claim wrote the job row. Only the writes of the store count.
     await consolidation._digest_and_store(
         get_memory_sessionmaker(),
-        job={"userId": "a", "sessionId": "s1", "id": 1},
+        job=job,
         turns=[{"id": 1, "ts": _TS, "role": "user", "content": "hello"}],
         project=_PROJECT,
         candidates=[Summarizer()],

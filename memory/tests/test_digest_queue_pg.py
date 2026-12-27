@@ -134,7 +134,8 @@ async def test_the_claim_takes_the_longest_waiting_user_first(queue) -> None:
 async def test_a_partial_run_returns_the_job_and_a_death_sets_the_next_chance(queue) -> None:
     (job_id,) = await _jobs(queue, 1, status="claimed", attempts=3)
 
-    await consolidation_jobs.complete(queue, job_id, remainder=True)
+    claim = {"id": job_id, "claimedAt": None, "claimedBy": None}
+    await consolidation_jobs.complete(queue, claim, remainder=True)
 
     async with queue() as session:
         job = await session.get(ConsolidationJob, job_id)
