@@ -8,10 +8,10 @@ from __future__ import annotations
 from collections.abc import Collection, Sequence
 from typing import Any, cast
 
-from sqlalchemy import ColumnElement, and_, case, func, literal, or_, select
+from sqlalchemy import ColumnElement, SQLColumnExpression, and_, case, func, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.ext.compiler import compiles
-from sqlalchemy.orm import defer
+from sqlalchemy.orm import aliased, defer
 from sqlalchemy.sql.expression import FunctionElement
 from sqlalchemy.types import Integer
 
@@ -19,10 +19,13 @@ from ..shared.models import (
     MemoryCaptureTurn,
     MemoryDataMigration,
     MemoryPrincipal,
+    MemoryPrincipalOrg,
     MemoryPrincipalProject,
     SessionMemory,
     SessionMemoryArchive,
 )
+from ..shared.runtime_config import get_settings
+from .principals import hard_off_exists
 
 
 class _ByteLength(FunctionElement[int]):
@@ -85,6 +88,30 @@ async def principal_versions(session: AsyncSession) -> tuple[tuple[str, int], ..
     mirror, so a switch that goes off and on again still shows."""
     stmt = select(MemoryPrincipal.userId, MemoryPrincipal.version).order_by(MemoryPrincipal.userId)
     return tuple((row[0], row[1]) for row in (await session.execute(stmt)).all())
+
+
+async def org_versions(session: AsyncSession) -> tuple[tuple[str, int], ...]:
+    """``(orgId, version)`` of each mirrored org. An org switch changes only the org row, so
+    ``principal_versions`` does not show it."""
+    stmt = select(MemoryPrincipalOrg.orgId, MemoryPrincipalOrg.version).order_by(
+        MemoryPrincipalOrg.orgId
+    )
+    return tuple((row[0], row[1]) for row in (await session.execute(stmt)).all())
+
+
+def owner_memory_conditions(user_id: SQLColumnExpression[str]) -> list[ColumnElement[bool]]:
+    """The conditions that leave out a row when the memory of its user *user_id* is off, by the
+    terms of ``hard_off_exists``. A Deep memory forbid does not count. With auth off the list is
+    empty, as for the decay scan."""
+    return [~hard_off_exists(user_id)] if get_settings().auth_enabled else []
+
+
+async def off_user_ids(session: AsyncSession, user_ids: Collection[str]) -> set[str]:
+    """Which of *user_ids* have memory off now, by the terms of ``hard_off_exists``. It does not
+    read the auth setting, so the caller skips it with auth off."""
+    user = aliased(MemoryPrincipal)  # The subquery reads this table, so the outer one needs a name.
+    stmt = select(user.userId).where(user.userId.in_(user_ids), hard_off_exists(user.userId))
+    return set(await session.scalars(stmt))
 
 
 async def first_enrichable_turn_id(
@@ -199,6 +226,7 @@ def _enrichable_turn_conditions(
     """The eligibility rules of a capture turn, without the "has no memory row yet" rule.
 
     A caller that only counts turns states that rule itself, as a ``NOT EXISTS`` over the turn id.
+    A turn of a user whose memory is off is not enrichable (``owner_memory_conditions``).
 
     Extracted so the priority lane cannot drift from the FIFO backlog on WHICH rows are
     enrichable: a lane that skipped either opt-out filter would enrich exactly the rows a
@@ -227,6 +255,7 @@ def _enrichable_turn_conditions(
         .exists()
     )
     conditions: list[ColumnElement[bool]] = [~_ARCHIVED_TURN, ~disabled_project]
+    conditions += owner_memory_conditions(MemoryCaptureTurn.userId)
     if skip is not None:
         conditions.append(~skip)
     if min_content_chars > 0:
@@ -256,8 +285,8 @@ async def get_unenriched(
     skip: ColumnElement[bool] | None = None,
 ) -> list[dict[str, Any]]:
     """Oldest-first page of MemoryCaptureTurn rows with no matching SessionMemory yet,
-    excluding rows whose (userId, project) the user has disabled memory for
-    and rows shorter than *min_content_chars* (0 = disabled).
+    excluding rows whose (userId, project) the user has disabled memory for,
+    rows of a user whose memory is off and rows shorter than *min_content_chars* (0 = disabled).
 
     Anti-join via LEFT OUTER JOIN ... WHERE NULL for the enrichment cursor, plus two
     per-project opt-out filters (see :func:`_unenriched_conditions`) — all portable across

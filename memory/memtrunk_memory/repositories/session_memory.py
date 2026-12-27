@@ -83,6 +83,7 @@ from .enrichment_backlog import (  # noqa: F401 - callers and tests import these
     get_unenriched,
     get_unenriched_for_sessions,
     get_unenriched_project_pairs,
+    owner_memory_conditions,
 )
 from .graph import close_delete, delete_memory_mentions
 from .id_sets import id_select
@@ -922,8 +923,9 @@ async def fetch_embedding_stale(
     if now is None:
         now = clock.now_iso()
     stmt = (
-        select(SessionMemory.id, SessionMemory.content)
+        select(SessionMemory.id, SessionMemory.content, SessionMemory.userId)
         .where(
+            *owner_memory_conditions(SessionMemory.userId),
             func.length(SessionMemory.content) > 0,
             or_(
                 SessionMemory.embeddingModel.is_distinct_from(embedding_model),
@@ -938,8 +940,7 @@ async def fetch_embedding_stale(
         .limit(limit)
     )
     async with sm() as session:
-        rows = (await session.execute(stmt)).all()
-    return [{"id": row.id, "content": row.content} for row in rows]
+        return [dict(row) for row in (await session.execute(stmt)).mappings()]
 
 
 async def update_embedding(
@@ -1044,6 +1045,7 @@ async def fetch_chunk_stale(
     stmt = (
         select(SessionMemory.id, SessionMemory.content, SessionMemory.userId, SessionMemory.project)
         .where(
+            *owner_memory_conditions(SessionMemory.userId),
             func.length(SessionMemory.content) > min_content_chars,
             SessionMemory.embeddingModel == embedding_model,
             SessionMemory.embedding.is_not(None),
@@ -1055,11 +1057,7 @@ async def fetch_chunk_stale(
         .limit(limit)
     )
     async with sm() as session:
-        rows = (await session.execute(stmt)).all()
-    return [
-        {"id": row.id, "content": row.content, "userId": row.userId, "project": row.project}
-        for row in rows
-    ]
+        return [dict(row) for row in (await session.execute(stmt)).mappings()]
 
 
 async def replace_chunks(
