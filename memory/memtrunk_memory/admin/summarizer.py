@@ -193,7 +193,8 @@ async def put_chain(actor: MemoryActor, call: AdminCall) -> AdminResult:
     refused with 409 and nothing is stored.
 
     With ``expectedVersion``, a chain that no longer has that version is refused with 409. A write
-    that would keep a stored key for another provider or URL is refused with 422. Both change nothing.
+    that would keep a stored key for another provider or URL is refused with 422. Both change
+    nothing.
     """
     task, candidates = call.body["task"], call.body["candidates"]
     async with get_memory_sessionmaker()() as session:

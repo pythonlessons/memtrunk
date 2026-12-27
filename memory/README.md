@@ -538,7 +538,8 @@ write. If the chain changed after you read it, the service answers 409 and store
 chain again, then save again. Of two writes with the same version that each store a candidate, only
 one works. A write without `expectedVersion` replaces the chain with no version check. An empty chain
 has a version too. It is the same for each empty chain. So an old empty version works again when a
-chain is empty again.
+chain is empty again. A write of an empty list on an empty chain changes nothing, so the same version
+still works.
 
 A write that omits `apiKey` keeps the stored key of the candidate with the same `id` in the same
 task, when the key source stays `raw`. The key is kept only for the same `provider` and `baseUrl`.

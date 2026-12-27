@@ -250,7 +250,10 @@ async def upsert_chain(
                 keyId=cand.get("keyId"),
                 createdAt=prior.createdAt if prior else now,
                 updatedAt=now,
-                extra={"revision": revision, **({"ownerScoped": True} if cand.get("ownerScoped") else {})},
+                extra={
+                    "revision": revision,
+                    **({"ownerScoped": True} if cand.get("ownerScoped") else {}),
+                },
             )
         )
 
@@ -296,7 +299,8 @@ async def list_chains_for_user(
     """One ``task``, ``version`` and masked ``candidates`` entry for each of *tasks*.
 
     One read gives all of them, so a version never stands for candidates that the caller did not
-    get. A second read could pair a new version with old candidates, and a stale write would pass."""
+    get. A second read could pair a new version with old candidates, and a stale write would
+    pass."""
     by_task: dict[str, list[UserSummarizerConfig]] = {}
     for row in await _user_rows(session, user_id):
         by_task.setdefault(row.task, []).append(row)
