@@ -13,10 +13,11 @@ the next full search.
 The cursor returns to 0 when the rescan time ends, when the rules of eligibility change and when a
 selection query fails. A query that only moves the cursor can also fail. The cursor then stays. The
 rules are the content floor, the inject rows of ``memory_principal_project``, the version of each
-``memory_principal`` row, the records of a data copy, which can add lower ids, and the retention
-settings that decide which old turns are skipped (``repositories/retention_skip.py``). The versions
-show a switch that goes off and on again inside one tick. The exclusion pairs follow from the
-inject rows, so the rules hold the rows and not the pairs.
+``memory_principal`` and ``memory_principal_org`` row, the records of a data copy, which can add
+lower ids, and the retention settings that decide which old turns are skipped
+(``repositories/retention_skip.py``). The versions show a switch that goes off and on again inside
+one tick. The exclusion pairs follow from the inject rows, so the rules hold the rows and not the
+pairs.
 
 The pair scan cannot name the pair of a turn that commits after it. So each tick checks the switches
 of the selected turns again, with the cursor on or off.
@@ -40,6 +41,7 @@ from ..repositories.enrichment_backlog import (
     data_copy_records,
     first_enrichable_turn_id,
     highest_turn_id,
+    org_versions,
     principal_versions,
 )
 from ..repositories.principals import get_inject_scopes_by_user
@@ -103,7 +105,7 @@ async def _read_rules(sm: async_sessionmaker[AsyncSession], min_content_chars: i
     async with sm() as session:
         scopes = await get_inject_scopes_by_user(session)
         copies = await data_copy_records(session)
-        versions = await principal_versions(session)
+        versions = await principal_versions(session), await org_versions(session)
     rows = frozenset((user, frozenset(on), frozenset(off)) for user, (on, off) in scopes.items())
     server = server_settings()
     names = ("memoryRetentionDays", "memoryRetentionMode", "memoryConsolidationEnabled")

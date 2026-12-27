@@ -43,6 +43,7 @@ from .session_memory import (
     _enrichable_turn_conditions,
     _ownership_orm,
     not_subagent_hidden,
+    owner_memory_conditions,
     subagent_hidden_clause,
 )
 from ..shared.entities import normalize_entity
@@ -226,8 +227,8 @@ async def enrichment_backlog(
     """Captured turns that the enrichment worker can select (global — worker state, not user data).
 
     The count uses the predicate of ``get_unenriched``, so it skips turns under *min_content_chars*,
-    turns of a project with memory off, the *exclude_pairs* that the caller resolved and the turns
-    that meet *skip*.
+    turns of a project with memory off, turns of a user whose memory is off, the *exclude_pairs*
+    that the caller resolved and the turns that meet *skip*.
     """
     stmt = (
         select(func.count())
@@ -244,27 +245,24 @@ async def embed_backlog(
     session: AsyncSession | None = None,
     now: str | None = None,
 ) -> dict[str, Any]:
-    """Global embed-pipeline backlog snapshot: how many content-bearing
-    rows still need a vector, how many of those are currently withheld by a
-    backoff window, and the worst attempts count seen — a severity
-    signal, not a capped count (the backoff has no dead-letter ceiling). Global
-    (worker state, not user data), mirrors enrichment_backlog's scope. *now*
-    (ISO string, default clock.now_iso()) is a keyword-only override so tests
-    can pin time, matching fetch_embedding_stale.
+    """Global embed-pipeline backlog: content-bearing rows that need a vector, rows that a backoff
+    window withholds now and the highest attempts count. That count is a severity signal with no cap,
+    as the backoff has no dead-letter ceiling. The values are worker state, not user data, with the
+    scope of ``enrichment_backlog``. Tests pin time with the keyword-only *now* (ISO string, default
+    ``clock.now_iso()``), as for ``fetch_embedding_stale``. ``nullEmbedding`` leaves out the rows of
+    a user whose memory is off, as the worker does not embed them. The other values still count them.
 
-    Each subquery is backed by its own PG-only partial index (migration
-    0001_memory_baseline) scoped to exactly the predicate it filters on, so the
-    planner can avoid a full scan of `session_memory` at production scale.
-    `content` is NOT NULL at the schema level, so `content IS NOT NULL` is a
-    dead conjunct here — only `length(content) > 0` can ever be false.
-    """
+    Each subquery has a PG-only partial index (migration 0001_memory_baseline) on its row predicate,
+    so the planner can avoid a full scan at production scale. None of them holds the user. ``content``
+    is NOT NULL, so only ``length(content) > 0`` can be false."""
     if now is None:
         now = clock.now_iso()
     eligible = func.length(SessionMemory.content) > 0
+    memory_on = owner_memory_conditions(SessionMemory.userId)
     stmt = select(
         select(func.count())
         .select_from(SessionMemory)
-        .where(eligible, SessionMemory.embedding.is_(None))
+        .where(eligible, SessionMemory.embedding.is_(None), *memory_on)
         .scalar_subquery(),
         select(func.count())
         .select_from(SessionMemory)
@@ -297,8 +295,9 @@ async def awaiting_embedding_by_project(
 ) -> dict[str, int]:
     """Per-project count of the caller's own MemoryCaptureTurn rows with no matching
     SessionMemory yet, minus every project whose inject state resolves OFF, every turn that
-    retention would delete again and every turn under *min_content_chars* (0 = no floor) — the backlog the enrichment worker will
-    actually process for this user (mirrors get_unenriched's anti-join, self-scoped and grouped).
+    retention would delete again and every turn under *min_content_chars* (0 = no floor). The
+    result is empty for a user whose memory is off. This is the backlog that the enrichment worker
+    will process for this user (mirrors get_unenriched's anti-join, self-scoped and grouped).
 
     The exclusion is resolved in PYTHON over the grouped result rather than as the
     exact-key SQL NOT-EXISTS it used to be: inject is a tri-state whose effective value
@@ -308,6 +307,7 @@ async def awaiting_embedding_by_project(
     stmt = (
         select(MemoryCaptureTurn.project, func.count())
         .where(MemoryCaptureTurn.userId == user_id, ~_HAS_MEMORY, ~_ARCHIVED_TURN)
+        .where(*owner_memory_conditions(MemoryCaptureTurn.userId))
         .group_by(MemoryCaptureTurn.project)
     )
     if min_content_chars > 0:

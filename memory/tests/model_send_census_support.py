@@ -30,7 +30,7 @@ BARE_HTTP = tuple(f"httpx.{name}" for name in sorted(HTTP_CALLS))
 WAIT_OPTIONS = frozenset({"timeout_s"})
 
 SCOPE_OPENERS = frozenset(
-    {"job_send_scope", "memory_send_scope", "user_send_scope", "charged_group"}
+    {"job_send_scope", "memory_send_scope", "user_send_scope", "owner_send_scope", "charged_group"}
 )
 
 Key = tuple[str, str]
