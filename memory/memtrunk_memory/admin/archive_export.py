@@ -18,6 +18,7 @@ import time
 from collections.abc import AsyncIterator
 from typing import Any
 
+import anyio
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..repositories import session_memory_archive
@@ -108,11 +109,17 @@ def _meta_line(rows: int, size: int, *, complete: bool, reason: str | None) -> b
 async def _fetch(
     sm: async_sessionmaker[AsyncSession], after_id: int, limit: int, filters: dict[str, str | None]
 ) -> tuple[list[SessionMemoryArchive], set[str]]:
-    async with sm() as session:
-        page = await session_memory_archive.page(session, after_id=after_id, limit=limit, **filters)
-        return page, await session_memory_archive.consenting_owners(
-            session, {row.userId for row in page}
-        )
+    # A client that leaves cancels the export. A cancel inside the session block can leave the
+    # connection checked out, so the leave waits until the block ends.
+    with anyio.CancelScope(shield=True):
+        async with sm() as session:
+            page = await session_memory_archive.page(
+                session, after_id=after_id, limit=limit, **filters
+            )
+            consenting = await session_memory_archive.consenting_owners(
+                session, {row.userId for row in page}
+            )
+    return page, consenting
 
 
 async def _stream(body: dict[str, Any], token: float) -> AsyncIterator[bytes]:
