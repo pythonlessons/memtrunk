@@ -10,6 +10,7 @@ midnight. The monotonic clock does not change.
 from __future__ import annotations
 
 import importlib
+import importlib.util
 import time
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -115,8 +116,11 @@ def pinned_day(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) 
         now_iso=now_iso, iso_after_seconds=lambda s: clock.iso_after_seconds(s)
     )
     monkeypatch.setattr(attempt_fence, "clock", fence_clock)
-    launcher = importlib.import_module("memtrunk_launcher")
-    monkeypatch.setattr(launcher, "time", SimpleNamespace(**{**vars(time), "gmtime": gmtime}))
+    # The PostgreSQL job of CI does not install the launcher. A test file that needs the launcher
+    # skips there through its own ``importorskip``.
+    if importlib.util.find_spec("memtrunk_launcher") is not None:
+        launcher = importlib.import_module("memtrunk_launcher")
+        monkeypatch.setattr(launcher, "time", SimpleNamespace(**{**vars(time), "gmtime": gmtime}))
     return today
 
 
