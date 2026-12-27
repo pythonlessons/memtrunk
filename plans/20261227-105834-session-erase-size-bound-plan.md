@@ -47,4 +47,4 @@ The issue text says that the bound is 200,000 rows. The bound on `develop` is 10
 
 **Risks/Followups**
 - The criterion "the owner accepts it" belongs to the owner. When the bound stays, the run records the recommended default that it applied.
-- A large erase holds the erase lock of the user for its whole time. Another delete of that user waits 30 s at most. The report states the measured transaction time.
+- A large erase holds the erase lock of the user for its whole time. With the default statement timeout, another delete of that user waits 30 s at most. The report states the measured transaction time.
