@@ -4,7 +4,8 @@ Recall reads the pool of a project when it searches. A saved block, a hop and a 
 to go out read it again here, from fresh rows. A check that cannot run fails. A saved block or a
 new block that fails is dropped as a whole, and a hop then shows the rows of the caller only.
 
-A saved block is also dropped when recall is now off for the project of one of its rows.
+A saved block is also dropped when recall is now off for the project of one of its rows. A block
+that stays keeps no id of a found row whose project is off.
 """
 
 from __future__ import annotations
@@ -139,6 +140,15 @@ def _switched_on(ledger: SessionLedger, scope: ProjectInjectScope) -> bool:
     return not excluded_projects(scope, ledger.projects)
 
 
+def _forget_off_ids(ledger: SessionLedger, scope: ProjectInjectScope) -> None:
+    """Remove the ids of the found rows whose project is off. The ledger takes a new set, because a
+    request in flight holds the old one with its earlier switches. Without an id, its hop could show
+    a row that it skipped before."""
+    found = ledger.seen_ids
+    if scope.explicit_off and (off := excluded_projects(scope, set(found.project_of.values()))):
+        ledger.seen_ids = found.without(off)
+
+
 def covered(ctx: _LedgerContext, ledger: SessionLedger, *, scope: ProjectInjectScope) -> bool:
     """Whether the checks of this request cover all that *ledger* holds now. Another request can
     save into it while this one waits."""
@@ -196,6 +206,7 @@ async def checked_context(
         and await shares_hold(ctx.user_id, shares, request)
     ):
         ctx.checked.update(shares)
+        _forget_off_ids(ledger, scope)
         return ctx
     return _dropped(ctx)
 

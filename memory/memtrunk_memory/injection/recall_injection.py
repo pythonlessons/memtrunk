@@ -17,7 +17,7 @@ import asyncio
 import contextlib
 import functools
 import time
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable, Collection, Coroutine
 from dataclasses import dataclass, field, replace
 from types import SimpleNamespace
 from typing import Any, NamedTuple
@@ -626,7 +626,7 @@ def _ledger_memory(
     ctx: _LedgerContext,
     *,
     block: str | None,
-    result_ids: list[Any],
+    result_ids: Collection[Any],
     scope: _RecallScope,
     now: str,
     question_type: str | None,
@@ -1356,7 +1356,7 @@ def _record_and_schedule_recall_persistence(
         return _ledger_memory(
             ledger_ctx,
             block=block,
-            result_ids=[] if refused else result_ids,
+            result_ids=[] if refused else ledger_erase.FoundIds.of(rows),
             scope=scope,
             now=request_now,
             question_type=question_type,

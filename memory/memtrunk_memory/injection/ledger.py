@@ -34,7 +34,7 @@ from ..shared.platform import metrics
 from ..shared.recall_content import agent_reported_recall_enabled
 from ..shared.runtime_config import get_settings, int_setting
 from . import erase_marks, ledger_erase
-from .ledger_erase import RowSources, ShareRecord
+from .ledger_erase import FoundIds, RowSources, ShareRecord
 from .placement import replay_entries, strip_directives
 
 # Sessions: a hard cap on how many (user_id, pin_key) ledgers may be held at
@@ -82,7 +82,7 @@ class SessionLedger:
     messages_len_at_write: int = 0
     anchor_hash: str = ""
     eager_recall_done: bool = False
-    seen_ids: set[Any] = field(default_factory=set)
+    seen_ids: FoundIds = field(default_factory=FoundIds)
     # The users whose rows the entries hold, beside the user of the ledger key.
     owners: set[str] = field(default_factory=set)
     unknown_owners: bool = False
@@ -477,7 +477,7 @@ def seed_from_parent(
         return None
     seeded = ensure_ledger(user_id=user_id, pin_key=pin_key)
     seeded.eager_recall_done = True
-    seeded.seen_ids = set(parent.seen_ids)
+    seeded.seen_ids = parent.seen_ids.copy()
     return seeded
 
 

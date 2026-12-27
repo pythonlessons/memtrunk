@@ -270,6 +270,9 @@ switches of the request.
 - A side request sends no saved block and writes nothing.
 - A request for a project with recall off gets no memory, as before.
 - A row with no project needs no record.
+- A session also keeps the numbers of found rows that a block does not show. When a normal request
+  keeps a saved block, memory removes each of these numbers whose project has recall off. A request
+  that is already running keeps the numbers that it started with.
 - Memory does not send a block with unknown projects while recall is off for any of your projects.
   `append_hop_entry` without `sources` saves such a block.
 - The check runs no statement, because the request reads the switches already.
