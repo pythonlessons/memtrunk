@@ -4,8 +4,8 @@ Such a turn belongs to the project of an earlier turn (``unread_turns``). A dele
 turn passes it to a project before it. So each delete first writes its place on it.
 
 * The retention sweep stores the place (``keep_places``, ``stored_places``), before it deletes
-  memory rows or captured turns. It never writes the project, so no text becomes visible to more
-  people.
+  memory rows, captured turns or archive rows. It never writes the project, so no text becomes
+  visible to more people.
 * An erase of a project writes the project on each turn of that project (``claim_loose_turns``).
   The delete in the same transaction takes each such row.
 
@@ -218,7 +218,7 @@ async def keep_places(
     clause: ColumnElement[bool],
     limit: int,
     *,
-    model: type[SessionMemory | MemoryCaptureTurn] = SessionMemory,
+    model: type[SessionMemory | SessionMemoryArchive | MemoryCaptureTurn] = SessionMemory,
 ) -> tuple[list[int], ColumnElement[bool]]:
     """The ids of one retention batch of at most *limit* rows of *model* that match *clause*, and
     the clause of its delete. Before it returns, it stores the place of each waiting turn that
@@ -239,7 +239,7 @@ async def keep_places(
 async def _store_places(
     session: AsyncSession,
     ids: Sequence[int],
-    model: type[SessionMemory | MemoryCaptureTurn] = SessionMemory,
+    model: type[SessionMemory | SessionMemoryArchive | MemoryCaptureTurn] = SessionMemory,
 ) -> set[str]:
     """The work of ``keep_places`` for the rows *ids* of *model*. It returns the users whose erase
     runs, and then it writes nothing."""
@@ -257,12 +257,16 @@ async def _store_places(
         return set()
     if busy := {user for user in sorted(sessions) if not await try_writer_lock(session, user)}:
         return busy
-    if not captured:
+    if model is SessionMemory:
         # The doomed rows are locked first, in id order, as the writers that stamp rows lock them.
         rows = select(SessionMemory.id).where(SessionMemory.id.in_(ids)).order_by(SessionMemory.id)
         await session.execute(rows.with_for_update())
     await _lock_captures(session, sessions, ids if captured else ())
-    gone = {-number for number in ids} if captured else set(ids)
+    # The doomed rows by their ids in the history (``turn_history``).
+    if model is SessionMemoryArchive:
+        gone = {ARCHIVE_IDS + number for number in ids}
+    else:
+        gone = {-number for number in ids} if captured else set(ids)
     for user_id in sorted(sessions):
         writes: dict[tuple[Any, str, str], list[int]] = defaultdict(list)
         for chunk in batched(sorted(sessions[user_id]), SESSIONS_PER_PASS):
@@ -274,9 +278,9 @@ async def _store_places(
 
 async def _lock_places(session: AsyncSession) -> None:
     """Let one retention batch at a time run, until its transaction ends. A memory batch locks memory
-    rows and captured turns in one order, and a capture batch in the other. A batch that stores no
-    place locks rows too, with its delete. So each batch takes this lock before its first row
-    lock."""
+    rows and captured turns in one order, and a capture batch in the other. A memory batch also
+    writes places on archive rows that an archive batch deletes. A batch that stores no place locks
+    rows too, with its delete. So each batch takes this lock before its first row lock."""
     if session.get_bind().dialect.name == "postgresql":
         statement = text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))")
         await wait_for_lock(session, statement, {"key": "memory-retention-places"})
@@ -305,10 +309,10 @@ async def _lock_captures(
     session: AsyncSession, sessions: dict[str, list[str]], doomed: Sequence[int]
 ) -> None:
     """Lock the captured turns of *sessions* that can need a place, and the *doomed* captured turns,
-    before the places are read. The enrichment holds a share lock on a captured turn while it gives
-    the new memory row the place (``stored_places.carry_places``). So one of the two sees the other.
-    Both lock in the order of the turn id, so they cannot deadlock. SQLite has one writer, so it
-    needs no lock.
+    before the places are read. The enrichment holds a share lock on a captured turn from before it
+    checks that the turn exists until its commit (``stored_places.hold_turns``). So one of the two
+    sees the other. Both lock in the order of the turn id, so they cannot deadlock. SQLite has one
+    writer, so it needs no lock.
 
     The locks of one batch, in order: the lock of ``_lock_places``, the erase lock of each user in
     shared mode, with no wait, the memory rows of a memory batch, these captured turns, then the rows
@@ -346,8 +350,9 @@ async def _through(
         )
         return (await session.execute(statement)).all()
 
-    # A captured turn places no turn by the stored rows alone.
-    in_rows = {row.id for row in await loose() if row.anchor in gone} if max(gone) > 0 else set()
+    # Only memory rows place by the stored rows alone, not captured turns or archive rows.
+    by_rows = 0 < max(gone) < ARCHIVE_IDS
+    in_rows = {row.id for row in await loose() if row.anchor in gone} if by_rows else set()
     through = []
     for row in await loose(turn_history(user_id, session_ids, waiting=True).c):
         model, row_id = _in_table(row.id)

@@ -9,16 +9,16 @@ import logging
 from typing import Any
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
 
 from memtrunk_memory import api
 from memtrunk_memory.admin import sessions as admin_sessions
 from memtrunk_memory.admin.envelope import AdminCall
 from memtrunk_memory.ingestion import consolidation, early_digest, enrichment, project_run
-from memtrunk_memory.repositories import erased_turns
-from memtrunk_memory.repositories.erase_guard import SourceErasedError
+from memtrunk_memory.repositories.erase_guard import SourceErasedError, surviving_turns
 from memtrunk_memory.shared.models import MemoryCaptureTurn, SessionMemory, SessionMemoryArchive
 from memtrunk_memory.shared.platform.clock import iso_after_seconds
+from memtrunk_memory.shared.platform.engine import get_memory_engine
 from tests import erase_race_support as race
 from tests import parked_expiry_support as parked
 from tests import test_digest_chunk_coverage as coverage
@@ -225,11 +225,9 @@ async def test_a_refused_removal_writes_no_project(sm) -> None:
     assert rows[loose] == (None, None) and anchor in rows
 
 
-async def test_the_session_list_keeps_its_limit_and_its_counts(sm, monkeypatch) -> None:
+async def test_the_session_list_keeps_its_limit_and_its_counts(sm) -> None:
     """200 sessions of A are listed. An older one is cut off and holds a turn with the stored place
     A. A session whose only turn of A has it as its stored place is newer than all."""
-    # A slow machine must not end the count.
-    monkeypatch.setattr(erased_turns, "_COUNT_SECONDS", 600.0)
     async with sm() as session, session.begin():
         fields: dict[str, Any] = {"userId": USER, "role": "user", "tier": "working", "content": "x"}
         session.add_all(
@@ -252,3 +250,25 @@ async def test_the_session_list_keeps_its_limit_and_its_counts(sm, monkeypatch) 
     assert len(listed) == 200 and body["truncated"]
     assert "cut" not in listed
     assert listed["stored"] == 1 and "s-199" not in listed
+
+
+async def test_sqlite_runs_no_statement_to_hold_a_captured_turn(sm) -> None:
+    """SQLite has one writer, so the write lock already keeps each delete out."""
+    turn_id = await _captured(sm, None, NEW)
+    statements: list[str] = []
+
+    def record(_conn, _cursor, statement, *_rest) -> None:
+        statements.append(statement)
+
+    async def count(*, hold: bool) -> int:
+        statements.clear()
+        async with sm() as session:
+            assert await surviving_turns(session, [(USER, turn_id)], hold=hold) == {turn_id}
+        return len(statements)
+
+    engine = get_memory_engine().sync_engine
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        assert await count(hold=True) == await count(hold=False) > 0
+    finally:
+        event.remove(engine, "before_cursor_execute", record)

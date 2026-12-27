@@ -15,7 +15,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from memtrunk_memory import api
 from memtrunk_memory.ingestion import enrichment
-from memtrunk_memory.repositories import erased_turns, session_memory, stored_places
+from memtrunk_memory.repositories import (
+    capture_inbox,
+    erased_turns,
+    session_memory,
+    stored_places,
+)
 from memtrunk_memory.repositories.erase_guard import lock_for_erase
 from memtrunk_memory.shared.models import MemoryCaptureTurn, SessionMemory
 from tests import erase_race_support as race
@@ -56,41 +61,50 @@ async def _waits_for_a_lock(sm, task: asyncio.Task) -> bool:
     return False
 
 
+@pytest.mark.parametrize("swept", ["memory", "captured"])
 @pytest.mark.parametrize("first", ["sweep", "enrichment"])
 async def test_a_sweep_and_an_enrichment_of_one_turn_see_each_other_on_postgresql(
-    pg_sessionmaker, monkeypatch, first: str
+    pg_sessionmaker, monkeypatch, first: str, swept: str
 ) -> None:
-    """The sweep has read the places, or the enrichment has read the place of the captured turn,
-    and neither has committed. The other one waits, so the new memory row gets the place."""
+    """The sweep has read the places, or the enrichment has read the captured turn, and neither
+    has committed. The other one waits, so no new memory row is without its place.
+
+    ``memory`` deletes the memory row before the captured turn that enrichment reads.
+    ``captured`` deletes that turn too, with the captured turn before it. That one is too short
+    to get a memory row."""
     race.configure(monkeypatch)
+    captured_sweep = swept == "captured"
     await api.set_memory_settings(
         {
-            "memoryRetentionDays": 1,
+            # The captured turns of the second case are old, and enrichment must still read them.
+            "memoryRetentionDays": 36500 if captured_sweep else 1,
             "memoryRetentionMode": "calendar-days",
             "memoryRetentionAction": "delete",
         }
     )
-    anchor = _turn("anchor", days_ago=10, project="/work/project-a", consolidatedAt=_stamp(9))
-    anchor.sessionId = "s"
-    await _seed(anchor)
+    turn = _captured("a")
+    if captured_sweep:
+        anchor: Any = _captured("a")
+        anchor.ts, anchor.project, anchor.content = _stamp(10), "/work/project-a", "ok"
+        turn.ts = _stamp(9)
+    else:
+        anchor = _turn("anchor", days_ago=10, project="/work/project-a", consolidatedAt=_stamp(9))
+        anchor.sessionId = "s"
     async with pg_sessionmaker() as session, session.begin():
-        captured = capture_turn(
-            userId="a",
-            sessionId="s",
-            ts=_stamp(0),
-            role="user",
-            content="The user asked about the invoices of the billing service.",
-            project=None,
-        )
-        session.add(captured)
+        for row in (anchor, turn):
+            session.add(row)
+            await session.flush()
     paused, resume = asyncio.Event(), asyncio.Event()
-    owner, name = (
-        (erased_turns, "_through") if first == "sweep" else (session_memory, "carry_places")
-    )
+    if first == "sweep":
+        owner, name = erased_turns, "_through"
+    elif captured_sweep:
+        owner, name = enrichment, "surviving_turns"
+    else:
+        owner, name = session_memory, "carry_places"
     real = getattr(owner, name)
 
-    async def pause(*args: Any) -> Any:
-        result = await real(*args)
+    async def pause(*args: Any, **kwargs: Any) -> Any:
+        result = await real(*args, **kwargs)
         paused.set()
         await resume.wait()
         return result
@@ -98,8 +112,9 @@ async def test_a_sweep_and_an_enrichment_of_one_turn_see_each_other_on_postgresq
     monkeypatch.setattr(owner, name, pause)
 
     async def sweep() -> int:
+        delete = capture_inbox.delete_old if captured_sweep else session_memory.delete_old
         async with pg_sessionmaker() as session, session.begin():
-            return await session_memory.delete_old(session, _stamp(5), limit=10)
+            return await delete(session, _stamp(5), limit=10)
 
     async def enrich() -> int:
         return await enrichment.enrich_batch(pg_sessionmaker)
@@ -110,14 +125,19 @@ async def test_a_sweep_and_an_enrichment_of_one_turn_see_each_other_on_postgresq
     other = asyncio.create_task(two())
     waited = await _waits_for_a_lock(pg_sessionmaker, other)
     resume.set()
+    results = [await held, await asyncio.wait_for(other, timeout=30)]
+    deleted, enriched = results if first == "sweep" else results[::-1]
 
-    assert await held == 1 and await asyncio.wait_for(other, timeout=30) == 1
-    assert waited
+    # When the sweep of the captured turns comes first, the turn is gone and gets no memory row.
+    none = captured_sweep and first == "sweep"
+    assert (deleted, enriched) == (2 if captured_sweep else 1, 0 if none else 1)
     async with pg_sessionmaker() as session:
         statement = select(SessionMemory.project, SessionMemory.placedProject).where(
-            SessionMemory.sessionContentId == captured.id
+            SessionMemory.sessionContentId == turn.id
         )
-        assert (await session.execute(statement)).one() == (None, "/work/project-a")
+        rows = list(await session.execute(statement))
+    assert rows == ([] if none else [(None, "/work/project-a")])
+    assert waited
 
 
 def _captured(user_id: str) -> MemoryCaptureTurn:

@@ -17,7 +17,7 @@ The tests in between run how an erase writes its marks (erase_mark_scenarios.py)
 the mark rows after its advisory lock of the user, so they are the last lock of the same transaction.
 
 The last test runs the claim guards of the consolidation queue (test_claim_lease_races.py).
-The place reads and the lock order of the two retention sweeps are in places_lock_pg_cases.py.
+places_lock_pg_cases.py holds the place reads and the lock order of the sweeps and enrichment.
 """
 
 # ruff: noqa: F811 -- the imported fixtures are requested by name
@@ -61,6 +61,9 @@ from tests.places_lock_pg_cases import (  # noqa: F401
     queue,
     test_a_batch_with_no_place_to_store_waits_for_the_other_sweep,
     test_a_capture_sweep_locks_doomed_and_waiting_turns_in_id_order_on_postgresql,
+    test_the_archive_sweep_locks_no_memory_row,
+    test_the_archive_sweep_stores_its_places_after_the_memory_sweep,
+    test_the_enrichment_holds_the_free_turns_in_id_order_on_postgresql,
     test_the_reads_place_turns_by_captured_rows,
     test_the_two_sweeps_store_their_places_in_turn,
 )
