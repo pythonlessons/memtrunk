@@ -71,10 +71,7 @@ from ..shared.text_scrub import (
     scrub_for_storage,
     scrub_secrets_text,
 )
-from .adjudicator import (
-    DAILY_LLM_SPEND_CAP_USD,
-    adjudicate,
-)
+from .adjudicator import DAILY_LLM_SPEND_CAP_USD, adjudicate
 from .concepts import extract_concepts
 from .consolidation_backoff import (
     _defer_streak,
@@ -134,6 +131,7 @@ from .item_progress import (
     _ItemStalled,
     claim_owner,
 )
+from .job_send_scope import job_send_scope
 from .mining_spend import at_a_cap, by_group, charged_group, minable_digests
 from .project_run import RunTriggers, Wait, plan_job_run
 from .spend_meter import SpendMeter, current_spend_meter, spend_meter_scope
@@ -793,8 +791,8 @@ def _start_digest_prefetch(
         user_id, project = item.job["userId"], item.project
         async with slots:
             prompt.has_slot = True
-            with spend_meter_scope(meter):
-                try:
+            try:
+                async with job_send_scope(sm, user_id, project, meter):
                     await require_memory_still_on(sm, user_id, project)
                     known_facts, _ = await _known_facts_for_digest(
                         sm,
@@ -821,10 +819,11 @@ def _start_digest_prefetch(
                         digest, served = await _run_with_failover_served(
                             item.candidates, "digest", _digest_call
                         )
-                except MemoryGateDiscard:
-                    # With no call sent, the job owes no charge, also not the estimate.
-                    meter.settled = not prompt.sent
-                    raise
+            except MemoryGateDiscard:
+                # With no request sent, the call has no result and the job owes no charge.
+                prompt.sent = prompt.sent and not meter.settled
+                meter.settled = not prompt.sent
+                raise
         return _DigestResult(digest, served, prompt)
 
     return _DigestPrefetch(asyncio.create_task(_run()), relay, meter, results, prompt)
@@ -1704,11 +1703,7 @@ async def _counted_consolidation_fail(
                 f"to the dead-letter queue. {outlook}"
             ),
             link="#/settings/global/memory?section=dead-letter",
-            metadata={
-                "project": project,
-                "sessionId": job["sessionId"],
-                "lastError": error_type,
-            },
+            metadata={"project": project, "sessionId": job["sessionId"], "lastError": error_type},
             dedupe_key=dedupe_key,
         )
     except Exception as notify_exc:  # noqa: BLE001 — best-effort, never break the worker
@@ -1802,7 +1797,7 @@ async def _process_claimed_job(
         capped = False
 
         async def _store() -> tuple[int, str] | None:
-            with spend_meter_scope(meter):
+            async with job_send_scope(sm, job["userId"], project, meter):
                 return await _digest_and_store(
                     sm,
                     job=job,
@@ -2537,7 +2532,9 @@ async def consolidate_episodic_to_semantic(
             # Before the extract call and after it, because the user can withdraw during a call.
             await require_memory_still_on(sm, user_id, project)
             estimate = _estimate_extraction_cost_usd(texts)
-            async with charged_group(sm, user_id=user_id, estimate=estimate) as meter:
+            async with charged_group(
+                sm, user_id=user_id, project=project, estimate=estimate
+            ) as meter:
                 facts, served = await _run_with_failover_served(
                     candidates, "facts", lambda s: s.extract_facts(texts)
                 )
@@ -2649,7 +2646,9 @@ async def consolidate_to_procedural(
             texts = [scrub_for_storage(d["content"]) for d in user_digests]
             await require_memory_still_on(sm, user_id, project)
             estimate = _estimate_extraction_cost_usd(texts)
-            async with charged_group(sm, user_id=user_id, estimate=estimate) as meter:
+            async with charged_group(
+                sm, user_id=user_id, project=project, estimate=estimate
+            ) as meter:
                 procedures, served = await _run_with_failover_served(
                     candidates, "procedures", lambda s: s.extract_procedures(texts)
                 )

@@ -36,6 +36,7 @@ from .consolidation import (
 from .consolidation_throttle import RateLimiter
 from .ingest_apply import apply_ingest_plan
 from .ingest_plan import plan_tiers
+from .job_send_scope import gated, ineligible_when_refused
 from .spend_meter import spend_meter_scope
 from .summarizer import (
     ApiSummarizer,
@@ -122,6 +123,7 @@ def parse_claims(reply: str, *, prompt: str) -> Claims:
     return facts[:MAX_FACTS], procedures[:MAX_PROCEDURES]
 
 
+@ineligible_when_refused
 async def extract_report_facts(
     sm: async_sessionmaker[AsyncSession],
     job: ReportFactsJob,
@@ -144,7 +146,7 @@ async def extract_report_facts(
     if not await eligible():
         return "ineligible"
     turn = {"ts": job.ts, "role": "assistant", "content": job.content}
-    known_facts, shown = await _known_facts_for_digest(
+    known_facts, shown = await gated(job, _known_facts_for_digest)(
         sm, user_id=job.user_id, turns=[turn], project=job.project, session_id=job.session_id
     )
     prompt = _digest_user_prompt(_render_turn(turn), _observation_date([turn]), known_facts)
@@ -217,7 +219,7 @@ async def _store(
     So does an erased report row or an erased row of *shown*, which raises ``SourceErasedError``.
     """
     timeout_ms = int(_queue_settings()["consolidationStatementTimeoutMs"])
-    plans = await plan_tiers(
+    plans = await gated(job, plan_tiers)(
         sm,
         facts=facts,
         procedures=procedures,

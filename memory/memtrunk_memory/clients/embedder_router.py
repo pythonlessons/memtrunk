@@ -19,6 +19,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
+from ..shared import send_gate
 from ..shared.platform.logs import logger
 from ..shared.runtime_config import effective_embedder_timeout_sec, get_settings
 from . import embedder_endpoints, embedder_weights
@@ -64,6 +65,7 @@ class _RemoteModelClient:
         )
 
     def _post(self, path: str, payload: dict) -> dict:
+        send_gate.check_from_thread()
         response = self._client.post(path, json=payload)
         response.raise_for_status()
         return response.json()
