@@ -64,13 +64,24 @@ async def drop_principals(
 
     With auth on, a user that *off* matches keeps a closed row in place of the delete. The row
     changes in place, so a shared row lock on it still holds the change back. A kept row then
-    stays as it is. With auth off, each row goes.
+    stays as it is. With auth off, each row goes. With auth on, the named rows are locked before
+    *off* reads them, so the delete waits for an open push of a user.
     """
     await session.execute(
         delete(MemoryPrincipalProject).where(MemoryPrincipalProject.userId.in_(user_ids))
     )
     doomed = delete(MemoryPrincipal).where(MemoryPrincipal.userId.in_(user_ids))
     if get_settings().auth_enabled:
+        # PostgreSQL: without this lock, the update below does not see a push that is still open,
+        # and the delete then removes the row that the push turned off. The lock comes after the
+        # project rows, where the writes below took the principal rows before. So the lock order
+        # of the tables stays. SQLite ignores it, and its one write lock already serializes.
+        await session.execute(
+            select(MemoryPrincipal.userId)
+            .where(MemoryPrincipal.userId.in_(user_ids))
+            .order_by(MemoryPrincipal.userId)
+            .with_for_update()
+        )
         user = aliased(MemoryPrincipal)  # *off* reads this table, so the outer one needs a name.
         found = select(user.userId).where(user.userId.in_(user_ids), off(user.userId))
         await session.execute(

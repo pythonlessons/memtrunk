@@ -155,6 +155,17 @@ async def test_the_held_text_of_an_off_user_reaches_no_embedder(embedders, how: 
     assert (rows["bystander"]["role"], rows["on"]["role"]) == ("member", "member")
 
 
+async def test_a_prune_keeps_the_off_users_of_every_batch(monkeypatch):
+    monkeypatch.setattr(principals, "_CHUNK", 1)
+    await _push("off-1", memorySelfEnabled=False)
+    await _push("off-2", memorySelfEnabled=False)
+
+    assert await _prune() == (2, {"off-1", "off-2"})
+
+    roles = {user_id: row["role"] for user_id, row in (await _rows()).items()}
+    assert roles == {"off-1": _MARK, "off-2": _MARK}
+
+
 @pytest.mark.parametrize("how", ["delete", "prune", "prune_with_org"])
 async def test_a_user_with_memory_on_is_removed_as_before(embedders, how: str):
     if how == "prune_with_org":  # The org goes in the same prune. It was on until then.

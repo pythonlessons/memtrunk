@@ -961,6 +961,7 @@ here the cases that the enrichment worker uses above.
   names no organization, and its `role` is `memtrunk:deleted`.
 - Memory still reads the user as off. So the enrichment worker does not select the held rows, and
   the jobs above send no request for the user.
+- The decay scan skips the stored memory of a deleted off user, as for any off user.
 - The reads of a live principal treat the closed row as missing. The checks that decide whether
   memory is off still read it.
 - A second delete or prune leaves the row, and the prune does not count it.
