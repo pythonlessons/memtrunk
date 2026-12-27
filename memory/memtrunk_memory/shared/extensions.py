@@ -34,9 +34,10 @@ The identity columns are ``ts``, ``role``, ``content``, ``project``, ``sessionId
 ``id`` alone is not enough. An older SQLite file can have given one id to two rows in turn. A file
 that has no table rebuild yet can still do that.
 
-On PostgreSQL the guard takes a shared lock of the user and never waits. On SQLite it takes the
-write lock. Call it before any ``repositories.graph.upsert_entities``. Commit soon after the call,
-because an erase waits for the transaction.
+On PostgreSQL the guard takes a shared lock of the user and never waits for that lock. With
+``hold=True`` it can wait for the row lock of a sweep. On SQLite it takes the write lock. Call it
+before any ``repositories.graph.upsert_entities``. Commit soon after the call, because an erase
+waits for the transaction.
 
 The hooks:
 

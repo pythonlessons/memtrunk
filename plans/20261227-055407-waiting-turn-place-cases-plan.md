@@ -64,6 +64,25 @@ Fix the enrichment and archive sweep cases of issue 268, and give the archive sw
         7. Add one fixture to `memory/tests/conftest.py` that removes the count time limit. Delete the three 600 second patches.
         8. Update `memory/README.md` and add a `Fixed` entry to `CHANGELOG.md`.
 
+**Lock order after this change**
+
+| Transaction | Lock order |
+|---|---|
+| Memory batch | places, erase shared (try), memory rows, captured rows, place writes, delete, graph |
+| Parked batch | mirror rows of the user, then as the memory batch |
+| Capture batch | places, erase shared (try), captured rows by id, place writes, delete |
+| Archive batch (new) | places, erase shared (try), captured rows by id, place writes (memory, archive, captured), delete |
+| Enrichment (changed) | erase shared (try), captured rows shared by id, memory insert |
+| Erase | erase exclusive, row writes and deletes, graph. No places lock. |
+| Digest stamp | erase shared (try), memory rows in id slices |
+| Agent report source read | memory and captured rows of turns that have a project |
+| Mention pass | erase shared (try), memory rows key share, graph |
+
+**Phase 1 outcome**
+- Verdict: `APPROVED` after one revision cycle. The first verdict was `NEEDS_REVISION` for two missing tests, one wrong README sentence and the missing lock table.
+- Files: the planned files, plus `memory/tests/test_memory_archive_sweep.py` and `memory/memtrunk_memory/shared/extensions.py`.
+- The integration branch moved to `1ca87fc` during the phase. The sync follows the phase.
+
 **Risks/Followups**
 - A capture sweep with no waiting turn deletes in plan order. Enrichment locks captured turns in id order. The two can deadlock. `carry_places` allows this today. `memory/memtrunk_memory/repositories/erased_turns.py:275`
 - The archive table has no session index. The archive sweep now reads places for each batch. The cost on a large archive is not measured.
