@@ -96,20 +96,22 @@ async def minable_digests(
     A new digest is consumed when it is made, so in practice few digests reach this read.
 
     With *bounded*, one call reads at most ``_MAX_PAGES`` pages of *limit* digests, and it starts
-    after the position that this process keeps. A full batch keeps the start position of the call,
-    because mined digests leave the read. A call that ends at the page bound stores the last digest
-    that it read. A call that finds no more digests goes back to the oldest one. A failed
-    memory-off lookup keeps the position. Without *bounded*, the call starts at the oldest digest,
-    has no page bound and does not use the position. Only a process that runs the periodic worker
-    passes *bounded*. Every other process runs without it, for example the one-tick local hooks
-    and the stdio MCP server.
+    after the position that this process keeps. A full batch stores the last digest that it holds,
+    so the next call reads the digests that did not fit. A digest that a full batch moves past,
+    because the read held it back or a stage skipped it, waits until the read returns to the oldest
+    digest. A call that ends at the page bound stores the last digest that it read. A call that
+    finds no more digests goes back to the oldest one. A failed memory-off lookup keeps the
+    position. Without *bounded*, the call starts at the oldest digest, has no page bound and does
+    not use the position. Only a process that runs the periodic
+    worker passes *bounded*. Every other process runs without it, for example the one-tick local
+    hooks and the stdio MCP server.
     """
     global _resume_after
     batch: list[dict[str, Any]] = []
     checked: set[str] = set()
     held: set[str] = set()
     gate_cache: DeepGateCache = {}
-    start = after = _resume_after if bounded else None
+    after = _resume_after if bounded else None
     pages = 0
     while len(batch) < limit and not (bounded and pages == _MAX_PAGES):
         if not (
@@ -137,7 +139,9 @@ async def minable_digests(
             elif project is not None and user_id not in gate_cache:
                 held.add(user_id)  # The switch read failed. Do not repeat it for each digest.
     if bounded:
-        _resume_after = start if len(batch) >= limit else after
+        _resume_after = (
+            (batch[limit - 1]["ts"], batch[limit - 1]["id"]) if len(batch) >= limit else after
+        )
     return batch[:limit]
 
 

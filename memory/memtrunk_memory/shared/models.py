@@ -1541,7 +1541,7 @@ class ConsolidationJob(MemoryBase):
     claimedAt: Mapped[str | None] = mapped_column(String, nullable=True)  # ISO
     claimedBy: Mapped[str | None] = mapped_column(
         String, nullable=True
-    )  # instance tag of the claim
+    )  # owner of the claim
     createdAt: Mapped[str] = mapped_column(String, nullable=False)  # ISO (store.now_iso())
     updatedAt: Mapped[str] = mapped_column(String, nullable=False)  # ISO (store.now_iso())
 
@@ -1586,7 +1586,7 @@ class ConsolidationJobProgress(MemoryBase):
     table holds at most ``consolidationMaxConcurrency`` live rows, so the reaper's
     correlated lookup is a PK probe and any scan is a handful of rows. Holds only
     operational liveness, never prompt/credential content (``phase`` is a fixed
-    code-chosen label, ``claimedBy`` an instance tag).
+    code-chosen label, ``claimedBy`` a claim owner).
     """
 
     __tablename__ = "consolidation_job_progress"
@@ -1594,7 +1594,7 @@ class ConsolidationJobProgress(MemoryBase):
     jobId: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
     claimedBy: Mapped[str | None] = mapped_column(
         String, nullable=True
-    )  # instance tag owning the claim
+    )  # owner of the claim
     heartbeatAt: Mapped[str | None] = mapped_column(String, nullable=True)  # ISO (store.now_iso())
     phase: Mapped[str | None] = mapped_column(String, nullable=True)  # coarse label: digest | write
     units: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")

@@ -128,11 +128,11 @@ from .ingest_plan import (
 )
 from .ingest_plan import verbatim_match as _verbatim_match
 from .item_progress import (
-    _INSTANCE_TAG,
     _WORKER_LABEL,
     _ItemCeilingExceeded,
     _ItemProgress,
     _ItemStalled,
+    claim_owner,
 )
 from .mining_spend import at_a_cap, by_group, charged_group, minable_digests
 from .project_run import RunTriggers, Wait, plan_job_run
@@ -1423,7 +1423,7 @@ async def _reap_and_enqueue_sessions(
             sm,
             limit=int(cfg["consolidationBatchSize"]),
             now=now,
-            claimed_by=_INSTANCE_TAG,
+            claimed_by=claim_owner(),
         )
     except Exception as exc:  # noqa: BLE001
         logger.warn(
@@ -2790,15 +2790,6 @@ async def consolidation_work_due(sm: async_sessionmaker[AsyncSession]) -> bool:
     )
 
 
-async def release_own_claims(sm: async_sessionmaker[AsyncSession]) -> int:
-    """Hand every job that this process still holds back to the queue. A tick that a time limit
-    cancels leaves the jobs that it claimed but never started, and their lease would hide them
-    from the next run. Returns the number of jobs released."""
-    from ..repositories import consolidation_jobs  # noqa: PLC0415
-
-    return await consolidation_jobs.release_claimed_by(sm, _INSTANCE_TAG, now_iso=now_iso())
-
-
 async def _consolidate_and_mine(sm: async_sessionmaker[AsyncSession]) -> int:
     global _tick_count
 
@@ -2893,7 +2884,6 @@ __all__ = [
     "decay_derived_memories",
     "run_memory_consolidation_tick",
     "consolidation_work_due",
-    "release_own_claims",
     "start_memory_consolidation",
     "stop_memory_consolidation",
 ]

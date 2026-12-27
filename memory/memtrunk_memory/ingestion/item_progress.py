@@ -1,7 +1,8 @@
-"""The progress channel of one in-flight consolidation item, and the two ways it can be cut short.
+"""The claim owner of a consolidation tick, the progress channel of one in-flight item, and the two
+ways it can be cut short.
 
-``consolidation`` builds one ``_ItemProgress`` for each claimed job. The digest reports each
-completed unit of work to it.
+``consolidation`` claims jobs in the name of ``claim_owner`` and builds one ``_ItemProgress`` for
+each claimed job. The digest reports each completed unit of work to it.
 """
 
 from __future__ import annotations
@@ -10,8 +11,10 @@ import asyncio
 import contextlib
 import os
 import socket
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
+from contextvars import ContextVar
 from typing import Any
+from uuid import uuid4
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -19,9 +22,12 @@ from ..shared.platform.clock import now_iso
 from ..shared.platform.logs import logger
 from ..shared.platform.periodic import touch_heartbeat
 
-# Instance tag persisted in ConsolidationJob.claimedBy. It names a process, not a claim. The
+# The instance tag of this process. A claim owner, persisted in ConsolidationJob.claimedBy, is this
+# tag alone, or this tag plus a run part inside ``claim_run``. It names no single claim. The
 # complete, release, fail and heartbeat of a job match it together with claimedAt.
 _INSTANCE_TAG = f"{socket.gethostname()}:{os.getpid()}"
+# A task copies the context at its creation, so each tick that a run starts claims as that run.
+_CLAIM_OWNER: ContextVar[str] = ContextVar("consolidation_claim_owner", default=_INSTANCE_TAG)
 
 # Heartbeat write cadence ceiling: at most one persisted progress row UPDATE per
 # item per this many seconds (the effective throttle is min(this, stall/3), so a tight
@@ -32,6 +38,28 @@ _PROGRESS_WRITE_MAX_INTERVAL_SEC = 30.0
 # The run_periodic label this worker ticks under — shared with touch_heartbeat so a
 # progressing item keeps the watchdog's view of this worker fresh.
 _WORKER_LABEL = "MemoryConsolidation"
+
+
+def claim_owner() -> str:
+    """The name that a claim of the current context records in ``claimedBy``."""
+    return _CLAIM_OWNER.get()
+
+
+@contextlib.asynccontextmanager
+async def claim_run(sm: async_sessionmaker[AsyncSession]) -> AsyncIterator[None]:
+    """Give the claims of this block an owner of their own. At the end, hand every job that this
+    owner still holds back to the queue. A tick that a time limit cancels leaves the jobs that it
+    claimed but never started, and their lease would hide them from the next run. A tick beside
+    the block, in the same process, keeps its claims."""
+    from ..repositories import consolidation_jobs  # noqa: PLC0415
+
+    owner = f"{_INSTANCE_TAG}:{uuid4().hex}"
+    token = _CLAIM_OWNER.set(owner)
+    try:
+        yield
+    finally:
+        _CLAIM_OWNER.reset(token)
+        await consolidation_jobs.release_claimed_by(sm, owner, now_iso=now_iso())
 
 
 class _ItemStalled(Exception):

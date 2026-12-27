@@ -28,7 +28,7 @@ class ClaimLost(Exception):
 
 def _own_claim(job: Mapping[str, Any]) -> tuple[ColumnElement[bool], ...]:
     """The terms that match the claim in *job*, not a later claim of the row. ``claimedBy``
-    names a process, not a claim, so ``claimedAt`` must match too."""
+    names an owner, not a claim, so ``claimedAt`` must match too."""
     return (
         ConsolidationJob.id == job["id"],
         ConsolidationJob.status == "claimed",
