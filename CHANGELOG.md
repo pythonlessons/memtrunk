@@ -103,6 +103,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- The `extractive` summarizer now makes its digest in a worker thread. Before, a digest of a large backlog held the event loop, and other requests waited until it ended. A long step of a digest can still delay them for a short time, most on very large turns ([issue 279](https://github.com/pythonlessons/memtrunk/issues/279)).
 - A waiting turn with no project keeps its place in two more retention cases. Before, the archive sweep stored no place. On PostgreSQL, enrichment could also make a memory row without its place while a sweep deleted its captured turn. A digest could then send the text of a project with Deep memory off to the model. On PostgreSQL, the archive sweep now also takes the lock of the other retention sweeps, so their batches take turns ([issue 268](https://github.com/pythonlessons/memtrunk/issues/268)).
 - The tests of the waiting turn counts no longer depend on the speed of the runner ([issue 253](https://github.com/pythonlessons/memtrunk/issues/253)).
 - The subagent turn facts stage no longer blocks the event loop while it filters the turns of a large run. The filter and the window split now run in a worker thread, and they stop at the last window that the stage keeps ([issue 275](https://github.com/pythonlessons/memtrunk/issues/275)).

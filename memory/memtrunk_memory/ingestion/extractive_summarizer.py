@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 from collections import Counter
 from typing import TYPE_CHECKING, Any
@@ -60,6 +61,66 @@ def _split_sentences(text: str) -> list[str]:
     return [s.strip() for s in _SENTENCE_SPLIT_RE.split(text) if s and s.strip()]
 
 
+def _extract_summary(turns: list[dict[str, Any]], budget: int) -> str:
+    """The CPU work of ``ExtractiveSummarizer.summarize_session``, for a worker thread."""
+    contents = [scrub_for_storage(str(t.get("content") or "")) for t in turns]
+    corpus = " ".join(contents)
+    session_concepts = set(extract_concepts(corpus, max_concepts=30))
+    concept_freq = Counter(
+        tok for tok in _WORD_RE.findall(corpus.lower()) if tok in session_concepts
+    )
+
+    scored: list[tuple[int, float, str]] = []
+    position = 0
+    for content in contents:
+        for sentence in _split_sentences(content):
+            tokens = _WORD_RE.findall(sentence.lower())
+            if not tokens:
+                continue
+            score = sum(concept_freq.get(tok, 0) for tok in tokens) / len(tokens)
+            scored.append((position, score, sentence))
+            position += 1
+    if not scored:
+        return ""
+
+    by_score = sorted(scored, key=lambda t: t[1], reverse=True)
+    chosen: list[tuple[int, str]] = []
+    used = 0
+    for pos, _score, sentence in by_score:
+        cost = len(sentence) + 1
+        if used + cost > budget:
+            continue
+        chosen.append((pos, sentence))
+        used += cost
+    chosen.sort()
+    span = f"{turns[0].get('ts', '')} to {turns[-1].get('ts', '')}" if turns else ""
+    header = f"Session summary ({len(turns)} turns, {span}): "
+    return header + " ".join(sentence for _pos, sentence in chosen)
+
+
+def _extract_digest(turns: list[dict[str, Any]], budget: int) -> dict[str, Any]:
+    """The CPU work of ``ExtractiveSummarizer.digest_session``, for a worker thread."""
+    from ..shared.entities import extract_entity_mentions  # noqa: PLC0415
+
+    digest = _empty_digest()
+    digest["summary"] = _extract_summary(turns, budget)
+    contents = [scrub_for_storage(str(t.get("content") or "")) for t in turns]
+    seen: set[str] = set()
+    for text in contents:
+        for sentence in _split_sentences(text):
+            if len(sentence) > _MAX_FACT_CHARS or not _DECISION_RE.search(sentence):
+                continue
+            key = sentence.casefold()
+            if key not in seen:
+                seen.add(key)
+                digest["key_decisions"].append(sentence)
+    digest["entities"] = [
+        {"name": name, "type": "concept"}
+        for name in extract_entity_mentions(" ".join(contents))
+    ]
+    return digest
+
+
 class ExtractiveSummarizer:
     """Deterministic, dependency-free summarizer (the shipped default)."""
 
@@ -72,40 +133,8 @@ class ExtractiveSummarizer:
         ``memorySummaryMaxChars`` budget is spent — an ordered extract reads as
         a coherent mini-narrative, a score-ordered one doesn't.
         """
-        budget = effective_summary_max_chars()
-        contents = [scrub_for_storage(str(t.get("content") or "")) for t in turns]
-        corpus = " ".join(contents)
-        session_concepts = set(extract_concepts(corpus, max_concepts=30))
-        concept_freq = Counter(
-            tok for tok in _WORD_RE.findall(corpus.lower()) if tok in session_concepts
-        )
-
-        scored: list[tuple[int, float, str]] = []
-        position = 0
-        for content in contents:
-            for sentence in _split_sentences(content):
-                tokens = _WORD_RE.findall(sentence.lower())
-                if not tokens:
-                    continue
-                score = sum(concept_freq.get(tok, 0) for tok in tokens) / len(tokens)
-                scored.append((position, score, sentence))
-                position += 1
-        if not scored:
-            return ""
-
-        by_score = sorted(scored, key=lambda t: t[1], reverse=True)
-        chosen: list[tuple[int, str]] = []
-        used = 0
-        for pos, _score, sentence in by_score:
-            cost = len(sentence) + 1
-            if used + cost > budget:
-                continue
-            chosen.append((pos, sentence))
-            used += cost
-        chosen.sort()
-        span = f"{turns[0].get('ts', '')} to {turns[-1].get('ts', '')}" if turns else ""
-        header = f"Session summary ({len(turns)} turns, {span}): "
-        return header + " ".join(sentence for _pos, sentence in chosen)
+        # The budget is read on the loop: a read of the knob store can write its memo.
+        return await asyncio.to_thread(_extract_summary, turns, effective_summary_max_chars())
 
     async def extract_facts(self, texts: list[str]) -> list[str]:
         """Always empty — this provider emits no durable claims.
@@ -136,26 +165,9 @@ class ExtractiveSummarizer:
         present as empty lists so every consumer's shape is unchanged.
 
         *known_facts* is part of the shared digest signature and unused here — this
-        provider has no prompt to inject it into. So is *progress*: this
-        provider awaits nothing external and cannot stall mid-digest, and the caller's
-        own next step boundary is the following progress unit either way.
+        provider has no prompt to inject it into. So is *progress*: one worker thread
+        runs the whole computation and reports nothing from it, and the caller's own next
+        step boundary is the following progress unit.
         """
-        from ..shared.entities import extract_entity_mentions  # noqa: PLC0415
-
-        digest = _empty_digest()
-        digest["summary"] = await self.summarize_session(turns)
-        contents = [scrub_for_storage(str(t.get("content") or "")) for t in turns]
-        seen: set[str] = set()
-        for text in contents:
-            for sentence in _split_sentences(text):
-                if len(sentence) > _MAX_FACT_CHARS or not _DECISION_RE.search(sentence):
-                    continue
-                key = sentence.casefold()
-                if key not in seen:
-                    seen.add(key)
-                    digest["key_decisions"].append(sentence)
-        digest["entities"] = [
-            {"name": name, "type": "concept"}
-            for name in extract_entity_mentions(" ".join(contents))
-        ]
-        return digest
+        # The budget is read on the loop: a read of the knob store can write its memo.
+        return await asyncio.to_thread(_extract_digest, turns, effective_summary_max_chars())
