@@ -38,3 +38,10 @@ Add one test case. A recall with a caller deadline waits for a place, gets it, a
         - `CHANGELOG.md` has one new contributor line under `## [Unreleased]`.
     - **Tests to Write:** one case in `memory/tests/test_recall_places_deadline.py`
     - **Testing approach:** implementation-first, then the red control.
+
+**Phase 1 outcome**
+
+- Verdict: APPROVED. The final review is also APPROVED.
+- Files: the deadline test file and `CHANGELOG.md`.
+- The review asked for a smaller clock step during the wait. That fix is in.
+- Open issues: none.
