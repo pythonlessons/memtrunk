@@ -62,6 +62,57 @@ _floor = 0  # the highest number among the records that the bound removed
 _erased_at: float | None = None
 
 
+class FoundIds(set[Any]):
+    """The ids of the rows that a session found, with the project of each row.
+
+    A saved block records the projects of the rows that it shows only. This record lets a check
+    remove the other ids when recall goes off for their project."""
+
+    # The set that replaced this one. A request in flight can still add ids here.
+    replaced_by: FoundIds | None = None
+
+    def __init__(self, ids: Iterable[Any] = ()) -> None:
+        super().__init__()
+        self.project_of: dict[Any, str | None] = {}
+        self.update(ids)
+
+    @classmethod
+    def of(cls, rows: Sequence[Mapping[str, Any]]) -> FoundIds:
+        """The ids of *rows*, with their projects."""
+        found = cls(row["id"] for row in rows)
+        found.project_of = {row["id"]: row.get("project") for row in rows}
+        return found
+
+    def update(self, *others: Iterable[Any]) -> None:
+        for other in others:
+            # Two sets read it, so a generator must become a tuple first.
+            ids = other if isinstance(other, Collection) else tuple(other)
+            if isinstance(ids, FoundIds):
+                self.project_of.update(ids.project_of)
+            super().update(ids)
+            if self.replaced_by is not None:
+                self.replaced_by.update(ids)
+
+    def clear(self) -> None:
+        super().clear()
+        self.project_of.clear()
+
+    def copy(self) -> FoundIds:
+        return FoundIds(self)
+
+    def only(self, ids: Iterable[Any]) -> FoundIds:
+        """A new set of *ids*, with the projects that this set records for them."""
+        part = FoundIds(ids)
+        part.project_of = {i: self.project_of[i] for i in part if i in self.project_of}
+        return part
+
+    def without(self, projects: Collection[str]) -> FoundIds:
+        """A new set without the ids of the rows of *projects*. It replaces this set, so an id that
+        ``update`` adds here later reaches it too."""
+        self.replaced_by = self.only(i for i in self if self.project_of.get(i) not in projects)
+        return self.replaced_by
+
+
 @dataclass(frozen=True, slots=True)
 class ShareRecord:
     """One row of another person in a block: its owner, the project of the pool that gave it and
@@ -368,6 +419,7 @@ def reset_for_testing() -> None:
 __all__ = [
     "LOCK",
     "STORE",
+    "FoundIds",
     "RowSources",
     "ShareRecord",
     "admit_hop",

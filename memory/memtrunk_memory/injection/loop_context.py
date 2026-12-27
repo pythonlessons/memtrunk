@@ -50,9 +50,11 @@ class LoopReadingContext:
     injected. The CONTEXT is per-request, but on the memory-ledger path ``seen_ids`` is
     the ledger's own set, passed by reference and therefore SHARED ACROSS the session's
     requests — that is the point: the ledger replays earlier blocks verbatim, so a hop
-    must not re-surface a row those replayed bytes already carry. Off the ledger path
-    (pin key absent, or memoryLedgerEnabled off) it is a fresh per-request set, exactly
-    as before.
+    must not re-surface a row those replayed bytes already carry. After a recall switch goes
+    off, share_check can give the ledger a new set. A request that already holds the old set
+    keeps it, and an id that goes into the old set later reaches the new one too. Off the ledger
+    path (pin key absent, or memoryLedgerEnabled off) it is a fresh per-request
+    set, exactly as before.
 
     ``ledger`` is set ONLY on the ledger path (None otherwise, byte-identical to before
     this field existed): when present, a hop freezes its evidence as a NEW ledger entry

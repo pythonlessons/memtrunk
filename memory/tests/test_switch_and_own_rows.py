@@ -10,12 +10,15 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from sqlalchemy import select
 
 from memtrunk_memory.injection import ledger as ledger_module
-from memtrunk_memory.injection import recall_injection
+from memtrunk_memory.injection import ledger_erase, loop_reading, recall_injection
 from memtrunk_memory.injection.ledger_erase import RowSources, erase_number
 from memtrunk_memory.repositories import project_memory_sources
 from memtrunk_memory.shared import knob_store
+from memtrunk_memory.shared.memory_service_wire import RecallServiceResponse
+from memtrunk_memory.shared.models import SessionMemory
 from memtrunk_memory.shared.platform.engine import get_memory_sessionmaker
 from tests.linked_recall_scenarios import _add_rows, switches
 from tests.project_pool_support import ANN, BOB, FIRST, ask, hop, ids_of, sent, setup
@@ -234,6 +237,183 @@ async def test_a_row_of_a_refused_hop_leaves_with_its_pool(pool, off: str) -> No
     assert len(held.entries) == 1 and await ids_of(ANN) <= held.seen_ids
     kept = off == UNUSED
     assert await _ids_after(off) == (kept, kept)
+
+
+async def _ids_in(project: str) -> set[int]:
+    """The ids of the rows of BOB in *project*."""
+    async with get_memory_sessionmaker()() as session:
+        rows = await session.scalars(
+            select(SessionMemory.id).where(
+                SessionMemory.project == project, SessionMemory.userId == BOB
+            )
+        )
+        return set(rows)
+
+
+async def _saved_with_an_unshown_row() -> RecallServiceResponse:
+    """The block of BOB shows one row of APART. The recall also finds rows of PROJECT."""
+    await knob_store.set_knobs({"memoryProjectSharingEnabled": False})
+    await _a_row_of_the_other_project_that_the_block_shows()
+    await _add_rows(_older_row("late", BOB))
+    first = await ask()
+    assert _found(sent(first), _MARKERS) == {"mine"}
+    assert set(ledger_module._ledgers[(BOB, "pin")].seen_ids) == await ids_of(BOB)
+    return first
+
+
+async def _assert_forgot(
+    first: RecallServiceResponse, pin: str = "pin", *, off: str = PROJECT, **request: Any
+) -> None:
+    """With *off* covering PROJECT, a later request keeps the block and no id of a row of
+    PROJECT."""
+    kept = set(ledger_module._ledgers[(BOB, "pin")].seen_ids) - await _ids_in(PROJECT)
+    await switches(BOB, off=(off,), links={})
+
+    reply = await ask(pin=pin, later=pin == "pin", project=APART, **request)
+
+    assert sent(reply) == sent(first)
+    held = ledger_module._ledgers[(BOB, pin)]
+    assert held.seen_ids == kept
+    assert reply.loop is not None and reply.loop["seen_ids"] == sorted(kept)
+
+
+@pytest.mark.parametrize("auth", ["true"], ids=["auth_on"])
+@pytest.mark.parametrize("off", [PROJECT, "/work"], ids=["key_off", "parent_off"])
+async def test_an_unshown_row_of_a_recall_leaves_with_its_switch(pool, off: str) -> None:
+    await _assert_forgot(await _saved_with_an_unshown_row(), off=off)
+
+
+@pytest.mark.parametrize("auth", ["true"], ids=["auth_on"])
+async def test_an_unshown_row_of_a_recall_does_not_reach_a_subagent(pool) -> None:
+    first = await _saved_with_an_unshown_row()
+    await _assert_forgot(first, "child", parent_pin_key="pin", agent_id="agent-x")
+
+
+async def _saved_before_a_row_of_the_project() -> RecallServiceResponse:
+    """The block of BOB shows one row of APART and is full. A later row of PROJECT comes by a hop."""
+    await knob_store.set_knobs({"memoryProjectSharingEnabled": False})
+    await _a_row_of_the_other_project_that_the_block_shows()
+    first = await ask()
+    await _add_rows(_older_row("late", BOB))
+    return first
+
+
+@pytest.mark.parametrize("auth", ["true"], ids=["auth_on"])
+async def test_an_unshown_row_of_a_refused_service_hop_leaves_with_its_switch(
+    pool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = await _saved_before_a_row_of_the_project()
+    held = ledger_module._ledgers[(BOB, "pin")]
+    await _add_rows(_row("theirs", user_id=BOB, session_id="s-more", project=APART))
+    render = loop_reading.render_hop_rows
+
+    def cut(rows: list[dict[str, Any]], **options: Any) -> str:
+        """The row of PROJECT is found and not shown, as the size cap of a hop does."""
+        return render([row for row in rows if row["project"] == APART], **options)
+
+    monkeypatch.setattr(loop_reading, "render_hop_rows", cut)
+
+    assert (await hop(first, seen_ids=sorted(held.seen_ids))).rendered
+
+    assert len(held.entries) == 1 and await _ids_in(PROJECT) <= held.seen_ids
+    await _assert_forgot(first)
+
+
+async def _process_hop(first: RecallServiceResponse, seen_ids: set[Any]) -> str | None:
+    """One in-process hop with the loop context of *first*. It saves nothing."""
+    assert first.loop is not None
+    return await loop_reading.run_hop(
+        get_memory_sessionmaker(),
+        user_id=BOB,
+        query=QUESTION,
+        project=first.loop["project"],
+        now=first.loop["now"],
+        seen_ids=seen_ids,
+    )
+
+
+@pytest.mark.parametrize("auth", ["true"], ids=["auth_on"])
+async def test_a_row_of_an_unsaved_hop_leaves_with_its_switch(pool) -> None:
+    first = await _saved_before_a_row_of_the_project()
+    held = ledger_module._ledgers[(BOB, "pin")]
+
+    assert await _process_hop(first, held.seen_ids)
+
+    assert len(held.entries) == 1 and await _ids_in(PROJECT) <= held.seen_ids
+    await _assert_forgot(first)
+
+
+@pytest.mark.parametrize("auth", ["true"], ids=["auth_on"])
+async def test_a_request_in_flight_keeps_its_ids(pool) -> None:
+    """Its hop has the switches from before the change, so it would show a removed row."""
+    first = await _saved_with_an_unshown_row()
+    in_flight = ledger_module._ledgers[(BOB, "pin")].seen_ids
+
+    await _assert_forgot(first)
+
+    assert await _process_hop(first, in_flight) is None
+
+
+@pytest.mark.parametrize("auth", ["true"], ids=["auth_on"])
+async def test_a_row_of_a_hop_in_flight_reaches_the_new_ids(pool) -> None:
+    """The block of its hop can still be saved, so a later hop must not show the row again. The
+    second round adds through a set that was replaced two times."""
+    first = await _saved_with_an_unshown_row()
+    held = ledger_module._ledgers[(BOB, "pin")]
+    in_flight = held.seen_ids
+    earlier = set(in_flight)
+    await _assert_forgot(first)
+
+    for marker in ("theirs", "newer"):
+        await _add_rows(_older_row(marker, BOB))
+        new = await _ids_in(PROJECT) - set(in_flight)
+
+        assert await _process_hop(first, in_flight)
+
+        assert new and new <= held.seen_ids
+        assert {held.seen_ids.project_of[i] for i in new} == {PROJECT}
+        assert earlier <= in_flight
+        await _assert_forgot(first)
+        assert not new & held.seen_ids
+
+
+@pytest.mark.parametrize("auth", ["true"], ids=["auth_on"])
+@pytest.mark.parametrize("off", [(), (UNUSED,)], ids=["no_change", "unrelated_off"])
+async def test_the_ids_stay_without_a_switch_for_them(pool, off: tuple[str, ...]) -> None:
+    first = await _saved_with_an_unshown_row()
+    held = ledger_module._ledgers[(BOB, "pin")]
+    before = held.seen_ids
+    await switches(BOB, off=off, links={})
+
+    reply = await ask(later=True, project=APART)
+
+    assert sent(reply) == sent(first)
+    assert held.seen_ids is before
+    assert first.loop is not None and reply.loop is not None
+    assert reply.loop["seen_ids"] == first.loop["seen_ids"]
+
+
+def test_the_projects_of_the_ids_stay_in_step_with_the_ids() -> None:
+    found = ledger_erase.FoundIds.of(
+        [{"id": 1, "project": PROJECT}, {"id": 2, "project": APART}, {"id": 3}]
+    )
+    copy = found.copy()
+
+    part = found.only([2])
+    found.clear()
+
+    assert (set(found), found.project_of) == (set(), {})
+    assert (set(part), part.project_of) == ({2}, {2: APART})
+    assert copy.without({PROJECT}) == {2, 3}
+
+
+def test_a_replaced_set_passes_on_the_ids_of_a_generator() -> None:
+    old = ledger_erase.FoundIds([1])
+    new = old.without(())
+
+    old.update(i for i in (2,))
+
+    assert (old, new) == ({1, 2}, {1, 2})
 
 
 @pytest.mark.parametrize("auth", ["true"], ids=["auth_on"])
