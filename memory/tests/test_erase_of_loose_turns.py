@@ -7,15 +7,20 @@ from __future__ import annotations
 import pytest
 from sqlalchemy import select
 
-from memtrunk_memory.repositories import erased_turns, stats
+from memtrunk_memory import api
+from memtrunk_memory._facade import erasure
+from memtrunk_memory.injection.ledger_erase import clear_on_commit
+from memtrunk_memory.repositories import capture_inbox, erased_turns, session_memory, stats
 from memtrunk_memory.shared.platform.logs import logger
 from memtrunk_memory.shared.models import SessionMemory, SessionMemoryChunk
 from tests import erase_loose_turns_support as loose
 from tests import test_digest_chunk_coverage as coverage
 from tests.erase_loose_turns_support import A, B, LINKED, SECOND, SESSION
-from tests.erase_race_support import add_row
+from tests.erase_race_support import USER, add_row
 
 sm = coverage.sm
+
+PUBLIC_DELETES = (api.session_memory_delete_by_project, api.capture_inbox_delete_by_project)
 
 
 async def test_no_digest_reads_a_turn_of_the_erased_project(sm, monkeypatch) -> None:
@@ -391,3 +396,70 @@ async def test_an_erase_of_the_group_with_no_project_places_nothing(sm, passes) 
     await loose.erase_project("(none)")
 
     assert passes == []
+
+
+@pytest.mark.parametrize("captured_first", [False, True], ids=["memory_first", "captured_first"])
+@pytest.mark.parametrize("anchor", ["stored", "captured", "no_capture"])
+async def test_the_public_project_deletes_take_the_waiting_turns(
+    sm, monkeypatch, anchor: str, captured_first: bool
+) -> None:
+    kept = await loose.add(sm, 1, A)
+    placing = await loose.add(sm, 2, B, stored=anchor != "captured")
+    if anchor == "no_capture":
+        await loose.drop_captured(sm, placing)
+    follower = await loose.add(sm, 3, None)
+
+    async with sm() as session, session.begin():
+        for delete in reversed(PUBLIC_DELETES) if captured_first else PUBLIC_DELETES:
+            await delete(session, user_id=USER, project=B)
+
+    assert follower not in await loose.stored_texts(sm)
+    assert follower not in await loose.captured_texts(sm)
+    read = await loose.digest_of(sm, monkeypatch)
+    assert kept in read
+    assert follower not in read
+
+
+@pytest.mark.parametrize(
+    ("delete", "repository"),
+    [(PUBLIC_DELETES[0], session_memory), (PUBLIC_DELETES[1], capture_inbox)],
+    ids=["memory", "captured"],
+)
+async def test_a_failed_public_project_delete_writes_no_project(
+    sm, monkeypatch, delete, repository
+) -> None:
+    await loose.add(sm, 1, B)
+    follower = await loose.add(sm, 2, None)
+
+    async def broken(*_args, **_kwargs):
+        raise RuntimeError("delete failed")
+
+    monkeypatch.setattr(repository, "delete_by_project", broken)
+
+    async with sm() as session, session.begin():
+        with pytest.raises(RuntimeError):
+            await delete(session, user_id=USER, project=B)
+
+    assert await loose.projects_of(sm, follower) == (None, None)
+
+
+@pytest.mark.parametrize("delete", PUBLIC_DELETES, ids=["memory", "captured"])
+async def test_a_public_project_delete_locks_before_the_claim_and_marks_the_user(
+    sm, monkeypatch, delete
+) -> None:
+    calls: list[str] = []
+    for name in ("lock_for_erase", "claim_loose_turns"):
+        real = getattr(erasure, name)
+
+        async def spy(*args, _name=name, _real=real, **kwargs):
+            calls.append(_name)
+            await _real(*args, **kwargs)
+
+        monkeypatch.setattr(erasure, name, spy)
+
+    async with sm() as session, session.begin():
+        await delete(session, user_id=USER, project=B)
+        # The commit clears the saved recall blocks of these users.
+        assert clear_on_commit(session) == {USER}
+
+    assert calls == ["lock_for_erase", "claim_loose_turns"]
