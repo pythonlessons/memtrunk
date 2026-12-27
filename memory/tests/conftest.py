@@ -48,6 +48,7 @@ from tests.subagent_recall_support import subagent_recall_env  # noqa: F401 — 
 # module of this kind here. A file name pattern would also match modules that start no benchmark.
 BENCHMARK_SUBPROCESS_MODULES = frozenset({
     "test_benchmark_empty_store.py",
+    "test_benchmark_gate_run.py",
     "test_benchmark_recall_deadline.py",
     "test_benchmark_reuse_passthrough.py",
     "test_benchmark_verify_hardening.py",
