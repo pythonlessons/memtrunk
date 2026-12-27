@@ -2,8 +2,8 @@
 
 enrichment_backlog (repositories/stats.py) is a global
 worker-pipeline metric — not scoped to any one user. It counts the backlog that the
-enrichment worker can select, not every captured turn: turns under the content floor and
-turns of a project with memory off do not count. Called
+enrichment worker can select, not every captured turn: turns under the content floor, turns of a
+project with memory off and turns of a user whose memory is off do not count. Called
 from GET /api/memory/overview on every page load, recomputing that count per
 request is wasted work: the backlog only moves as fast as the enrichment worker's
 tick, so a short TTL cache serves every request inside one window from memory. A turn that

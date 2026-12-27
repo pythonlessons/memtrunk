@@ -896,9 +896,19 @@ again directly before they send a model request:
 - The `dedup_labels` hook of an extension reads the state before each request that goes through the
   async model clients of this package. In a digest job, a mining stage or a report stage, it reads
   what that job reads. In the duplicate sweep, it reads the state of the user.
+- The enrichment worker reads it before each request to a remote embedder service. It reads the
+  state of each user whose text is in the request. It does not read a Deep memory switch.
 
-When memory is off, or when the read fails, the job sends no further request. A request that
-already left still completes, and the calls that ran stay charged. Nothing is erased.
+The enrichment worker also leaves out the rows of a user with memory off when it selects its work.
+These are captured turns, memory rows that wait for a new vector and memory rows that wait for
+chunks. For this worker, memory is off in these cases: the account is disabled, or the admin or the
+user turned memory off. It is also off when the org has memory off, is inactive or has no mirror
+row. A Deep memory forbid alone does not stop enrichment. With auth off, the worker leaves no user
+out.
+
+When memory is off, or when the read fails, the job sends no further request. The enrichment worker
+is an exception, because one run of it serves many users. A request that already left still
+completes, and the calls that ran stay charged. Nothing is erased.
 
 - A digest job that did not store its digest goes back to the queue, and it counts no failed
   attempt.
@@ -910,9 +920,15 @@ already left still completes, and the calls that ran stay charged. Nothing is er
   refused label write drops only the labels. The preview stays, and the report gives no `reason`.
 - A hook that sends no request reads nothing. So a switch that goes off while the sweep writes does
   not stop the writes of such a sweep.
+- The enrichment worker stores nothing for a refused request, and it charges no retry and no
+  quarantine. A later request reads the state again. One request can carry the text of several
+  users. So one user with memory off stops that whole request, and a later tick can send the rows
+  of the other users.
+- The captured turns of a user with memory off stay in the inbox, and the worker can select them
+  again when memory is on. The capture inbox sweep still deletes a turn that is older than
+  `memoryCaptureRetentionDays`, unless the turn is exempt.
 
-This rule does not cover all requests. The enrichment worker does not read this state before it
-sends stored turns to a remote embedder service.
+This list does not cover every request path.
 
 ## Lock files
 

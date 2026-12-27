@@ -31,11 +31,7 @@ from ..clients.embedder_client import (
     get_embedder,
 )
 from ..repositories import capture_inbox, embed_worker_state, retention_skip, session_memory_archive
-from ..repositories.erase_guard import (
-    SourceErasedError,
-    require_sources,
-    surviving_turns,
-)
+from ..repositories.erase_guard import SourceErasedError, require_sources, surviving_turns
 from ..shared.access_mode import access_grace_cutoffs
 from ..shared.chunking import chunking_enabled, split_into_chunks
 
@@ -50,12 +46,7 @@ from ..shared.platform.invalidation import (
 )
 from ..shared.platform.locks import try_advisory_lock
 from ..shared.platform.logs import logger
-from ..shared.platform.periodic import (
-    run_periodic,
-    start_periodic,
-    stop_periodic,
-    touch_heartbeat,
-)
+from ..shared.platform.periodic import run_periodic, start_periodic, stop_periodic, touch_heartbeat
 from ..shared.runtime_config import (
     MEMORY_RETENTION_DAYS_MAX,
     bool_setting,
@@ -73,7 +64,9 @@ from .parked_expiry import CutoffOf, expire_parked_turns
 from .sweep_line import DeleteBatch, Share
 from .backlog_cursor import _cascade_disabled_pairs
 from .concepts import extract_concepts
+from .consolidation_memory_gate import MemoryGateDiscard
 from .importance import score_importance
+from .job_send_scope import owner_send_scope, zero_when_refused
 from .mention_pass import link_batch_mentions
 
 _task: asyncio.Task[None] | None = None
@@ -535,10 +528,7 @@ async def _select_batch_rows(
     so the backlog keeps at least ``batch - live_cap`` of the slots whenever it has that many
     distinct rows to offer, no matter how busy the live sessions are.
     """
-    from ..repositories.session_memory import (  # noqa: PLC0415
-        get_unenriched,
-        get_unenriched_for_sessions,
-    )
+    from ..repositories import session_memory as repo  # noqa: PLC0415
 
     min_content_chars = effective_min_content_chars()
     lane_since = _iso_seconds_ago(_LANE_ROW_LOOKBACK_SEC)
@@ -560,7 +550,7 @@ async def _select_batch_rows(
     stalled = False
     if live_cap := batch * effective_live_share_pct() // 100:
         try:
-            live_rows = await get_unenriched_for_sessions(
+            live_rows = await repo.get_unenriched_for_sessions(
                 sm,
                 session_ids=await _live_session_ids(sm),
                 limit=live_cap,
@@ -582,7 +572,7 @@ async def _select_batch_rows(
     touch_heartbeat(_WORKER_NAME)
 
     try:
-        backlog_rows = await get_unenriched(
+        backlog_rows = await repo.get_unenriched(
             sm,
             limit=batch,
             exclude_pairs=exclude_pairs,
@@ -617,6 +607,7 @@ def _brief(exc: Exception) -> str:
     return f"{type(cause).__name__}: {cause}"
 
 
+@zero_when_refused
 async def enrich_batch(sm: async_sessionmaker[AsyncSession]) -> int:
     """Enrich up to `memory_enrichment_batch_size` unenriched capture-inbox rows
     into session_memory (+ memory_concept) rows; return the count enriched.
@@ -630,8 +621,8 @@ async def enrich_batch(sm: async_sessionmaker[AsyncSession]) -> int:
     null embedding on failure (matching get_embedder()'s own None-on-failure
     contract — recall just degrades) rather than dropping any of them, while
     any other per-row error skips just that row. A batch-level DB-write failure
-    is logged and returns 0 rather than propagating. Directly unit-testable —
-    not just reachable through the background loop.
+    is logged and returns 0 rather than propagating. A send that the memory state
+    refuses stores nothing and returns 0. Directly unit-testable.
     """
     from ..repositories.session_memory import insert_concepts, insert_memories  # noqa: PLC0415
 
@@ -641,9 +632,10 @@ async def enrich_batch(sm: async_sessionmaker[AsyncSession]) -> int:
 
     embedder = get_embedder()
     contents = [row["content"] or "" for row in rows]
-    embeddings, kind, error_type = await embed_documents_classified(
-        embedder, contents, log_prefix="MemoryEnrichment:enrich"
-    )
+    async with owner_send_scope(sm, rows):
+        embeddings, kind, error_type = await embed_documents_classified(
+            embedder, contents, log_prefix="MemoryEnrichment:enrich"
+        )
     _record_embed_outcome(kind, error_type, shrink=embedder is not None)
 
     memory_rows: list[dict[str, Any]] = []
@@ -777,24 +769,28 @@ def _note_reembed_stall(error_type: str | None, rows: list[dict[str, Any]] | Non
 
 
 async def _reembed_rows_individually(
-    embedder: Embedder, rows: list[dict[str, Any]]
+    sm: async_sessionmaker[AsyncSession], embedder: Embedder, rows: list[dict[str, Any]]
 ) -> tuple[list[tuple[int, str, list[float]]], list[tuple[int, str, str]]]:
     """Per-row fallback for a batch the embedder REJECTED: embed each row alone so one
     unembeddable row cannot hold its batch-mates hostage — the stall this exists for
     is a batch that fails as a unit, is re-selected every tick, and writes nothing
     forever. Returns ``(updates, failures)`` for one write pass.
 
-    A solo rejection quarantines just that row. A solo *unavailable* means the
-    embedder went down mid-fallback: the remaining rows are abandoned untouched
-    rather than hammered one-by-one, and charging them an attempt would back off the
-    whole corpus over an outage they had no part in.
+    A solo rejection quarantines just that row. A solo *unavailable* means the embedder went down
+    mid-fallback: the remaining rows are abandoned untouched rather than hammered one-by-one, and
+    charging them an attempt would back off the whole corpus over an outage they had no part in.
+    A row whose user has memory off is skipped with no charge.
     """
     updates: list[tuple[int, str, list[float]]] = []
     failures: list[tuple[int, str, str]] = []
     for index, row in enumerate(rows):
-        vectors, kind, error_type = await embed_documents_classified(
-            embedder, [row["content"]], log_prefix="MemoryEnrichment:reembed-solo"
-        )
+        try:
+            async with owner_send_scope(sm, [row]):
+                vectors, kind, error_type = await embed_documents_classified(
+                    embedder, [row["content"]], log_prefix="MemoryEnrichment:reembed-solo"
+                )
+        except MemoryGateDiscard:
+            continue
         if kind == "unavailable":
             logger.warn(
                 f"[MemoryEnrichment] embedder unavailable mid-fallback "
@@ -821,10 +817,7 @@ async def _write_reembed_results(
     (which also clear any prior quarantine) plus per-row failure backoff — and return
     the number of rows RE-EMBEDDED (a quarantine write is not progress). A write
     failure logs and returns 0: this sweep must never raise into its worker."""
-    from ..repositories.session_memory import (  # noqa: PLC0415
-        mark_embed_failure,
-        update_embedding,
-    )
+    from ..repositories.session_memory import mark_embed_failure, update_embedding  # noqa: PLC0415
 
     if not updates and not failures:
         return 0
@@ -972,7 +965,11 @@ async def _backfill_chunks(
         )
         if not texts:
             continue
-        vectors = await _embed_chunk_texts(embedder, texts)
+        try:
+            async with owner_send_scope(sm, [row]):
+                vectors = await _embed_chunk_texts(embedder, texts)
+        except MemoryGateDiscard:
+            continue
         if vectors is None:
             logger.debug(
                 f"[MemoryEnrichment] chunk embed failed for memory id={row['id']}, "
@@ -1004,6 +1001,7 @@ async def _backfill_chunks(
     return chunked
 
 
+@zero_when_refused
 async def reembed_batch(
     sm: async_sessionmaker[AsyncSession], *, chunk_backfill: bool = True
 ) -> int:
@@ -1033,6 +1031,7 @@ async def reembed_batch(
         exponential backoff (``mark_embed_failure``; a later success clears it).
       - the embedder was UNAVAILABLE -> charge nothing at all and retry next tick;
         an outage must never back off the corpus.
+      - the memory state REFUSED a send -> write and charge nothing, and return 0.
       - a run of ticks that select rows but write none WARNS (``_note_reembed_stall``)
         instead of looking exactly like a converged corpus.
 
@@ -1086,9 +1085,10 @@ async def reembed_batch(
         if not rows:
             _reset_reembed_stall()
         else:
-            vectors, kind, error_type = await embed_documents_classified(
-                embedder, [row["content"] for row in rows], log_prefix="MemoryEnrichment:reembed"
-            )
+            async with owner_send_scope(sm, rows):
+                vectors, kind, error_type = await embed_documents_classified(
+                    embedder, [r["content"] for r in rows], log_prefix="MemoryEnrichment:reembed"
+                )
             _record_embed_outcome(kind, error_type)
             if kind == "unavailable":
                 _note_reembed_stall(error_type, rows)
@@ -1097,7 +1097,7 @@ async def reembed_batch(
             updates: list[tuple[int, str, list[float]]] = []
             failures: list[tuple[int, str, str]] = []
             if kind == "rejected":
-                updates, failures = await _reembed_rows_individually(embedder, rows)
+                updates, failures = await _reembed_rows_individually(sm, embedder, rows)
             else:
                 for row, vector in zip(rows, vectors, strict=True):
                     if vector is not None:

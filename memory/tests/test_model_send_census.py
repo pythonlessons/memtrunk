@@ -20,7 +20,6 @@ with no call, is in ``CLASSIFIED``, and the test checks the claim of its class w
   sender, so the rule covers its callers.
 - ``wiring``: passes a sender on and calls none.
 - ``local``: the model runs in this process. The module imports no HTTP library.
-- ``gap``: stored text leaves with no read of the memory state. The reason says why.
 
 Shapes that the scan misses: a name in a string (``getattr``, the endpoint pool), a function that
 is defined inside a scope and called outside it, a client under a name that is no client name and
@@ -116,7 +115,6 @@ _SCOPE = ("scope", "opens the send gate around its model work")
 _CLIENT = ("client", "a layer of a model client")
 _LIVE = ("live", "recall or remember of the person, now")
 _WIRING = ("wiring", "passes the sender to a plan")
-_GAP = ("gap", "sends stored turns to a remote embedder with no hard off read; a follow-up")
 
 
 def _under(*callers: str) -> tuple[str, str, tuple[str, ...]]:
@@ -188,10 +186,11 @@ CLASSIFIED: dict[str, dict[str, tuple]] = {
     f"{INGEST}digest_split.py": {"_Chunk.send": _CLIENT},
     f"{INGEST}direct_ingest.py": {"_remember": _LIVE},
     f"{INGEST}enrichment.py": {
-        "enrich_batch": _GAP,
-        "_reembed_rows_individually": _GAP,
-        "_embed_chunk_texts": _GAP,
-        "reembed_batch": _GAP,
+        "enrich_batch": _SCOPE,
+        "_reembed_rows_individually": _SCOPE,
+        "_embed_chunk_texts": _under(f"{INGEST}enrichment.py::_backfill_chunks"),
+        "_backfill_chunks": _SCOPE,
+        "reembed_batch": _SCOPE,
     },
     f"{INGEST}ingest_plan.py": {
         "PlanHooks": _WIRING,
@@ -302,7 +301,7 @@ def test_the_claim_of_each_class_holds(key: Key, entry: tuple):
         imports = {a.name for n in nodes if isinstance(n, ast.Import) for a in n.names}
         assert "httpx" not in imports and not foreign_http_imports(TREES[key[0]])
     else:
-        assert kind in {"live", "gap"} and entry[1]
+        assert kind == "live" and entry[1]
 
 
 def test_a_private_client_class_is_built_only_by_its_sender():
