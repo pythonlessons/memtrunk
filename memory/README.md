@@ -428,6 +428,12 @@ is 5000. Both claims stay latest in these cases:
     took 31 seconds on a busy test machine with PostgreSQL 16. Its longest statement took 1.1
     seconds of the 5 second statement limit. The rows had short texts and no vectors. The erase
     holds the erase lock of the user in that time.
+  - A test erase of 500,000 rows had 50,000 relations, 25,000 restated rows, 250,000 entity
+    mentions, short texts and no vectors. On a busy test machine, PostgreSQL 16 completed it with
+    the default 5 second statement limit in 121 seconds. Its longest statement took 3.3 seconds. A
+    second run with no limit took 136 seconds, and its longest statement took 4.7 seconds. SQLite
+    took 33 seconds with its database file on a RAM disk. Each setup ran once. The bound stays at
+    100,000 rows, because some PostgreSQL statements took more than half of the statement limit.
   - The time of an erase follows the erased rows, and also the entity mentions of the entities that
     it touches, the mentions of other rows included. A slower database can reach the statement
     limit below 100,000 rows. The erase then fails and deletes nothing.
