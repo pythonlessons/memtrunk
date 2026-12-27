@@ -460,6 +460,9 @@ async def db_session(db_engine):
 
 
 @pytest.fixture(autouse=True)
-def _no_time_limit_on_a_count(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A slow runner must not end a count. A test of the time limit sets its own value."""
-    monkeypatch.setattr("memtrunk_memory.repositories.erased_turns._COUNT_SECONDS", math.inf)
+def _no_time_limit_on_a_count() -> Iterator[None]:
+    """A slow runner must not end a count. A test of the time limit sets its own value.
+    The shared ``monkeypatch`` fixture would change the teardown order of each test."""
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("memtrunk_memory.repositories.erased_turns._COUNT_SECONDS", math.inf)
+        yield
