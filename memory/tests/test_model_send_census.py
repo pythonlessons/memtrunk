@@ -113,7 +113,7 @@ LLM_CLIENT_USERS = {(SUMMARIZER, "ApiSummarizer._post_once"), (SUMMARIZER, "prob
 
 _SCOPE = ("scope", "opens the send gate around its model work")
 _CLIENT = ("client", "a layer of a model client")
-_LIVE = ("live", "recall or remember of the person, now")
+_LIVE = ("live", "recall of the person, now")
 _WIRING = ("wiring", "passes the sender to a plan")
 
 
