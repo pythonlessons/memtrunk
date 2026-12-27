@@ -107,6 +107,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- For contributors: the dense stage of the wheel smoke test now starts the warm service and waits for it with a deadline. Before, a slow model load could leave recall empty and fail the stage ([issue 252](https://github.com/pythonlessons/memtrunk/issues/252)).
 - A summarizer write no longer keeps a stored key for a changed endpoint. Before, a write with no `apiKey` kept the key for a new URL or provider. Now the service answers 422 and stores nothing, and `upsert_summarizer_chain` raises `EndpointKeyRequired`. See the [upgrade notes](docs/upgrading.md#upgrade-notes) ([issue 221](https://github.com/pythonlessons/memtrunk/issues/221)).
 - A second writer of a summarizer chain that sends `expectedVersion` no longer overwrites the first write without notice ([issue 221](https://github.com/pythonlessons/memtrunk/issues/221)).
 - Behind a server with ASGI spec 2.4 or newer, a client that leaves an admin stream now ends the stream and closes its source. Before, the stream stayed open while it waited for data or for a send to end, and a failed send was logged as a server error. The fault needs such a server. The locked install uses spec 2.3 for HTTP, so it does not have this fault ([issue 218](https://github.com/pythonlessons/memtrunk/issues/218)).
