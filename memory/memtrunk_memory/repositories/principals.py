@@ -47,6 +47,7 @@ from ..shared.principal import (
 )
 from ..shared.project_scope import ProjectInjectScope
 from .memory_injection_query import delete_for_user as delete_recall_queries_for_user
+from .principal_tombstone import LIVE, drop_principals, live_role
 
 _CHUNK = 500
 _USER_FIELDS = tuple(
@@ -100,6 +101,7 @@ async def upsert_principal(session: AsyncSession, snapshot: PrincipalSnapshot) -
         "links": dict(snapshot.links),
         "memoryGrants": dict(snapshot.memoryGrants),
         "memorySelf": dict(snapshot.memorySelf),
+        "role": live_role(snapshot.role),
     }
     row = (
         await session.scalars(
@@ -169,12 +171,10 @@ async def _erase_user_content(session: AsyncSession, user_id: str) -> None:
 
 
 async def delete_principal(session: AsyncSession, user_id: str) -> None:
-    """Remove the mirror of a deleted gateway user and the user content memory holds for them."""
+    """Remove the mirror of a deleted gateway user and the user content memory holds for them.
+    An off user keeps a closed row (``drop_principals``)."""
     await _erase_user_content(session, user_id)
-    await session.execute(
-        delete(MemoryPrincipalProject).where(MemoryPrincipalProject.userId == user_id)
-    )
-    await session.execute(delete(MemoryPrincipal).where(MemoryPrincipal.userId == user_id))
+    await drop_principals(session, [user_id], off=hard_off_exists)
 
 
 async def upsert_org(session: AsyncSession, snapshot: OrgSnapshot) -> bool:
@@ -218,9 +218,9 @@ async def prune_orphans(
     how many principals and orgs were removed. A resync's sweep: a mirror row has no live
     gateway row to be re-derived from, so only a full inventory can say it is orphaned. Also
     erases the recall-query text and the provider-owned rows of every such user, mirrored or not.
-    Adds each such user to *removed_users*."""
+    Adds each such user to *removed_users*. An off user keeps a closed row."""
     live_users, live_orgs = set(user_ids), set(org_ids)
-    stored_users = set(await session.scalars(select(MemoryPrincipal.userId)))
+    stored_users = set(await session.scalars(select(MemoryPrincipal.userId).where(LIVE)))
     stale_projects = set(await session.scalars(select(MemoryPrincipalProject.userId).distinct()))
     # A user may own only provider-erased rows and have no mirror row: the sweep must still find them.
     content_owners = {
@@ -237,10 +237,7 @@ async def prune_orphans(
         chunk = doomed_users[start : start + _CHUNK]
         for user_id in chunk:
             await _erase_user_content(session, user_id)
-        await session.execute(
-            delete(MemoryPrincipalProject).where(MemoryPrincipalProject.userId.in_(chunk))
-        )
-        await session.execute(delete(MemoryPrincipal).where(MemoryPrincipal.userId.in_(chunk)))
+        await drop_principals(session, chunk, off=hard_off_exists)
     for start in range(0, len(doomed_orgs), _CHUNK):
         chunk = doomed_orgs[start : start + _CHUNK]
         await session.execute(delete(MemoryPrincipalOrg).where(MemoryPrincipalOrg.orgId.in_(chunk)))
@@ -251,7 +248,7 @@ async def get_principal(session: AsyncSession, user_id: str) -> MemoryPrincipal 
     return (
         await session.scalars(
             select(MemoryPrincipal)
-            .where(MemoryPrincipal.userId == user_id)
+            .where(MemoryPrincipal.userId == user_id, LIVE)
             .execution_options(**_FRESH)
         )
     ).first()
@@ -270,9 +267,8 @@ async def get_principals_by_ids(
 ) -> dict[str, MemoryPrincipal]:
     if not (ids := list(user_ids)):
         return {}
-    rows = await session.scalars(
-        select(MemoryPrincipal).where(MemoryPrincipal.userId.in_(ids)).execution_options(**_FRESH)
-    )
+    stmt = select(MemoryPrincipal).where(MemoryPrincipal.userId.in_(ids), LIVE)
+    rows = await session.scalars(stmt.execution_options(**_FRESH))
     return {row.userId: row for row in rows}
 
 

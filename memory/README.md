@@ -22,6 +22,7 @@ number lives in `pyproject.toml`.
 - [The digest queue](#the-digest-queue)
   - [Memory off during a job](#memory-off-during-a-job)
   - [Memory off and a direct remember write](#memory-off-and-a-direct-remember-write)
+  - [A delete of a user with memory off](#a-delete-of-a-user-with-memory-off)
 - [Lock files](#lock-files)
 - [Configuration](#configuration)
   - [Subagent turn facts](#subagent-turn-facts)
@@ -948,6 +949,28 @@ refuses the write. It then embeds nothing and stores nothing.
   `POST /v1/admin/ingest` answer with status 400.
 
 A direct capture, with `remember` false, does not use this check.
+
+### A delete of a user with memory off
+
+A principal delete or prune removes the mirror rows of a user. It also erases the stored recall
+queries of the user and the rows of the erasure provider. The captured turns and the stored memory
+stay. With `AUTH_ENABLED=true`, a user with memory off keeps a closed principal row. Memory off has
+here the cases that the enrichment worker uses above.
+
+- The closed row holds the user id and no other data of the user. Its switches are all off, it
+  names no organization, and its `role` is `memtrunk:deleted`.
+- Memory still reads the user as off. So the enrichment worker does not select the held rows, and
+  the jobs above send no request for the user.
+- The decay scan skips the stored memory of a deleted off user, as for any off user.
+- The reads of a live principal treat the closed row as missing. The checks that decide whether
+  memory is off still read it.
+- A second delete or prune leaves the row, and the prune does not count it.
+- A later push of the principal makes a normal principal again. With memory on, the worker can then
+  select the held turns.
+- A push cannot store the role `memtrunk:deleted`. Memory stores `member` instead.
+- A Deep memory forbid alone does not keep a row.
+- For a user with memory on, and with auth off, a delete removes the row.
+- A user that an older version deleted has no row, and this behavior does not repair that.
 
 ## Lock files
 

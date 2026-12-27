@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..shared.models import MemoryPrincipal, SessionMemoryArchive
 from ..shared.runtime_config import get_settings
+from .principal_tombstone import LIVE
 
 
 async def consenting_owners(session: AsyncSession, user_ids: Collection[str]) -> set[str]:
@@ -25,7 +26,7 @@ async def consenting_owners(session: AsyncSession, user_ids: Collection[str]) ->
     """
     rows = await session.execute(
         select(MemoryPrincipal.userId, MemoryPrincipal.sessionContentOptIn).where(
-            MemoryPrincipal.userId.in_(user_ids)
+            MemoryPrincipal.userId.in_(user_ids), LIVE
         )
     )
     mirrored = {user_id: opted_in for user_id, opted_in in rows.all()}
