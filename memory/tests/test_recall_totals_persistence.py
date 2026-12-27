@@ -330,8 +330,10 @@ async def test_the_loop_flushes_on_its_interval_and_stop_writes_the_rest(
     # The test reads while the loop writes, so each session needs its own connection.
     real = recall_total.add_totals
     between: list[int | None] = []
+    hook_calls: list[None] = []
 
     async def read_before_commit(session: Any, rows: Any) -> None:
+        hook_calls.append(None)
         await real(session, rows)
         row = await _stored()
         between.append(row.totalRecalls if row else None)
@@ -357,6 +359,8 @@ async def test_the_loop_flushes_on_its_interval_and_stop_writes_the_rest(
     assert recall_totals._flush_task is None
     # One read for each write ran before its commit, so it saw only the earlier commits.
     assert between == [None, 2]
+    # The flush retries a failed write, so count the calls to catch a failed read.
+    assert len(hook_calls) == len(between) == 2
 
 
 async def test_stop_without_start_is_a_no_op_and_a_second_start_is_ignored(db_engine) -> None:
