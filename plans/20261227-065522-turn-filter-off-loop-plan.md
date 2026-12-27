@@ -43,6 +43,10 @@ The stage scrubs every turn on the event loop and then keeps only the first wind
 - The stage calls the new `first_windows` with `asyncio.to_thread`.
 - One MINOR finding: the window part of the six tag cases cannot show a quadratic parser. The docstring now says so.
 
+**Final review**
+- Verdict: APPROVED over the integrated diff.
+- One MINOR finding: a test comment gave a mutant time that depends on the mutant form. The comment is fixed, and a reviewer checked it.
+
 **Loop gaps (longest gap of a 10 ms heartbeat, one host)**
 
 | Session | Direct call | Repair |
