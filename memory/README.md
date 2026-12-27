@@ -577,11 +577,11 @@ The worker finds the earlier turn among the stored turns, the digests, the archi
 captured turns with no memory row. So a short turn that gets no memory row still places the turns
 after it. An archived turn and a captured turn only place, and no digest reads them. A turn with no
 project can move to the project before it when the rows and the captured turns of its project are
-gone. **Retention keeps a waiting turn in its place.** Before a batch of the retention sweep deletes turns or captured turns,
-it stores on each waiting turn with no project that belongs to one of them the place of that turn,
-in the same transaction. A failed read or write deletes nothing. While an erase of a user runs, the
-batch leaves the rows of that user when one of them needs a place stored, and a later sweep tries
-again.
+gone. **Retention keeps a waiting turn in its place.** Before a batch of the retention sweep deletes
+turns or captured turns, or a batch of the archive sweep deletes archived turns, it stores on each
+waiting turn with no project that belongs to one of them the place of that turn, in the same
+transaction. A failed read or write deletes nothing. While an erase of a user runs, the batch leaves
+the rows of that user when one of them needs a place stored, and a later sweep tries again.
 
 The place of a waiting turn is its own project, else its stored place, else the project of the
 nearest earlier turn or digest. A turn with a stored place also places the turns after it. At one
@@ -612,14 +612,16 @@ Do not run an old and a new process together, because an old process ignores the
 limits apply:
 
 - A turn with no project that arrives while or after a sweep deletes its earlier turn can take the
-  place of the last turn before it that is left. A turn is left while its memory row, its archived row or its
-  captured turn exists. When no turn has the deleted place, it goes to an older project. So does a
-  turn that arrives when a digest and a turn with a stored place have one time. It goes to the
-  project of the digest.
-- When enrichment makes the memory row of a captured turn while a sweep deletes that captured turn,
-  the row can get no stored place.
-- The sweep of the archive stores no place. When it deletes an archived turn whose captured turn is
-  gone, a waiting turn that arrived after the archiving can pass to an earlier project.
+  place of the last turn or digest before it that is left. A turn is left while its memory row, its
+  archived row or its captured turn exists. When no turn or digest has the deleted place, it goes to
+  an older project, or to none. So does a turn that arrives when a digest and a turn with a stored
+  place have one time. It goes to the project of the digest. A sweep can store a place only on a turn
+  that exists, and the worker reads places only from rows that exist. So when no turn or digest holds
+  that place, a later turn cannot get it. A client that sends the project with each turn does not
+  have this limit.
+- When turns of two projects have the same time, their times do not say which came first. Their order
+  then depends on which rows of each turn exist. So a delete can move a later turn with no project
+  from one of the two projects to the other. Send a distinct time with each turn.
 - An older version stored no place when it deleted a captured turn. A captured turn that it deleted
   places nothing, and the upgrade cannot bring it back.
 - A turn that moved in an older version keeps its wrong place. Nothing can tell it apart.

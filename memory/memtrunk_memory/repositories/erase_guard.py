@@ -48,6 +48,7 @@ from ..shared.models import MemoryCaptureTurn, SessionMemory
 from ..shared.platform.logs import logger
 from .lock_wait import wait_for_lock
 from .session_memory import not_subagent_hidden
+from .stored_places import hold_turns
 from .unread_turns import digest_turns
 
 P = ParamSpec("P")
@@ -244,17 +245,24 @@ async def require_place(
         raise SourceErasedError
 
 
-async def surviving_turns(session: AsyncSession, turns: Iterable[tuple[str, int]]) -> set[int]:
+async def surviving_turns(
+    session: AsyncSession, turns: Iterable[tuple[str, int]], *, hold: bool = False
+) -> set[int]:
     """The ids of the captured *turns* (``(userId, id)``) that still exist. SQLite never reuses
-    an id of that table. No turn of a user survives while an erase of that user runs."""
+    an id of that table. No turn of a user survives while an erase of that user runs.
+
+    With *hold* no other transaction deletes a returned turn before the caller commits. A caller
+    that writes a memory row of the turn needs this, so that the row gets the stored place."""
     by_user: dict[str, list[int]] = {}
     for user_id, turn_id in turns:
         by_user.setdefault(user_id, []).append(turn_id)
+    free = [user_id for user_id in by_user if await try_writer_lock(session, user_id)]
+    if hold:
+        # One call for all users, so that the locks follow the id order.
+        await hold_turns(session, [turn_id for user_id in free for turn_id in by_user[user_id]])
     found: set[int] = set()
-    for user_id, turn_ids in by_user.items():
-        if not await try_writer_lock(session, user_id):
-            continue
-        for chunk in batched(turn_ids, _ID_CHUNK):
+    for user_id in free:
+        for chunk in batched(by_user[user_id], _ID_CHUNK):
             statement = select(MemoryCaptureTurn.id).where(
                 MemoryCaptureTurn.userId == user_id, MemoryCaptureTurn.id.in_(chunk)
             )

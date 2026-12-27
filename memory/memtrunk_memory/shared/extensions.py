@@ -26,7 +26,8 @@ makes in its own transaction. A hook that stores user text there does these step
 
 A hook that can store a part calls ``repositories.erase_guard.surviving`` instead. It returns the
 ids of the rows that remain. For captured turns (``memory_capture_turn``), call
-``repositories.erase_guard.surviving_turns`` with ``(userId, id)`` pairs.
+``repositories.erase_guard.surviving_turns`` with ``(userId, id)`` pairs. A memory row of a
+captured turn needs ``surviving_turns(..., hold=True)``, or it can miss the stored place of the turn.
 
 The identity columns are ``ts``, ``role``, ``content``, ``project``, ``sessionId``,
 ``sessionContentId`` and ``enrichedAt``. The check compares each one that a row carries. The

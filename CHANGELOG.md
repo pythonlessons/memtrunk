@@ -102,6 +102,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- A waiting turn with no project keeps its place in two more retention cases. Before, the archive sweep stored no place. On PostgreSQL, enrichment could also make a memory row without its place while a sweep deleted its captured turn. A digest could then send the text of a project with Deep memory off to the model. On PostgreSQL, the archive sweep now also takes the lock of the other retention sweeps, so their batches take turns ([issue 268](https://github.com/pythonlessons/memtrunk/issues/268)).
+- The tests of the waiting turn counts no longer depend on the speed of the runner ([issue 253](https://github.com/pythonlessons/memtrunk/issues/253)).
 - With the periodic worker, a full batch of old digests that stay unconsumed no longer blocks the other old digests. A digest that a full batch moves past now waits until the read returns to the oldest digest. This covers a digest that a switch or a cap holds back, and a digest that a stage skips. Before, the next tick read it again ([issue 242](https://github.com/pythonlessons/memtrunk/issues/242)).
 - The end of a background consolidation run no longer frees the claims of a tick that runs beside it in the same process, such as a `memory_consolidate` call with `wait`. Before, such a tick could lose its claim and store no digest, although its model call was paid ([issue 271](https://github.com/pythonlessons/memtrunk/issues/271)).
   - For code that imports the package: `release_own_claims` is gone. Use `claim_run` in `memtrunk_memory.ingestion.item_progress`.

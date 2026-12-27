@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import functools
+import math
 import sqlite3
 import threading
 from collections.abc import AsyncIterator, Iterator
@@ -455,3 +456,9 @@ async def db_session(db_engine):
     """Yield a single AsyncSession bound to the test engine."""
     async with get_memory_sessionmaker()() as session:
         yield session
+
+
+@pytest.fixture(autouse=True)
+def _no_time_limit_on_a_count(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A slow runner must not end a count. A test of the time limit sets its own value."""
+    monkeypatch.setattr("memtrunk_memory.repositories.erased_turns._COUNT_SECONDS", math.inf)

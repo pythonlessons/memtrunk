@@ -61,6 +61,9 @@ from tests.places_lock_pg_cases import (  # noqa: F401
     queue,
     test_a_batch_with_no_place_to_store_waits_for_the_other_sweep,
     test_a_capture_sweep_locks_doomed_and_waiting_turns_in_id_order_on_postgresql,
+    test_the_archive_sweep_locks_no_memory_row,
+    test_the_archive_sweep_stores_its_places_after_the_memory_sweep,
+    test_the_enrichment_holds_the_free_turns_in_id_order_on_postgresql,
     test_the_reads_place_turns_by_captured_rows,
     test_the_two_sweeps_store_their_places_in_turn,
 )

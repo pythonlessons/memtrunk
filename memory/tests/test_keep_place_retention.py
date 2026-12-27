@@ -12,7 +12,12 @@ import pytest
 from sqlalchemy import event, select, update
 
 from memtrunk_memory.ingestion import enrichment, parked_expiry, scope_expiry
-from memtrunk_memory.repositories import erased_turns, session_memory, unread_turns
+from memtrunk_memory.repositories import (
+    erased_turns,
+    session_memory,
+    session_memory_archive,
+    unread_turns,
+)
 from memtrunk_memory.shared import extensions
 from memtrunk_memory.shared.extensions import MemoryExtension
 from memtrunk_memory.shared.models import (
@@ -434,3 +439,62 @@ async def test_a_batch_with_no_such_turn_runs_one_more_statement(
     monkeypatch.setattr(erased_turns, "keep_places", keep_nothing)
 
     assert with_places == await batch() + 1
+
+
+async def _archived(sm: Sessionmaker, **fields: Any) -> int:
+    """An archive row that the archive sweep deletes with a cutoff of ``DAY_3``."""
+    values = {"memoryId": 900, "userId": USER, "sessionId": ERASED, "ts": DAY_1, "role": "user"}
+    row = SessionMemoryArchive(**(values | {"tier": "working", "archivedAt": DAY_1} | fields))
+    async with sm() as session, session.begin():
+        session.add(row)
+    return row.id
+
+
+async def _sweep_archive(sm: Sessionmaker, limit: int = 10) -> int:
+    async with sm() as session, session.begin():
+        delete = session_memory_archive.delete_older_than
+        return await delete(session, cutoff_iso=DAY_3, limit=limit)
+
+
+@pytest.mark.parametrize("follower", ["a_memory_row", "a_turn_that_the_batch_deletes"])
+async def test_the_archive_sweep_stores_the_place_before_its_delete(sm, follower: str) -> None:
+    """The second case deletes the waiting archive row too. Its captured turn stays."""
+    await _archived(sm, project=A)
+    if follower == "a_memory_row":
+        model, loose = SessionMemory, await _follower(sm)
+    else:
+        model = MemoryCaptureTurn
+        turn = capture_turn(
+            userId=USER, sessionId=ERASED, ts=FRESH, role="user", content="text", project=None
+        )
+        async with sm() as session, session.begin():
+            session.add(turn)
+        await _archived(sm, ts=DAY_2, sessionContentId=(loose := turn.id))
+
+    assert await _sweep_archive(sm) == (1 if follower == "a_memory_row" else 2)
+
+    assert await _place_of(sm, loose, model) == A
+
+
+async def test_the_archive_sweep_leaves_out_only_the_rows_of_a_user_whose_erase_runs(
+    sm, monkeypatch, statements
+) -> None:
+    """The batch of one row still takes the row of the user after the two that it leaves out."""
+    users = ("busy-1", "busy-2", "free")
+    archived = [await _archived(sm, userId=user, project=A) for user in users]
+    loose = [await _follower(sm, userId=user) for user in users]
+
+    async def busy(_session: Any, user_id: str) -> bool:
+        return not user_id.startswith("busy")
+
+    monkeypatch.setattr(erased_turns, "try_writer_lock", busy)
+
+    assert await _sweep_archive(sm, limit=1) == 1
+
+    # An archive row places no turn by the stored rows alone, so each placing read has the history.
+    placing = [statement for statement in statements if " OVER (" in statement]
+    assert placing and all("UNION ALL" in statement for statement in placing)
+
+    async with sm() as session:
+        assert list(await session.scalars(select(SessionMemoryArchive.id))) == archived[:2]
+    assert [await _place_of(sm, row_id) for row_id in loose] == [None, None, A]

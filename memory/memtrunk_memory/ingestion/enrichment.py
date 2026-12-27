@@ -684,7 +684,7 @@ async def enrich_batch(sm: async_sessionmaker[AsyncSession]) -> int:
     try:
         async with sm() as session:
             turns = [(row["userId"], row["sessionContentId"]) for row in memory_rows]
-            alive = await surviving_turns(session, turns)
+            alive = await surviving_turns(session, turns, hold=True)
             memory_rows = [row for row in memory_rows if row["sessionContentId"] in alive]
             if not memory_rows:
                 return 0

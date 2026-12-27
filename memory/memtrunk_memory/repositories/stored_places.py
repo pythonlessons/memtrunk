@@ -71,16 +71,23 @@ async def forget_places(
         await session.execute(statement.values(placedProject=None))
 
 
+async def hold_turns(session: AsyncSession, turn_ids: Collection[int]) -> None:
+    """On PostgreSQL take a share lock on the captured turns, until the commit. It locks in the
+    order of the turn id, as a sweep that stores places does (``erased_turns._lock_captures``), so
+    these two locks cannot deadlock."""
+    if session.get_bind().dialect.name != "postgresql":
+        return
+    for chunk in batched(sorted(set(turn_ids)), _IDS_PER_STATEMENT):
+        turns = select(MemoryCaptureTurn.id).where(MemoryCaptureTurn.id.in_(chunk))
+        await session.execute(turns.order_by(MemoryCaptureTurn.id).with_for_update(read=True))
+
+
 async def carry_places(session: AsyncSession, rows: Sequence[SessionMemory]) -> None:
     """Give each new memory row of *rows* the stored place of its captured turn. It reads the turn
-    after the insert. On PostgreSQL it first takes a share lock on the turns, until the commit. So
-    a sweep that stores the place waits for the row, or this read waits for the sweep. Both lock in
-    the order of the turn id, so they cannot deadlock."""
+    after the insert. On PostgreSQL it first holds the turns (``hold_turns``). So a sweep that
+    stores the place waits for the row, or this read waits for the sweep."""
     turn_of = {row.id: row.sessionContentId for row in rows if row.sessionContentId is not None}
-    if session.get_bind().dialect.name == "postgresql":
-        for chunk in batched(sorted(set(turn_of.values())), _IDS_PER_STATEMENT):
-            turns = select(MemoryCaptureTurn.id).where(MemoryCaptureTurn.id.in_(chunk))
-            await session.execute(turns.order_by(MemoryCaptureTurn.id).with_for_update(read=True))
+    await hold_turns(session, turn_of.values())
     of_turn = select(MemoryCaptureTurn.placedProject).where(
         MemoryCaptureTurn.id == SessionMemory.sessionContentId
     )
