@@ -284,13 +284,14 @@ if [ "${MEMTRUNK_SMOKE_DENSE:-0}" = "1" ]; then
   # A hook with no usable answer from the service searches in its own process. An error reply is
   # one such case, and the hook then says that the service did not answer. The loop rejects that
   # attempt. Some cases print no message, so the loop also needs the service log line of a recall
-  # that no time limit cancelled.
+  # that no time limit cancelled. A service that stopped can leave that line, so it must still run.
   deadline=$((SECONDS + 60))
   until recalled=$(run_hook recall --session-id dense-recall --project /dense \
     --query "Which pet enjoys fetching toys outdoors?" --raw 2> "${work}/recall.err") &&
     grep -qF -- "${turn}" <<<"${recalled}" &&
     ! grep -q 'the warm service did not answer' "${work}/recall.err" &&
-    grep -q 'recall timing mcp .* cancel=0 ' "${work}/dense-service.out"; do
+    grep -q 'recall timing mcp .* cancel=0 ' "${work}/dense-service.out" &&
+    kill -0 "${service_pid}" 2>/dev/null; do
     if [ "${SECONDS}" -ge "${deadline}" ]; then
       cat "${work}/recall.err" >&2
       dense_failed "the warm service did not recall the turn:" "${recalled}"
