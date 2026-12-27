@@ -573,18 +573,22 @@ it, for example each turn of a session with no project at all.
 The overview of the waiting work counts each turn under the same project, and it splits the counts
 by the same Deep memory rule.
 
-The worker finds the earlier turn among the stored turns and digests. So a turn with no project can
-move to the project before it when the rows of its project are gone. **Retention keeps a waiting
-turn in its place.** Before a batch of the retention sweep deletes a turn, it stores on each waiting
-turn with no project that belongs to it the place of that turn, in the same transaction. A failed
-read or write deletes nothing. While an erase of a user runs, the batch leaves the rows of that user
-when one of them needs a place stored, and a later sweep tries again.
+The worker finds the earlier turn among the stored turns, the digests, the archived turns and the
+captured turns with no memory row. So a short turn that gets no memory row still places the turns
+after it. An archived turn and a captured turn only place, and no digest reads them. A turn with no
+project can move to the project before it when the rows and the captured turns of its project are
+gone. **Retention keeps a waiting turn in its place.** Before a batch of the retention sweep deletes turns or captured turns,
+it stores on each waiting turn with no project that belongs to one of them the place of that turn,
+in the same transaction. A failed read or write deletes nothing. While an erase of a user runs, the
+batch leaves the rows of that user when one of them needs a place stored, and a later sweep tries
+again.
 
 The place of a waiting turn is its own project, else its stored place, else the project of the
 nearest earlier turn or digest. A turn with a stored place also places the turns after it. At one
 time they rank in this order: a turn with a project, a digest, a turn with a stored place only. A
 digest run that meets a new place for one of its turns stores nothing, and a later run reads the
-turns in their new place.
+turns in their new place. A captured turn with no memory row counts as later than each stored turn
+of the same time, so it does not place them.
 
 **A stored place is not the project of the turn.** Its project stays empty. So recall, the console,
 the counts of the stored rows, the exports and the project pool treat the turn as before. The
@@ -607,10 +611,17 @@ steps in this order:
 Do not run an old and a new process together, because an old process ignores the stored place. These
 limits apply:
 
-- A turn with no project that memory stores after its earlier turn expired takes the place of the
-  last turn before it that has one. When no turn has the expired place, it goes to an older project.
-  So does a turn that arrives when a digest and a turn with a stored place have one time. It goes to
-  the project of the digest.
+- A turn with no project that arrives while or after a sweep deletes its earlier turn can take the
+  place of the last turn before it that is left. A turn is left while its memory row, its archived row or its
+  captured turn exists. When no turn has the deleted place, it goes to an older project. So does a
+  turn that arrives when a digest and a turn with a stored place have one time. It goes to the
+  project of the digest.
+- When enrichment makes the memory row of a captured turn while a sweep deletes that captured turn,
+  the row can get no stored place.
+- The sweep of the archive stores no place. When it deletes an archived turn whose captured turn is
+  gone, a waiting turn that arrived after the archiving can pass to an earlier project.
+- An older version stored no place when it deleted a captured turn. A captured turn that it deleted
+  places nothing, and the upgrade cannot bring it back.
 - A turn that moved in an older version keeps its wrong place. Nothing can tell it apart.
 - An erase of a project in an earlier build of this version could write another project on a turn
   that it kept, see below. That turn looks like each other turn of that project, so it stays so.
@@ -621,11 +632,10 @@ A turn waits until a digest reads it, also a turn that a digest withheld and a t
 The delete is final.
 
 - The stored turns, the archived turns and the captured turns with no memory row decide the project
-  of a turn.
-- A digest run places a turn by the stored turns only. So a captured turn with no memory row places
-  nothing there. When the stored turns put a turn in the erased project and the captured turns name
-  another one, the erase stores that other project as the place of the turn. It deletes nothing of
-  it, and the project of the turn stays empty.
+  of a turn, as for a digest run.
+- When the stored turns alone put a turn in the erased project, and the other turns name another one,
+  the erase stores that other project as the place of the turn. It deletes nothing of it, and the
+  project of the turn stays empty.
 - An erase also takes each waiting turn whose stored place is the project. A turn with that stored
   place that a digest read stays, and it loses the place.
 - A turn that a digest read stays in the group with no project.
@@ -820,7 +830,8 @@ normal interval.
 enriched while it runs. The live memory part takes about 60 seconds at most, plus the batch in
 progress, the one batch that a taken pair or user still runs, and the reads before the first delete.
 While early sweeps run, that is about 60 of each 360 seconds. A normal sweep also runs the capture
-inbox and the archive first.
+inbox and the archive first. An error in one of them does not stop the sweeps after it, and the
+worker still counts the failed tick.
 
 These turns stay:
 
@@ -989,8 +1000,8 @@ old:
 With consolidation on, the sweep deletes a turn only after a digest covers it. So an old turn is
 skipped only when no digest reads it, or when a digest covers it. No digest reads a turn with no
 session id, a turn of untrusted origin, a turn of a subagent or the text of a client program. The
-worker finds such a text by its first words. A text behind an injected block, such as a
-`<system-reminder>`, or behind a no-break space can still get its row again. A digest covers a turn
+worker finds such a text by the same rule as the digest. So an injected block, such as a
+`<system-reminder>`, or a no-break space before the text does not hide it. A digest covers a turn
 when it belongs to the same session and project and is as new as the turn. For a turn with no
 project, a digest of any project of the session counts. A late turn that is older than such a digest
 counts as covered, also when no digest read it.
