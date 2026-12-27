@@ -92,9 +92,13 @@ step "memtrunk_benchmarks.qa_bench --smoke --consolidate"
 smoke_home="${work}/home"
 mkdir "${smoke_home}"
 
-# Run a command as a user with an empty home and a clean environment. HF_HUB_OFFLINE stays on.
+# The command prefix for a user with an empty home and a clean environment. HF_HUB_OFFLINE stays on.
+offline_env=(env -i PATH="${PATH}" HOME="${smoke_home}" HF_HUB_OFFLINE=1 MEMTRUNK_MEMORY_EXTENSIONS=off)
+
+# Run a command with that prefix. A background service starts with "offline_env" and not with this
+# function, so that "$!" is the service and not a subshell.
 offline() {
-  env -i PATH="${PATH}" HOME="${smoke_home}" HF_HUB_OFFLINE=1 MEMTRUNK_MEMORY_EXTENSIONS=off "$@"
+  "${offline_env[@]}" "$@"
 }
 
 # The command that "hooks install" wrote for a hook, as words, from the settings file of a client.
@@ -162,8 +166,8 @@ mkdir "${service_data}"
 stub=(MEMORY_EMBEDDING_PROVIDER=fake MEMORY_LOCAL_SELECTION=off MEMORY_LOCAL_SERVICE_IDLE_MINUTES=1)
 offline "${stub[@]}" "${memtrunk}" hook capture-turn --data-dir "${service_data}" \
   --session-id smoke-service --project /smoke --role user --content "${turn}" < /dev/null
-offline "${stub[@]}" "${py}" -P -m memtrunk_memory.local_service --data-dir "${service_data}" \
-  --user-id local-user > "${work}/service.out" 2>&1 &
+"${offline_env[@]}" "${stub[@]}" "${py}" -P -m memtrunk_memory.local_service \
+  --data-dir "${service_data}" --user-id local-user > "${work}/service.out" 2>&1 &
 service_pid=$!
 for _ in $(seq 1 120); do
   if status=$(offline "${stub[@]}" "${memtrunk}" status --data-dir "${service_data}") &&
@@ -243,27 +247,62 @@ if [ "${MEMTRUNK_SMOKE_DENSE:-0}" = "1" ]; then
     env -i PATH="${PATH}" HOME="${smoke_home}" MEMTRUNK_MEMORY_EXTENSIONS=off \
       "${memtrunk}" model fetch
   fi
-  offline() {
-    env -i PATH="${PATH}" HOME="${smoke_home}" HF_HUB_OFFLINE=1 MEMTRUNK_MEMORY_EXTENSIONS=off \
-      ${MEMORY_LOCAL_EMBEDDER_CACHE_DIR:+"MEMORY_LOCAL_EMBEDDER_CACHE_DIR=${MEMORY_LOCAL_EMBEDDER_CACHE_DIR}"} \
-      "$@"
-  }
+  # The hooks and the warm service use this one command prefix, so their environments are equal.
+  offline_env+=(${MEMORY_LOCAL_EMBEDDER_CACHE_DIR:+"MEMORY_LOCAL_EMBEDDER_CACHE_DIR=${MEMORY_LOCAL_EMBEDDER_CACHE_DIR}"})
   client_dir="${work}/dense-client"
   data_dir="${work}/dense-data"
-  mkdir "${client_dir}"
+  mkdir "${client_dir}" "${data_dir}"
   offline "${memtrunk}" hooks install --client claude-code --no-model-download \
     --target-dir "${client_dir}" --data-dir "${data_dir}" --command "${memtrunk}"
-  run_hook capture-turn --session-id dense-warm --project /dense --role user \
-    --content "The first call loads the model into the page cache."
+  # A hook that searches in its own process waits only a short time for the model, then it searches
+  # without vectors. The warm service loads the model before it answers, so the model load time does
+  # not decide the result. A hook also waits only a short time for the service, so the service must
+  # answer one recall in that time.
+  "${offline_env[@]}" "${py}" -P -m memtrunk_memory.local_service --data-dir "${data_dir}" \
+    --user-id local-user > "${work}/dense-service.out" 2>&1 &
+  service_pid=$!
+  # Print what failed, the last output, the status and the service log, then stop.
+  dense_failed() {
+    printf '%s\n%s\n' "$1" "$2" >&2
+    offline "${memtrunk}" status --data-dir "${data_dir}" >&2 || true
+    cat "${work}/dense-service.out" >&2
+    exit 1
+  }
+  # This limit is longer than the time that the service gives the model to load.
+  deadline=$((SECONDS + 150))
+  until status=$(offline "${memtrunk}" status --data-dir "${data_dir}" 2>&1) &&
+    grep -qx "service: running" <<<"${status}"; do
+    if [ "${SECONDS}" -ge "${deadline}" ]; then
+      dense_failed "the warm service did not start:" "${status}"
+    fi
+    sleep 0.5
+  done
   turn="My dog Biscuit loves chasing tennis balls in the garden."
   run_hook capture-turn --session-id dense-capture --project /dense --role user --content "${turn}"
-  recalled=$(run_hook recall --session-id dense-recall --project /dense \
-    --query "Which pet enjoys fetching toys outdoors?" --raw)
-  if ! grep -qF -- "${turn}" <<<"${recalled}"; then
-    printf 'dense recall did not return the turn:\n%s\n' "${recalled}" >&2
-    exit 1
-  fi
+  # The service gives the turn its vector after the capture reply. Each recall that the service
+  # answers also starts that work, so a repeated recall finds the turn.
+  # A hook with no usable answer from the service searches in its own process. An error reply is
+  # one such case, and the hook then says that the service did not answer. The loop rejects that
+  # attempt. Some cases print no message, so the loop also needs the service log line of a recall
+  # that no time limit cancelled. A service that stopped can leave that line, so it must still run.
+  deadline=$((SECONDS + 60))
+  until recalled=$(run_hook recall --session-id dense-recall --project /dense \
+    --query "Which pet enjoys fetching toys outdoors?" --raw 2> "${work}/recall.err") &&
+    grep -qF -- "${turn}" <<<"${recalled}" &&
+    ! grep -q 'the warm service did not answer' "${work}/recall.err" &&
+    grep -q 'recall timing mcp .* cancel=0 ' "${work}/dense-service.out" &&
+    kill -0 "${service_pid}" 2>/dev/null; do
+    if [ "${SECONDS}" -ge "${deadline}" ]; then
+      cat "${work}/recall.err" >&2
+      dense_failed "the warm service did not recall the turn:" "${recalled}"
+    fi
+    sleep 0.5
+  done
+  cat "${work}/recall.err" >&2
   printf 'recalled: %s\n' "$(printf '%s\n' "${recalled}" | grep -F -- "${turn}")"
+  offline "${memtrunk}" service stop --data-dir "${data_dir}"
+  wait "${service_pid}" || true
+  service_pid=""
   status=$(offline "${memtrunk}" status --data-dir "${data_dir}")
   printf '%s\n' "${status}"
   check_status_line "${status}" "denseLive: true"
