@@ -143,7 +143,7 @@ def _switched_on(ledger: SessionLedger, scope: ProjectInjectScope) -> bool:
 def _forget_off_ids(ledger: SessionLedger, scope: ProjectInjectScope) -> None:
     """Remove the ids of the found rows whose project is off. The ledger takes a new set, because a
     request in flight holds the old one with its earlier switches. Without an id, its hop could show
-    a row that it skipped before."""
+    a row that it skipped before. An id that its hop adds reaches the new set too."""
     found = ledger.seen_ids
     if scope.explicit_off and (off := excluded_projects(scope, set(found.project_of.values()))):
         ledger.seen_ids = found.without(off)

@@ -272,7 +272,8 @@ switches of the request.
 - A row with no project needs no record.
 - A session also keeps the numbers of found rows that a block does not show. When a normal request
   keeps a saved block, memory removes each of these numbers whose project has recall off. A request
-  that is already running keeps the numbers that it started with.
+  that already holds the list of numbers keeps it. A number that goes into that old list later also
+  goes into the new list.
 - Memory does not send a block with unknown projects while recall is off for any of your projects.
   `append_hop_entry` without `sources` saves such a block.
 - The check runs no statement, because the request reads the switches already.

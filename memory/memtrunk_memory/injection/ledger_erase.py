@@ -68,6 +68,9 @@ class FoundIds(set[Any]):
     A saved block records the projects of the rows that it shows only. This record lets a check
     remove the other ids when recall goes off for their project."""
 
+    # The set that replaced this one. A request in flight can still add ids here.
+    replaced_by: FoundIds | None = None
+
     def __init__(self, ids: Iterable[Any] = ()) -> None:
         super().__init__()
         self.project_of: dict[Any, str | None] = {}
@@ -82,9 +85,13 @@ class FoundIds(set[Any]):
 
     def update(self, *others: Iterable[Any]) -> None:
         for other in others:
-            if isinstance(other, FoundIds):
-                self.project_of.update(other.project_of)
-            super().update(other)
+            # Two sets read it, so a generator must become a tuple first.
+            ids = other if isinstance(other, Collection) else tuple(other)
+            if isinstance(ids, FoundIds):
+                self.project_of.update(ids.project_of)
+            super().update(ids)
+            if self.replaced_by is not None:
+                self.replaced_by.update(ids)
 
     def clear(self) -> None:
         super().clear()
@@ -100,8 +107,10 @@ class FoundIds(set[Any]):
         return part
 
     def without(self, projects: Collection[str]) -> FoundIds:
-        """A new set without the ids of the rows of *projects*."""
-        return self.only(i for i in self if self.project_of.get(i) not in projects)
+        """A new set without the ids of the rows of *projects*. It replaces this set, so an id that
+        ``update`` adds here later reaches it too."""
+        self.replaced_by = self.only(i for i in self if self.project_of.get(i) not in projects)
+        return self.replaced_by
 
 
 @dataclass(frozen=True, slots=True)

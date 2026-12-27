@@ -355,6 +355,29 @@ async def test_a_request_in_flight_keeps_its_ids(pool) -> None:
 
 
 @pytest.mark.parametrize("auth", ["true"], ids=["auth_on"])
+async def test_a_row_of_a_hop_in_flight_reaches_the_new_ids(pool) -> None:
+    """The block of its hop can still be saved, so a later hop must not show the row again. The
+    second round adds through a set that was replaced two times."""
+    first = await _saved_with_an_unshown_row()
+    held = ledger_module._ledgers[(BOB, "pin")]
+    in_flight = held.seen_ids
+    earlier = set(in_flight)
+    await _assert_forgot(first)
+
+    for marker in ("theirs", "newer"):
+        await _add_rows(_older_row(marker, BOB))
+        new = await _ids_in(PROJECT) - set(in_flight)
+
+        assert await _process_hop(first, in_flight)
+
+        assert new and new <= held.seen_ids
+        assert {held.seen_ids.project_of[i] for i in new} == {PROJECT}
+        assert earlier <= in_flight
+        await _assert_forgot(first)
+        assert not new & held.seen_ids
+
+
+@pytest.mark.parametrize("auth", ["true"], ids=["auth_on"])
 @pytest.mark.parametrize("off", [(), (UNUSED,)], ids=["no_change", "unrelated_off"])
 async def test_the_ids_stay_without_a_switch_for_them(pool, off: tuple[str, ...]) -> None:
     first = await _saved_with_an_unshown_row()
@@ -382,6 +405,15 @@ def test_the_projects_of_the_ids_stay_in_step_with_the_ids() -> None:
     assert (set(found), found.project_of) == (set(), {})
     assert (set(part), part.project_of) == ({2}, {2: APART})
     assert copy.without({PROJECT}) == {2, 3}
+
+
+def test_a_replaced_set_passes_on_the_ids_of_a_generator() -> None:
+    old = ledger_erase.FoundIds([1])
+    new = old.without(())
+
+    old.update(i for i in (2,))
+
+    assert (old, new) == ({1, 2}, {1, 2})
 
 
 @pytest.mark.parametrize("auth", ["true"], ids=["auth_on"])
