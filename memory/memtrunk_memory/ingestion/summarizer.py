@@ -72,7 +72,7 @@ from ..clients.llm_client import (
     LLMUpstreamStatus,
     same_endpoint_url,
 )
-from ..shared import llm_call_log
+from ..shared import llm_call_log, send_gate
 from ..shared.llm_vocab import is_plain_claude_model
 from ..shared.platform.http import get_http_client, get_single_attempt_client
 from ..shared.platform.logs import logger
@@ -1254,6 +1254,7 @@ class ApiSummarizer:
         """One wire-protocol POST through ``LLMClient``. Returns ``(text, truncated)`` — truncated
         is anthropic's ``stop_reason == "max_tokens"`` / openai's ``finish_reason == "length"``;
         a missing/unrecognized marker (existing fixtures without it) means NOT truncated."""
+        await send_gate.check()
         meter = current_spend_meter()
         rates = None
         if meter is not None:
@@ -1574,9 +1575,7 @@ AdjudicationCapable = ApiSummarizer | FakeSummarizer
 
 def adjudication_capable(candidates: list[Summarizer]) -> list[AdjudicationCapable]:
     """*candidates*, narrowed to those exposing ``complete_adjudication``, order preserved."""
-    return [
-        c for c in candidates if isinstance(c, (ApiSummarizer, FakeSummarizer))
-    ]
+    return [c for c in candidates if isinstance(c, (ApiSummarizer, FakeSummarizer))]
 
 
 SUPPORTED_SUMMARIZER_PROVIDERS: frozenset[str] = frozenset({"anthropic", "gemini", "openai"})

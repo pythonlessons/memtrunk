@@ -13,6 +13,7 @@ import socket
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -304,10 +305,7 @@ async def _always() -> bool:
 
 
 def _single_reply() -> Any:
-    class Single:
-        complete_single_attempt = AsyncMock(return_value=DIGEST)
-
-    return Single()
+    return SimpleNamespace(complete_single_attempt=AsyncMock(return_value=DIGEST))
 
 
 async def report_facts_transaction(
@@ -315,6 +313,7 @@ async def report_facts_transaction(
 ) -> tuple[float, int]:
     install(monkeypatch, Server(adjudicator=[VERDICT_REPLY]), "adjudicator")
     await stored_candidate(sm, monkeypatch)
+    await allow_deep(sm)  # The consent of a report stage holds only with Deep memory on.
     monkeypatch.setattr(facts_stage, "agent_report_facts_enabled", lambda: True)
     _consent(monkeypatch, facts_stage, outcome)
     job = facts_stage.ReportFactsJob(
@@ -342,6 +341,7 @@ async def turn_facts_transaction(
 ) -> tuple[float, int]:
     install(monkeypatch, Server(adjudicator=[VERDICT_REPLY]), "adjudicator")
     ids = await seed_turns(sm, role="assistant")
+    await allow_deep(sm)
     await stored_candidate(sm, monkeypatch)
     for name, value in (
         ("subagent_turn_facts_mode", "on"),
