@@ -1,7 +1,8 @@
 """A late cancel or error of a worker leaves the claim that another worker holds.
 
 A digest with turns left gives its job back inside the store transaction. Another claim can take the
-job before the first worker ends. ``release`` and ``fail`` then must not change the job.
+job before the first worker ends. ``release`` and ``fail`` then must not change the job. A claim can
+also go before the store transaction. ``complete`` then raises, and the worker stores nothing.
 """
 
 # ruff: noqa: F811 -- the imported fixtures are requested by name
@@ -9,11 +10,13 @@ job before the first worker ends. ``release`` and ``fail`` then must not change 
 from __future__ import annotations
 
 import asyncio
+import logging
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from memtrunk_memory import api
 from memtrunk_memory.ingestion import consolidation
@@ -29,6 +32,16 @@ from tests.erase_race_support import (
     seed_turns,
 )
 from tests.held_call_support import wait_for_entry
+from tests.lookahead_support import (
+    USAGE,
+    Saying,
+    _before_the_store_of,
+    _results,
+    _seed,
+    _write,
+    fake_env,  # noqa: F401
+)
+from tests.test_consolidation_lookahead import Trace, _drain, _install, _jobs, _spend, _store
 from tests.test_failed_digest_spend import (  # noqa: F401 (fixtures)
     Server,
     digest,
@@ -111,3 +124,70 @@ async def test_a_claim_of_another_worker_with_the_same_time_stays(sm, end: str) 
         )
 
     assert await _claim_of_the_job(sm) == ("claimed", "second", stamp, 0, None)
+
+
+async def _row_of_the_job(sm: Sessionmaker) -> dict[str, Any]:
+    async with sm() as session:
+        rows = await session.execute(select(ConsolidationJob.__table__))
+        return dict(rows.mappings().one())
+
+
+async def _set(sm: Sessionmaker, **values: Any) -> None:
+    async with sm() as session, session.begin():
+        await session.execute(update(ConsolidationJob).values(**values))
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"status": "done"},
+        {"status": "pending"},
+        {"status": "failed"},
+        {"status": "dead"},
+        {"claimedBy": "other"},
+        {"claimedAt": "2020-01-01T00:00:00.000Z"},
+    ],
+    ids=["done", "pending", "failed", "dead", "other-worker", "other-claim"],
+)
+async def test_complete_changes_a_job_only_under_its_claim(sm, change: dict[str, str]) -> None:
+    await consolidation_jobs.enqueue_idle_sessions(sm, sessions=[(USER, ERASED)], now=now_iso())
+    (job,) = await consolidation_jobs.claim_batch(sm, limit=1, now=now_iso(), claimed_by="first")
+    await _set(sm, **change)
+    before = await _row_of_the_job(sm)
+
+    await consolidation_jobs.complete(sm, job, project=OTHER_PROJECT)
+    with pytest.raises(consolidation_jobs.ClaimLost):
+        async with sm() as session, session.begin():
+            await consolidation_jobs.complete(sm, job, project=OTHER_PROJECT, session=session)
+
+    assert await _row_of_the_job(sm) == before
+    # Positive control: with the claim back, the same call ends the job.
+    await _set(sm, status="claimed", claimedBy=job["claimedBy"], claimedAt=job["claimedAt"])
+    await consolidation_jobs.complete(sm, job, project=OTHER_PROJECT)
+    after = await _row_of_the_job(sm)
+    assert (after["status"], after["project"]) == ("done", OTHER_PROJECT)
+
+
+async def test_an_early_result_whose_claim_is_lost_is_counted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Another worker takes the job of s1 after its early call and before its store."""
+    trace = Trace()
+
+    async def take() -> None:
+        job = ConsolidationJob.sessionId == "s1"
+        await _write(update(ConsolidationJob).where(job).values(claimedBy="other"))
+
+    async with _store(tmp_path / "early.db", monkeypatch):
+        await _seed(2, 2)
+        stub = Saying(trace, usage=USAGE)
+        _install(monkeypatch, stub, trace)
+        _before_the_store_of(monkeypatch, "s1", take)
+        with caplog.at_level(logging.INFO, logger="memtrunk_memory"):
+            await _drain()
+        jobs, spend = await _jobs(), await _spend()
+
+    assert len(stub.prompts) == 2
+    assert jobs[1][:2] == ("s1", "claimed")
+    assert spend == pytest.approx(2 * USAGE)
+    assert _results(caplog) == [(0, 1, " claim_lost=1")]

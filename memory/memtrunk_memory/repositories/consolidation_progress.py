@@ -1,7 +1,7 @@
 """The terms that match one consolidation claim, and the writes of the progress rows.
 
 ``consolidation_jobs`` uses ``_own_claim`` and ``delete_unclaimed_progress``, and re-exports
-``upsert_progress``.
+``ClaimLost`` and ``upsert_progress``.
 """
 
 from __future__ import annotations
@@ -20,6 +20,10 @@ from ..shared.models import ConsolidationJob, ConsolidationJobProgress
 # excluded — a progress report always replaces the prior one (mirrors
 # embedder_health.upsert_by_url's full-overwrite shape, never UsageStat's additive one).
 _PROGRESS_UPSERT_COLS = ("claimedBy", "heartbeatAt", "phase", "units", "updatedAt")
+
+
+class ClaimLost(Exception):
+    """The caller lost the claim of the job, so its completion transaction must not commit."""
 
 
 def _own_claim(job: Mapping[str, Any]) -> tuple[ColumnElement[bool], ...]:

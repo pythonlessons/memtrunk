@@ -18,6 +18,7 @@ from typing import Any
 
 import pytest
 
+from tests.claim_support import claimed_job
 from tests.settings_support import reset_settings_caches
 from memtrunk_memory.shared.platform import metrics
 from memtrunk_memory.shared.platform.engine import get_memory_sessionmaker
@@ -216,9 +217,9 @@ async def _sources_hold(*_args, **_kwargs):
 async def _run_digest_and_store(digest: dict[str, Any]) -> None:
     """Drive `_digest_and_store` with a canned digest against the in-memory test engine.
 
-    `promote_and_stamp` and `consolidation_jobs.complete` are plain UPDATEs, so they are
-    left real (no-ops against a fresh DB) — only the row insert, the graph write and the
-    plans are stubbed by the caller's fixture.
+    `promote_and_stamp` and `consolidation_jobs.complete` are left real. The first changes no
+    row in a fresh DB, and the second ends the claimed job. Only the row insert, the graph write
+    and the plans are stubbed by the caller's fixture.
     """
 
     class _Summarizer:
@@ -228,7 +229,7 @@ async def _run_digest_and_store(digest: dict[str, Any]) -> None:
     turns = [{"id": 1, "ts": "2026-01-01T10:00:00.000Z", "role": "user", "content": "hi there"}]
     await consolidation._digest_and_store(
         get_memory_sessionmaker(),
-        job={"userId": "u1", "sessionId": "s1", "id": 7},
+        job=await claimed_job("u1", "s1"),
         turns=turns,
         project=None,
         candidates=[_Summarizer()],  # type: ignore[list-item]

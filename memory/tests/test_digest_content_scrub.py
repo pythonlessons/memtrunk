@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from tests.claim_support import claimed_job
 from tests.settings_support import reset_settings_caches
 from memtrunk_memory.shared.platform.engine import get_memory_sessionmaker
 from memtrunk_memory.ingestion import consolidation
@@ -102,7 +103,7 @@ async def _digest_and_store(digest: dict[str, str], **kw: Any):
 
     return await consolidation._digest_and_store(
         get_memory_sessionmaker(),
-        job={"userId": "u1", "sessionId": "s1", "id": 1},
+        job=await claimed_job("u1", "s1"),
         turns=[{"id": 1, "ts": _TS, "role": "user", "content": "hello"}],
         project="proj-x",
         candidates=[_Summarizer()],

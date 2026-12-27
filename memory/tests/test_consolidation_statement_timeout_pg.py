@@ -452,16 +452,15 @@ async def test_a_success_of_another_project_keeps_the_failures(queue) -> None:
         lastError="Boom",
     )
 
-    await consolidation_jobs.complete(
-        queue, job_id, project="/p/b", remainder=True, failed_next=True
-    )
+    job = {"id": job_id, "claimedAt": None, "claimedBy": None}
+    await consolidation_jobs.complete(queue, job, project="/p/b", remainder=True, failed_next=True)
 
     assert _kept(await _job(queue, job_id)) == ("pending", 2, "/p/a", 1, PAST, "Boom")
     (claimed,) = await consolidation_jobs.claim_batch(
         queue, limit=5, now=clock.now_iso(), claimed_by="w"
     )
     assert (claimed["deferrals"], claimed["lastDeferReason"]) == (1, None)
-    await consolidation_jobs.complete(queue, job_id, project="/p/a", remainder=True)
+    await consolidation_jobs.complete(queue, claimed, project="/p/a", remainder=True)
     assert _kept(await _job(queue, job_id)) == ("pending", 0, "/p/a", 0, None, "Boom")
 
 
