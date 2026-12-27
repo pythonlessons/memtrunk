@@ -350,6 +350,17 @@ async def test_the_loop_flushes_on_its_interval_and_stop_writes_the_rest(
         assert (stored := await _stored()) is not None and stored.totalRecalls == 2
     finally:
         monkeypatch.setattr(recall_totals, "_FLUSH_INTERVAL_SEC", 3600.0)
+        # A short wait can still run. Count only after the loop starts its long wait.
+        stop = recall_totals._flush_stop
+        assert stop is not None
+        long_wait, real_wait = asyncio.Event(), stop.wait
+
+        def start_long_wait() -> Any:
+            long_wait.set()
+            return real_wait()
+
+        monkeypatch.setattr(stop, "wait", start_long_wait)
+        await asyncio.wait_for(long_wait.wait(), 5)
         _count(recalls=3)
         await recall_totals.stop_flush()
 
