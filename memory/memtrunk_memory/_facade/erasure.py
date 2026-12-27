@@ -91,10 +91,13 @@ async def session_memory_delete_by_project(
     """``repositories.session_memory.delete_by_project``. It also takes the waiting turns with no
     project that belong to the project.
 
-    A project erase calls it and ``capture_inbox_delete_by_project`` in one transaction. The caller
-    commits. The delete takes the erase lock. So on PostgreSQL a caller that already deleted rows
-    in the transaction can get a deadlock (SQLSTATE 40P01). After a deadlock the caller runs its
-    whole transaction again."""
+    A project erase calls it and ``capture_inbox_delete_by_project`` in one transaction, before it
+    deletes any turn of the project itself. The claim cannot see a deleted turn. So a later turn can
+    still move to an older project, and a second run does not repair it.
+
+    The caller commits. The delete takes the erase lock. So on PostgreSQL a caller that already
+    deleted rows in the transaction can get a deadlock (SQLSTATE 40P01). After a deadlock the caller
+    runs its whole transaction again."""
     return await _claim_then_delete(
         session_memory.delete_by_project, session, user_id=user_id, project=project
     )
@@ -107,9 +110,16 @@ async def capture_inbox_delete_by_project(
     project that belong to the project. It writes the project on their memory rows, which
     ``session_memory_delete_by_project`` then deletes.
 
-    A project erase calls both in one transaction. The caller commits. The delete takes the erase
-    lock. So on PostgreSQL a caller that already deleted rows in the transaction can get a deadlock
-    (SQLSTATE 40P01). After a deadlock the caller runs its whole transaction again."""
+    Call both. After this call alone, those memory rows stay and now have the project. So recall of
+    the project, and of its share pool, can read them.
+
+    A project erase calls both in one transaction, before it deletes any turn of the project itself.
+    The claim cannot see a deleted turn. So a later turn can still move to an older project, and a
+    second run does not repair it.
+
+    The caller commits. The delete takes the erase lock. So on PostgreSQL a caller that already
+    deleted rows in the transaction can get a deadlock (SQLSTATE 40P01). After a deadlock the caller
+    runs its whole transaction again."""
     return await _claim_then_delete(
         capture_inbox.delete_by_project, session, user_id=user_id, project=project
     )

@@ -23,7 +23,7 @@ The public project deletes of the package can delete the turn that gives a later
         - `memory/memtrunk_memory/shared/platform/engine.py` (362 lines, docstring only)
         - `memory/README.md` (Markdown, exempt from the size limit)
         - `CHANGELOG.md` (Markdown, exempt from the size limit)
-        - `plans/20261226-111500-erase-test-connection-complete.md` (one wrong statement)
+        - the old completion report of the erase test connection change (one wrong statement)
     - **Parallel-safe:** yes (one phase)
     - **Leaves system working:** YES
     - **Acceptance criteria:**
