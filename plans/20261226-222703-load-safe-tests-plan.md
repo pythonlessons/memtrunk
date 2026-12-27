@@ -85,3 +85,11 @@ This plan makes some memory tests stop failing because of a busy machine or the 
 **Risks/Followups**
 - `assistant_text_turns` runs on the event loop and can block it for seconds on large input (`memory/memtrunk_memory/ingestion/subagent_turn_facts.py:529`). Product code is out of scope. File it.
 - Two hostile input checks send more than the length limit, so they time only the refusal path (`memory/tests/test_agent_report_facts.py:386`).
+
+## Phase outcomes
+
+- **Phase 1:** APPROVED. CPU time helper, run time checks and hang guard waits. Small review findings went into phase 2.
+- **Phase 2:** APPROVED after one revision. The first review found daily cap tests that the audit missed. A forced day change between two product reads found one more.
+- **Sync:** `develop` moved during the run. Its new tests got the same clock check and repair.
+- **Final review:** APPROVED after one revision. The new fixture broke the setup of the PostgreSQL CI job, which does not install the root package.
+- **Differs from the plan:** a list in `memory/tests/pinned_day_support.py` registers the pinned tests, so most planned files need no edit.
