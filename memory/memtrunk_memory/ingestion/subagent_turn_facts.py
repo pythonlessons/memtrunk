@@ -88,6 +88,7 @@ from .consolidation import (
 from .consolidation_throttle import RateLimiter
 from .ingest_apply import apply_ingest_plan
 from .ingest_plan import plan_outcome, plan_tiers
+from .job_send_scope import gated, ineligible_when_refused, memory_send_scope
 from .spend_meter import spend_meter_scope
 from .subagent_turn_windows import (
     MAX_TURN_CHARS as MAX_TURN_CHARS,
@@ -221,10 +222,6 @@ def _merge(
     return False
 
 
-def _prompt_hash(system: str) -> str:
-    return hashlib.sha256(system.encode()).hexdigest()[:_PROMPT_HASH_CHARS]
-
-
 def _window_price(system: str, prompt: str, pricing: dict[str, float]) -> float:
     return max(
         MIN_COST_USD,
@@ -270,10 +267,11 @@ async def _run_windows(
         if clock() - started >= MAX_SECONDS or len(out.facts) + len(out.procedures) >= MAX_ITEMS:
             out.capped = True
             break
+        # The wait for the limiter can be long, so the consent read comes after it.
+        await limiter.acquire()
         if not await eligible():
             out.ineligible = True
             break
-        await limiter.acquire()
         out.windows += 1
         out.input_chars += sum(len(str(turn["content"])) for turn in window)
         try:
@@ -344,7 +342,7 @@ async def _write(
     *shown*.
     """
     timeout_ms = int(_queue_settings()["consolidationStatementTimeoutMs"])
-    plans = await plan_tiers(
+    plans = await gated(job, plan_tiers)(
         sm,
         facts=out.facts,
         procedures=out.procedures,
@@ -362,8 +360,9 @@ async def _write(
         async with sm() as session, session.begin():
             await _apply_worker_statement_timeout(session, timeout_ms)
             if arm == "on":
-                for plan in plans:
-                    await apply_ingest_plan(sm, plan, source_ids=source_ids, session=session)
+                async with memory_send_scope(sm, job.user_id, job.project):  # For the label hook.
+                    for plan in plans:
+                        await apply_ingest_plan(sm, plan, source_ids=source_ids, session=session)
             outcomes = [plan_outcome(plan) for plan in plans]
             if arm != "on" and (rows := [row for outcome in outcomes for row in outcome.rows]):
                 await insert_memories(
@@ -419,6 +418,7 @@ async def _record_skipped(
         await subagent_turn_fact_run.insert_run(session, _ledger_row(job, status="skipped", **row))
 
 
+@ineligible_when_refused
 async def run_subagent_turn_facts(
     sm: async_sessionmaker[AsyncSession],
     job: TurnFactsJob,
@@ -449,7 +449,7 @@ async def run_subagent_turn_facts(
         return "no_spend_share"
     arm = arm_for(job.report_id, mode, subagent_turn_facts_on_share_pct())
     system = digest_system_prompt()
-    prompt_hash = _prompt_hash(system)
+    prompt_hash = hashlib.sha256(system.encode()).hexdigest()[:_PROMPT_HASH_CHARS]
     async with sm() as session:
         if await subagent_turn_fact_run.run_exists(session, job.user_id, job.report_id, mode):
             return "done"
@@ -459,7 +459,7 @@ async def run_subagent_turn_facts(
     if not (windows := await asyncio.to_thread(first_windows, rows)):
         await _record_skipped(job, sm, mode=mode, arm=arm, prompt_hash=prompt_hash)
         return "no_turns"
-    known_facts, shown = await _known_facts_for_digest(
+    known_facts, shown = await gated(job, _known_facts_for_digest)(
         sm, user_id=job.user_id, turns=windows[0], project=job.project, session_id=job.session_id
     )
     prompts = [

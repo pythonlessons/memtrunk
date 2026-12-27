@@ -22,7 +22,8 @@ from ..repositories import digest_spend, session_memory
 from ..shared.platform.logs import logger
 from .adjudicator import effective_daily_digest_cap_usd
 from .consolidation_memory_gate import DeepGateCache, deep_memory_enabled_for, memory_off_verdict
-from .spend_meter import SpendMeter, spend_meter_scope
+from .job_send_scope import job_send_scope
+from .spend_meter import SpendMeter
 from .summarizer import Summarizer
 from .summarizer_resolution import (
     _is_llm_summarizer,
@@ -147,14 +148,17 @@ async def minable_digests(
 
 @asynccontextmanager
 async def charged_group(
-    sm: async_sessionmaker[AsyncSession], *, user_id: str, estimate: float
+    sm: async_sessionmaker[AsyncSession], *, user_id: str, project: str | None, estimate: float
 ) -> AsyncIterator[SpendMeter]:
     """Record the calls of one group in a new meter and add their cost to the daily spend at the
     end, also when the context ends with an error or a cancel. The caller sets ``served_llm``. A
-    group with no paid call adds nothing."""
+    group with no paid call adds nothing.
+
+    Each model request of the group reads the memory state of *user_id* and *project* first
+    (``job_send_scope``). A refusal raises ``MemoryGateDiscard`` when the context ends."""
     meter = SpendMeter()
     try:
-        with spend_meter_scope(meter):
+        async with job_send_scope(sm, user_id, project, meter):
             yield meter
     finally:
         if (cost := meter.charge(estimate, llm_served=bool(meter.served_llm))) > 0:

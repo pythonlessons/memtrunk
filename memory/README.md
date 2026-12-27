@@ -20,6 +20,7 @@ number lives in `pyproject.toml`.
   - [The entity graph](#the-entity-graph)
 - [Summarizer chain writes](#summarizer-chain-writes)
 - [The digest queue](#the-digest-queue)
+  - [Memory off during a job](#memory-off-during-a-job)
 - [Lock files](#lock-files)
 - [Configuration](#configuration)
   - [Subagent turn facts](#subagent-turn-facts)
@@ -878,6 +879,41 @@ These turns stay:
 The sweep reads the switches again before it deletes. So a switch that a person turned on again
 keeps the turns, and the sweep makes their job due.
 
+### Memory off during a job
+
+A user, an admin or an org can turn memory off while a job runs. These jobs read the memory state
+again directly before they send a model request:
+
+- The digest job reads it before each request. That includes each chunk, a retry, a failover
+  candidate and a request to a remote embedder service.
+- The stages that mine facts and procedures from stored digests do the same.
+- The report stages read it before their embedding and adjudicator requests. Their paid report
+  requests read the consent of the stage instead.
+- The hook that an extension runs after a digest reads it before each request that goes through the
+  async model clients of this package.
+- The duplicate sweep reads the memory state of the user before its scan, before each request and
+  after its last adjudicator request. It does not read the Deep memory switch of a project.
+- The `dedup_labels` hook of an extension reads the state before each request that goes through the
+  async model clients of this package. In a digest job, a mining stage or a report stage, it reads
+  what that job reads. In the duplicate sweep, it reads the state of the user.
+
+When memory is off, or when the read fails, the job sends no further request. A request that
+already left still completes, and the calls that ran stay charged. Nothing is erased.
+
+- A digest job that did not store its digest goes back to the queue, and it counts no failed
+  attempt.
+- A mining stage leaves its digests for a later run.
+- A report stage stores nothing.
+- The duplicate sweep gives the reason in the `reason` field of its report. When it refuses before
+  its first write, it applies no verdict and marks no row. When it refuses a request of the label
+  hook during a write, it drops that write and stops. The earlier writes stay. In a dry run, a
+  refused label write drops only the labels. The preview stays, and the report gives no `reason`.
+- A hook that sends no request reads nothing. So a switch that goes off while the sweep writes does
+  not stop the writes of such a sweep.
+
+This rule does not cover all requests. The enrichment worker does not read this state before it
+sends stored turns to a remote embedder service.
+
 ## Lock files
 
 Both are `uv pip compile` outputs with `--generate-hashes`. They target Linux and Python 3.14.
@@ -1124,8 +1160,8 @@ paid run rows. After that it is the average cost of those rows. The plan shows `
 `--approve` mines the planned runs one at a time when its hash equals the hash of the live plan.
 Otherwise the command exits with code 2 and calls no model. `--max-runs` limits the plan, so the
 estimate and the hash describe the runs that the approval mines. The command shares one rate
-limiter of 5 requests a minute, and it repeats the consent check before each model call. It stops
-a user when the fence refuses the spend, and it stops all work after 3 failed runs in a row. The
+limiter of 5 requests a minute, and it repeats the consent check before each paid model call. It
+stops a user when the fence refuses the spend, and it stops all work after 3 failed runs in a row. The
 last output line is `mined=N failed=N skipped=N spent_estimate_usd=X`. A second apply mines
 nothing for the runs that already have a run row. A failed run has no run row, so later dry runs
 still count it as eligible. The apply counts it as skipped, because the fence reports
@@ -1734,8 +1770,9 @@ A hook needs the model for the vectors of new facts. It gives the model the same
   early calls for that user when the gate is off, when the read fails, when a call fails, or when
   a session is not consolidated. An early call reads the gate of the user and of the project before
   it reads the facts, and again right before it sends. When the gate is off or the read fails, it
-  does not send. A call that was not sent costs nothing, and the session waits. An early call that is already in flight
-  when an admin turns memory off still completes, as an inline call does today.
+  does not send. A call that was not sent costs nothing, and the session waits. A request that already
+  left when an admin turns memory off still completes. The call then sends no further request, as
+  [Memory off during a job](#memory-off-during-a-job) says.
 - The stall window and the item ceiling of a session open when the engine applies the session,
   not when its call starts. The stall floor formula is unchanged. A second call runs under the same
   window and ceiling. A ceiling that ends it counts as a failure of the session.

@@ -18,7 +18,10 @@ never cause a deletion.
 
 The worker asks before it spends. A user can withdraw while a model call runs. So
 `require_memory_still_on` asks again before a later call, and `require_memory_on` asks in the
-write transaction.
+write transaction. The send gate runs the same read before each model request of a digest job and
+of a mining stage. It runs it before each request that the after-digest hook of an extension sends
+through the async model clients of the package, and before the embedding, plan and label hook requests of
+a report stage. The paid calls of the report stages use the consent read of their stage instead.
 
 Fail-open vs fail-safe, decided here so no caller re-derives it:
 - local mode (``auth_enabled`` False) and ids with NO mirror row (the evaluation harness) are never
@@ -37,6 +40,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..repositories import principals
 from ..repositories.erase_guard import begin_write
+from ..shared import send_gate
 from ..shared.memory_state import (
     admin_value,
     blocks_consolidation,
@@ -194,8 +198,10 @@ async def require_memory_on(
 
     Call it in the write transaction, after the inserts and before the source check. It reads the
     hard off of the user and the Deep memory switch of the project (``read_deep_scope``, which also
-    takes *lock*). A failed read counts as "do not write".
+    takes *lock*). A failed read counts as "do not write". A job whose send gate refused a request
+    does not write, also when memory is on again.
     """
+    send_gate.raise_if_refused()
     try:
         scope = await read_deep_scope(session, user_id, lock=lock)
     except Exception as exc:  # noqa: BLE001 - an unread consent stores nothing
