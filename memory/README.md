@@ -21,6 +21,7 @@ number lives in `pyproject.toml`.
 - [Summarizer chain writes](#summarizer-chain-writes)
 - [The digest queue](#the-digest-queue)
   - [Memory off during a job](#memory-off-during-a-job)
+  - [Memory off and a direct remember write](#memory-off-and-a-direct-remember-write)
 - [Lock files](#lock-files)
 - [Configuration](#configuration)
   - [Subagent turn facts](#subagent-turn-facts)
@@ -929,6 +930,24 @@ completes, and the calls that ran stay charged. Nothing is erased.
   `memoryCaptureRetentionDays`, unless the turn is exempt.
 
 This list does not cover every request path.
+
+### Memory off and a direct remember write
+
+A direct remember write stores durable memories at once, with no job. `memory_remember`,
+`remember_durable_memory` and an ingest request with `remember` set make such a write. The service
+reads the memory state of the user before it embeds the text. When memory is off for the user, it
+refuses the write. It then embeds nothing and stores nothing.
+
+- Memory is off in the same cases as for the enrichment worker above. A user with no mirror row is
+  not off.
+- A Deep memory forbid alone does not refuse the write.
+- With auth off, the service does not read this state, so it refuses no write for it.
+- When the read fails, the write fails. The service then embeds nothing and stores nothing.
+- The service reads the state once. A switch that goes off after that read does not stop the write.
+- For a refusal, `memory_remember` returns a tool error. `POST /v1/ingest` and
+  `POST /v1/admin/ingest` answer with status 400.
+
+A direct capture, with `remember` false, does not use this check.
 
 ## Lock files
 
