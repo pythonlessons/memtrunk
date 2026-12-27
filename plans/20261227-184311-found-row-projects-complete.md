@@ -30,7 +30,7 @@ A session no longer keeps the number of a found memory row when recall is off fo
 - `memory/tests/test_switch_and_own_rows.py`
 - `memory/README.md`
 - `CHANGELOG.md`
-- `plans/20261227-184311-found-row-projects-plan.md`
+- The plan file of this task.
 
 **Key Functions/Classes Added:**
 - `FoundIds`
