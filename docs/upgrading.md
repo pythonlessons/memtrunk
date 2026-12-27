@@ -10,6 +10,12 @@ This page lists the changes that need action when you upgrade.
 
 ## Memory service and database
 
+- **A direct remember write is refused when memory is off for the user.** Before, the service
+  embedded the text and stored it. Now `memory_remember` returns a tool error. `POST /v1/ingest` and
+  `POST /v1/admin/ingest` with `remember` set to `true` answer with status 400.
+  `remember_durable_memory` raises `DirectIngestConsentError`. A client that writes for such a user
+  must handle the refusal. With auth off, this check refuses nothing. See
+  [Memory off and a direct remember write](../memory/README.md#memory-off-and-a-direct-remember-write).
 - **A summarizer write that changes a URL or a provider needs the key again.** Before, a candidate
   with no `apiKey` kept its stored key, also for a new `baseUrl` or `provider`. Now the service
   answers 422 and stores nothing. Change your client so that it sends `apiKey` with such a change.
