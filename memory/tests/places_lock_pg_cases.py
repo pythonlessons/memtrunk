@@ -1,4 +1,5 @@
-"""The reads that place turns and the lock order of the two retention sweeps, on PostgreSQL.
+"""The reads that place turns and the lock order of the retention sweeps and enrichment, on
+PostgreSQL.
 
 ``test_advisory_lock_pg.py`` imports and runs it, with its database fixtures. Each sweep works on
 the rows of all users, so ``queue`` empties the tables before and after each case.
