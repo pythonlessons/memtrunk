@@ -281,11 +281,11 @@ class MemoryExtension:
     # mining stage, a report stage and the duplicate sweep, a request of the hook through the
     # async model clients of this package reads the memory state first. After a refused request core
     # does not commit that write. A hook in a send scope sends through the async client wrappers.
-    # A synchronous remote call on the event loop is refused there, also with memory on. A hook
-    # that is off must return at once, because core builds the batch before it knows. Core sets no
-    # timeout, so a slow hook delays the write. A hook that catches its own database error inside
-    # the savepoint can leave the session aborted. Let such an exception reach core, which rolls
-    # the savepoint back.
+    # A synchronous call of the package's remote embedder or reranker client on the event loop is
+    # refused there, also with memory on. A hook that is off must return at once, because core
+    # builds the batch before it knows. Core sets no timeout, so a slow hook delays the write. A
+    # hook that catches its own database error inside the savepoint can leave the session aborted.
+    # Let such an exception reach core, which rolls the savepoint back.
     dedup_labels: Callable[[AsyncSession, DedupLabelBatch], Awaitable[None]] | None = None
     capture_excerpts: (
         Callable[[Sequence[CaptureExcerpt]], Awaitable[CaptureExcerptsResult]] | None
