@@ -203,7 +203,7 @@ def _open_tags(chars: int, tags: int = 49, tag: str = "<fact>") -> str:
 
 
 # The filter needs about 0.06 s of CPU time for the two turns of the case below. A tag count that
-# scans forward from each tag needs more than 1 s.
+# scans forward from each tag needs more than the limit.
 TAG_TURN_CPU_LIMIT_S = 0.5
 
 
