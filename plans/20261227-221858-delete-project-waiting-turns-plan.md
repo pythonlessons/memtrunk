@@ -48,3 +48,4 @@ The public project deletes of the package can delete the turn that gives a later
 
 - Phase 1: APPROVED by the phase review. Files: `erasure.py`, the loose turn erase test, `engine.py`, `memory/README.md`, `CHANGELOG.md`, one old report.
 - Three minor documentation findings. This run fixes them.
+- Final review: APPROVED, with two wording findings. This run fixes them. A reviewer checked the fix and approved it.
