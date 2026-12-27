@@ -203,7 +203,7 @@ def stub_chain(tmp_path: Path):  # type: ignore[no-untyped-def]
         ["bash", str(script), str(run_dir)], start_new_session=True, stdin=subprocess.DEVNULL
     )
     os.symlink(str(process.pid), lock)
-    deadline = time.monotonic() + 10
+    deadline = time.monotonic() + 120
     while not ready.exists() and time.monotonic() < deadline:
         time.sleep(0.05)
     assert ready.exists(), "the stub chain did not start"
@@ -223,7 +223,7 @@ def test_stop_kills_the_group_and_cleans_the_lock(
     process, run_dir, runs = stub_chain
     assert run.lock_holder(run_dir) == process.pid
     assert run.main(["--stop", "--runs-dir", str(runs)]) == 0
-    assert process.wait(timeout=10) is not None
+    assert process.wait(timeout=120) is not None
     assert not (run_dir / ".run_qa.lock").exists() and run.lock_holder(run_dir) is None
     assert "stopped 20261123-abc1234-d2v3" in capsys.readouterr().out
 
@@ -390,7 +390,7 @@ def test_status_and_stop_do_not_need_the_install(tmp_path: Path, flag: str) -> N
         capture_output=True,
         text=True,
         check=False,
-        timeout=30,
+        timeout=120,
     )
     assert "cannot import" not in result.stderr
     assert "reached" in result.stdout

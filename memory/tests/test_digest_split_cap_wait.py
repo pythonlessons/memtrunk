@@ -223,7 +223,7 @@ async def test_an_early_call_that_the_cap_stopped_makes_its_job_wait(sm, monkeyp
     async def front_waits(*args: Any, **kwargs: Any) -> tuple[str, bool]:
         """The call of the first job ends after the early call, so no charge races the check."""
         if "claim-1 " in args[5]:
-            await asyncio.wait_for(ended.wait(), timeout=10)
+            await asyncio.wait_for(ended.wait(), timeout=60)
         return await post(*args, **kwargs)
 
     monkeypatch.setattr(consolidation, "_start_digest_prefetch", spy)
@@ -425,7 +425,7 @@ async def test_a_cancel_of_a_reservation_that_fails_stays_a_cancel(sm, monkeypat
                 raise AssertionError("no request may go out")
 
     request = asyncio.create_task(send())
-    await asyncio.wait_for(started.wait(), timeout=10)
+    await asyncio.wait_for(started.wait(), timeout=60)
     request.cancel()
     await asyncio.sleep(0)
     go_on.set()

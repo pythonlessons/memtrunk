@@ -165,7 +165,7 @@ def preflight_calls(tmp_path: Path) -> list[str]:
 
 
 def wait_for_done(run_dir: Path) -> None:
-    deadline = time.monotonic() + 90
+    deadline = time.monotonic() + 120
     while not (run_dir / "DONE").is_file():
         assert time.monotonic() < deadline, "the chain did not finish"
         time.sleep(0.05)

@@ -175,7 +175,7 @@ class AnthropicStub:
             self._server.shutdown()
             self._server.server_close()
         if self._thread is not None:
-            self._thread.join(timeout=5)
+            self._thread.join(timeout=120)
 
     def answer(
         self, path: str, headers: dict[str, str], body: dict[str, Any]

@@ -13,6 +13,7 @@ them, so a test cannot silently pass by naming a reference the prompt never offe
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -479,8 +480,6 @@ class TestFailOpen(_Bed):
         await self._assert_failed_open("adjudicator_parse_failed")
 
     async def test_budget_exhausted_skips_the_call_entirely(self, db_engine, monkeypatch):
-        from datetime import UTC, datetime
-
         bucket_day = datetime.now(UTC).strftime("%Y-%m-%d")
         await digest_spend.add_daily_cost(
             get_memory_sessionmaker(),
@@ -570,8 +569,6 @@ class TestFailOpen(_Bed):
         """A prompt that reliably fails still spent tokens; charging only successes would
         leave a poisoned batch retrying against the cap forever. The failing seam opens a meter
         attempt first, as a real POST does: a failure before any attempt spent nothing."""
-        from datetime import UTC, datetime
-
         bucket_day = datetime.now(UTC).strftime("%Y-%m-%d")
         await self._ingest([{"text": _ONCALL_MARIA, "type": "fact"}])
 

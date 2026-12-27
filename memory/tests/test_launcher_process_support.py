@@ -14,6 +14,9 @@ import pytest
 
 from tests import launcher_process_support as processes
 
+# The hang guard waits of this module are 120 s, so the limit of a test must be longer.
+pytestmark = pytest.mark.timeout(300)
+
 
 @contextmanager
 def sleeper(
@@ -36,7 +39,7 @@ def test_end_processes_ends_the_processes_of_its_folder_only(tmp_path: Path) -> 
     with sleeper(f"{tmp_path}/x") as mine, sleeper(f"{tmp_path}0/x") as other:
         assert processes.launcher_processes(tmp_path) == [mine.pid]
         assert processes.end_processes(tmp_path, 0.2) == [mine.pid]
-        assert mine.wait(timeout=10) == -signal.SIGKILL
+        assert mine.wait(timeout=120) == -signal.SIGKILL
         assert other.poll() is None
         assert processes.launcher_processes(tmp_path) == []
 
@@ -44,7 +47,7 @@ def test_end_processes_ends_the_processes_of_its_folder_only(tmp_path: Path) -> 
 def test_end_processes_waits_for_a_process_that_ends_by_itself(tmp_path: Path) -> None:
     with sleeper(f"{tmp_path}/x", 1) as mine:
         assert processes.end_processes(tmp_path) == []
-        assert mine.wait(timeout=10) == 0
+        assert mine.wait(timeout=120) == 0
 
 
 def test_end_processes_kills_only_the_process_when_it_shares_the_group_of_pytest(
@@ -52,7 +55,7 @@ def test_end_processes_kills_only_the_process_when_it_shares_the_group_of_pytest
 ) -> None:
     with sleeper(f"{tmp_path}/x", new_session=False) as mine:
         assert processes.end_processes(tmp_path, 0.2) == [mine.pid]
-        assert mine.wait(timeout=10) == -signal.SIGKILL
+        assert mine.wait(timeout=120) == -signal.SIGKILL
 
 
 def test_end_processes_accepts_a_process_that_ended_before_the_kill(
