@@ -996,11 +996,18 @@ project, a digest of any project of the session counts. A late turn that is olde
 counts as covered, also when no digest read it.
 
 The worker never skips an imported turn or a turn of a role other than user and assistant. It skips
-no turn with a registered retention hold, with a window or a mode that the sweep refuses, or after a
-failed read of the windows. A window that reaches back before 1970, such as the default, skips no
-turn and runs no statement. It keeps the active days for up to 10 minutes, and each sweep drops them.
-The local engine runs no retention sweep, so it skips no turn. A longer window makes a skipped turn
-enrichable again.
+no turn with a window or a mode that the sweep refuses, or after a failure to read the windows or to
+build the rule. A window that reaches back before 1970, such as the default, skips no turn and runs
+no statement. It keeps the active days for up to 10 minutes, and each sweep drops them. The local
+engine runs no retention sweep, so it skips no turn. A longer window makes a skipped turn enrichable
+again.
+
+An extension can register a retention hold (`MemoryExtension.retention_hold`), which keeps memory
+rows out of the sweep. The worker reads only turns with no memory row, so it also skips old turns
+while a hold is registered. A hold can also keep a row that does not exist yet, such as each row of
+one user. Such an extension must also set `retention_hold_turns`. It returns a predicate over
+`MemoryCaptureTurn`, and the worker skips no turn for which the predicate is true or NULL. Only the
+field of the extension whose hold applies counts.
 
 ### Subagent turn facts
 
