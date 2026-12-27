@@ -175,7 +175,7 @@ async def test_held_digests_beyond_the_page_bound_do_not_hold_back_another_user(
     assert await _unmined(sm) == held
 
 
-async def test_a_full_batch_keeps_the_start_position(sm, monkeypatch) -> None:
+async def test_a_full_batch_moves_the_position_to_its_last_digest(sm, monkeypatch) -> None:
     _periodic_worker(monkeypatch, pages=2)
     held = [await _closed(sm, minute=minute) for minute in range(5)]
     open_ids = [await _digest(sm, OTHER_USER, minute=minute) for minute in range(10, 13)]
@@ -187,10 +187,45 @@ async def test_a_full_batch_keeps_the_start_position(sm, monkeypatch) -> None:
     # The second page holds two open digests, and only the first one fits in the batch.
     await _mine(sm)
 
-    assert mining_spend._resume_after == start
+    assert mining_spend._resume_after == ("2020-01-01T00:11:00.000Z", open_ids[1])
     assert await _unmined(sm) == [*held, open_ids[2]]
     await _mine(sm)
     assert await _unmined(sm) == held
+
+
+def _keep_all_digests(monkeypatch: pytest.MonkeyPatch) -> list[list[int]]:
+    """Stub both mining stages so that they consume no digest. Returns a list that gets the ids of
+    each group that a stage receives."""
+    groups: list[list[int]] = []
+
+    async def keeps(_: Any, digests: list[dict[str, Any]], *, retry: set[int], paid: Any) -> int:
+        if digests:
+            groups.append([digest["id"] for digest in digests])
+        retry.update(digest["id"] for digest in digests)
+        return 0
+
+    monkeypatch.setattr(consolidation, "consolidate_episodic_to_semantic", keeps)
+    monkeypatch.setattr(consolidation, "consolidate_to_procedural", keeps)
+    return groups
+
+
+async def test_an_unconsumed_full_batch_does_not_stop_the_read(sm, monkeypatch) -> None:
+    _periodic_worker(monkeypatch, pages=1)
+    held = [await _closed(sm, minute=minute) for minute in range(2)]
+    open_ids = [await _digest(sm, OTHER_USER, minute=minute) for minute in range(10, 12)]
+    _serve(monkeypatch)
+    groups = _keep_all_digests(monkeypatch)
+    # The first call moves the position past the held digests. The second one fills the batch.
+    await _mine(sm)
+    await _mine(sm)
+    assert groups == [open_ids]
+
+    await allow_deep(sm, USER, THIRD_PROJECT)
+    for _ in range(3):
+        await _mine(sm)
+
+    assert held in groups
+    assert await _unmined(sm) == [*held, *open_ids]
 
 
 async def test_the_end_of_the_rows_starts_again_at_the_oldest_digest(sm, monkeypatch) -> None:
