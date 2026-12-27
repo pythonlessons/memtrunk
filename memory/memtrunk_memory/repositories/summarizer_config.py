@@ -4,15 +4,20 @@ Each (user, task) config is an ORDERED CHAIN of candidates (one row per ``ordina
 with runtime failover — the read/write surface is chain-shaped: ``get_chain``/
 ``get_chain_raw`` return ordinal-ordered lists, ``upsert_chain`` replaces a task's whole
 chain atomically.
+
+Each chain also has a version (``_chain_version``). A write can name the version that it replaces.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
+from collections.abc import Sequence
 from typing import Any, cast
 from uuid import uuid4
 
 from sqlalchemy import and_, delete, false, func, select, text, update
-from sqlalchemy.engine import CursorResult
+from sqlalchemy.engine import CursorResult, Row
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from . import fallback_summarizer
@@ -30,7 +35,15 @@ class InvalidCandidateIdentity(ValueError):
     """A submitted identity is not current and owned, or appears more than once."""
 
 
-def _has_key(row: UserSummarizerConfig) -> bool:
+class StaleChainVersion(ValueError):
+    """The chain changed after the caller read the version that the write names."""
+
+
+class EndpointKeyRequired(ValueError):
+    """A write changes the endpoint of a candidate and would keep the stored key."""
+
+
+def _has_key(row: UserSummarizerConfig | Row[Any]) -> bool:
     return bool(row.apiKeyCiphertext or row.apiKey)
 
 
@@ -48,7 +61,7 @@ def _open_key(row: UserSummarizerConfig) -> str | None:
     return row.apiKey
 
 
-def _masked_dict(row: UserSummarizerConfig) -> dict[str, Any]:
+def _masked_dict(row: UserSummarizerConfig | Row[Any]) -> dict[str, Any]:
     """Serialize a single candidate for API-facing reads — apiKey is never
     included, only its presence."""
     return {
@@ -65,6 +78,16 @@ def _masked_dict(row: UserSummarizerConfig) -> dict[str, Any]:
         "apiKeyConfigured": _has_key(row),
         "updatedAt": row.updatedAt,
     }
+
+
+def _chain_version(rows: Sequence[UserSummarizerConfig | Row[Any]]) -> str:
+    """A hash of one chain: the masked view of *rows* in ordinal order, and the revision of each.
+
+    The revision is random per write, so a change of the key alone gives a new version. The masked
+    view covers a change that sets no revision, as in ``materialise_row``. No key goes in. A row
+    stored before the revision has none, so its version stays the same until it changes."""
+    state = [[_masked_dict(row), (row.extra or {}).get("revision")] for row in rows]
+    return hashlib.sha256(json.dumps(state).encode()).hexdigest()
 
 
 def _raw_dict(row: UserSummarizerConfig) -> dict[str, Any]:
@@ -150,8 +173,13 @@ async def upsert_chain(
     user_id: str,
     task: str,
     candidates: list[dict[str, Any]],
+    *,
+    expected_version: str | None = None,
 ) -> list[dict[str, Any]]:
     """Replace a task's chain, validating all submitted identities before deletion.
+
+    With ``expected_version``, the write raises ``StaleChainVersion`` unless the stored chain still
+    has that version. A kept key does not follow a new provider or URL: ``EndpointKeyRequired``.
 
     ``apiKey`` per candidate: None means omitted, and only a matching owner/task raw identity
     keeps its stored secret; an empty string clears; a value is sealed into ``apiKeyCiphertext``
@@ -168,21 +196,22 @@ async def upsert_chain(
     await _lock_chain_writes(session)
     owned_rows = (
         await session.execute(
-            select(
-                UserSummarizerConfig.id,
-                UserSummarizerConfig.task,
-                UserSummarizerConfig.apiKey,
-                UserSummarizerConfig.apiKeyCiphertext,
-                UserSummarizerConfig.keySource,
-                UserSummarizerConfig.createdAt,
-            ).where(UserSummarizerConfig.userId == user_id)
+            select(*UserSummarizerConfig.__table__.c)
+            .where(UserSummarizerConfig.userId == user_id)
+            .order_by(UserSummarizerConfig.ordinal)
         )
     ).all()
+    # Before the identity check, so a stale write that names a removed row reads as stale.
+    if expected_version is not None and expected_version != _chain_version(
+        [row for row in owned_rows if row.task == task]
+    ):
+        raise StaleChainVersion("The summarizer chain changed")
     if not set(supplied_ids).issubset({row.id for row in owned_rows}):
         raise InvalidCandidateIdentity("Invalid candidate identity")
     prev = {row.id: row for row in owned_rows if row.task == task}
 
     now = clock.now_iso()
+    revision = uuid4().hex
     cipher = endpoint_cipher()
     rows: list[UserSummarizerConfig] = []
     for ordinal, cand in enumerate(candidates):
@@ -195,6 +224,11 @@ async def upsert_chain(
         if submitted:
             ciphertext = require_endpoint_cipher().encrypt(submitted)
         elif submitted is None and key_source == "raw" and prior and prior.keySource == "raw":
+            if _has_key(prior) and (prior.provider, prior.baseUrl or "") != (
+                cand["provider"],
+                cand.get("baseUrl") or "",
+            ):
+                raise EndpointKeyRequired("apiKey is required when provider or baseUrl changes")
             ciphertext = prior.apiKeyCiphertext
             if prior.apiKey and not ciphertext and cipher is not None:
                 ciphertext = cipher.encrypt(prior.apiKey)
@@ -216,7 +250,7 @@ async def upsert_chain(
                 keyId=cand.get("keyId"),
                 createdAt=prior.createdAt if prior else now,
                 updatedAt=now,
-                extra={"ownerScoped": True} if cand.get("ownerScoped") else {},
+                extra={"revision": revision, **({"ownerScoped": True} if cand.get("ownerScoped") else {})},
             )
         )
 
@@ -241,15 +275,39 @@ async def delete_chain(session: AsyncSession, user_id: str, task: str) -> None:
     )
 
 
-async def list_for_user(session: AsyncSession, user_id: str) -> list[dict[str, Any]]:
-    """Return all of a user's candidates across tasks, masked, ordered by task
-    then ordinal (so a caller can group into per-task chains)."""
+async def _user_rows(session: AsyncSession, user_id: str) -> Sequence[UserSummarizerConfig]:
     result = await session.execute(
         select(UserSummarizerConfig)
         .where(UserSummarizerConfig.userId == user_id)
         .order_by(UserSummarizerConfig.task, UserSummarizerConfig.ordinal)
     )
-    return [_masked_dict(row) for row in result.scalars()]
+    return result.scalars().all()
+
+
+async def list_for_user(session: AsyncSession, user_id: str) -> list[dict[str, Any]]:
+    """Return all of a user's candidates across tasks, masked, ordered by task
+    then ordinal (so a caller can group into per-task chains)."""
+    return [_masked_dict(row) for row in await _user_rows(session, user_id)]
+
+
+async def list_chains_for_user(
+    session: AsyncSession, user_id: str, tasks: Sequence[str]
+) -> list[dict[str, Any]]:
+    """One ``task``, ``version`` and masked ``candidates`` entry for each of *tasks*.
+
+    One read gives all of them, so a version never stands for candidates that the caller did not
+    get. A second read could pair a new version with old candidates, and a stale write would pass."""
+    by_task: dict[str, list[UserSummarizerConfig]] = {}
+    for row in await _user_rows(session, user_id):
+        by_task.setdefault(row.task, []).append(row)
+    return [
+        {
+            "task": task,
+            "version": _chain_version(by_task.get(task, [])),
+            "candidates": [_masked_dict(row) for row in by_task.get(task, [])],
+        }
+        for task in tasks
+    ]
 
 # Inject needs every stage that turns captured turns into synthesized memories to have a chain.
 INJECT_REQUIRED_TASKS: tuple[str, ...] = ("digest", "facts", "adjudicator", "synthesis")

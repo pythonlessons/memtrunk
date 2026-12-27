@@ -24,7 +24,9 @@ class SummarizerResolvedCandidate(BaseModel):
 
 class SummarizerRowCandidate(BaseModel):
     """One candidate as the repository stores it. ``apiKey`` is None to keep the stored key, an
-    empty string to clear it, or a value to seal."""
+    empty string to clear it, or a value to seal. None keeps a key only when the candidate stays
+    ``raw`` with the same ``provider`` and ``baseUrl``. For a candidate that stays ``raw`` and holds
+    a key, None with another ``provider`` or ``baseUrl`` is refused."""
 
     id: str | None = None
     keySource: str
@@ -38,8 +40,11 @@ class SummarizerRowCandidate(BaseModel):
 
 
 class SummarizerPutBody(BaseModel):
+    """``expectedVersion`` is the ``version`` that the list gave. None writes without the check."""
+
     task: str
     candidates: list[SummarizerRowCandidate]
+    expectedVersion: str | None = None
 
 
 class SummarizerTestBody(BaseModel):
@@ -89,6 +94,7 @@ class MaskedSummarizerCandidate(BaseModel):
 
 class SummarizerTaskResponse(BaseModel):
     task: str
+    version: str
     candidates: list[MaskedSummarizerCandidate]
 
 

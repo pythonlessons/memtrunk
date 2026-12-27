@@ -10,6 +10,11 @@ This page lists the changes that need action when you upgrade.
 
 ## Memory service and database
 
+- **A summarizer write that changes a URL or a provider needs the key again.** Before, a candidate
+  with no `apiKey` kept its stored key, also for a new `baseUrl` or `provider`. Now the service
+  answers 422 and stores nothing. Change your client so that it sends `apiKey` with such a change.
+  An empty string clears the key. See
+  [Summarizer chain writes](../memory/README.md#summarizer-chain-writes).
 - **`POST /v1/recall` refuses a field that it does not know.** Before you update the service, check
   the fields that your own client sends. The service accepts the fields of `RecallServiceRequest`.
   A field that the old service ignored makes the new service refuse each recall of that client with

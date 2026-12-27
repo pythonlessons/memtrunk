@@ -77,6 +77,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- The summarizer list gives each chain a `version`. A write of a chain takes it as `expectedVersion` and answers 409 when the chain changed after the read. A write without it has no version check. For code that imports the package, `upsert_summarizer_chain` takes `expected_version` and raises `StaleChainVersion`. See [Summarizer chain writes](memory/README.md#summarizer-chain-writes) ([issue 221](https://github.com/pythonlessons/memtrunk/issues/221)).
 - A recall can ask for the rows of the caller only. `POST /v1/recall` takes `own_rows_only`, and the tool `memory_recall` takes the argument `own_rows_only`. The reply then holds `own_rows_only: true`, and the tool result holds `ownRowsOnly: true`. See [Project sharing](memory/README.md#project-sharing).
 - Each item of `memory_recall` has the boolean field `shared`. It is true for a row of another member of the project pool. No item names that member, and `sessionId` of such an item is `null`. A client that does not know the field can ignore it.
 - `POST /v1/admin/memories/owned` takes 1 to 200 memory ids and returns those that the actor owns now. See [Project sharing](memory/README.md#project-sharing).
@@ -105,6 +106,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- A summarizer write no longer keeps a stored key for a changed endpoint. Before, a write with no `apiKey` kept the key for a new URL or provider. Now the service answers 422 and stores nothing, and `upsert_summarizer_chain` raises `EndpointKeyRequired`. See the [upgrade notes](docs/upgrading.md#upgrade-notes) ([issue 221](https://github.com/pythonlessons/memtrunk/issues/221)).
+- A second writer of a summarizer chain that sends `expectedVersion` no longer overwrites the first write without notice ([issue 221](https://github.com/pythonlessons/memtrunk/issues/221)).
 - The `extractive` summarizer now makes its digest in a worker thread. Before, a digest of a large backlog held the event loop, and other requests waited until it ended. A long step of a digest can still delay them for a short time, most on very large turns ([issue 279](https://github.com/pythonlessons/memtrunk/issues/279)).
 - A waiting turn with no project keeps its place in two more retention cases. Before, the archive sweep stored no place. On PostgreSQL, enrichment could also make a memory row without its place while a sweep deleted its captured turn. A digest could then send the text of a project with Deep memory off to the model. On PostgreSQL, the archive sweep now also takes the lock of the other retention sweeps, so their batches take turns ([issue 268](https://github.com/pythonlessons/memtrunk/issues/268)).
 - The tests of the waiting turn counts no longer depend on the speed of the runner ([issue 253](https://github.com/pythonlessons/memtrunk/issues/253)).

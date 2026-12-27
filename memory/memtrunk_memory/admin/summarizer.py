@@ -27,7 +27,9 @@ from ..ingestion.summarizer_resolution import (
 from ..repositories.fallback_summarizer import get_fallback_masked
 from ..repositories.principals import get_principals_by_ids
 from ..repositories.summarizer_config import (
+    EndpointKeyRequired,
     InvalidCandidateIdentity,
+    StaleChainVersion,
 )
 from ..repositories.summarizer_config import (
     get_candidate_raw as get_summarizer_candidate_raw,
@@ -39,7 +41,7 @@ from ..repositories.summarizer_config import (
     get_chain_raw as get_summarizer_chain_raw,
 )
 from ..repositories.summarizer_config import (
-    list_for_user as list_summarizer_configs_for_user,
+    list_chains_for_user as list_summarizer_chains_for_user,
 )
 from ..repositories.summarizer_config import (
     list_unmaterialised as list_unmaterialised_summarizer_rows,
@@ -73,6 +75,9 @@ SUMMARIZER_TASKS: tuple[str, ...] = (
 STORAGE_UNAVAILABLE = (
     "Endpoint key storage is not configured: set MEMORY_ENDPOINT_ENCRYPTION_KEY, then save again"
 )
+STALE_CHAIN = (
+    "The summarizer chain changed since you read it: read the chain again, then save again"
+)
 CROSSCHECK_UNAVAILABLE = (
     "Crosscheck requires a priced, active own inbound key and a different Antigravity Claude model"
 )
@@ -84,20 +89,16 @@ def summarizer_providers() -> frozenset[str]:
 
 async def list_chains(actor: MemoryActor, call: AdminCall) -> AdminResult:
     """The caller's own per-task candidate chains, masked, one entry per task in
-    ``SUMMARIZER_TASKS`` order; an unconfigured task gets an empty ``candidates`` list. Each
+    ``SUMMARIZER_TASKS`` order; an unconfigured task gets an empty ``candidates`` list. Each entry
+    carries the ``version`` of its chain, which ``put_chain`` takes as ``expectedVersion``. Each
     candidate reports ``apiKeyConfigured`` only, never the key. ``fallbackAvailable`` and
     ``fallbackModel`` say whether the instance fallback is open to the caller, and nothing more."""
     async with get_memory_sessionmaker()() as session:
-        configured = await list_summarizer_configs_for_user(session, actor.user_id)
+        configs = await list_summarizer_chains_for_user(session, actor.user_id, SUMMARIZER_TASKS)
         fallback_available, fallback_model = await fallback_availability(session, actor.user_id)
-    by_task: dict[str, list[dict[str, Any]]] = {}
-    for cand in configured:
-        by_task.setdefault(cand["task"], []).append(cand)
     return AdminResult(
         {
-            "configs": [
-                {"task": task, "candidates": by_task.get(task, [])} for task in SUMMARIZER_TASKS
-            ],
+            "configs": configs,
             "fallbackAvailable": fallback_available,
             "fallbackModel": fallback_model,
         }
@@ -190,15 +191,28 @@ async def put_chain(actor: MemoryActor, call: AdminCall) -> AdminResult:
     semantics for apiKey: omitted retains only this owner's same-task id's key; an explicit empty
     string clears it. Storing any key needs MEMORY_ENDPOINT_ENCRYPTION_KEY: without it the save is
     refused with 409 and nothing is stored.
+
+    With ``expectedVersion``, a chain that no longer has that version is refused with 409. A write
+    that would keep a stored key for another provider or URL is refused with 422. Both change nothing.
     """
     task, candidates = call.body["task"], call.body["candidates"]
     async with get_memory_sessionmaker()() as session:
         before = await get_summarizer_chain(session, actor.user_id, task)
     try:
         async with get_memory_sessionmaker()() as session, session.begin():
-            chain = await upsert_summarizer_chain(session, actor.user_id, task, candidates)
+            chain = await upsert_summarizer_chain(
+                session,
+                actor.user_id,
+                task,
+                candidates,
+                expected_version=call.body.get("expectedVersion"),
+            )
     except InvalidCandidateIdentity as exc:
         raise MemoryAdminError(422, "Invalid candidate identity") from exc
+    except StaleChainVersion as exc:
+        raise MemoryAdminError(409, STALE_CHAIN) from exc
+    except EndpointKeyRequired as exc:
+        raise MemoryAdminError(422, "apiKey is required when provider or baseUrl changes") from exc
     except EndpointCipherUnavailable as exc:
         raise MemoryAdminError(409, STORAGE_UNAVAILABLE) from exc
     audit = AuditEvent(
