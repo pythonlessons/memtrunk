@@ -43,3 +43,6 @@ The direct remember path reads the project switch only. It will also read the me
 
 **Risks/Followups**
 - A user can turn memory off between the read and the send. The window is one request.
+
+## Phase outcomes
+- Phase 1: the phase review ended APPROVED with no finding in the diff. The five planned files changed. Open: direct capture still stores turns of a user with memory off, which is outside this scope.

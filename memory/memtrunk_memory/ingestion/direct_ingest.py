@@ -12,9 +12,9 @@ Two writes share one validated request (``IngestServiceRequest``):
   stored (see ``capture_inbox.drop_cross_path_twins``).
 * **Remember** (``remember=True``) is an explicit user statement of a durable fact, so it skips
   the transcript table and writes finished ``session_memory`` rows (+ concepts, entity graph)
-  directly. It needs no capture consent -- nothing conversational is retained -- but it does
-  respect the per-project inject opt-out, since a row in a disabled project could only ever be
-  surfaced by the recall the user turned off.
+  directly. It needs no capture consent -- nothing conversational is retained. It is refused
+  when memory is off for the user. It also respects the per-project inject opt-out, since a row
+  in a disabled project could only ever be surfaced by the recall the user turned off.
 
 Content, tool-use values and names are credential-scrubbed (prefix pass, then shape pass) before
 they are stored, hashed, or embedded. Every write is scoped
@@ -38,7 +38,7 @@ from ..clients.embedder_client import (
     embed_documents_off_loop,
     get_embedder,
 )
-from ..repositories import capture_inbox
+from ..repositories import capture_inbox, enrichment_backlog
 from ..repositories.graph import link_mentions, upsert_entities
 from ..repositories.session_memory import insert_concepts, insert_memories
 from ..repositories.principals import (
@@ -76,7 +76,7 @@ class DirectIngestValidationError(ValueError):
 
 
 class DirectIngestConsentError(Exception):
-    """A consent gate (project opt-out or capture consent) refuses the write."""
+    """A consent gate (memory off, project opt-out or capture consent) refuses the write."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -192,6 +192,18 @@ def _source_turn_uuid(req: IngestServiceRequest, idx: int, turn: _Turn) -> str:
     return str(uuid.uuid5(uuid.NAMESPACE_OID, seed))
 
 
+async def _check_memory_on(req: IngestServiceRequest) -> None:
+    """Refuse the write when memory is off for the user, by the terms of ``hard_off_exists``.
+
+    A Deep memory forbid does not count. With auth off it reads nothing. A failed read raises.
+    """
+    if not get_settings().auth_enabled:
+        return
+    async with get_memory_sessionmaker()() as session:
+        if await enrichment_backlog.off_user_ids(session, {req.user_id}):
+            raise DirectIngestConsentError("Memory is turned off for this user")
+
+
 async def _check_inject_consent(req: IngestServiceRequest) -> None:
     if req.project is None:
         return
@@ -288,6 +300,7 @@ async def _entity_ids(
 
 
 async def _remember(req: IngestServiceRequest, turns: list[_Turn]) -> IngestServiceResponse:
+    await _check_memory_on(req)
     await _check_inject_consent(req)
     concepts = _clean_names(req.concepts)
     explicit = _explicit_entities(req.entities)
