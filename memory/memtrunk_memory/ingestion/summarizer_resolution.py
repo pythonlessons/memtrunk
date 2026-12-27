@@ -15,6 +15,7 @@ from ..repositories import digest_spend, fallback_summarizer
 from ..shared.models import MemoryPrincipal
 from ..shared.platform.logs import logger
 from ..shared.runtime_config import get_settings
+from . import digest_cap
 from .consolidation_memory_gate import MemoryGateDiscard
 from .summarizer import (
     SUPPORTED_SUMMARIZER_PROVIDERS,
@@ -243,6 +244,8 @@ async def _chain(
         sm, session, user_id, fallback.cap_usd
     ):
         fallback = None
+    if fallback is not None:
+        digest_cap.limit_candidate(fallback.summarizer, fallback.cap_usd)
     keep_turns = task == "digest" and (stored or fallback is not None)
     return [*candidates, *_tail(default, fallback, keep_turns=keep_turns)]
 

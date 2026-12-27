@@ -1,6 +1,7 @@
 """Which turns of a session one digest run takes.
 
-One chunk is one model call of the digest. ``consolidationMaxChunksPerRun`` bounds the chunks of
+One chunk makes one digest, with more than one model request after a cut answer or a failed quality
+check. ``consolidationMaxChunksPerRun`` bounds the chunks of
 one run, and 0 means no limit. A run takes the oldest turns up to the bound. The turns after the
 bound stay in the queue, and a later run takes them.
 
