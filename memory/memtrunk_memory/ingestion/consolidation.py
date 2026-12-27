@@ -39,6 +39,7 @@ from typing import Any, NamedTuple
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..clients.embedder_client import current_embedder_model, embed_documents_off_loop, get_embedder
+from ..repositories.consolidation_jobs import ClaimLost
 from ..repositories.erase_guard import SourceErasedError, require_place, require_sources
 from ..repositories.events import emit_memory_event
 from ..repositories.restatement import facts_of_session, require_targets
@@ -98,6 +99,7 @@ from .dead_revive import (
     effective_revive_max,
     revive_due_jobs,
 )
+from . import digest_cap, digest_charge
 from .digest_batch import max_chunks_per_run
 from .digest_coverage import covered_turns
 from .digest_input import (
@@ -815,9 +817,10 @@ def _start_digest_prefetch(
                             promotable, known_facts=known_facts, progress=relay
                         )
 
-                    digest, served = await _run_with_failover_served(
-                        item.candidates, "digest", _digest_call
-                    )
+                    with digest_charge.digest_call(item.job):
+                        digest, served = await _run_with_failover_served(
+                            item.candidates, "digest", _digest_call
+                        )
                 except MemoryGateDiscard:
                     # With no call sent, the job owes no charge, also not the estimate.
                     meter.settled = not prompt.sent
@@ -825,39 +828,6 @@ def _start_digest_prefetch(
         return _DigestResult(digest, served, prompt)
 
     return _DigestPrefetch(asyncio.create_task(_run()), relay, meter, results, prompt)
-
-
-async def _add_digest_spend(
-    sm: async_sessionmaker[AsyncSession],
-    meter: SpendMeter,
-    *,
-    user_id: str,
-    bucket_day: str,
-    cost_usd: float,
-) -> None:
-    """Add the spend of the attempts of *meter* to the daily spend. Never raises."""
-    from ..repositories import digest_spend  # noqa: PLC0415
-
-    meter.settled = True
-    try:
-        await digest_spend.finish_despite_cancel(
-            digest_spend.add_daily_cost(
-                sm, user_id=user_id, bucket_day=bucket_day, cost_usd=cost_usd
-            )
-        )
-    except Exception as exc:  # noqa: BLE001 - a charge failure must not change the job outcome
-        logger.warn(f"[MemoryConsolidation] spend accounting failed: {type(exc).__name__}")
-
-
-async def _charge_failed_digest(
-    sm: async_sessionmaker[AsyncSession], meter: SpendMeter, item: _Runnable, *, bucket_day: str
-) -> None:
-    """Charge the calls of a digest that stored nothing, one time. No call, or only calls that
-    cost nothing, add nothing."""
-    if not meter.settled and (cost := meter.charge(item.est, llm_served=False)) > 0:
-        await _add_digest_spend(
-            sm, meter, user_id=item.job["userId"], bucket_day=bucket_day, cost_usd=cost
-        )
 
 
 async def _drop_prefetch(
@@ -870,7 +840,9 @@ async def _drop_prefetch(
     """End the call ahead of *item*, then charge what no job charged."""
     prefetch.task.cancel()
     await asyncio.wait({prefetch.task})
-    await _charge_failed_digest(sm, prefetch.meter, item, bucket_day=bucket_day)
+    await digest_charge.charge_failed_digest(
+        sm, prefetch.meter, job=item.job, estimate=item.est, bucket_day=bucket_day
+    )
 
 
 def _mean_importance(prior: list[dict[str, Any]], digest_importance: float | None) -> float | None:
@@ -1048,12 +1020,12 @@ async def _digest_and_store(
 ) -> tuple[int, str] | None:
     """Digest one claimed session and store the results, then mark the job done.
 
-    Preserves the per-session semantics exactly: ONE structured digest ->
-    one episodic ``role='summary'`` row (consumed at creation) -> best-effort
-    facts/procedures/graph ingestion -> promote the source turns working->episodic.
-    RAISES on any digest/insert failure so the caller records a retryable job failure
-    (backoff); a successful run ends by completing the job. The final promotion UPDATE
-    is chunked in *promote_chunk_size*-sized slices regardless of session size.
+    Preserves the per-session semantics exactly: ONE structured digest -> one episodic
+    ``role='summary'`` row (consumed at creation) -> best-effort facts/procedures/graph ingestion
+    -> promote the source turns working->episodic. RAISES on any digest/insert failure so the
+    caller records a retryable job failure (backoff). A successful run ends by completing the
+    job, and on ``ClaimLost`` there the transaction stores nothing. The final promotion UPDATE is
+    chunked in *promote_chunk_size*-sized slices regardless of session size.
 
     Order: every model call and every embedding call runs first, with no transaction open. That
     is the digest call, the synthesis call, the two embeddings of the digest and the roll-up, and
@@ -1080,42 +1052,34 @@ async def _digest_and_store(
     Postgres-cancelled mid-transaction and misclassified as a bare connection loss (see
     ``is_statement_timeout``). The short sessions that read for the plans do the same.
 
-    *progress* (when the caller supplies one — the worker always does) is reported
-    after each slow call and at each step of the write, plus once per map-phase chunk inside the
-    summarizer, which is what keeps the item's stall deadline rearmed and its claim
-    heartbeat fresh for as long as it is advancing. Deliberately NOT plumbed further down
-    into ``session_memory``'s internal chunk loops: every statement there is already bounded
-    by ``consolidationStatementTimeoutMs``, so a step cannot hang silently, and the stall
-    window sits well above that cap.
+    *progress* (optional, the worker always gives one) is reported after each slow call, at each
+    write step and once per map-phase chunk in the summarizer. That rearms the stall deadline and
+    keeps the claim heartbeat fresh while the item advances. The chunk loops of ``session_memory``
+    do not report: ``consolidationStatementTimeoutMs``, by default well below the stall window,
+    bounds each statement there, so a step cannot hang silently.
 
-    *limiter* paces digest CALL-STARTS (``consolidationMaxRequestsPerMinute``),
-    acquired inside the failover driver's callable so a retry onto the next candidate
-    summarizer is paced exactly like a first attempt. It covers BOTH LLM calls this function
-    makes — the map-phase digest and the optional ``_synthesize`` reduce pass — since
-    a digest is two calls, not one, and pacing only the first would leave the newer
-    one unbounded. ``None`` — the default, and what a direct call from a unit test gets —
-    means unthrottled.
+    *limiter* paces the CALL-STARTS (``consolidationMaxRequestsPerMinute``) of the map-phase digest
+    and of the optional ``_synthesize`` reduce pass. The digest call acquires it in the failover
+    callable, so a retry on the next summarizer is paced like a first attempt.
+    ``None`` (the default, as in a direct call from a unit test) means unthrottled.
 
-    Turns failing the ``_origin_promotable`` precondition are split off BEFORE the digest:
-    they never reach the summarizer (so no spend, and no path to a durable derived row) and
-    stay in the working tier. They are still ``consolidatedAt``-stamped — the queue selects
-    on that column, so leaving them unstamped would re-enqueue their session every tick
-    forever — via ``stamp_consolidated``, which records "consolidation is finished with this
-    row" without touching its tier.
+    Turns that fail ``_origin_promotable`` are split off BEFORE the digest: they never reach the
+    summarizer (no spend, no path to a durable derived row) and stay in the working tier.
+    ``stamp_consolidated`` still sets their ``consolidatedAt`` ("consolidation is finished with
+    this row"), with no tier change. The queue selects on that column, so an unstamped turn would
+    re-enqueue its session every tick forever.
 
     A chunked digest can leave turns uncovered (``digest_coverage``). They are neither
     promoted nor stamped, so the next run reads them. The digest row, the synthesis input and
     the judge cutoff come from the covered turns only. The erase check keeps every turn.
 
-    *synthesis_candidates* (non-None only on the IDLE reconciliation pass of a
-    session that already carries window digests, and only with ``memorySynthesisEnabled``
-    on) adds ONE reduce call over those digests plus this pass's own — see
-    ``_synthesize_and_supersede``. It is best-effort in the strict sense: it runs after the
-    digest call and before the transaction opens, and any failure leaves the windows
-    standing, which is exactly the result without synthesis rather than a lost digest.
+    *synthesis_candidates* (non-None only on an IDLE reconciliation pass with
+    ``memorySynthesisEnabled`` on) adds ONE reduce call when the session then has 2 or more
+    digests. The call reads the earlier digests and this one. It runs after the digest call and
+    before the transaction. A failed ``_synthesize`` call leaves the windows standing, as without
+    synthesis, and keeps the digest.
 
-    With *remainder* the job goes back to the queue in the same transaction, for the later turns.
-    *failed_next* goes to ``consolidation_jobs.complete``.
+    *remainder* and *failed_next* go to ``consolidation_jobs.complete``, in the same transaction.
 
     *prefetched* (the ordered lookahead of ``_process_user_group``) is a digest call that
     already started for this job. The function awaits it in place of the known-facts read and the
@@ -1180,7 +1144,8 @@ async def _digest_and_store(
                     await limiter.acquire()
                 return await s.digest_session(promotable, known_facts=known_facts, progress=_step)
 
-            digest, served = await _run_with_failover_served(candidates, "digest", _digest_call)
+            with digest_charge.digest_call(job):
+                digest, served = await _run_with_failover_served(candidates, "digest", _digest_call)
         else:
             digest, served, early = ready.digest, ready.served, ready.prompt
             shown = early.shown
@@ -1373,11 +1338,12 @@ async def _digest_and_store(
         await _step("stamp")
         await consolidation_jobs.complete(
             sm,
-            job_id,
+            job,
             project=project,
             session=session,
             remainder=remainder,
             failed_next=failed_next,
+            not_before=digest_charge.not_before(job_id),
         )
         if digest_id is not None:
             # The graph writes stay last (lock order: repositories/graph.py). This report restarts
@@ -1478,12 +1444,10 @@ async def _release_memory_gate_job(
     fault_alerts: dict[str, dict[str, Any]] | None = None,
 ) -> None:
     """Release a job blocked by the hard-off memory gate or a gate-read failure."""
-    from ..repositories import consolidation_jobs  # noqa: PLC0415
-
     if error is not None:
         error_type = type(error).__name__
         streak = _defer_streak(job, "turn_load_error")
-        await consolidation_jobs.release(
+        await digest_charge.release(
             sm,
             job,
             reason="turn_load_error",
@@ -1499,7 +1463,7 @@ async def _release_memory_gate_job(
             bucket["lastError"] = error_type or bucket["lastError"]
         return
     streak = _defer_streak(job, "user_memory_off")
-    await consolidation_jobs.release(
+    await digest_charge.release(
         sm,
         job,
         reason="user_memory_off",
@@ -1573,7 +1537,7 @@ async def _admit_claimed_jobs(
             )
             continue
         if planned is None:
-            await consolidation_jobs.complete(sm, job["id"])
+            await consolidation_jobs.complete(sm, job)
             continue
         if isinstance(planned, Wait):
             if deep_forbidden(gate_cache, user_id):
@@ -1715,6 +1679,7 @@ async def _counted_consolidation_fail(
         dead_threshold=int(cfg["consolidationDeadLetterThreshold"]),
         project=project,
         revive_backoff_sec=effective_revive_backoff_sec(cfg),
+        not_before=digest_charge.not_before(job["id"]),
     )
     logger.warn(
         f"[MemoryConsolidation] session digest failed "
@@ -1764,8 +1729,6 @@ async def _process_claimed_job(
     prefetched: _DigestPrefetch | None = None,
 ) -> bool:
     """Digest and store one admitted job in the digest pass; return True if consolidated."""
-    from ..repositories import consolidation_jobs  # noqa: PLC0415
-
     job, turns, project, candidates, has_llm, est, synthesis_candidates, remainder, failed_next = (
         item
     )
@@ -1792,25 +1755,28 @@ async def _process_claimed_job(
         # A digest without an LLM candidate can still hold the attempts of a failed synthesis.
         if not meter.settled and (has_llm or meter.attempts):
             llm_served = has_llm if meter.served_llm is None else meter.served_llm
-            await _add_digest_spend(
+            await digest_charge.add_digest_spend(
                 sm,
                 meter,
                 user_id=job["userId"],
                 bucket_day=bucket_day,
                 cost_usd=meter.charge(est, llm_served=llm_served),
             )
+            digest_cap.charged(job["id"])
 
     async def _charge_failed() -> None:
         """Charge the paid calls of this item before its job goes back to the queue. A cancel
         during the charge stops the caller, so the job goes back here."""
         try:
             if prefetched is None:
-                await _charge_failed_digest(sm, meter, item, bucket_day=bucket_day)
+                await digest_charge.charge_failed_digest(
+                    sm, meter, job=job, estimate=est, bucket_day=bucket_day
+                )
             else:
                 await _drop_prefetch(sm, prefetched, item, bucket_day=bucket_day)
         except asyncio.CancelledError:
             with contextlib.suppress(Exception):
-                await consolidation_jobs.release(sm, job, reason="cancelled")
+                await digest_charge.release(sm, job, reason="cancelled")
             raise
 
     async with semaphore:
@@ -1831,7 +1797,7 @@ async def _process_claimed_job(
         ceiling_cm = asyncio.timeout(float(cfg["consolidationItemDeadlineMaxSec"]))
         stall_cm = asyncio.timeout(stall_sec)
         progress = _ItemProgress(sm, job=job, stall_sec=stall_sec, deadline=stall_cm)
-        discarded: MemoryGateDiscard | SourceErasedError | None = None
+        discarded: MemoryGateDiscard | SourceErasedError | ClaimLost | None = None
         measurement: tuple[int, str] | None = None
         capped = False
 
@@ -1885,9 +1851,9 @@ async def _process_claimed_job(
                             measurement = await _store()
                         else:
                             capped = True
-            except (MemoryGateDiscard, SourceErasedError) as exc:
-                erased = isinstance(exc, SourceErasedError)
-                _count_early("source_erased" if erased else "consent_discard")
+            except (MemoryGateDiscard, SourceErasedError, ClaimLost) as exc:
+                drop_reasons = {ClaimLost: "claim_lost", SourceErasedError: "source_erased"}
+                _count_early(drop_reasons.get(type(exc), "consent_discard"))
                 discarded = exc
             except TimeoutError as exc:
                 if stall_cm.expired():
@@ -1898,12 +1864,12 @@ async def _process_claimed_job(
         except asyncio.CancelledError:
             await _charge_failed()
             with contextlib.suppress(Exception):
-                await consolidation_jobs.release(sm, job, reason="cancelled")
+                await digest_charge.release(sm, job, reason="cancelled")
             raise
         except _ItemStalled:
             await _charge_failed()
             if (streak := _defer_streak(job, "stalled")) < _STALL_MAX_FREE_DEFERS:
-                await consolidation_jobs.release(
+                await digest_charge.release(
                     sm,
                     job,
                     reason="stalled",
@@ -1930,7 +1896,7 @@ async def _process_claimed_job(
                 isinstance(exc, SummarizerUnavailableError)
                 and (streak := _defer_streak(job, "summarizer_unavailable")) < dead_threshold
             ):
-                await consolidation_jobs.release(
+                await digest_charge.release(
                     sm,
                     job,
                     reason="summarizer_unavailable",
@@ -1949,7 +1915,7 @@ async def _process_claimed_job(
                 _is_connection_lost(exc)
                 and (streak := _defer_streak(job, "connection_lost")) < dead_threshold
             ):
-                await consolidation_jobs.release(
+                await digest_charge.release(
                     sm,
                     job,
                     reason="connection_lost",
@@ -1967,7 +1933,7 @@ async def _process_claimed_job(
                 and (streak := _defer_streak(job, "statement_timeout"))
                 < _STATEMENT_TIMEOUT_MAX_FREE_DEFERS
             ):
-                await consolidation_jobs.release(
+                await digest_charge.release(
                     sm,
                     job,
                     reason="statement_timeout",
@@ -1993,15 +1959,21 @@ async def _process_claimed_job(
         try:
             await _charge_digest()
         except asyncio.CancelledError:
-            # A discarded digest and a job at the cap still hold their claim. A stored digest left
-            # it, and another worker can hold the job now.
+            # A stored digest left its claim, so another worker can hold the job now. A discarded
+            # one and a job at the cap go back. ``release`` writes nothing for a lost claim.
             if discarded is not None or capped:
                 with contextlib.suppress(Exception):
-                    await consolidation_jobs.release(sm, job, reason="cancelled")
+                    await digest_charge.release(sm, job, reason="cancelled")
             raise
         if capped:
-            await consolidation_jobs.release(
+            await digest_charge.release(
                 sm, job, reason="budget_cap", defer_sec=_seconds_until_next_utc_day()
+            )
+            return False
+        if isinstance(discarded, ClaimLost):
+            logger.info(
+                f"[MemoryConsolidation] digest discarded, its claim is lost "
+                f"(session_id={job['sessionId']})"
             )
             return False
         if isinstance(discarded, SourceErasedError):
@@ -2009,10 +1981,10 @@ async def _process_claimed_job(
                 f"[MemoryConsolidation] digest discarded, a source row is gone, a turn changed "
                 f"its place or an erase runs (session_id={job['sessionId']})"
             )
-            await consolidation_jobs.release(sm, job, reason="cancelled")
+            await digest_charge.release(sm, job, reason="cancelled")
             return False
         if discarded is not None and discarded.project_off:
-            await consolidation_jobs.release(
+            await digest_charge.release(
                 sm, job, reason="gate_off", defer_sec=gate_defer_sec, project=project
             )
             return False
@@ -2131,7 +2103,9 @@ async def _process_user_group(
             prefetch.task.cancel()
         await asyncio.gather(*(p.task for p in prefetches.values()), return_exceptions=True)
         for index, prefetch in prefetches.items():
-            await _charge_failed_digest(sm, prefetch.meter, group[index], bucket_day=bucket_day)
+            await digest_charge.charge_failed_digest(
+                sm, prefetch.meter, job=group[index].job, estimate=group[index].est, bucket_day=bucket_day
+            )
     return outcomes
 
 
@@ -2231,7 +2205,10 @@ async def consolidate_working_to_episodic(sm: async_sessionmaker[AsyncSession]) 
     if not runnable:
         return 0
 
-    return await _execute_consolidation_batch(sm, runnable, cfg=cfg, bucket_day=bucket_day)
+    held = [(item.job["id"], item.job["userId"], item.est) for item in runnable]
+    cap = float(cfg["dailyDigestSpendCapUsd"])
+    with digest_cap.batch(sm, bucket_day=bucket_day, cap_usd=cap, held=held):
+        return await _execute_consolidation_batch(sm, runnable, cfg=cfg, bucket_day=bucket_day)
 
 
 def _plan_hooks() -> PlanHooks:

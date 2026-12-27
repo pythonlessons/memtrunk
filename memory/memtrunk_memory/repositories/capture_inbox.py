@@ -24,7 +24,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any, cast
 
-from sqlalchemy import CursorResult, Row, delete, select, text
+from sqlalchemy import CursorResult, Row, and_, delete, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -32,6 +32,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from ..shared.capture import CaptureTurn
 from ..shared.models import MemoryCaptureTurn
 from ..shared.platform.logs import logger
+from .erased_turns import keep_places
 from .stored_places import has_read_row, taken_with
 
 LIVE_KEY_PREFIX = "rt:"
@@ -189,14 +190,17 @@ async def recently_active_sessions(
 
 async def delete_old(session: AsyncSession, cutoff_iso: str, *, limit: int) -> int:
     """Delete up to *limit* turns captured before *cutoff_iso*, never a ``retentionExempt`` one;
-    return the rowcount. Caller commits."""
-    doomed = (
-        select(MemoryCaptureTurn.id)
-        .where(MemoryCaptureTurn.ts < cutoff_iso, MemoryCaptureTurn.retentionExempt.is_(False))
-        .limit(limit)
-    )
+    return the rowcount. Caller commits.
+
+    Before the delete, it stores the place of each waiting turn that a doomed turn places
+    (``erased_turns.keep_places``). The turns of a user whose erase runs stay. A failed statement
+    raises, and the caller then commits nothing."""
+    clause = and_(MemoryCaptureTurn.ts < cutoff_iso, MemoryCaptureTurn.retentionExempt.is_(False))
+    ids, clause = await keep_places(session, clause, limit, model=MemoryCaptureTurn)
+    if not ids:
+        return 0
     result = await session.execute(
-        delete(MemoryCaptureTurn).where(MemoryCaptureTurn.id.in_(doomed))
+        delete(MemoryCaptureTurn).where(MemoryCaptureTurn.id.in_(ids), clause)
     )
     return cast(CursorResult[Any], result).rowcount or 0
 

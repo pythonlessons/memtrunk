@@ -5,11 +5,10 @@ MemTrunk memory reliability feature. The
 consolidation worker calls ``enqueue_idle_sessions`` (idempotent upsert, one row per
 idle session), then ``claim_batch`` to atomically claim a fair, bounded slice.
 
-CONCURRENCY INVARIANT: a session is claimed by AT MOST one worker at a time, so two
-instances (blue-green colours) never double-digest the same session. ``release`` and
-``fail`` change only the claim that their caller holds (``_own_claim``). ``claim_batch``
-is a SINGLE conditional ``UPDATE ... RETURNING`` whose row set is chosen by a
-round-robin (per-user ``ROW_NUMBER``) candidate sub-select:
+CONCURRENCY INVARIANT: a session is claimed by AT MOST one worker at a time, across the two
+blue-green colours too. ``complete``, ``release`` and ``fail`` change only the claim that their
+caller holds (``_own_claim``), so a worker that lost its claim stores no digest. ``claim_batch``
+is one conditional ``UPDATE ... RETURNING`` over a round-robin (per-user ``ROW_NUMBER``) pick:
 
 - PostgreSQL wraps the candidate id-set in ``FOR UPDATE SKIP LOCKED`` so a concurrent
   claimer skips rows this transaction has locked — the two claimers partition the
@@ -102,12 +101,15 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from ..shared.platform import clock
 from ..shared.models import ConsolidationJob, ConsolidationJobProgress
 from .consolidation_progress import _own_claim, delete_unclaimed_progress, upsert_progress
+from .consolidation_progress import ClaimLost
 from .consolidation_revive import NO_REVIVES, requeue
 from .consolidation_views import DEFER_KIND, consolidation_gate_health, list_dead, status_counts
 
 # The releases that follow a paid model call. They share one streak, so a job that changes
 # between them reaches the cap of its free defers.
 PAID_DEFER_REASONS: Final = ("stalled", "connection_lost", "statement_timeout", "summarizer_unavailable")  # fmt: skip
+# The mark of a job whose claim the reaper took back, in ``lastDeferError``.
+RECLAIMED: Final = "Reclaimed"
 
 
 class _Stored(Enum):
@@ -183,7 +185,7 @@ _CLAIM_SQL_PG = f"""
         FOR UPDATE SKIP LOCKED
     )
     RETURNING id, "userId", "sessionId", project, attempts, deferrals, "lastDeferReason",
-        "reviveCount", "claimedAt", "claimedBy"
+        "lastDeferError", "reviveCount", "claimedAt", "claimedBy"
 """
 
 # SQLite (test engine): no SKIP LOCKED. The single atomic UPDATE + the status re-check
@@ -194,7 +196,7 @@ _CLAIM_SQL_SQLITE = f"""
     SET status = 'claimed', "claimedAt" = :now, "claimedBy" = :claimed_by, "updatedAt" = :now
     WHERE id IN ({_CANDIDATE_CTE})
     RETURNING id, "userId", "sessionId", project, attempts, deferrals, "lastDeferReason",
-        "reviveCount", "claimedAt", "claimedBy"
+        "lastDeferError", "reviveCount", "claimedAt", "claimedBy"
 """
 
 
@@ -270,7 +272,7 @@ async def claim_batch(
     """Atomically claim up to *limit* claimable jobs (round-robin fair across users).
 
     Returns the claimed jobs as dicts (id, userId, sessionId, project, attempts,
-    deferrals, lastDeferReason, reviveCount, claimedAt, claimedBy). ``deferrals`` and
+    deferrals, lastDeferReason, lastDeferError, reviveCount, claimedAt, claimedBy). ``deferrals`` and
     ``lastDeferReason`` travel together on purpose. With a reason, ``deferrals`` is a per-reason
     CONSECUTIVE streak, so a caller deriving fault backoff must compare ``lastDeferReason`` against
     the reason it is about to defer on, and treat a mismatch as a streak of 0. With no reason, a
@@ -295,26 +297,26 @@ async def claim_batch(
 
 async def complete(
     sm: async_sessionmaker[AsyncSession],
-    job_id: int,
+    job: Mapping[str, Any],
     *,
     project: str | None = None,
     session: AsyncSession | None = None,
     remainder: bool = False,
     failed_next: bool | None = None,
+    not_before: str | None = None,
 ) -> None:
-    """Mark a claimed job done. Persists *project* (resolved at process time) when given.
+    """Mark the claimed *job* done. Persists *project* (resolved at process time) when given.
 
     With *remainder* the run stored a part of the session. The job goes back to ``pending`` with
-    no attempt, and it waits from now, so it goes behind each job that already waits.
+    no attempt, and it waits from now, so it goes behind each job that already waits. With
+    *not_before* it goes back in the same way, and it does not run before that time.
 
     *failed_next* says that the counted failures belong to another project, so they stay. Then
     ``deferrals`` with no reason holds it, and True sends that project next (``project_run``).
 
-    *session*: when given, the UPDATE flushes onto it and the CALLER commits —
-    job completion joins the same atomic unit as the memory writes that precede it, so a
-    crash between "writes committed" and "job marked done" can no longer happen and cause
-    a retry to re-mine an already-written digest. When omitted (default), unchanged: its
-    own session + its own commit.
+    *session*: the UPDATE joins it and the CALLER commits. Completion and memory writes are one
+    atomic unit, so no retry mines a written digest again. A lost claim (:func:`_own_claim`) then
+    raises ``ClaimLost``. With no session the UPDATE commits itself, and a lost claim is silent.
     """
     values: dict[str, Any] = {
         "status": "done",
@@ -328,11 +330,11 @@ async def complete(
     }
     if project is not None:
         values["project"] = project
-    if remainder:
+    if remainder or not_before:
         values |= {
             "status": "pending",
             "attempts": 0,
-            "nextAttemptAt": values["updatedAt"],
+            "nextAttemptAt": not_before or values["updatedAt"],
             "claimedAt": None,
             "claimedBy": None,
         }
@@ -340,9 +342,10 @@ async def complete(
         for kept in ("project", "attempts", *NO_REVIVES):
             values.pop(kept, None)
         values["deferrals"] = int(failed_next)
-    stmt = update(ConsolidationJob).where(ConsolidationJob.id == job_id).values(**values)
+    stmt = update(ConsolidationJob).where(*_own_claim(job)).values(**values)
     if session is not None:
-        await session.execute(stmt)
+        if not cast(CursorResult[Any], await session.execute(stmt)).rowcount:
+            raise ClaimLost
         return
     async with sm() as owned:
         await owned.execute(stmt)
@@ -359,6 +362,7 @@ async def fail(
     dead_threshold: int,
     project: str | None = None,
     revive_backoff_sec: float = 3600.0,
+    not_before: str | None = None,
 ) -> bool:
     """Record a processing failure: attempts++, then either dead-letter or schedule a retry.
 
@@ -367,7 +371,8 @@ async def fail(
     *revive_backoff_sec* times 2 to the power of the earlier revives, at most one day. Otherwise
     it becomes ``failed`` with ``nextAttemptAt = now + min(backoff_base * 2**attempts,
     backoff_max)`` (exponential backoff). ``lastError`` stores *error_type* — the exception TYPE
-    name only, never a raw message (no credential surface). The read and the write use SEPARATE
+    name only, never a raw message (no credential surface). The retry, or the revive chance, does not
+    come before *not_before*. The read and the write use SEPARATE
     short transactions (never a read snapshot held across the write) so the write is a fresh
     single UPDATE — robust under SQLite single-writer contention as well as Postgres.
 
@@ -409,12 +414,11 @@ async def fail(
         values["status"] = "dead"
         values["nextAttemptAt"] = None
         values["deadAt"] = values["updatedAt"]
-        values["reviveNotBefore"] = clock.iso_after_seconds(delay)
+        values["reviveNotBefore"] = max(clock.iso_after_seconds(delay), not_before or "")
     else:
         values["status"] = "failed"
-        values["nextAttemptAt"] = clock.iso_after_seconds(
-            min(backoff_base * (2**attempts), backoff_max)
-        )
+        backoff = clock.iso_after_seconds(min(backoff_base * (2**attempts), backoff_max))
+        values["nextAttemptAt"] = max(backoff, not_before or "")
     if project is not None:
         values["project"] = project
     async with sm() as session:
@@ -492,7 +496,10 @@ async def release(
     if reason != "cancelled":
         values["lastDeferReason"] = reason
         values["lastDeferAt"] = clock.now_iso()
-        values["lastDeferError"] = error_type
+        # The mark of a reclaimed job holds until a run of the job ends.
+        values["lastDeferError"] = case(
+            (ConsolidationJob.lastDeferError == RECLAIMED, RECLAIMED), else_=error_type
+        )
         same_streak = PAID_DEFER_REASONS if reason in PAID_DEFER_REASONS else (reason,)
         values["deferrals"] = case(
             (ConsolidationJob.lastDeferReason.in_(same_streak), ConsolidationJob.deferrals + 1),
@@ -585,6 +592,8 @@ async def reclaim_stale_claimed(
 
     An orphan is NOT a failure: ``attempts`` is left UNTOUCHED (unlike ``fail()``), so
     reclaiming never nudges a session toward the dead-letter threshold for an infra event.
+    The row gets ``RECLAIMED`` in ``lastDeferError``. The next claim returns it. A deferral keeps
+    it, and the end of a run removes it.
     A SEPARATE statement from ``claim_batch``'s atomic claim — this never touches a
     ``pending``/``done``/``failed``/``dead`` row.
 
@@ -619,7 +628,13 @@ async def reclaim_stale_claimed(
         result = await session.execute(
             update(ConsolidationJob)
             .where(ConsolidationJob.id.in_(job_ids), stale)
-            .values(status="pending", claimedAt=None, claimedBy=None, updatedAt=now_iso)
+            .values(
+                status="pending",
+                claimedAt=None,
+                claimedBy=None,
+                lastDeferError=RECLAIMED,
+                updatedAt=now_iso,
+            )
         )
         await delete_unclaimed_progress(session, job_ids)
         await session.commit()
@@ -722,6 +737,7 @@ __all__ = [
     "enqueue_idle_sessions",
     "claim_batch",
     "complete",
+    "ClaimLost",
     "fail",
     "release",
     "upsert_progress",

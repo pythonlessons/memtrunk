@@ -529,12 +529,12 @@ nearest bound.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `consolidationMaxChunksPerRun` | `12` | 0 to 100. The model calls of the digest in one run of a job. 0 is no limit. |
+| `consolidationMaxChunksPerRun` | `12` | 0 to 100. The chunks that one run of a job digests. A chunk is one model call, or more when an answer is cut. 0 is no limit. |
 | `consolidationDeadReviveMax` | `5` | 0 to 50. The later chances of a dead job. 0 turns them off. |
 | `consolidationDeadReviveBackoffSec` | `3600` | 60 to 86400. The delay before the first later chance, in seconds. |
 
 **A long session takes several runs.** The digest reads a session in chunks, and each chunk is one
-model call. One run takes the oldest turns up to the chunk limit, and it stores one digest. The job
+model call unless its answer is cut. One run takes the oldest turns up to the chunk limit, and it stores one digest. The job
 then goes back to the queue behind the jobs that already wait. So a very long session gets several
 digests. The roll-up of `memorySynthesisEnabled` runs on the last run of a project only. A failed chunk keeps
 its turns for a later run. After two or more failures, a run of the failing project takes a later
@@ -573,18 +573,22 @@ it, for example each turn of a session with no project at all.
 The overview of the waiting work counts each turn under the same project, and it splits the counts
 by the same Deep memory rule.
 
-The worker finds the earlier turn among the stored turns and digests. So a turn with no project can
-move to the project before it when the rows of its project are gone. **Retention keeps a waiting
-turn in its place.** Before a batch of the retention sweep deletes a turn, it stores on each waiting
-turn with no project that belongs to it the place of that turn, in the same transaction. A failed
-read or write deletes nothing. While an erase of a user runs, the batch leaves the rows of that user
-when one of them needs a place stored, and a later sweep tries again.
+The worker finds the earlier turn among the stored turns, the digests, the archived turns and the
+captured turns with no memory row. So a short turn that gets no memory row still places the turns
+after it. An archived turn and a captured turn only place, and no digest reads them. A turn with no
+project can move to the project before it when the rows and the captured turns of its project are
+gone. **Retention keeps a waiting turn in its place.** Before a batch of the retention sweep deletes turns or captured turns,
+it stores on each waiting turn with no project that belongs to one of them the place of that turn,
+in the same transaction. A failed read or write deletes nothing. While an erase of a user runs, the
+batch leaves the rows of that user when one of them needs a place stored, and a later sweep tries
+again.
 
 The place of a waiting turn is its own project, else its stored place, else the project of the
 nearest earlier turn or digest. A turn with a stored place also places the turns after it. At one
 time they rank in this order: a turn with a project, a digest, a turn with a stored place only. A
 digest run that meets a new place for one of its turns stores nothing, and a later run reads the
-turns in their new place.
+turns in their new place. A captured turn with no memory row counts as later than each stored turn
+of the same time, so it does not place them.
 
 **A stored place is not the project of the turn.** Its project stays empty. So recall, the console,
 the counts of the stored rows, the exports and the project pool treat the turn as before. The
@@ -607,10 +611,17 @@ steps in this order:
 Do not run an old and a new process together, because an old process ignores the stored place. These
 limits apply:
 
-- A turn with no project that memory stores after its earlier turn expired takes the place of the
-  last turn before it that has one. When no turn has the expired place, it goes to an older project.
-  So does a turn that arrives when a digest and a turn with a stored place have one time. It goes to
-  the project of the digest.
+- A turn with no project that arrives while or after a sweep deletes its earlier turn can take the
+  place of the last turn before it that is left. A turn is left while its memory row, its archived row or its
+  captured turn exists. When no turn has the deleted place, it goes to an older project. So does a
+  turn that arrives when a digest and a turn with a stored place have one time. It goes to the
+  project of the digest.
+- When enrichment makes the memory row of a captured turn while a sweep deletes that captured turn,
+  the row can get no stored place.
+- The sweep of the archive stores no place. When it deletes an archived turn whose captured turn is
+  gone, a waiting turn that arrived after the archiving can pass to an earlier project.
+- An older version stored no place when it deleted a captured turn. A captured turn that it deleted
+  places nothing, and the upgrade cannot bring it back.
 - A turn that moved in an older version keeps its wrong place. Nothing can tell it apart.
 - An erase of a project in an earlier build of this version could write another project on a turn
   that it kept, see below. That turn looks like each other turn of that project, so it stays so.
@@ -621,11 +632,10 @@ A turn waits until a digest reads it, also a turn that a digest withheld and a t
 The delete is final.
 
 - The stored turns, the archived turns and the captured turns with no memory row decide the project
-  of a turn.
-- A digest run places a turn by the stored turns only. So a captured turn with no memory row places
-  nothing there. When the stored turns put a turn in the erased project and the captured turns name
-  another one, the erase stores that other project as the place of the turn. It deletes nothing of
-  it, and the project of the turn stays empty.
+  of a turn, as for a digest run.
+- When the stored turns alone put a turn in the erased project, and the other turns name another one,
+  the erase stores that other project as the place of the turn. It deletes nothing of it, and the
+  project of the turn stays empty.
 - An erase also takes each waiting turn whose stored place is the project. A turn with that stored
   place that a digest read stays, and it loses the place.
 - A turn that a digest read stays in the group with no project.
@@ -637,6 +647,54 @@ The delete is final.
   the project counts can add up to more than the number of memories.
 - When the read of these turns for a count fails or takes more than about 2 seconds, the count
   shows the stored turns only, and the service logs the type of the error.
+
+**A cut answer splits its chunk.** A model answer that reaches its output limit is cut. The engine
+then splits the chunk in two halves and digests each half. A chunk of one long turn splits the text
+of that turn. No request asks for a larger output than the first one, so no request needs more time.
+
+- The second half reads the end of the first half as context, and the facts and procedures of the
+  first half as known facts. The two digests merge into one.
+- One chunk sends at most 8 requests to one model. A part under 8,000 characters does not split.
+  Such a part, and a part with no request left, takes the complete parts of its cut answer when they
+  hold a summary. If they do not, the part fails.
+- When a half of several turns fails, the digest holds the other half, and a later run takes the
+  turns of the failed half. When a part of one turn fails, the whole chunk fails.
+- `digestTruncationRetryEnabled` (default true) turns the split off. A cut digest answer then sends
+  no further request, and its complete parts count.
+- The roll-up, fact extraction and the duplicate check do not split. They send a cut request once
+  more with a larger limit, while the same setting is on.
+
+**A further request stays under the daily cap.** The engine checks the caps before it starts a job.
+The estimate of the job covers the first request of each chunk to the first model. A further request
+comes after a cut answer or a failed quality check.
+
+- Before it goes out, it reserves its estimate in the daily spend, with its full output. Then it
+  records its cost. With a price that is not known, a further request records the smallest digest
+  estimate, in addition to the estimate that its job records.
+- The record of the cost gives the rest of the reservation back. A refused request, or one that
+  opens no connection, gives all of it back. When a process dies, its open reservations stay until
+  the UTC day ends, and the next run of such a job sends no further request.
+- The limit is `dailyDigestSpendCapUsd`, less the estimates of the admitted jobs that are not
+  charged yet, also of a job that waits to start. A request of the fallback summarizer also stays
+  under the cap of that summarizer, without those estimates.
+- When the cap refuses a further request, the chunk takes nothing from a cut answer. A half that has
+  a digest and holds whole turns stays.
+- The job then waits until the next UTC day, also when the run stored a part, and new turns of the
+  session do not end the wait. So a run of the same day does not read the turns that the refusal
+  left. A run on a later day reads them under the same [spend caps](#local-consolidation).
+  When the fallback summarizer is at its cap in that run, the HTTP service gives a user with no
+  stored digest summarizer a digest with no facts, as before. No later run reads those turns.
+- The wait is set when the job ends. When the process dies before that, the job gets no wait. An
+  admin requeue of a dead job ends the wait.
+- When a reservation fails on a database error, the digest call sends no further request to any
+  model. The job handles the error as another database fault, so it is no cap stop.
+- A job that stores nothing because of the cap counts a failure with `SummarizerDailyCapError`. It
+  waits until the next UTC day, so one day costs it one attempt. A job that stores nothing because
+  its run did not end before counts a failure with `SummarizerReclaimedJobError`. Its next run
+  splits as normal.
+- The first request of a chunk to a model is not checked again, also not on a second model after a
+  failover. So a job can pass the cap by what these requests cost above its estimate. Synthesis and
+  the other calls keep their present checks.
 
 **A dead job gets later chances.** A job is dead after `consolidationDeadLetterThreshold` failures.
 It becomes claimable again when its delay is over. The delay is
@@ -772,7 +830,8 @@ normal interval.
 enriched while it runs. The live memory part takes about 60 seconds at most, plus the batch in
 progress, the one batch that a taken pair or user still runs, and the reads before the first delete.
 While early sweeps run, that is about 60 of each 360 seconds. A normal sweep also runs the capture
-inbox and the archive first.
+inbox and the archive first. An error in one of them does not stop the sweeps after it, and the
+worker still counts the failed tick.
 
 These turns stay:
 
@@ -925,9 +984,10 @@ that id can be enriched, so the search of the backlog starts above it.
   that fails leaves no record, so restart the service after it.
 - It also searches again after a change of `memoryRetentionDays`, `memoryRetentionMode` or
   `memoryConsolidationEnabled`.
-- A turn can become enrichable again because its memory row or its archive row was deleted. The
-  worker does not see this until the next search of the whole inbox. The retention of captured
-  turns can delete the turn before that.
+- A turn can become enrichable again because its memory row or its archive row was deleted, or
+  because `retention_hold_turns` of an extension starts to cover it. The worker does not see this
+  until the next search of the whole inbox. The retention of captured turns can delete the turn
+  before that.
 
 **Enrichment does not make a deleted row again.** A captured turn can outlive its memory row,
 because `memoryCaptureRetentionDays` is a window of its own. So the worker skips a turn with no
@@ -941,18 +1001,26 @@ old:
 With consolidation on, the sweep deletes a turn only after a digest covers it. So an old turn is
 skipped only when no digest reads it, or when a digest covers it. No digest reads a turn with no
 session id, a turn of untrusted origin, a turn of a subagent or the text of a client program. The
-worker finds such a text by its first words. A text behind an injected block, such as a
-`<system-reminder>`, or behind a no-break space can still get its row again. A digest covers a turn
+worker finds such a text by the same rule as the digest. So an injected block, such as a
+`<system-reminder>`, or a no-break space before the text does not hide it. A digest covers a turn
 when it belongs to the same session and project and is as new as the turn. For a turn with no
 project, a digest of any project of the session counts. A late turn that is older than such a digest
 counts as covered, also when no digest read it.
 
 The worker never skips an imported turn or a turn of a role other than user and assistant. It skips
-no turn with a registered retention hold, with a window or a mode that the sweep refuses, or after a
-failed read of the windows. A window that reaches back before 1970, such as the default, skips no
-turn and runs no statement. It keeps the active days for up to 10 minutes, and each sweep drops them.
-The local engine runs no retention sweep, so it skips no turn. A longer window makes a skipped turn
-enrichable again.
+no turn with a window or a mode that the sweep refuses, or after a failure to read the windows or to
+build the rule. A window that reaches back before 1970, such as the default, skips no turn and runs
+no statement. It keeps the active days for up to 10 minutes, and each sweep drops them. The local
+engine runs no retention sweep, so it skips no turn. A longer window makes a skipped turn enrichable
+again.
+
+An extension can register a retention hold (`MemoryExtension.retention_hold`), which keeps memory
+rows out of the sweep. The worker reads only turns with no memory row, so it also skips old turns
+while a hold is registered. A hold can also keep a row that does not exist yet, such as each row of
+one user. Such an extension must also set `retention_hold_turns`. It returns a predicate over
+`MemoryCaptureTurn`, and the worker skips no turn for which the predicate is true or NULL. Only the
+field of the extension whose hold applies counts. A subquery over `SessionMemory` in that predicate
+needs an alias. Without it, enrichment selects no turn at all.
 
 ### Subagent turn facts
 
@@ -1603,8 +1671,11 @@ A hook needs the model for the vectors of new facts. It gives the model the same
 - A spend read that fails keeps the job queued too. The job tries again after a short delay.
 - A second cap, `dailyDigestSpendCapUsd` (default 100 USD), stops the queue for the day when the
   estimated spend of the digests reaches it. The jobs stay queued.
-- The engine makes at most 60 summarizer calls each minute and 5 at a time
-  (`consolidationMaxRequestsPerMinute`, `consolidationMaxConcurrency`).
+- A further request of a digest chunk also stays under these caps. See
+  [The digest queue](#the-digest-queue).
+- The engine starts at most 60 digest calls each minute and runs at most 5 jobs at a time
+  (`consolidationMaxRequestsPerMinute`, `consolidationMaxConcurrency`). A retry or a split inside one
+  call sends more requests.
 - `consolidationLookahead` (default 1) lets the digest calls of one user overlap. The host bound
   is 1 to 8, and the engine clamps a stored value to the same range. A value above 1 stores what
   a run stores that handles the sessions of a user one after another in claim order. A value of 1
@@ -1675,8 +1746,12 @@ warning: Recall is lexical only: the embedding model is not in the cache. Run: m
     copied in and never checked has no stamp, so it is not live either. `memtrunk model fetch`
     checks every file, names the one that fails and writes the stamp. A first successful model
     load writes it too. The process must also not have dropped the model.
-  - For `remote`, the last cached health probe must not say unhealthy. `fake` is always live and
-    `none` never is.
+  - For `remote`, the last cached health probe must not say `unhealthy` or `disabled`. `fake` is
+    always live and `none` never is.
+  - A remote embedder with the provider `none` (embedder env `MEMORY_EMBEDDING_PROVIDER`) is a
+    disabled embedder. Its health probe says `disabled`, not `unhealthy`, and it raises no outage
+    alert. The connection test fails and says that the embedder is disabled. An embedder older than
+    1.13.0 does not report this state, so it shows as `unhealthy`.
 - `consolidationEnabled`, `summarizerProtocol` and `summarizerHost` tell whether the engine writes
   digests and where it sends the turns. The host is the host name only. The output never shows a
   key, a port, a path or a query. When the spend cap pauses consolidation, `consolidationEnabled`

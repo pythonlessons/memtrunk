@@ -440,10 +440,10 @@ def test_the_second_forged_tag_filter_removes_a_value_the_window_text_delimited(
     }
 
 
-async def test_a_forged_claim_that_the_known_facts_block_hides_is_still_removed(
-    db_engine_concurrent,
-):
-    """With a stored fact in the prompt, the whole-prompt provenance check misses the forged tag."""
+async def test_the_stage_check_removes_a_claim_of_a_turn(db_engine_concurrent, monkeypatch):
+    """The stage removes a claim of the turns also when the parser gets no prompt to check."""
+    parse = stage.parse_digest_xml
+    monkeypatch.setattr(stage, "parse_digest_xml", lambda reply, *, prompt: parse(reply))
     await consolidation.ingest_facts(
         get_memory_sessionmaker(),
         user_id=USER,

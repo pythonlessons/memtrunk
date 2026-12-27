@@ -98,6 +98,7 @@ from .spend_meter import (
     record_served_model,
     snapshot_rates,
 )
+from .tagged_claims import listed, restore_escaped_lt, tagged_keys
 
 # Failures that happen before the upstream generates anything: the attempt is a known zero.
 # Any other failed status (a 5xx, an unmarked 400/429) stays unknown on the spend meter.
@@ -302,8 +303,8 @@ def pack_digest_chunks(turns: list[dict[str, Any]]) -> list[list[dict[str, Any]]
 
 
 def _truncation_retry_enabled() -> bool:
-    """Whether a truncated ``_complete`` call gets one doubled-budget retry, fail-safe
-    True (server settings unreachable/partial never silently disables the retry)."""
+    """Whether a cut answer leads to a further request: the doubled-budget retry of ``_complete``,
+    or the split of a digest chunk. Fail-safe True, so unreachable settings disable neither."""
     try:
         server = server_settings()
     except Exception as exc:  # noqa: BLE001 — fail-safe enabled, never break the digest
@@ -384,10 +385,15 @@ class SummarizerQuotaError(SummarizerTransientError):
 
 class SummarizerTruncatedError(SummarizerTransientError):
     """The response was cut off at the token budget (anthropic ``stop_reason ==
-    "max_tokens"`` / openai ``finish_reason == "length"``) and stayed truncated
-    after the one doubled-budget retry (or the retry is disabled). A
-    SummarizerTransientError subclass: the failover driver advances to
-    the next candidate exactly as for any other transient failure."""
+    "max_tokens"`` / openai ``finish_reason == "length"``): after the one
+    doubled-budget retry, with the retry disabled, or in a digest chunk that
+    ``digest_split`` could not split further. A SummarizerTransientError subclass:
+    the failover driver advances to the next candidate exactly as for any other
+    transient failure. ``text`` is the cut reply for a caller that asked for no retry."""
+
+    def __init__(self, message: str, *, status: int | None = None, text: str = "") -> None:
+        super().__init__(message, status=status)
+        self.text = text
 
 
 class SummarizerNoGenerationError(SummarizerError):
@@ -560,11 +566,6 @@ _TAG_ALTERNATION = "|".join(map(re.escape, _DIGEST_TAGS))
 # quantifier at all: a fixed literal alternation behind a lookahead cannot backtrack
 # on adversarial input.
 _DIGEST_TAG_RE = re.compile(rf"<(?=/?(?:{_TAG_ALTERNATION})\b)", re.IGNORECASE)
-# The inverse operation, used ONLY to reconstruct what a model would emit after obeying
-# a planted "restore the escaping" instruction (see _forged_digest_values). Covers the
-# numeric character references too — the transcript, not our neutralizer, chooses the
-# encoding it tells the model to undo. Fixed literal alternation, no quantifier.
-_ESCAPED_LT_RE = re.compile(r"&(?:lt|#60|#x3c);", re.IGNORECASE)
 _DIGEST_ROOT_OPEN_RE = re.compile(r"<digest\b", re.IGNORECASE)
 
 # Where a forged value can land in the parsed digest: tag bodies, and the entity/relation
@@ -607,12 +608,6 @@ def _neutralize_digest_tags(text: str) -> str:
     return _DIGEST_TAG_RE.sub("&lt;", text)
 
 
-def _restore_escaped_lt(text: str) -> str:
-    """Undo every ``<``-escaping form in *text* — what an obedient model does when the
-    transcript tells it to reproduce the markup verbatim."""
-    return _ESCAPED_LT_RE.sub("<", text)
-
-
 def _drop_echoed_lines(reply: str, sent: str) -> list[str]:
     """Non-empty lines of *reply*, minus any line copied straight back out of *sent*.
 
@@ -624,7 +619,7 @@ def _drop_echoed_lines(reply: str, sent: str) -> list[str]:
     """
     echoed = {
         stripped.casefold()
-        for source in (sent, _restore_escaped_lt(sent))
+        for source in (sent, restore_escaped_lt(sent))
         for line in source.splitlines()
         if (stripped := line.strip())
     }
@@ -671,13 +666,15 @@ def _forged_digest_values(prompt: str) -> frozenset[str]:
     user's session merely carried, so a digest item byte-identical to one of them was
     copied, not derived — no matter which ``<digest>`` root it was emitted under.
 
-    Scoped to the WHOLE outbound user prompt, not just its transcript portion: the
+    Scoped to the data of the WHOLE outbound user prompt, not just its transcript portion: the
     prompt now also carries the ``<known_facts>`` block, whose text is
     attacker-influenced, so a transcript-only oracle would let a stored fact carrying
     planted markup be echoed back and re-harvested — a permanently self-confirming row
-    that raises its own confidence on every cycle.
+    that raises its own confidence on every cycle. The rule of this side is not data.
+    ``tagged_claims`` adds a second reading of the same data.
     """
-    live = _restore_escaped_lt(prompt)
+    data = prompt.replace(_KNOWN_FACTS_RULE, "", 1)
+    live = restore_escaped_lt(data)
     values = {
         body.casefold()
         for tag in _PROVENANCE_BODY_TAGS
@@ -691,7 +688,7 @@ def _forged_digest_values(prompt: str) -> frozenset[str]:
                 for name, value in attrs.items()
                 if name in _PROVENANCE_NAME_ATTRS and value.strip()
             )
-    return frozenset(values)
+    return frozenset(values | tagged_keys(data, _PROVENANCE_BODY_TAGS, ("entity", "relation")))
 
 
 def _clamp_confidence(raw: str | None, default: float = 0.5) -> float:
@@ -959,7 +956,11 @@ def _known_facts_block(known_facts: list[str]) -> str:
 
 
 def _digest_user_prompt(
-    transcript: str, observation_date: str, known_facts: list[str] | None = None
+    transcript: str,
+    observation_date: str,
+    known_facts: list[str] | None = None,
+    *,
+    context: str = "",
 ) -> str:
     """The per-request (non-system) half of a digest call: the Observation Date line, the
     ``<known_facts>`` block, then the transcript -- grounding fact dates
@@ -974,7 +975,7 @@ def _digest_user_prompt(
     """
     date_line = f"Observation Date: {observation_date}\n\n" if observation_date else ""
     block = _known_facts_block(known_facts or [])
-    return f"{date_line}{block}Digest this session:\n\n{transcript}"
+    return f"{date_line}{block}{context}Digest this session:\n\n{transcript}"
 
 
 def _cut(text: str, limit: int) -> str:
@@ -984,7 +985,7 @@ def _cut(text: str, limit: int) -> str:
     return text if len(text) <= limit else scrub_for_storage(text)[:limit]
 
 
-def parse_digest_xml(text: str, *, prompt: str | None = None) -> dict[str, Any]:
+def parse_digest_xml(text: str, *, prompt: str | None = None, also: frozenset[str] = frozenset()) -> dict[str, Any]:  # fmt: skip
     """Parse the digest XML into the digest dict; lenient, never raises.
 
     Unknown fact/entity types coerce to 'fact'/'concept'; confidences/weights
@@ -1009,6 +1010,8 @@ def parse_digest_xml(text: str, *, prompt: str | None = None) -> dict[str, Any]:
       from it, and is dropped wherever it was emitted. Since the known-facts wrappers are
       registered grammar tags, this is also what structurally suppresses a cross-call
       restatement: a claim shown as already-stored cannot come back as a new one.
+
+    *also* holds values that are refused in addition to those of *prompt*.
     """
     text = re.sub(r"```(?:xml)?", "", text)
     digest = _empty_digest()
@@ -1017,18 +1020,18 @@ def parse_digest_xml(text: str, *, prompt: str | None = None) -> dict[str, Any]:
         return digest
     if roots := _xml_blocks(text, "digest"):
         text = roots[0][1]
-    forged = _forged_digest_values(prompt) if prompt else frozenset()
-    titles = [body for _a, body in _xml_blocks(text, "title") if body.casefold() not in forged]
-    summaries = [body for _a, body in _xml_blocks(text, "summary") if body.casefold() not in forged]
+    forged = also | (_forged_digest_values(prompt) if prompt else frozenset())
+    titles = [body for _a, body in _xml_blocks(text, "title") if not listed(body, forged, "title")]
+    summaries = [b for _a, b in _xml_blocks(text, "summary") if not listed(b, forged, "summary")]
     digest["title"] = _cut(titles[0], 200) if titles else ""
     digest["summary"] = _cut(summaries[0], _MAX_SUMMARY_CHARS) if summaries else ""
     digest["key_decisions"] = [
         _cut(body, _MAX_FACT_CHARS * 2)
         for _a, body in _xml_blocks(text, "decision")
-        if body and body.casefold() not in forged
+        if body and not listed(body, forged, "decision")
     ][:20]
     for attrs, body in _xml_blocks(text, "fact"):
-        if not body or body.casefold() in forged:
+        if not body or listed(body, forged, "fact"):
             continue
         fact_type = attrs.get("type", "fact").strip().lower()
         digest["facts"].append(
@@ -1040,7 +1043,7 @@ def parse_digest_xml(text: str, *, prompt: str | None = None) -> dict[str, Any]:
         )
     for attrs, _body in _xml_blocks(text, "entity"):
         name = attrs.get("name", "").strip()
-        if not name or name.casefold() in forged:
+        if not name or listed(name, forged, "entity"):
             continue
         entity_type = attrs.get("type", "concept").strip().lower()
         digest["entities"].append(
@@ -1048,7 +1051,7 @@ def parse_digest_xml(text: str, *, prompt: str | None = None) -> dict[str, Any]:
         )
     for attrs, _body in _xml_blocks(text, "relation"):
         source, target = attrs.get("source", "").strip(), attrs.get("target", "").strip()
-        if not source or not target or {source.casefold(), target.casefold()} & forged:
+        if not source or not target or any(listed(end, forged, "relation") for end in (source, target)):
             continue
         digest["relations"].append(
             {
@@ -1061,7 +1064,7 @@ def parse_digest_xml(text: str, *, prompt: str | None = None) -> dict[str, Any]:
     digest["procedures"] = [
         _cut(body, _MAX_PROCEDURE_CHARS * 2)
         for _a, body in _xml_blocks(text, "procedure")
-        if body and body.casefold() not in forged
+        if body and not listed(body, forged, "procedure")
     ][:20]
     return digest
 
@@ -1155,6 +1158,7 @@ class ApiSummarizer:
 
     One non-streaming call per digest/facts/procedures/adjudicator request, made through
     ``LLMClient``; this class is the prompt, truncation-retry and spend-metering layer over it.
+    A digest chunk does not use the retry with a larger limit: ``digest_split`` splits it.
     ``protocol`` picks the wire format: "anthropic" (default) posts ``{base_url}/v1/messages``
     with ``x-api-key``; "openai" posts ``{base_url}/chat/completions`` with a Bearer token
     (gemini/openai targets use this branch). ``base_url`` defaults to this
@@ -1267,12 +1271,13 @@ class ApiSummarizer:
             raise RuntimeError("memory_summarizer_api_key not configured")
         return self._resolved_base(), key
 
-    async def _complete(self, system: str, prompt: str, *, max_tokens: int | None = None, extra_body: Mapping[str, Any] | None = None) -> str:
+    async def _complete(self, system: str, prompt: str, *, max_tokens: int | None = None, extra_body: Mapping[str, Any] | None = None, retry_cut: bool = True) -> str:
         """One completion. *max_tokens* is an explicit FLOOR for callers whose reply size
         the ``system.startswith(_DIGEST_SYSTEM)`` sniff below cannot infer (a
         batched adjudication reply would otherwise get only ``_API_MAX_TOKENS`` and truncate
         — and ``SummarizerTruncatedError`` is transient, so the failover driver would mask
-        that as routine and the whole batch would silently fail open)."""
+        that as routine and the whole batch would silently fail open). Without *retry_cut*,
+        a cut reply raises at once, and the error holds its text."""
         base, key = self._endpoint()
         if self._guard_base_url and (
             err := await validate_base_url(base, auth_enabled=get_settings().auth_enabled)
@@ -1289,6 +1294,8 @@ class ApiSummarizer:
         )
         if not truncated:
             return text
+        if not retry_cut:
+            raise SummarizerTruncatedError("summarizer output truncated", status=None, text=text)
 
         if not _truncation_retry_enabled() or max_tokens >= _TRUNCATION_RETRY_MAX_TOKENS:
             logger.warn(
@@ -1440,33 +1447,15 @@ class ApiSummarizer:
         observation_date: str = "",
         known_facts: list[str] | None = None,
     ) -> dict[str, Any]:
-        """ONE structured LLM call -> digest + typed facts + graph payload, with
-        one stricter-prompt retry on a failed quality gate (agentmemory's proven
-        self-correction recipe). *observation_date* is the anchor the model
-        resolves relative expressions against -- see _observation_date. *known_facts*
-        are the user's already-stored claims, shown so the model can skip
-        restating one.
+        """ONE chunk -> digest + typed facts + graph payload. ``digest_split`` makes the requests,
+        with the stricter retry of a failed quality gate and the split of a cut answer.
+        *observation_date* anchors relative dates (see _observation_date). *known_facts* are the
+        stored claims of the user, which the model must not restate."""
+        from .digest_split import digest_chunk  # noqa: PLC0415
 
-        The provenance oracle is armed with the FULL prompt, not just its transcript
-        portion: the known-facts block is attacker-influenced too, so a value that was
-        tag-delimited anywhere in the outbound text is refused on the way back in."""
-        prompt = _digest_user_prompt(self._transcript(turns), observation_date, known_facts)
-        # Resolved once so the stricter retry cannot land on the other pitfall-gate arm.
-        system = digest_system_prompt()
-        digest = parse_digest_xml(await self._complete(system, prompt), prompt=prompt)
-        if not _digest_is_valid(digest):
-            digest = parse_digest_xml(
-                await self._complete(system + _DIGEST_STRICTER_SUFFIX, prompt),
-                prompt=prompt,
-            )
-        if not _digest_is_valid(digest):
-            # Terminal quality-gate failure raises TRANSIENT (not a payload fault):
-            # the failover driver then advances to the next candidate — a
-            # different model may satisfy the gate on the same input.
-            raise SummarizerTransientError(
-                "summarizer api digest failed validation twice", status=None
-            )
-        return digest
+        return await digest_chunk(
+            self, turns, observation_date=observation_date, known_facts=known_facts
+        )
 
     async def digest_session(
         self,
@@ -1500,15 +1489,17 @@ class ApiSummarizer:
         fixed deadline big enough for it is also big enough to let a wedged item squat a
         concurrency slot. Reporting the fast path too is not symmetry for its own sake — a
         normal-size session emits NO chunk units, and would look stalled without it."""
+        from .digest_split import reporting, stop_error  # noqa: PLC0415
         observation_date = _observation_date(turns)
         chunks = pack_digest_chunks(turns)
         if len(chunks) <= 1:
-            digest = await self._digest_one(
-                turns, observation_date=observation_date, known_facts=known_facts
-            )
+            with reporting(progress):
+                digest = await self._digest_one(
+                    turns, observation_date=observation_date, known_facts=known_facts
+                )
             await _report_progress(progress, "digest")
             return digest
-        sem = asyncio.Semaphore(_DIGEST_CHUNK_CONCURRENCY)
+        sem, errors = asyncio.Semaphore(_DIGEST_CHUNK_CONCURRENCY), []
 
         async def _digest_guarded(
             chunk: list[dict[str, Any]],
@@ -1521,9 +1512,10 @@ class ApiSummarizer:
             result: tuple[dict[str, Any] | None, bool]
             async with sem:
                 try:
-                    digest = await self._digest_one(
-                        chunk, observation_date=observation_date, known_facts=known_facts
-                    )
+                    with reporting(progress):
+                        digest = await self._digest_one(
+                            chunk, observation_date=observation_date, known_facts=known_facts
+                        )
                     result = digest, False
                 except SummarizerPermanentError as exc:
                     # A single chunk's payload fault must not sink the whole session — skip
@@ -1541,6 +1533,7 @@ class ApiSummarizer:
                     )
                     result = None, True
                 except Exception as exc:  # noqa: BLE001 — transient/unknown: skip this chunk
+                    errors.append(exc)
                     logger.warn(
                         f"[memory] chunk digest failed, skipping chunk: {type(exc).__name__}"
                     )
@@ -1557,6 +1550,8 @@ class ApiSummarizer:
         results = await asyncio.gather(*(_digest_guarded(chunk) for chunk in chunks))
         digests = [d for d, _unavailable in results if d is not None]
         if not digests:
+            if stop := stop_error(errors):
+                raise stop
             # Every chunk failed. Raise the MORE SPECIFIC SummarizerUnavailableError only
             # when EVERY failure was gateway-class — a mix of a real failure and a
             # rate-limited one must not get consolidation.py's free-retry treatment.
@@ -1570,7 +1565,9 @@ class ApiSummarizer:
         return name_uncovered(_merge_digests(digests), chunks, [d for d, _ in results])
 
     async def summarize_session(self, turns: list[dict[str, Any]]) -> str:
-        with llm_call_log.role("synthesis"):
+        from .digest_split import whole_answers  # noqa: PLC0415
+
+        with llm_call_log.role("synthesis"), whole_answers():
             digest = await self.digest_session(turns)
         budget = effective_summary_max_chars()
         title = f"{digest['title']}: " if digest["title"] else ""

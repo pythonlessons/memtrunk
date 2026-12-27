@@ -240,14 +240,20 @@ async def stop_buffering() -> None:
 
 
 def reserve_statement(
-    insert: Any, *, user_id: str, bucket_day: str, amount_usd: float, limit_usd: float
+    insert: Any,
+    *,
+    user_id: str,
+    bucket_day: str,
+    amount_usd: float,
+    limit_usd: float,
+    digest_count: int = 1,
 ) -> Any:
     """The guarded reserve upsert; *insert* is the dialect's ``insert`` construct."""
     stmt = insert(DigestSpendDaily).values(
         userId=user_id,
         bucketDay=bucket_day,
         costUsd=amount_usd,
-        digestCount=1,
+        digestCount=digest_count,
         updatedAt=clock.now_iso(),
     )
     return stmt.on_conflict_do_update(
@@ -262,7 +268,13 @@ def reserve_statement(
 
 
 async def reserve_daily_cost(
-    session: AsyncSession, *, user_id: str, bucket_day: str, amount_usd: float, limit_usd: float
+    session: AsyncSession,
+    *,
+    user_id: str,
+    bucket_day: str,
+    amount_usd: float,
+    limit_usd: float,
+    digest_count: int = 1,
 ) -> bool:
     """Atomically add *amount_usd* to the bucket only if the result stays <= *limit_usd*.
 
@@ -271,6 +283,7 @@ async def reserve_daily_cost(
     both pass on a stale read. The insert (no existing row) path has no WHERE, so it is
     guarded here by ``amount_usd <= limit_usd``. Returns False, writing nothing, when the
     cap would be exceeded; the caller owns the transaction and rolls back around a refusal.
+    A *digest_count* of 0 reserves for a further request of a digest that counts on its own.
 
     Spend that this process still buffers counts against the cap, and the statement guard is
     ``committed + amount <= limit - buffered``. The buffer is read before the statement runs. A
@@ -287,6 +300,7 @@ async def reserve_daily_cost(
         bucket_day=bucket_day,
         amount_usd=amount_usd,
         limit_usd=available_usd,
+        digest_count=digest_count,
     )
     return (await session.execute(stmt)).first() is not None
 

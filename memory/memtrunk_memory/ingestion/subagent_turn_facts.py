@@ -98,6 +98,7 @@ from .summarizer import (
     digest_system_prompt,
     parse_digest_xml,
 )
+from .tagged_claims import listed
 
 FAMILY: Final = "subagent-turn-facts"
 VERSION: Final = "subagent-turn-facts-v1"
@@ -244,26 +245,25 @@ def arm_for(report_id: int | str, mode: str, on_share_pct: int) -> str:
 def _without_forged(digest: dict[str, Any], window: Sequence[dict[str, Any]]) -> dict[str, Any]:
     """The digest minus every claim that a grammar tag in the window's own text delimited.
 
-    The provenance check inside ``parse_digest_xml`` measures the whole prompt. When the
-    ``<known_facts>`` block is present, its rule text holds a literal ``<fact>`` and
-    ``<procedure>``. They pair with a forged closing tag in a turn and hide the forged value. This
-    pass measures the transcript alone with the same shipped function. Both sides compare in
-    the form of ``_normalised``, so a forged value that spans two lines matches a reply that
-    joins them.
+    The provenance check inside ``parse_digest_xml`` measures the whole prompt. This pass
+    measures the transcript alone with the same shipped function, so no text outside the turns
+    changes what it finds. Both sides compare in the form of ``_normalised``, so a forged value
+    that spans two lines matches a reply that joins them.
     """
     forged = {
         _normalised(value)
         for value in _forged_digest_values("\n".join(_render_turn(turn) for turn in window))
     }
 
-    def kept(text: Any) -> bool:
-        return _normalised(str(text or "")) not in forged
+    def kept(text: Any, tag: str) -> bool:
+        claim = str(text or "")
+        return _normalised(claim) not in forged and not listed(claim, forged, tag)
 
     return {
         **digest,
-        "key_decisions": [item for item in digest.get("key_decisions") or [] if kept(item)],
-        "facts": [item for item in digest.get("facts") or [] if kept(item.get("text"))],
-        "procedures": [item for item in digest.get("procedures") or [] if kept(item)],
+        "key_decisions": [i for i in digest.get("key_decisions") or [] if kept(i, "decision")],
+        "facts": [item for item in digest.get("facts") or [] if kept(item.get("text"), "fact")],
+        "procedures": [i for i in digest.get("procedures") or [] if kept(i, "procedure")],
     }
 
 
