@@ -22,7 +22,8 @@ The pair scan cannot name the pair of a turn that commits after it. So each tick
 of the selected turns again, with the cursor on or off.
 
 The cursor cannot see a turn that becomes enrichable again because its memory row or its archive
-row was deleted. The next rescan finds that turn.
+row was deleted, or because the ``retention_hold_turns`` of an extension starts to cover it. The
+next rescan finds that turn.
 """
 
 from __future__ import annotations

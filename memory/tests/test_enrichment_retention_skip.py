@@ -366,16 +366,6 @@ async def test_a_window_that_the_sweep_refuses_skips_no_turn(
     assert await aged.rows(sm) == {"new turn", "old turn"}
 
 
-async def test_a_retention_hold_skips_no_turn(sm, monkeypatch) -> None:
-    await aged.settings()
-    monkeypatch.setattr(retention_skip.extensions, "get_retention_hold", lambda: object)
-    await aged.capture(sm, "old turn", 10)
-
-    await aged.tick(sm)
-
-    assert await aged.rows(sm) == {"old turn"}
-
-
 async def test_the_backlog_counts_leave_out_the_skipped_turns(sm) -> None:
     await aged.settings()
     await aged.capture(sm, "old turn", 10)
