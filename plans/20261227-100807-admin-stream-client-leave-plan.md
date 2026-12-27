@@ -1,6 +1,6 @@
 ## Plan: End the admin stream when the client leaves (ASGI 2.4)
 
-From ASGI spec 2.4, `ClosingStreamingResponse` will listen for the disconnect while it streams. A failed send will end the response without a server error log. The change stays in one module.
+From ASGI spec 2.4, `ClosingStreamingResponse` will listen for the disconnect while it streams. A failed send will end the response without a server error log. The change is in `closing_stream.py`. Revision 1 also changes `archive_export.py`.
 
 **Issue:** https://github.com/pythonlessons/memtrunk/issues/218
 **Worktree:** `.claude/worktrees/admin-stream-client-leave`
