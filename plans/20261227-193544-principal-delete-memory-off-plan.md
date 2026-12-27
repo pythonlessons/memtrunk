@@ -49,3 +49,5 @@ A delete or a prune of the principal mirror will keep a closed row for a user wh
 - The kept row holds the user id. The captured turns already hold it.
 
 **Phase 1 outcome:** APPROVED, 0 revision cycles. The kept row lives in `repositories/principal_tombstone.py`. `session_memory_archive.py` also changed, one read filter. Open: three minor review findings (a PostgreSQL race between a delete and a switch push, no test for a second prune batch, one README sentence). All three get a small fix after the sync.
+
+**Final outcome:** the final review APPROVED. The row lock, a second-batch prune test and two text fixes followed the phase review. `test_principal_delete_memory_off_pg.py` is one more file than planned. Pull request: https://github.com/pythonlessons/memtrunk/pull/294. Follow-ups: issues 295 and 296.
