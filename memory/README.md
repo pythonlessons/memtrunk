@@ -249,6 +249,8 @@ Limits:
   your erase again.
 - The sessions of the host must use the engine that you gave to `use_memory_engine`, or a copy of it
   from `execution_options`. An erase through another engine stores no mark.
+- The engine must give each session its own connection. On one shared connection, a rollback of one
+  session also undoes the work of another.
 - The marks need a connection that reads its own writes. Do not send the reads of memory to a replica
   that lags behind.
 - A session that joins a transaction of your connection keeps its mark rows locked until you commit
@@ -462,8 +464,9 @@ is 5000. Both claims stay latest in these cases:
   finishes then discards its result. [A restated fact](#a-restated-fact) names the work that runs
   again.
 - PostgreSQL can end a session erase or a project delete because of a deadlock. Memory then runs it
-  again, three attempts in all. A host that calls `remove_session_memory` runs its own
-  transaction, so it must run that transaction again itself.
+  again, three attempts in all. A host that calls `remove_session_memory`,
+  `session_memory_delete_by_project` or `capture_inbox_delete_by_project` runs its own transaction,
+  so it must run that whole transaction again itself.
 - The two stages that mine old digests can still store a fact with sources of several sessions. They
   read only digests from before the current writer.
 - An erase does not undo a correction.
@@ -682,6 +685,18 @@ The delete is final.
   the project counts can add up to more than the number of memories.
 - When the read of these turns for a count fails or takes more than about 2 seconds, the count
   shows the stored turns only, and the service logs the type of the error.
+
+To delete the memory rows and the captured turns of a project, a host calls
+`session_memory_delete_by_project` and `capture_inbox_delete_by_project` of `memtrunk_memory.api` in
+one transaction, and then commits it. Call both. After the captured turn delete alone, the memory
+rows of the waiting turns stay and now have the project. So recall of that project, and of its share
+pool, can read them. Each call takes the erase lock of the user and the waiting turns. A host calls
+both before it deletes any turn of the project itself. The claim cannot see a deleted turn. So a
+later turn can still move to an older project, and a second run does not repair it. To delete the
+labels of those memories too, call `capture_inbox_delete_by_project`, then
+`delete_memory_labels_for_project`, then `session_memory_delete_by_project`. A host that deleted
+rows before the first of these calls can get a deadlock on PostgreSQL. It then runs the whole
+transaction again.
 
 **A cut answer splits its chunk.** A model answer that reaches its output limit is cut. The engine
 then splits the chunk in two halves and digests each half. A chunk of one long turn splits the text

@@ -23,7 +23,7 @@ A real install uses a SQLite file, and the engine gives each session its own con
 
 1. The new fixtures `install_engine` and `install_session` give the connection setup of a real install.
 2. Each test that runs a second session beside a waiting recall or hop uses them.
-3. Each erase in these tests is checked. A row must be there before it, and none after it. The two tests of a cancelled erase have no such check, because a cancel does not finish the erase.
+3. Each erase in these tests is checked. A row must be there before it, and none after it. The test of a cancelled erase, with its four cases, has no such check, because a cancel does not finish the erase.
 4. The gate of these tests refuses a shared connection.
 5. A new test forces the order: a read session closes while the erase holds its savepoint.
 6. The helper `link_keys` held a write open while a second session wrote. It now commits after each step.

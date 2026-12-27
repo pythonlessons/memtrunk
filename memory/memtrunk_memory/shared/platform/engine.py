@@ -129,7 +129,9 @@ def _memory_engine_kwargs(url: str) -> dict[str, Any]:
     """``create_async_engine`` kwargs for the memory pool.
 
     ``hide_parameters=True`` keeps a SQLAlchemy ``StatementError`` from echoing bound parameters.
-    Non-Postgres (SQLite/test) uses StaticPool, which rejects pool-sizing kwargs. The per-query
+    Non-Postgres (SQLite) gets no pool settings, so SQLAlchemy picks the pool. An in-memory
+    database gets StaticPool, which holds one shared connection and rejects pool-sizing kwargs. A
+    database file gets a queue pool with its own connections. The per-query
     ``statement_timeout`` is NOT set here via asyncpg ``server_settings``: under PgBouncer
     transaction pooling a per-connection GUC does not reliably apply, so it is issued per
     transaction via ``SET LOCAL`` (see ``_memory_set_local_statement_timeout``).
