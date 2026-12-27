@@ -12,8 +12,12 @@ program. ``content_filters.is_harness_user_turn`` decides which text is one, and
 state that rule. So Python reads each old user turn that the other conditions leave, and it keeps
 the verdict.
 
-The rule skips nothing when it cannot be sure: with a window or a mode that the sweep refuses, with
-a registered retention hold and after a failed read. It also skips nothing inside ``no_sweep``.
+A retention hold (``MemoryExtension.retention_hold``) keeps rows that exist, and the rule reads only
+turns with no row. So the rule runs with a registered hold. An extension whose hold can keep the new
+row of a turn names that turn in ``retention_hold_turns``, and the rule does not skip it.
+
+The rule skips nothing when it cannot be sure: with a window or a mode that the sweep refuses and
+after a failure to build the rule. It also skips nothing inside ``no_sweep``.
 """
 
 from __future__ import annotations
@@ -27,7 +31,7 @@ from datetime import UTC, datetime, timedelta
 from itertools import batched
 from typing import Final
 
-from sqlalchemy import ColumnElement, and_, case, false, func, or_, select
+from sqlalchemy import ColumnElement, and_, case, false, func, or_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import aliased
 
@@ -100,7 +104,7 @@ async def deleted_by_retention(
         return await _condition(sm)
     except Exception as exc:  # noqa: BLE001 - enrichment goes on with no rule
         kind = type(exc).__name__
-        logger.warn(f"[MemoryEnrichment] retention windows unread, no turn skipped: {kind}")
+        logger.warn(f"[MemoryEnrichment] retention rule not built, no turn skipped: {kind}")
         return None
 
 
@@ -113,7 +117,7 @@ async def _condition(sm: async_sessionmaker[AsyncSession]) -> ColumnElement[bool
         return None
     if (mode := server.get("memoryRetentionMode")) is None:
         mode = "active-days"
-    if mode not in ("active-days", "calendar-days") or extensions.get_retention_hold() is not None:
+    if mode not in ("active-days", "calendar-days"):
         return None
     if mode == "calendar-days":
         old: ColumnElement[bool] = MemoryCaptureTurn.ts < access_grace_cutoffs(days)[0]
@@ -129,6 +133,10 @@ async def _condition(sm: async_sessionmaker[AsyncSession]) -> ColumnElement[bool
     if server.get("memoryConsolidationEnabled") is True:
         left = _no_digest_left()
         conditions.append(or_(left, await _client_turns(sm, old, left)))
+    if (held_turns := extensions.get_retention_hold_turns()) is not None:
+        # A NULL keeps the turn. The parentheses of coalesce keep a predicate that starts with NOT
+        # whole, because SQL binds IS before NOT.
+        conditions.append(func.coalesce(held_turns(), true()).is_(False))
     return and_(*conditions)
 
 
