@@ -187,7 +187,7 @@ async def test_release_of_no_row_takes_no_graph_lock(
 
 
 def test_an_erase_takes_at_most_100_000_rows() -> None:
-    # Half of the largest measured size. A larger bound needs a new measurement.
+    # A fifth of the largest measured size. A larger bound needs a new measurement.
     assert session_lineage.MAX_ERASE_ROWS == 100_000
 
 

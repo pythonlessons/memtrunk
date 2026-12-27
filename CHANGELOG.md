@@ -72,6 +72,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The health probe of memory now returns `embedderState`, as the embedder sends it, or `None` when there is none. While the state is `loading`, the embedder alert needs 10 failed checks in a row, or `embedderHealthMinConsecutiveFailures` if that value is higher. Before, a retry of the model load alerted at the knob value. The first load at embedder startup alerts as before, because `/healthz` does not answer until it ends. The probe status does not change.
 - The embedder outage alert now says `A model load still runs.` when the embedder reports `loading`. A long first load gives no answer, so the alert treats it as an outage. See [A long first load](embedder/README.md#a-long-first-load).
 - The comment on the global pytest time limit of the memory package is now correct. It states that a `timeout` marker or `tests/conftest.py` can raise the limit of 120 seconds.
+- The memory README now reports a test erase of 500,000 rows. One session erase still takes at most 100,000 memory rows ([issue 193](https://github.com/pythonlessons/memtrunk/issues/193)).
 
 ### Added
 

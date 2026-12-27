@@ -14,8 +14,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..shared.models import MemoryRelation, SessionMemory
 from .id_sets import id_select, list_pages, naming
 
-# Half of the largest measured size. At 200,000 rows, one statement took up to 4.7 s of the 5 s
-# time limit of PostgreSQL.
+# A fifth of the largest measured size. At 500,000 rows, one PostgreSQL statement took 3.3 s of
+# the 5 s time limit, and 4.7 s in a run with no limit.
 MAX_ERASE_ROWS: Final = 100_000
 
 
