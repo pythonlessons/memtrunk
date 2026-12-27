@@ -19,6 +19,7 @@ import pytest
 from memtrunk_memory.ingestion import agent_report, dedup_sweep, summarizer
 from memtrunk_memory.ingestion import agent_report_facts as report_facts
 from memtrunk_memory.ingestion import subagent_turn_facts as turn_facts
+from memtrunk_memory.ingestion import subagent_turn_windows as turn_windows
 from memtrunk_memory.ingestion.consolidation_throttle import RateLimiter
 from memtrunk_memory.repositories.session_memory import AgentRunKey
 from memtrunk_memory.shared import extensions, knob_store
@@ -250,22 +251,22 @@ async def test_the_cut_of_a_long_turn_leaves_no_part_of_a_secret(sm, monkeypatch
 
 def test_the_scrub_of_a_long_turn_reads_a_bounded_start(monkeypatch) -> None:
     read: list[int] = []
-    real = turn_facts.scrub_for_storage
+    real = turn_windows.scrub_for_storage
     monkeypatch.setattr(
-        turn_facts, "scrub_for_storage", lambda text: read.append(len(text)) or real(text)
+        turn_windows, "scrub_for_storage", lambda text: read.append(len(text)) or real(text)
     )
     content = "The importer reads the bucket. " * 40_000
 
     (turn,) = turn_facts.assistant_text_turns([{"role": "assistant", "content": content}])
 
-    assert read == [turn_facts.MAX_TURN_CHARS + turn_facts._SCRUB_MARGIN]
+    assert read == [turn_facts.MAX_TURN_CHARS + turn_windows._SCRUB_MARGIN]
     assert turn["content"] == content[: turn_facts.MAX_TURN_CHARS]
 
 
 def test_a_secret_at_the_end_of_the_bounded_read_does_not_move_into_the_turn() -> None:
     # Many long secrets shorten the text, so the end of the read moves in front of the cut.
     filler = f"TOKEN={'aB3' * 80} " + "plain words " * 10
-    read = turn_facts.MAX_TURN_CHARS + turn_facts._SCRUB_MARGIN
+    read = turn_facts.MAX_TURN_CHARS + turn_windows._SCRUB_MARGIN
     head = (filler * (read // len(filler)))[: read - 20]
     content = head[: head.rindex(" ") + 1].ljust(read - 10, ".") + " " + AKIA + " tail"
 
