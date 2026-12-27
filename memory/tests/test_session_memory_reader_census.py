@@ -298,22 +298,20 @@ CLASSIFIED: dict[str, dict[str, tuple[str, ...]]] = {
     f"{REPOS}unread_turns.py": {
         "placed_turns": _VECTORS,
         "loose_places": _VECTORS,
+        "digest_turns": _VECTORS,
     },
+    f"{REPOS}turn_history.py": {"turn_history": _VECTORS},
     f"{REPOS}erased_turns.py": {
-        "_history": _VECTORS,
         "_sessions": _VECTORS,
         "_write": ("archive-or-purge", "writes a project or a place on the turns of a delete"),
         "keep_places": ("tier-limited-sweep", "reads the ids of a retention batch"),
         "_store_places": _VECTORS,
         "count_in_inventory": _VECTORS,
     },
-    f"{REPOS}stored_places.py": {
-        "carry_places": _VECTORS,
-        "has_read_row": _VECTORS,
-    },
+    f"{REPOS}stored_places.py": {"carry_places": _VECTORS, "has_read_row": _VECTORS},
     f"{REPOS}retention_skip.py": {
         "_no_digest_left": _VECTORS,
-        "_before_active_days": _VECTORS,
+        "_waiting": _VECTORS,
         "_read_scope_starts": _VECTORS,
     },
     f"{REPOS}parked_turns.py": {
