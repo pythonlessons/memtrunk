@@ -36,12 +36,19 @@ async def consenting_owners(session: AsyncSession, user_ids: Collection[str]) ->
 async def delete_older_than(session: AsyncSession, *, cutoff_iso: str, limit: int) -> int:
     """Delete up to *limit* archive rows archived before *cutoff_iso*; return the rowcount.
 
-    The age counts from ``archivedAt``, not from the age of the memory. Caller commits.
+    The age counts from ``archivedAt``, not from the age of the memory. Before the delete, it
+    stores the place of each waiting turn that a doomed row places (``erased_turns.keep_places``).
+    When a user needs such a place while an erase of that user runs, the rows of that user stay.
+    A failed statement raises, and the caller then commits nothing. Caller commits.
     """
-    doomed = select(SessionMemoryArchive.id).where(SessionMemoryArchive.archivedAt < cutoff_iso)
-    result = await session.execute(
-        delete(SessionMemoryArchive).where(SessionMemoryArchive.id.in_(doomed.limit(limit)))
-    )
+    # Circular import: erased_turns imports erase_guard, which imports session_memory, and that
+    # module imports this one.
+    from .erased_turns import keep_places  # noqa: PLC0415
+
+    clause = SessionMemoryArchive.archivedAt < cutoff_iso
+    ids, clause = await keep_places(session, clause, limit, model=SessionMemoryArchive)
+    statement = delete(SessionMemoryArchive).where(SessionMemoryArchive.id.in_(ids), clause)
+    result = await session.execute(statement)
     return cast(CursorResult[Any], result).rowcount or 0
 
 

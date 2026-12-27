@@ -9,7 +9,12 @@ from sqlalchemy import select
 
 from memtrunk_memory.admin.settings_view import memory_settings_view
 from memtrunk_memory.ingestion import enrichment
-from memtrunk_memory.repositories import capture_inbox, session_memory, session_memory_archive
+from memtrunk_memory.repositories import (
+    capture_inbox,
+    erased_turns,
+    session_memory,
+    session_memory_archive,
+)
 from memtrunk_memory.shared import extensions, knob_store, settings_store
 from memtrunk_memory.shared.extensions import MemoryExtension
 from memtrunk_memory.shared.knob_defaults import MEMORY_KNOB_DEFAULTS
@@ -212,6 +217,23 @@ async def test_a_failing_archive_purge_does_not_skip_the_live_sweep_and_still_fa
         await enrichment.run_memory_sweep(get_memory_sessionmaker())
 
     assert await _live() == {"new"}
+
+
+async def test_a_failed_read_of_a_place_deletes_no_archived_turn(
+    db_engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _configure("calendar-days", **{DAYS: 30})
+    await _seed_archive(40, 1)
+
+    async def broken(*_args: Any) -> set[str]:
+        raise ZeroDivisionError
+
+    monkeypatch.setattr(erased_turns, "_store_places", broken)
+
+    with pytest.raises(ZeroDivisionError):
+        await enrichment.run_memory_sweep(get_memory_sessionmaker())
+
+    assert await _archived_ids() == [1]
 
 
 async def test_a_failing_capture_sweep_skips_no_other_sweep_and_still_fails_the_tick(
