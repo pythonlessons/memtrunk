@@ -38,4 +38,5 @@ This plan changes test code only. It makes one test fail when `run_hop` drops th
 
 **Phase outcomes**
 - Phase 1: APPROVED by the phase review. The changed files are the two test files and `CHANGELOG.md`.
-- The review found one MINOR gap. A read error in the flush hook did not fail the test. A follow-up edit counts the hook calls.
+- The review found one MINOR gap. A read error in the first flush did not fail the test. A follow-up edit counts the hook calls.
+- The final review found that the loop could write the rest before `stop_flush`. A follow-up edit waits until the loop starts its long wait.
