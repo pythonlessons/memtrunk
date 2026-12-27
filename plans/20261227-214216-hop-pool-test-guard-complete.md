@@ -12,8 +12,7 @@ Two memory tests now guard what their names claim. No production code changed.
 - `memory/tests/test_switch_and_own_rows.py`
 - `memory/tests/test_recall_totals_persistence.py`
 - `CHANGELOG.md`
-- `plans/20261227-214216-hop-pool-test-guard-plan.md`
-- `plans/20261227-214216-hop-pool-test-guard-complete.md`
+- The plan file and this report
 
 **Findings of the group issue**
 - Body finding, the hop over a pool: done. The hop now shows no row of the project of the pool.
