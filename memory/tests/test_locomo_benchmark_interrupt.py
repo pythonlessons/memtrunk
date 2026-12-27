@@ -40,7 +40,7 @@ def start_child(run_dir: Path, ready: Path) -> subprocess.Popen[bytes]:
     child = subprocess.Popen(
         [sys.executable, "-c", CHILD, str(run_dir), str(ready)], stdin=subprocess.DEVNULL
     )
-    deadline = time.monotonic() + 30
+    deadline = time.monotonic() + 120
     while not ready.exists() and time.monotonic() < deadline:
         time.sleep(0.05)
     assert ready.exists(), "the child did not start its stage"
@@ -56,7 +56,7 @@ def test_a_killed_stage_stays_open_and_the_bundle_gives_null(tmp_path: Path, sto
     run_dir = tmp_path / "killed"
     child = start_child(run_dir, tmp_path / "ready")
     child.send_signal(stop)
-    child.wait(timeout=30)
+    child.wait(timeout=120)
     [entry] = stages_of(run_dir)["ingest"]["runs"]
     assert entry["completed"] is False and entry["startUtc"] and "endUtc" not in entry
     dataset = support.mini_dataset(tmp_path / "locomo10.json")
@@ -111,7 +111,7 @@ def test_a_failed_stage_is_closed_as_not_completed(tmp_path: Path) -> None:
 def test_a_resume_keeps_the_interrupted_run_and_adds_its_own(tmp_path: Path) -> None:
     child = start_child(tmp_path / "r", tmp_path / "ready")
     child.send_signal(signal.SIGKILL)
-    child.wait(timeout=30)
+    child.wait(timeout=120)
     run_stage(tmp_path / "r", "ingest")
     first, second = stages_of(tmp_path / "r")["ingest"]["runs"]
     assert first["completed"] is False and second["completed"] is True

@@ -2,21 +2,18 @@
 
 from __future__ import annotations
 
-import time
-
 import pytest
 
 from memtrunk_memory.ingestion.summarizer import _xml_blocks
+from tests._cpu_ratio import cpu_seconds
 
 
 @pytest.mark.parametrize("unit", ["<fact>", '<fact a="x">'])
 def test_a_large_text_of_unclosed_opening_tags_parses_in_linear_time(unit):
     text = unit * (100_000 // len(unit))
-    started = time.perf_counter()
-    blocks = _xml_blocks(text, "fact")
-    elapsed = time.perf_counter() - started
-    assert blocks == []
-    assert elapsed < 1.0
+    results: list[object] = []
+    assert cpu_seconds(lambda: results.append(_xml_blocks(text, "fact"))) < 1.0
+    assert results == [[]]
 
 
 @pytest.mark.parametrize(

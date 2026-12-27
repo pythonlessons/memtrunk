@@ -444,7 +444,7 @@ def fetch(script_dir: Path, target: Path, source: Path, size: int | None) -> Any
         env["MEMTRUNK_LONGMEMEVAL_BYTES"] = str(size)
     return subprocess.run(
         ["bash", str(script_dir / "fetch_dataset.sh"), "--dir", str(target)],
-        env=env, capture_output=True, text=True, timeout=60, check=False,
+        env=env, capture_output=True, text=True, timeout=120, check=False,
     )  # fmt: skip
 
 

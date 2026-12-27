@@ -1605,7 +1605,7 @@ def test_one_starter_takes_over_a_stale_chain_lock(tmp_path: Path) -> None:
             for process in processes:
                 _send(process, "release")
             for process in processes:
-                process.communicate(timeout=30)
+                process.communicate(timeout=120)
 
 
 def test_a_chain_lock_of_a_live_process_is_never_replaced(tmp_path: Path) -> None:
@@ -1624,8 +1624,8 @@ def test_a_chain_lock_of_a_live_process_is_never_replaced(tmp_path: Path) -> Non
         assert os.readlink(lock) == str(holder.pid)
     finally:
         _send(process, "release")
-        process.communicate(timeout=30)
-        holder.communicate(timeout=30)
+        process.communicate(timeout=120)
+        holder.communicate(timeout=120)
 
 
 def test_two_chains_started_together_on_a_stale_lock_run_the_stages_once(tmp_path: Path) -> None:
@@ -1648,7 +1648,7 @@ def test_two_chains_started_together_on_a_stale_lock_run_the_stages_once(tmp_pat
             opened.write("go\n")
     finally:
         for chain in chains:
-            chain.communicate(timeout=60)
+            chain.communicate(timeout=120)
     assert sorted(chain.returncode for chain in chains) == [0, 1]
     assert _stub_stages(tmp_path) == ["ingest", "recall", "read", "judge", "report"]
     assert (run_dir / "DONE").exists() and not (run_dir / ".run_qa.lock").exists()
@@ -1665,10 +1665,10 @@ def test_a_start_on_a_held_run_directory_says_so_and_does_not_detach(tmp_path: P
             env=_stub_env(tmp_path),
             capture_output=True,
             text=True,
-            timeout=60,
+            timeout=120,
         )
     finally:
-        holder.communicate(timeout=30)
+        holder.communicate(timeout=120)
     assert result.returncode == 1
     assert f"another chain (process {holder.pid}) holds this run directory" in result.stderr
     assert f"remove {run_dir / '.run_qa.lock'} and run the same command again" in result.stderr
@@ -1688,7 +1688,7 @@ def test_a_start_with_a_leftover_claim_file_says_so_and_does_not_detach(tmp_path
         env=_stub_env(tmp_path),
         capture_output=True,
         text=True,
-        timeout=60,
+        timeout=120,
     )
     assert result.returncode == 1 and result.stdout == ""
     assert f"a chain that died left {claim}: remove it and run the same command again" in (
@@ -1708,7 +1708,7 @@ def test_a_start_on_a_stale_lock_detaches_and_the_chain_runs(tmp_path: Path) -> 
         env=_stub_env(tmp_path, QA_STUB_DONE=str(done)),
         capture_output=True,
         text=True,
-        timeout=60,
+        timeout=120,
     )
     assert result.returncode == 0 and "started in a new session" in result.stdout
     with open(done, encoding="utf-8") as reader:

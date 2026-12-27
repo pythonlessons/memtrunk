@@ -130,14 +130,20 @@ class TestLaneCapturedSince:
         assert await _lane(_CUTOFF) == [2]
 
 
+def _assert_seconds_back(cutoff: str, seconds: float, since: datetime) -> None:
+    """*cutoff* is *seconds* before an instant from *since* to now, without the part of a second."""
+    moment = datetime.strptime(cutoff, "%Y-%m-%dT%H:%M:%S.000Z").replace(tzinfo=UTC)
+    back = timedelta(seconds=seconds)
+    assert since - back - timedelta(seconds=1) < moment <= datetime.now(UTC) - back
+
+
 def test_the_cutoff_helper_formats_like_the_ts_column():
+    since = datetime.now(UTC)
+
     cutoff = enrichment._iso_seconds_ago(3600)
 
     assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.000Z", cutoff)
-    age = datetime.now(UTC) - datetime.strptime(cutoff, "%Y-%m-%dT%H:%M:%S.000Z").replace(
-        tzinfo=UTC
-    )
-    assert abs(age.total_seconds() - 3600) < 5
+    _assert_seconds_back(cutoff, 3600, since)
 
 
 @pytest.mark.usefixtures("db_engine")
@@ -174,14 +180,12 @@ class TestTickCutoff:
             return await real(*args, **kwargs)
 
         monkeypatch.setattr(session_memory, "get_unenriched_for_sessions", spy)
+        since = datetime.now(UTC)
 
         await enrichment._select_batch_rows(get_memory_sessionmaker(), batch=10)
 
         (cutoff,) = seen
-        age = datetime.now(UTC) - datetime.strptime(cutoff, "%Y-%m-%dT%H:%M:%S.000Z").replace(
-            tzinfo=UTC
-        )
-        assert abs(age.total_seconds() - enrichment._LANE_ROW_LOOKBACK_SEC) < 5
+        _assert_seconds_back(cutoff, enrichment._LANE_ROW_LOOKBACK_SEC, since)
 
     async def test_the_backlog_leg_gets_no_cutoff(self, monkeypatch: pytest.MonkeyPatch):
         seen: list[dict[str, Any]] = []

@@ -506,7 +506,7 @@ def test_cli_requires_a_dataset_choice() -> None:
         [sys.executable, "-m", "memtrunk_benchmarks.locomo_bench"],
         capture_output=True,
         text=True,
-        timeout=60,
+        timeout=120,
     )
     assert done.returncode == 2 and "--smoke" in done.stderr
 

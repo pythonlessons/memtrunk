@@ -137,7 +137,9 @@ def _fake_sm(session: _LegSession):
 
 
 @pytest.fixture(autouse=True)
-def _reset_leg_timeout_log():
+def _reset_leg_timeout_log(monkeypatch):
+    # One log window for all time, so no window boundary falls between two calls of a test.
+    monkeypatch.setattr(sm_repo, "_LEG_TIMEOUT_LOG_WINDOW_SECONDS", 10**12)
     sm_repo._last_leg_timeout_log_bucket.clear()
     yield
     sm_repo._last_leg_timeout_log_bucket.clear()

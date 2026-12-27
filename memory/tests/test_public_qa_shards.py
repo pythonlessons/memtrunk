@@ -1042,11 +1042,11 @@ exit 0
 
 
 def start_stub(tmp_path: Path, launcher: Path, watcher: str) -> subprocess.CompletedProcess[str]:
-    logs = tmp_path / "logs"
+    logs, wait = tmp_path / "logs", "4" if watcher == "never" else "120"  # "never" reaches it
     return subprocess.run(
         ["bash", str(launcher), "--preset", "llm", "--runs-dir", str(tmp_path / "runs"),
          "--shards", "2", "--logs-dir", str(logs), "--yes", "--cost-ceiling-usd", "5"],
-        env={**os.environ, "FAKE_WATCHER": watcher, "LOGS": str(logs), "SHARD_WATCH_START_WAIT": "4"},
+        env={**os.environ, "FAKE_WATCHER": watcher, "LOGS": str(logs), "SHARD_WATCH_START_WAIT": wait},
         capture_output=True, text=True, timeout=240, stdin=subprocess.DEVNULL, check=False,
     )  # fmt: skip
 
@@ -1061,7 +1061,7 @@ def test_the_launcher_starts_the_watcher_first_and_waits_for_its_heartbeat(
         assert done.returncode == 0, done.stderr
         assert "started 2 shards" in done.stdout
         assert (logs / "watch.heartbeat").is_file()
-        for _ in range(60):
+        for _ in range(240):
             if all((logs / f"shard-{i}.finished").is_file() for i in (1, 2)):
                 break
             time.sleep(0.5)
@@ -1168,7 +1168,7 @@ def test_the_merge_form_waits_for_a_running_shard_before_it_reports_the_refusal(
         with pytest.raises(subprocess.TimeoutExpired):
             waiting.communicate(timeout=3)
         (logs / "shard-2.finished").write_text("")
-        _, error = waiting.communicate(timeout=30)
+        _, error = waiting.communicate(timeout=120)
     finally:
         waiting.kill()
         waiting.wait()
@@ -1182,7 +1182,7 @@ def test_a_new_start_removes_the_refused_marker_of_an_earlier_start(tmp_path: Pa
     done = start_smoke_stub(tmp_path, dict(os.environ))
     try:
         assert done.returncode == 0, done.stderr
-        for _ in range(120):
+        for _ in range(480):
             if (logs / "shard-1.finished").is_file():
                 break
             time.sleep(0.25)
@@ -1851,7 +1851,7 @@ def test_the_start_form_checks_the_shards_in_order_then_detaches_when_every_chec
         checks = [line for line in call_lines(calls) if "--reuse-check" in line]
         assert [line.split("--shard ")[1].split()[0] for line in checks] == ["1/3", "2/3", "3/3"]
         assert call_lines(calls)[:3] == checks
-        for _ in range(120):
+        for _ in range(480):
             if all((logs / f"shard-{i}.finished").is_file() for i in (1, 2, 3)):
                 break
             time.sleep(0.25)

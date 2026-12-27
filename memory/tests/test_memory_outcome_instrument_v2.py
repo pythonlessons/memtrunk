@@ -716,10 +716,10 @@ class TestMaturation:
         assert await _signals() == [] and await _labels() == {}
 
     def test_the_ceiling_is_exactly_the_walk_window_behind_now(self) -> None:
+        earliest = datetime.now(UTC) - timedelta(seconds=900, milliseconds=1)
         ceiling = worker._parse_iso(worker._maturation_ceiling())
         assert ceiling is not None
-        behind = (datetime.now(UTC) - ceiling).total_seconds()
-        assert 899 < behind < 905
+        assert earliest < ceiling <= datetime.now(UTC) - timedelta(seconds=900)
 
     async def test_the_quarantine_of_a_v2_event_records_unprocessable(self, db_engine) -> None:
         event = _event()
