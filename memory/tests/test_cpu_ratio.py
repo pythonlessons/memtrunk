@@ -1,6 +1,6 @@
 """The rule of the CPU time check, tested with fixed times.
 
-No test here reads a real clock, so the load of the host changes no result."""
+No result here depends on a clock, so the load of the host changes no result."""
 
 from __future__ import annotations
 
@@ -354,5 +354,17 @@ def test_cpu_seconds_runs_the_call_with_the_collector_off_and_restores_it(enable
         (gc.enable if enabled else gc.disable)()
         cpu_ratio.cpu_seconds(lambda: seen.append(gc.isenabled()))
         assert seen == [False] and gc.isenabled() is enabled
+    finally:
+        (gc.enable if before else gc.disable)()
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_cpu_seconds_restores_the_collector_when_the_call_raises(enabled: bool) -> None:
+    before = gc.isenabled()
+    try:
+        (gc.enable if enabled else gc.disable)()
+        with pytest.raises(ZeroDivisionError):
+            cpu_ratio.cpu_seconds(lambda: 1 / 0)
+        assert gc.isenabled() is enabled
     finally:
         (gc.enable if before else gc.disable)()

@@ -875,12 +875,11 @@ async def test_the_spend_share_holds_while_the_worker_buffers_its_charges(db_eng
     assert len(buckets) == 2
 
 
-async def test_a_buffered_charge_of_the_day_counts_against_the_cap_of_a_run(db_engine_concurrent):
+async def test_a_buffered_charge_of_the_day_counts_against_a_cap(db_engine_concurrent, pinned_day):
     """A charge that this process holds in memory already counts, so the cap sees it."""
     digest_spend.start_buffering(get_memory_sessionmaker())
-    day = platform_clock.now_iso()[:10]
     await digest_spend.add_daily_cost(
-        get_memory_sessionmaker(), user_id=USER, bucket_day=day, cost_usd=0.95
+        get_memory_sessionmaker(), user_id=USER, bucket_day=pinned_day, cost_usd=0.95
     )
     assert await _all(DigestSpendDaily) == []
     _set_knobs(spend=40)

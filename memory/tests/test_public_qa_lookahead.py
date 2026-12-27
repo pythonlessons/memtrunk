@@ -8,7 +8,6 @@ summarizer. No test reads a clock: the assertions compare logs, rows and manifes
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 from pathlib import Path
 from typing import Any
@@ -171,8 +170,9 @@ async def _arm(
     overlap: bool = False,
 ) -> tuple[dict[str, list[dict[str, Any]]], Recorder, Trace]:
     """Ingest the case with a driver width and a stored knob. *overlap* holds each digest call
-    until a second call was in flight one time. The limit of that wait is never reached by a
-    passing run."""
+    until a second call was in flight one time. A passing run never reaches the limit of that
+    wait. One expired wait releases the later calls, so a run with no overlap fails on its
+    assert and not on the limit of the test."""
     trace, case, second = Trace(), _case(), asyncio.Event()
     for name, value in (
         ("MEMORY_EMBEDDING_PROVIDER", "none"),
@@ -184,8 +184,10 @@ async def _arm(
     async def hold(n: int) -> None:
         if trace.in_flight >= 2:
             second.set()
-        with contextlib.suppress(TimeoutError):
+        try:
             await asyncio.wait_for(second.wait(), 120)
+        except TimeoutError:
+            second.set()
 
     async with _store(path, monkeypatch):
         await set_memory_settings(

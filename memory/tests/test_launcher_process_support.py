@@ -14,6 +14,9 @@ import pytest
 
 from tests import launcher_process_support as processes
 
+# The hang guard waits of this module are 120 s, so the limit of a test must be longer.
+pytestmark = pytest.mark.timeout(300)
+
 
 @contextmanager
 def sleeper(
