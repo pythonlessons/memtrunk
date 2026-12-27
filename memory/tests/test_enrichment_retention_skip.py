@@ -387,6 +387,7 @@ async def test_a_sweep_during_the_read_of_the_active_days_keeps_the_rule(sm, mon
     await aged.capture(sm, "new turn", 0)
     await aged.capture(sm, "other new turn", 0, user="other-user")
     await aged.tick(sm)
+    retention_skip.forget()  # A midnight before the tick caches the scopes with no rows.
     await aged.capture(sm, "old turn", 10)
     await retention_skip.deleted_by_retention(sm)
     await aged.capture(sm, "other old turn", 10, user="other-user")

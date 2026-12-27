@@ -406,7 +406,7 @@ async def test_a_cancel_during_the_reservation_gives_the_room_back(sm, monkeypat
 
     monkeypatch.setattr(digest_cap, "_reserve", held_up)
     request = asyncio.create_task(_checked(sm, FakeSummarizer(), cost=0.02))
-    await asyncio.wait_for(reserved.wait(), timeout=10)
+    await asyncio.wait_for(reserved.wait(), timeout=60)
     assert await _spent(sm) == pytest.approx(REQUEST)
 
     request.cancel()

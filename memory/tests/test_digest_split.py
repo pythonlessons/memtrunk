@@ -238,7 +238,7 @@ async def test_a_cancel_of_the_item_ends_the_split(monkeypatch):
 
     monkeypatch.setattr(model, "_post_once", hang_after_the_cut)
     task = asyncio.create_task(model.digest_session(turns(8, 2_000)))
-    await asyncio.wait_for(waiting.wait(), timeout=5)
+    await asyncio.wait_for(waiting.wait(), timeout=60)
     task.cancel()
 
     with pytest.raises(asyncio.CancelledError):

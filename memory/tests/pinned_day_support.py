@@ -24,8 +24,11 @@ from memtrunk_memory.shared.platform import clock
 PINNED_DAY_MODULES = frozenset({
     "test_adjudicator_charge_cancel.py",
     "test_cancelled_discard_charge.py",
+    "test_claim_owner.py",
     "test_consolidation_lookahead.py",
     "test_consolidation_statement_timeout_pg.py",
+    "test_digest_split_cap.py",
+    "test_digest_split_cap_wait.py",
     "test_digest_summarizer_tail.py",
     "test_erase_during_model_call.py",
     "test_failed_digest_spend.py",
@@ -44,6 +47,10 @@ PINNED_DAY_MODULES = frozenset({
     "test_public_qa_consolidation.py",
 })  # fmt: skip
 
+# These files of the list above also compare the stamps of the digest queue with the day. For them
+# the queue reads the pinned clock too.
+PINNED_QUEUE_MODULES = frozenset({"test_digest_split_cap.py", "test_digest_split_cap_wait.py"})
+
 # Each of these modules reads the day from its own ``datetime`` name.
 _DATETIME_READERS = (
     "memtrunk_memory.hooks_cli",
@@ -51,6 +58,7 @@ _DATETIME_READERS = (
     "memtrunk_memory.ingestion.adjudicator",
     "memtrunk_memory.ingestion.consolidation",
     "memtrunk_memory.ingestion.dedup_sweep",
+    "memtrunk_memory.ingestion.digest_charge",
     "memtrunk_memory.ingestion.mining_spend",
     "memtrunk_memory.ingestion.summarizer_resolution",
     "memtrunk_memory.repositories.recall_stat",
@@ -59,6 +67,20 @@ _DATETIME_READERS = (
     "tests.test_failed_digest_spend",
     "tests.test_mining_spend",
 )
+
+
+def _pin_the_queue(monkeypatch: pytest.MonkeyPatch, test_module, day_clock) -> None:
+    """Give the digest queue and the test module the stamps of *day_clock*."""
+
+    def stamp(seconds: float = 0) -> str:
+        moment = day_clock.now(UTC) + timedelta(seconds=seconds)
+        return f"{moment:%Y-%m-%dT%H:%M:%S}.{moment.microsecond // 1000:03d}Z"
+
+    jobs = importlib.import_module("memtrunk_memory.repositories.consolidation_jobs")
+    consolidation = importlib.import_module("memtrunk_memory.ingestion.consolidation")
+    monkeypatch.setattr(jobs, "clock", SimpleNamespace(now_iso=stamp, iso_after_seconds=stamp))
+    monkeypatch.setattr(consolidation, "now_iso", stamp)
+    monkeypatch.setattr(test_module, "now_iso", stamp)
 
 
 @pytest.fixture
@@ -86,6 +108,8 @@ def pinned_day(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) 
         monkeypatch.setattr(importlib.import_module(name), "datetime", DayClock)
     if getattr(request.module, "datetime", None) is datetime:
         monkeypatch.setattr(request.module, "datetime", DayClock)
+    if request.path.name in PINNED_QUEUE_MODULES:
+        _pin_the_queue(monkeypatch, request.module, DayClock)
     # The attempt fence and the launcher do not read ``datetime`` for their day.
     fence_clock = SimpleNamespace(
         now_iso=now_iso, iso_after_seconds=lambda s: clock.iso_after_seconds(s)
