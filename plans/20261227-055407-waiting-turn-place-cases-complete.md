@@ -9,6 +9,11 @@ A waiting turn with no project now keeps its place in two more retention cases. 
 **Phases Completed:** 1 of 1
 1. Phase 1: Fix the place loss cases and remove the clock from the count tests. The phase review approved it after one revision cycle. The final whole-task review approved the final tree.
 
+**CI fault after the first push**
+- Job `memory (py3.12)` gave a teardown error in `tests/test_public_qa_shards.py`. The new shared fixture had asked for `monkeypatch`, so each test patch stayed active during other teardowns.
+- Commit `4599aad` gives the fixture its own patch context. The final reviewer approved the tree at that commit.
+- The test counts below belong to the tree before that commit. For the fix, seven test files gave 265 passed, 1 skipped, exit 0. CI runs the full suite on the new head.
+
 **Result for each case**
 
 | Case | Result |
