@@ -47,3 +47,7 @@
 **Risks/Followups**
 - A worker thread shares the GIL. One long regex call on a large text can still stall the loop. Phase 2 measures it.
 - The file size rule asks for a pure move in a separate PR. This run has one PR, so the move is a separate commit.
+
+**Phase outcomes**
+- Phase 1: APPROVED. Commit `427e0a6`. `summarizer.py` went from 1919 to 1780 lines. `effective_summary_max_chars` moved too, to avoid an import cycle. Then the branch merged `origin/develop` (PR 277).
+- Phase 2: APPROVED. The computation of both methods runs in `asyncio.to_thread`. The summary budget is read on the loop, because the knob memo is not thread safe. Open: one long regex call on a very large turn can still hold the loop.
