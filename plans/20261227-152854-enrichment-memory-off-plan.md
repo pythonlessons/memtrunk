@@ -65,7 +65,8 @@ The enrichment worker will leave out the rows of a user whose memory is off. The
 **Phase 1 outcome**
 - Verdict: APPROVED by the phase review.
 - The work also changed `memory/memtrunk_memory/repositories/stats.py` and `memory/memtrunk_memory/ingestion/enrichment_backlog_cache.py`. The backlog counts now agree with the selections.
-- Open: `quarantined` and `maxAttempts` in `embed_backlog` still count the rows of off users. This gets a small fix before the final review.
+- `quarantined` and `maxAttempts` in `embed_backlog` counted the rows of off users after the phase review. Commit `b0a2084` fixed that.
+- The final whole-task review: APPROVED.
 
 **Risks/Followups**
 - A delete of the principal row of an off user releases the waiting turns (`memory/memtrunk_memory/repositories/principals.py:171`).
