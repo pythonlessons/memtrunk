@@ -984,9 +984,10 @@ that id can be enriched, so the search of the backlog starts above it.
   that fails leaves no record, so restart the service after it.
 - It also searches again after a change of `memoryRetentionDays`, `memoryRetentionMode` or
   `memoryConsolidationEnabled`.
-- A turn can become enrichable again because its memory row or its archive row was deleted. The
-  worker does not see this until the next search of the whole inbox. The retention of captured
-  turns can delete the turn before that.
+- A turn can become enrichable again because its memory row or its archive row was deleted, or
+  because `retention_hold_turns` of an extension starts to cover it. The worker does not see this
+  until the next search of the whole inbox. The retention of captured turns can delete the turn
+  before that.
 
 **Enrichment does not make a deleted row again.** A captured turn can outlive its memory row,
 because `memoryCaptureRetentionDays` is a window of its own. So the worker skips a turn with no
@@ -1007,11 +1008,19 @@ project, a digest of any project of the session counts. A late turn that is olde
 counts as covered, also when no digest read it.
 
 The worker never skips an imported turn or a turn of a role other than user and assistant. It skips
-no turn with a registered retention hold, with a window or a mode that the sweep refuses, or after a
-failed read of the windows. A window that reaches back before 1970, such as the default, skips no
-turn and runs no statement. It keeps the active days for up to 10 minutes, and each sweep drops them.
-The local engine runs no retention sweep, so it skips no turn. A longer window makes a skipped turn
-enrichable again.
+no turn with a window or a mode that the sweep refuses, or after a failure to read the windows or to
+build the rule. A window that reaches back before 1970, such as the default, skips no turn and runs
+no statement. It keeps the active days for up to 10 minutes, and each sweep drops them. The local
+engine runs no retention sweep, so it skips no turn. A longer window makes a skipped turn enrichable
+again.
+
+An extension can register a retention hold (`MemoryExtension.retention_hold`), which keeps memory
+rows out of the sweep. The worker reads only turns with no memory row, so it also skips old turns
+while a hold is registered. A hold can also keep a row that does not exist yet, such as each row of
+one user. Such an extension must also set `retention_hold_turns`. It returns a predicate over
+`MemoryCaptureTurn`, and the worker skips no turn for which the predicate is true or NULL. Only the
+field of the extension whose hold applies counts. A subquery over `SessionMemory` in that predicate
+needs an alias. Without it, enrichment selects no turn at all.
 
 ### Subagent turn facts
 

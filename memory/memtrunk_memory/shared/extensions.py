@@ -253,6 +253,16 @@ class MemoryExtension:
     # delete removes a held row too. Only the hold of the first registered add-on applies. The
     # sweep ignores the hold of a second add-on without a warning.
     retention_hold: Callable[[], ColumnElement[bool]] | None = None
+    # Returns a predicate over MemoryCaptureTurn that is true for a turn whose new memory row
+    # ``retention_hold`` would keep. Enrichment skips an old turn with no row when the sweep would
+    # delete the new row again. It does not skip a turn for which this predicate is true or NULL.
+    # None says that the hold keeps only rows that exist. Set the field when the hold can keep a row
+    # that does not exist yet, such as each row of one user, or a row by a column that is NULL in a
+    # new row. Only the field of the extension whose ``retention_hold`` applies counts. In a
+    # subquery over SessionMemory use an alias, because the backlog query joins that table. Without
+    # an alias that query raises, and enrichment selects no turn at all. A backlog cursor finds a
+    # turn that the predicate starts to cover at its next full search.
+    retention_hold_turns: Callable[[], ColumnElement[bool]] | None = None
     # Receives the rows that the in-block drop removed from one delivery, after the injection
     # event commits. It runs off the request path and best-effort: core logs an exception from it
     # and goes on. Core calls it only when at least one row was dropped. Core sets no timeout, so
@@ -386,6 +396,11 @@ def erasure_provider() -> ErasureProvider:
 
 def get_retention_hold() -> Callable[[], ColumnElement[bool]] | None:
     return _first(e.retention_hold for e in _active())
+
+
+def get_retention_hold_turns() -> Callable[[], ColumnElement[bool]] | None:
+    """The ``retention_hold_turns`` of the extension whose ``retention_hold`` applies."""
+    return next((e.retention_hold_turns for e in _active() if e.retention_hold is not None), None)
 
 
 def get_inblock_dropped() -> Callable[[InblockDropEvidence], Awaitable[None]] | None:
