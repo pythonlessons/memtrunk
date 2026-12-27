@@ -1075,8 +1075,9 @@ async def _digest_and_store(
 
     *synthesis_candidates* (non-None only on an IDLE reconciliation pass with
     ``memorySynthesisEnabled`` on) adds ONE reduce call when the session then has 2 or more
-    digests. The call runs after the digest call and before the transaction. A failed
-    ``_synthesize`` call leaves the windows standing, as without synthesis, and keeps the digest.
+    digests. The call reads the earlier digests and this one. It runs after the digest call and
+    before the transaction. A failed ``_synthesize`` call leaves the windows standing, as without
+    synthesis, and keeps the digest.
 
     *remainder* and *failed_next* go to ``consolidation_jobs.complete``, in the same transaction.
 
@@ -1851,8 +1852,8 @@ async def _process_claimed_job(
                         else:
                             capped = True
             except (MemoryGateDiscard, SourceErasedError, ClaimLost) as exc:
-                other = "claim_lost" if isinstance(exc, ClaimLost) else "consent_discard"
-                _count_early("source_erased" if isinstance(exc, SourceErasedError) else other)
+                drop_reasons = {ClaimLost: "claim_lost", SourceErasedError: "source_erased"}
+                _count_early(drop_reasons.get(type(exc), "consent_discard"))
                 discarded = exc
             except TimeoutError as exc:
                 if stall_cm.expired():
