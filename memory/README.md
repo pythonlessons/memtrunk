@@ -944,8 +944,8 @@ refuses the write. It then embeds nothing and stores nothing.
 - With auth off, the service does not read this state, so it refuses no write for it.
 - When the read fails, the write fails. The service then embeds nothing and stores nothing.
 - The service reads the state once. A switch that goes off after that read does not stop the write.
-- `memory_remember` returns a tool error. `POST /v1/ingest` and `POST /v1/admin/ingest` answer with
-  status 400.
+- For a refusal, `memory_remember` returns a tool error. `POST /v1/ingest` and
+  `POST /v1/admin/ingest` answer with status 400.
 
 A direct capture, with `remember` false, does not use this check.
 

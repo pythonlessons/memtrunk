@@ -184,7 +184,7 @@ CLASSIFIED: dict[str, dict[str, tuple]] = {
     },
     f"{INGEST}dedup_sweep.py": {"run_dedup_sweep": _SCOPE},
     f"{INGEST}digest_split.py": {"_Chunk.send": _CLIENT},
-    f"{INGEST}direct_ingest.py": {"_remember": _LIVE},
+    f"{INGEST}direct_ingest.py": {"_remember": _reads("_check_memory_on")},
     f"{INGEST}enrichment.py": {
         "enrich_batch": _SCOPE,
         "_reembed_rows_individually": _SCOPE,
