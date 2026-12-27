@@ -218,7 +218,7 @@ async def prune_orphans(
     how many principals and orgs were removed. A resync's sweep: a mirror row has no live
     gateway row to be re-derived from, so only a full inventory can say it is orphaned. Also
     erases the recall-query text and the provider-owned rows of every such user, mirrored or not.
-    Adds each such user to *removed_users*."""
+    Adds each such user to *removed_users*. An off user keeps a closed row."""
     live_users, live_orgs = set(user_ids), set(org_ids)
     stored_users = set(await session.scalars(select(MemoryPrincipal.userId).where(LIVE)))
     stale_projects = set(await session.scalars(select(MemoryPrincipalProject.userId).distinct()))
