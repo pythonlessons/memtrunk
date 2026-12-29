@@ -301,6 +301,73 @@ async def test_a_push_of_a_closed_user_makes_the_kept_row_live():
         assert await principals.get_principal(session, "back") is not None
 
 
+@pytest.mark.parametrize("how", ["delete", "prune"])
+@pytest.mark.parametrize("registration", ["same", "changed", "missing"])
+async def test_a_project_opt_out_holds_turns_until_a_new_snapshot(embedders, how, registration):
+    blocked = ProjectStateSnapshot(_PROJECT, False, True, True, False, False)
+    other = ProjectStateSnapshot("/other", True, False, True, False, False)
+    await _push("back", projects=(other, blocked), links={_PROJECT: "git:example/repo"})
+    await _push("allowed", projects=(other,))
+    await _hold("back", "allowed")
+    sm = get_memory_sessionmaker()
+    if how == "delete":
+        await _delete("back")
+        await _delete("allowed")
+    else:
+        assert await _prune() == (2, {"back", "allowed"})
+
+    assert await enrichment.enrich_batch(sm) == 1
+    assert [texts for _, texts in embedders.requests] == [["turn of allowed"]]
+    kept = await _rows()
+    assert list(kept) == ["back"]
+    row = kept["back"]
+    assert row["role"] == _MARK
+    assert row["links"] == row["memorySelf"] == row["memoryGrants"] == {}
+    assert await _stored(MemoryPrincipalProject) == 0
+    assert await _stored(MemoryCaptureTurn) == 2
+    await _delete("back")
+    assert await _prune() == (0, set())
+    assert await _rows() == kept
+
+    embedders.requests.clear()
+    if registration == "same":
+        await _push("back", projects=(blocked,))
+        assert await enrichment.enrich_batch(sm) == 0
+        assert embedders.requests == []
+        assert await _stored(MemoryCaptureTurn) == 2
+    if registration == "changed":
+        enabled = ProjectStateSnapshot(_PROJECT, True, False, True, False, False)
+        await _push("back", projects=(enabled,))
+    else:
+        await _push("back")
+    assert await enrichment.enrich_batch(sm) == 1
+    assert [texts for _, texts in embedders.requests] == [["turn of back"]]
+    assert (await _rows())["back"]["links"] == {}
+
+
+@pytest.mark.parametrize("how", ["delete", "prune"])
+async def test_project_rows_alone_can_hold_waiting_turns(embedders, how):
+    sm = get_memory_sessionmaker()
+    async with sm() as session, session.begin():
+        for owner in ("first", "last"):
+            session.add(MemoryPrincipalProject(userId=owner, project=_PROJECT, injectDisabled=True))
+    await _hold("first", "last", "allowed")
+    if how == "delete":
+        await _delete("first")
+        await _delete("last")
+    else:
+        assert await _prune() == (0, {"first", "last"})
+
+    await enrichment.enrich_batch(sm)
+    assert [texts for _, texts in embedders.requests] == [["turn of allowed"]]
+    assert await _stored(MemoryPrincipalProject) == 0
+    assert await _prune() == (0, set())
+    await _push("first")
+    embedders.requests.clear()
+    assert await enrichment.enrich_batch(sm) == 1
+    assert [texts for _, texts in embedders.requests] == [["turn of first"]]
+
+
 async def test_a_push_cannot_write_the_mark_of_a_kept_row():
     await _push("forger", role=_MARK)
 

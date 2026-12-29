@@ -12,7 +12,23 @@ import re
 from collections.abc import Callable
 from typing import Final
 
-REDACTED = "***redacted***"
+from .quoted_password import (
+    _AFTER_ESCAPE,
+    _KEY_BOUNDARY,
+    _MIN_GATED_LEN,
+    _MIN_SHORT_LEN,
+    _VALUE_SEP,
+    REDACTED,
+    _alnum_secret_length,
+    _character_class_count,
+    _has_letter_and_digit,
+    _has_upper_lower_digit,
+    _is_file_path,
+    _is_quoted_secret,
+    _looks_random,
+    _PLACEHOLDER,
+    scrub_quoted_passwords,
+)
 
 _SECRET_VALUE_PREFIXES: tuple[str, ...] = ("cg_live_", "sk-", "sk_", "bearer ")
 _MIN_CREDENTIAL_LEN = 16
@@ -22,16 +38,6 @@ _TOKEN_BODY = r"[A-Za-z0-9_\-\.=/+]+"
 # disk_z, torchbearer w) and blanket-redact conversation prose that is never
 # retained raw. Applied per alternative — one lookbehind before the join would
 # bind to the first branch only.
-# In encoded text a written sequence can stand directly before a secret: an escape such as \n,
-# \x0a or \u00e9, a percent-encoded byte such as %0A, or the end of a terminal color code such as
-# [0m. The position behind such a sequence is a token start too. The lookbehinds take no character,
-# so the sequence stays. They read the last backslash only, so JSON inside JSON needs no further
-# form. A lookahead for the first letter stands before each border, because that test is cheap.
-_AFTER_ESCAPE = (
-    r"(?<=\\[nrtbfva0])|(?<=\\x[0-9A-Fa-f]{2})|(?<=\\u[0-9A-Fa-f]{4})|(?<=\\U[0-9A-Fa-f]{8})"
-    r"|(?<=%[0-9A-Fa-f]{2})"
-    r"|(?<=[\[;][mK])|(?<=[\[;][0-9][mK])|(?<=[\[;][0-9]{2}[mK])|(?<=[\[;][0-9]{3}[mK])"
-)
 _TOKEN_START = rf"(?:(?<![A-Za-z0-9_\-])|{_AFTER_ESCAPE})"
 # The gap after "bearer": real white space, %20, %09, %0A, %0D and a written \f, \n, \r, \t or
 # \v with any number of backslashes. Other sequences, such as \u0020, are no gap.
@@ -210,8 +216,6 @@ _URL_LEFT = re.compile(
     rf"(?:(?=[^@/\s]{{257}}|[^@/\s]{{0,256}}?{re.escape(REDACTED)}){_URL_PASSWORD}@"
     rf"|(?=[^@/\s]{{257}})[^@/\s\x22]*{re.escape(REDACTED)})"
 )
-# The left border of a key or header name. An underscore can precede a name.
-_KEY_BOUNDARY = rf"(?:(?<![A-Za-z0-9])|{_AFTER_ESCAPE})"
 # The end of a hidden part that a later pattern needs: the first word of a key block header, and a
 # Basic header with no space behind its separator. The header counts where the Basic pattern reads it.
 _KEPT_END = re.compile(rf"(?:-----BEGIN|{_KEY_BOUNDARY}(?i:Authorization)[=:](?i:Basic))\Z")
@@ -278,18 +282,8 @@ _SECRET_SHAPE_PATTERN = re.compile(
 )
 
 
-_MIN_SHORT_LEN = 8
-_MIN_GATED_LEN = 16
-_WEAK_SYMBOLS = "_-./:,"
-# A run of 20 or more letters and digits that ends the value, or ends before plain punctuation.
-_ALNUM_RUN = re.compile(r"[A-Za-z0-9]{20,}+(?=\Z|[;,&\\]|\.(?![A-Za-z0-9]))")
 # What follows an unquoted value that a bracket cut short: a call, a subscript or a generic type.
 _CUT_AT_BRACKET = re.compile(r"[(\[{]|<(?!/)|[)\]}>][A-Za-z0-9]")
-_PLACEHOLDER = re.compile(
-    r"\$\{?(?:[A-Z_][A-Z0-9_]*|[a-z_][a-z0-9_]*)\}?"
-    r"|%[A-Z_][A-Z0-9_]*%"
-    r"|<(?:[A-Z0-9_\-]+|[a-z0-9_\-]+)>"
-)
 # A name such as Base64Url, with one run of digits between words. Punctuation can follow it.
 _NAME_WITH_NUMBER = re.compile(
     r"[A-Za-z][a-z]++(?:[A-Z][a-z]++)*+[0-9]++(?:[A-Z][a-z]++)++[;,.:)\]}|=]*+"
@@ -311,13 +305,6 @@ _NAME_PREFIX = re.compile(r"[A-Za-z0-9_.\-]*+")
 _LINE_NAME_REACH = 64
 # A run of letters and digits as long as a key id or a token. A variable name rarely holds one.
 _TOKEN_RUN = re.compile(r"[A-Za-z0-9]{16,}+")
-# A file path is no secret. It starts at the home, at the working directory or at a common root, and
-# it holds path characters only. Punctuation and a written escape can follow it. Base64 that starts
-# with "/" starts with none of these roots.
-_FILE_PATH = re.compile(
-    r"(?:~|\.\.?|/(?:home|Users|etc|var|opt|root|run|usr|tmp|mnt|app))"
-    r"/[\w.\-/~@+]*+[;,:&)\]}]*+(?:\\[nrt])*+\\?"
-)
 # The length at which an unquoted or header pattern ends, and the characters that such a value holds
 # behind that length.
 _MAX_UNQUOTED_LEN = 256
@@ -344,8 +331,7 @@ _REDACTED_HEAD = re.compile(rf"(?:{re.escape(REDACTED)})++(?:\Z|[.,;&\\])")
 # How far behind the bound of a value the scrub looks for a written break. A longer tail is hidden
 # whole, so that the work stays linear.
 _TAIL_REACH = 1024
-# The separator of a key or header name, an opening quote and the marks that start a value.
-_VALUE_SEP = r"(?:\\?[\x22'`])?\s{0,8}[=:]\s{0,8}"
+# An opening quote and the marks that start a value.
 _OPEN_QUOTE = r"\\?[\x22'`]"
 _MARKS = rf"(?:{re.escape(REDACTED)})++"
 _MASKED_VALUE = re.compile(
@@ -376,12 +362,6 @@ _SHORT_ASSIGNMENTS = re.compile(
 _URL_USER = re.compile(r"://[^:@/\s]{1,128}:\Z")
 
 
-def _character_class_count(value: str) -> int:
-    """How many of {upper, lower, digit, symbol} appear at least once in value."""
-    count = sum(any(cls(ch) for ch in value) for cls in (str.isupper, str.islower, str.isdigit))
-    return count + any(not ch.isalnum() for ch in value)
-
-
 def _decodes_to_user_and_password(value: str) -> bool:
     """True when a Basic credential is base64 of printable ``user:password`` text."""
     core = value.rstrip("=").replace("-", "+").replace("_", "/")
@@ -390,22 +370,6 @@ def _decodes_to_user_and_password(value: str) -> bool:
     except ValueError:
         return False
     return ":" in decoded and decoded.isprintable()
-
-
-def _has_upper_lower_digit(value: str) -> bool:
-    return all(any(map(cls, value)) for cls in (str.isupper, str.islower, str.isdigit))
-
-
-def _has_letter_and_digit(value: str) -> bool:
-    return any(map(str.isalpha, value)) and any(map(str.isdigit, value))
-
-
-def _looks_random(value: str) -> bool:
-    """The gate of a short value: upper, lower and digit, or letter, digit and a strong symbol."""
-    return _has_upper_lower_digit(value) or (
-        _has_letter_and_digit(value)
-        and any(not ch.isalnum() and ch not in _WEAK_SYMBOLS for ch in value)
-    )
 
 
 def _looks_random_after_colon(value: str) -> bool:
@@ -418,21 +382,9 @@ def _looks_random_after_colon(value: str) -> bool:
     )
 
 
-def _alnum_secret_length(value: str) -> int:
-    """Length of the hex or base32 style secret at the start of value, or 0."""
-    if not (m := _ALNUM_RUN.match(value)):
-        return 0
-    run = m.group()
-    return len(run) if sum(map(str.isdigit, run)) >= 4 and not run.isdigit() else 0
-
-
 def is_only_redaction(text: str) -> bool:
     """True when *text* holds a redaction mark, and no letter or digit outside of the marks."""
     return REDACTED in text and not any(map(str.isalnum, text.replace(REDACTED, "")))
-
-
-def _is_file_path(value: str) -> bool:
-    return _FILE_PATH.fullmatch(value) is not None
 
 
 def _short_value_length(value: str, gate: Callable[[str], bool]) -> int:
@@ -553,22 +505,6 @@ def _gated_line_length(m: re.Match[str], group: str) -> int:
         return whole
     length = _unquoted_or_header_length(m, group, value[lead:], lead)
     return lead + length if length else 0
-
-
-def _is_quoted_secret(key: str, value: str) -> bool:
-    """The gate of a quoted value. A value that looks random passes at every length from 8. From
-    16 characters the gate of the unquoted twin passes it too."""
-    if _PLACEHOLDER.fullmatch(value) or _is_file_path(value):
-        return False
-    if _looks_random(value):
-        return True
-    if len(value) < _MIN_GATED_LEN:
-        return False
-    if _alnum_secret_length(value) == len(value):
-        return True
-    if key.upper() == "X-API-KEY":
-        return _has_letter_and_digit(value)
-    return _character_class_count(value) >= 3 if key.isupper() else _has_upper_lower_digit(value)
 
 
 _GATED_VALUE_GROUPS = ("kv_val", "kvi_val", "q_val", "hdr_val", "basic_val", "proxy_token")
@@ -742,7 +678,10 @@ def scrub_secret_shapes(text: str) -> str:
     - A placeholder such as ``$NAME``, ``${NAME}``, ``%NAME%`` or ``<name>``, when it is quoted or
       under 16 characters.
     - A quoted value with whitespace or a quote of its own kind, over 4096 characters, or inside
-      quotes that are escaped twice.
+      quotes that are escaped twice. A ``password`` value in triple quotes, or with a space behind
+      the opening quote, is also read with these.
+    - In such a ``password`` value, a closing quote followed by complete fields ends the value. So a
+      password that is written like a closed value and further fields reads as separate fields.
     - A camelCase key name (``clientSecret=...``), a key name that the list does not hold
       (``PWD``, ``passphrase``), and the ``:=`` and ``=>`` separators.
     - Quotes written as XML entities, as a model reply can hold them
@@ -774,7 +713,8 @@ def scrub_secret_shapes(text: str) -> str:
     masked = _scan_shapes(_scan_tokens(text, _VENDOR_TOKEN_PATTERN))
     if "://" in masked:
         masked = _URL_LEFT.sub(_hide_url_password, masked)
-    return _drop_behind_masks(masked) if REDACTED in masked else masked
+    # The quoted pass runs last and only adds marks, so no earlier rule loses text that it needs.
+    return scrub_quoted_passwords(_drop_behind_masks(masked) if REDACTED in masked else masked)
 
 
 def scrub_for_storage(text: str) -> str:

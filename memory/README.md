@@ -98,6 +98,7 @@ connections from other machines. The Docker image sets `HOST=0.0.0.0`.
 a singleton advisory lock on the database) or `all` (the default). `GET /healthz` is open. Every
 `/v1/*` route and `/metrics` need `Authorization: Bearer <MEMORY_SERVICE_AUTH_TOKEN or one of
 MEMORY_SERVICE_AUTH_TOKENS>`. `POST /mcp` and `POST /v1/ingest` also accept a service API key.
+Use ASCII characters only in a token. The service refuses a bearer value that is not ASCII.
 
 ## Project sharing
 
@@ -918,7 +919,8 @@ again directly before they send a model request:
   async model clients of this package. In a digest job, a mining stage or a report stage, it reads
   what that job reads. In the duplicate sweep, it reads the state of the user.
 - The enrichment worker reads it before each request to a remote embedder service. It reads the
-  state of each user whose text is in the request. It does not read a Deep memory switch.
+  state of each user whose text is in the request. With auth on, it also checks the project recall
+  switches of captured turns on each attempt. It does not read a Deep memory switch.
 
 The enrichment worker also leaves out the rows of a user with memory off when it selects its work.
 These are captured turns, memory rows that wait for a new vector and memory rows that wait for
@@ -967,28 +969,31 @@ refuses the write. It then embeds nothing and stores nothing.
 - For a refusal, `memory_remember` returns a tool error. `POST /v1/ingest` and
   `POST /v1/admin/ingest` answer with status 400.
 
-A direct capture, with `remember` false, does not use this check.
+A direct capture (`remember=false`) also needs memory on. With auth on, the service refuses a
+capture when memory is off or the user has no mirror row. This applies even when the caller skips
+its own consent check. A Deep memory forbid alone does not block capture. The separate checks for
+capture consent still apply.
 
 ### A delete of a user with memory off
 
-A principal delete or prune removes the mirror rows of a user. It also erases the stored recall
-queries of the user and the rows of the erasure provider. The captured turns and the stored memory
-stay. With `AUTH_ENABLED=true`, a user with memory off keeps a closed principal row. Memory off has
-here the cases that the enrichment worker uses above.
+A principal delete or prune removes the project switches, stored recall queries and rows of the
+erasure provider. The captured turns and stored memories stay. With `AUTH_ENABLED=true`, the service
+keeps a closed principal row if memory is off, an admin forbids Deep memory, or the user turned
+recall off for any project. The service uses the same memory switch as the enrichment worker.
+Otherwise, the service removes the principal row.
 
 - The closed row holds the user id and no other data of the user. Its switches are all off, it
   names no organization, and its `role` is `memtrunk:deleted`.
-- Memory still reads the user as off. So the enrichment worker does not select the held rows, and
-  the jobs above send no request for the user.
+- The closed row stops the duplicate sweep and enrichment for the whole user. This holds turns
+  even in other projects because the service keeps no project names in the closed row.
 - The decay scan skips the stored memory of a deleted off user, as for any off user.
 - The reads of a live principal treat the closed row as missing. The checks that decide whether
   memory is off still read it.
 - A second delete or prune leaves the row, and the prune does not count it.
-- A later push of the principal makes a normal principal again. With memory on, the worker can then
-  select the held turns.
+- A new registration replaces the closed row. Send full snapshots in order, including current restrictions.
+  The service cannot detect a stale snapshot. It uses the defaults for missing project switches. With memory on, enrichment can then
+  select waiting turns unless the new switches exclude them.
 - A push cannot store the role `memtrunk:deleted`. Memory stores `member` instead.
-- A Deep memory forbid alone does not keep a row.
-- For a user with memory on, and with auth off, a delete removes the row.
 - A user that an older version deleted has no row, and this behavior does not repair that.
 
 ## Lock files

@@ -14,6 +14,8 @@ import re
 import traceback
 from typing import Any
 
+from ..quoted_password import LOOKAHEAD, scrub_quoted_passwords
+
 REDACTED = "***redacted***"
 WITHHELD = "[withheld: scrub failure]"
 MAX_TEXT_CHARS = 65536
@@ -57,12 +59,15 @@ def _shape_repl(match: re.Match[str]) -> str:
 
 
 def scrub_text(text: str) -> str:
-    """Redact credential-shaped tokens and credential URL params."""
+    """Redact credential shapes, URL parameters and quoted password assignments."""
     try:
         capped = len(text) > MAX_TEXT_CHARS
-        text = _QUERY_PARAMS.sub(
+        head = _QUERY_PARAMS.sub(
             rf"\g<1>{REDACTED}", _SHAPES.sub(_shape_repl, text[:MAX_TEXT_CHARS])
         )
+        # The quoted pass runs last and reads this tail only as proof. It returns none of it.
+        tail = text[MAX_TEXT_CHARS : MAX_TEXT_CHARS + LOOKAHEAD + 1]
+        text = scrub_quoted_passwords(head + tail, len(head))
         return text + _TRUNCATED if capped else text
     except Exception:  # noqa: BLE001 - fail closed: never emit the unscrubbed input
         return WITHHELD

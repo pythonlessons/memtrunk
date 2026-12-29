@@ -47,7 +47,7 @@ from ..shared.principal import (
 )
 from ..shared.project_scope import ProjectInjectScope
 from .memory_injection_query import delete_for_user as delete_recall_queries_for_user
-from .principal_tombstone import LIVE, drop_principals, live_role
+from .principal_tombstone import LIVE, drop_principals, live_role, lock_consent
 
 _CHUNK = 500
 _USER_FIELDS = tuple(
@@ -90,13 +90,11 @@ async def _replace_projects(
 
 
 async def upsert_principal(session: AsyncSession, snapshot: PrincipalSnapshot) -> bool:
-    """Make the mirror of *snapshot.userId* equal *snapshot*; True iff anything changed.
+    """Replace the full snapshot and return whether it changed. Send snapshots in order.
 
-    A full replace, never a patch, so any two pushes for one user commute and the last writer
-    wins with the state it just read. An unchanged snapshot writes nothing and keeps ``version``.
-    Withdrawing usefulness-judge consent (a set timestamp becoming NULL) runs the registered
-    erasure provider's user erase in the same transaction.
+    An unchanged snapshot keeps its version. A judge withdrawal also erases provider data.
     """
+    await lock_consent(session, snapshot.userId)
     values = {name: getattr(snapshot, name) for name in _USER_FIELDS} | {
         "links": dict(snapshot.links),
         "memoryGrants": dict(snapshot.memoryGrants),
@@ -171,13 +169,14 @@ async def _erase_user_content(session: AsyncSession, user_id: str) -> None:
 
 
 async def delete_principal(session: AsyncSession, user_id: str) -> None:
-    """Remove the mirror of a deleted gateway user and the user content memory holds for them.
-    An off user keeps a closed row (``drop_principals``)."""
+    """Erase provider data and recall queries, then close or remove the principal."""
+    await lock_consent(session, user_id)
     await _erase_user_content(session, user_id)
-    await drop_principals(session, [user_id], off=hard_off_exists)
+    await drop_principals(session, [user_id], off=hard_off_user_ids)
 
 
 async def upsert_org(session: AsyncSession, snapshot: OrgSnapshot) -> bool:
+    await lock_consent(session)
     values = {name: getattr(snapshot, name) for name in _ORG_FIELDS if name != "orgId"} | {
         "memoryDefaults": dict(snapshot.memoryDefaults)
     }
@@ -204,6 +203,7 @@ async def upsert_org(session: AsyncSession, snapshot: OrgSnapshot) -> bool:
 
 
 async def delete_org(session: AsyncSession, org_id: str) -> None:
+    await lock_consent(session)
     await session.execute(delete(MemoryPrincipalOrg).where(MemoryPrincipalOrg.orgId == org_id))
 
 
@@ -214,11 +214,11 @@ async def prune_orphans(
     org_ids: Collection[str],
     removed_users: set[str] | None = None,
 ) -> int:
-    """Delete every mirror row whose gateway entity is not in *user_ids* / *org_ids*; returns
-    how many principals and orgs were removed. A resync's sweep: a mirror row has no live
-    gateway row to be re-derived from, so only a full inventory can say it is orphaned. Also
-    erases the recall-query text and the provider-owned rows of every such user, mirrored or not.
-    Adds each such user to *removed_users*. An off user keeps a closed row."""
+    """Prune users and orgs outside the full inventory. Return the number of live rows removed.
+
+    Erase recall queries and provider data even without a mirror. Report owners in *removed_users*.
+    With auth on, a restricted user keeps a closed row."""
+    await lock_consent(session)
     live_users, live_orgs = set(user_ids), set(org_ids)
     stored_users = set(await session.scalars(select(MemoryPrincipal.userId).where(LIVE)))
     stale_projects = set(await session.scalars(select(MemoryPrincipalProject.userId).distinct()))
@@ -237,7 +237,7 @@ async def prune_orphans(
         chunk = doomed_users[start : start + _CHUNK]
         for user_id in chunk:
             await _erase_user_content(session, user_id)
-        await drop_principals(session, chunk, off=hard_off_exists)
+        await drop_principals(session, chunk, off=hard_off_user_ids)
     for start in range(0, len(doomed_orgs), _CHUNK):
         chunk = doomed_orgs[start : start + _CHUNK]
         await session.execute(delete(MemoryPrincipalOrg).where(MemoryPrincipalOrg.orgId.in_(chunk)))
@@ -255,8 +255,8 @@ async def get_principal(session: AsyncSession, user_id: str) -> MemoryPrincipal 
 
 
 async def get_principal_dict(session: AsyncSession, user_id: str) -> dict[str, Any] | None:
-    """The mirrored user's consent columns as a plain dict keyed by column name, or None when
-    unknown. The owner-gate callers read a few flags each and treat None as deny."""
+    """Hold capture consent through the turn or recall query write. Unknown users return None."""
+    await lock_consent(session, user_id)
     if (row := await get_principal(session, user_id)) is None:
         return None
     return {name: getattr(row, name) for name in _USER_FIELDS}

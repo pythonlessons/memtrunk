@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 from typing import Any
 
 import pytest
@@ -233,3 +234,90 @@ def test_the_settings_cache_picks_up_a_token_added_later(monkeypatch: pytest.Mon
     monkeypatch.setenv("MEMORY_SERVICE_AUTH_TOKEN", "t")
     reset_settings_caches()
     assert auth.configured_tokens() == {"default": "t"}
+
+
+_ACCENTED = "s\u00e9cret"
+_NOT_UTF8 = "s\udcffcret"  # how os.environ reads the byte 0xFF
+
+
+async def _get_metrics(client, value: bytes) -> int:
+    headers = [(b"authorization", b"Bearer " + value)]
+    return (await client.get("/metrics", headers=headers)).status_code
+
+
+@pytest.mark.parametrize("setting", ["MEMORY_SERVICE_AUTH_TOKEN", "MEMORY_SERVICE_AUTH_TOKENS"])
+@pytest.mark.parametrize(
+    ("configured", "wire"),
+    [
+        (_ACCENTED, _ACCENTED.encode("latin-1")),
+        (_ACCENTED, _ACCENTED.encode("utf-8")),
+        (_NOT_UTF8, b"s\xffcret"),
+    ],
+    ids=["latin1", "utf8", "not_utf8"],
+)
+async def test_a_configured_token_that_is_not_ascii_admits_nobody(
+    make_service: ServiceFactory, setting: str, configured: str, wire: bytes
+) -> None:
+    named = setting == "MEMORY_SERVICE_AUTH_TOKENS"
+    env = {setting: f"bad:{configured}" if named else configured}
+    env.setdefault("MEMORY_SERVICE_AUTH_TOKENS", "good:tok-good")
+    client = await make_service(**env)
+    assert await _get_metrics(client, wire) == 401
+    assert await _get_metrics(client, b"nope") == 401
+    assert await _get_metrics(client, (TOKEN if named else "tok-good").encode()) == 200
+    key = (await auth.create_service_api_key(user_id="u")).key
+    headers = {"Authorization": f"Bearer {key}"}
+    assert (await client.post("/mcp", headers=headers, json=[])).status_code == 200
+
+
+@pytest.mark.parametrize("pad", [b"\xa0", b"\x85"], ids=["nbsp", "nel"])
+async def test_a_presented_value_that_is_not_ascii_is_refused(
+    make_service: ServiceFactory, pad: bytes
+) -> None:
+    client = await make_service()
+    key = (await auth.create_service_api_key(user_id="u")).key.encode()
+    for value in (TOKEN.encode() + pad, pad + TOKEN.encode()):
+        assert await _get_metrics(client, value) == 401, value
+    headers = [(b"authorization", b"Bearer " + key + pad)]
+    assert (await client.post("/mcp", headers=headers, json=[])).status_code == 401
+
+
+async def test_ascii_padding_around_a_token_is_still_accepted(
+    make_service: ServiceFactory,
+) -> None:
+    client = await make_service()
+    assert await _get_metrics(client, b" \t" + TOKEN.encode() + b" \x1c") == 200
+
+
+def test_a_configured_lone_surrogate_does_not_raise() -> None:
+    assert auth.match_token("one", {"a": "x\ud800", "b": "one"}) == "b"
+
+
+@pytest.mark.parametrize(
+    ("env", "named_settings"),
+    [
+        ({}, []),
+        ({"MEMORY_SERVICE_AUTH_TOKEN": _ACCENTED}, ["MEMORY_SERVICE_AUTH_TOKEN"]),
+        ({"MEMORY_SERVICE_AUTH_TOKENS": f"a:{_NOT_UTF8}"}, ["MEMORY_SERVICE_AUTH_TOKENS"]),
+        (
+            {
+                "MEMORY_SERVICE_AUTH_TOKEN": _NOT_UTF8,
+                "MEMORY_SERVICE_AUTH_TOKENS": f"a:tok-a,b:{_ACCENTED}",
+            },
+            ["MEMORY_SERVICE_AUTH_TOKEN", "MEMORY_SERVICE_AUTH_TOKENS"],
+        ),
+    ],
+    ids=["ascii", "single", "named", "both"],
+)
+async def test_start_warns_about_a_token_that_is_not_ascii_without_its_value(
+    make_service: ServiceFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    env: dict[str, str],
+    named_settings: list[str],
+) -> None:
+    monkeypatch.setattr(logging.getLogger("memtrunk_memory"), "propagate", True)
+    await make_service(**env)
+    warnings = [m for m in caplog.messages if "not ASCII" in m]
+    assert [m.split()[0] for m in warnings] == named_settings
+    assert "cret" not in caplog.text and TOKEN not in caplog.text and "tok-a" not in caplog.text

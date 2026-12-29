@@ -4,7 +4,7 @@
 The rest (capture, document sync, the identity mirror, the gateway policy, the alert outbox)
 exchange memory's plain domain types, so each gets a strict pydantic mirror here: unknown keys are
 refused rather than dropped, because a key the service silently ignored is a field a caller thinks
-it set.
+it set. ``StoreEndpointBody`` is the exception: it ignores unknown keys.
 """
 
 from __future__ import annotations
@@ -176,6 +176,17 @@ class ProjectSourceDeclarationBody(_Strict):
     source_project: str
     submodule_path: str | None = None
     branch: str | None = None
+
+
+class StoreEndpointBody(BaseModel):
+    """Not strict: the store-endpoint route ignores a key that it does not know."""
+
+    user_id: str
+    task: str
+    candidate_id: str
+    provider: str
+    base_url: str | None
+    api_key: str
 
 
 def event_to_wire(event: MemoryEventRecord) -> dict[str, Any]:

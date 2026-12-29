@@ -8,8 +8,9 @@ and a set of scopes, and is accepted only on ``/mcp`` and ``/v1/ingest``.
 
 Tokens come from the environment only, never from a stored setting, so authentication does not
 wait on a database read. Comparison is constant-time and never short-circuits across the configured
-tokens. A raw key exists exactly once, in the return value of ``create_service_api_key``; only its
-sha256 and a short prefix are stored, and neither a raw key nor a token is ever logged.
+tokens. A presented or configured token that is not ASCII is refused, as the embedder does. A raw
+key exists exactly once, in the return value of ``create_service_api_key``; only its sha256 and a
+short prefix are stored, and neither a raw key nor a token is ever logged.
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ from .repositories import service_api_keys
 from .repositories.service_api_keys import ServiceApiKeyRecord
 from .shared.platform.clock import iso_after_seconds, now_iso
 from .shared.platform.engine import get_memory_sessionmaker
+from .shared.platform.logs import logger
 from .shared.settings import get_memory_settings, parse_service_auth_tokens
 
 KEY_PREFIX: Final = "mk_"
@@ -63,7 +65,7 @@ def _hash_key(raw: str) -> str:
 
 
 def configured_tokens() -> dict[str, str]:
-    """Every accepted gateway token by name: the legacy single token first, then the named list."""
+    """Every configured gateway token by name: the legacy single token first, then the named list."""
     settings = get_memory_settings()
     tokens = parse_service_auth_tokens(settings.memory_service_auth_tokens.get_secret_value())
     if legacy := settings.memory_service_auth_token:
@@ -71,16 +73,34 @@ def configured_tokens() -> dict[str, str]:
     return tokens
 
 
+def warn_unusable_tokens() -> None:
+    """Warn about a configured token that no request can use. The line never holds a value."""
+    settings = get_memory_settings()
+    named = parse_service_auth_tokens(settings.memory_service_auth_tokens.get_secret_value())
+    for setting, values in (
+        ("MEMORY_SERVICE_AUTH_TOKEN", [settings.memory_service_auth_token]),
+        ("MEMORY_SERVICE_AUTH_TOKENS", list(named.values())),
+    ):
+        if not all(value.isascii() for value in values):
+            logger.warn(
+                f"{setting} holds a token that is not ASCII. The service refuses that token"
+            )
+
+
 def _bearer(authorization: str | None) -> str:
+    """The presented bearer value, or "" when there is none or it is not ASCII."""
     scheme, _, token = (authorization or "").partition(" ")
-    return token.strip() if scheme.lower() == "bearer" else ""
+    # Test before the strip, because strip() also removes NEL and NBSP.
+    return token.strip() if scheme.lower() == "bearer" and token.isascii() else ""
 
 
 def match_token(provided: str, tokens: dict[str, str]) -> str | None:
-    """The name of the token equal to *provided*, comparing against all of them in constant time."""
+    """The name of the token equal to *provided*, comparing against all of them in constant time.
+    *provided* is ASCII, so a configured token that is not ASCII never equals it."""
     matched = None
     for name, token in tokens.items():
-        if hmac.compare_digest(provided.encode("utf-8"), token.encode("utf-8")):
+        # An environment byte that is not UTF-8 arrives as a lone surrogate. It must not raise.
+        if hmac.compare_digest(provided.encode("utf-8"), token.encode("utf-8", "surrogatepass")):
             matched = name
     return matched
 

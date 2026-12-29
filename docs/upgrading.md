@@ -10,6 +10,17 @@ This page lists the changes that need action when you upgrade.
 
 ## Memory service and database
 
+- **Direct capture now checks the memory switch.** With auth on, handle a refusal when memory is
+  off for the user. `POST /v1/ingest` and `POST /v1/admin/ingest` return status 400.
+  `memory_capture_turn` returns a tool error. A Deep memory forbid alone does not block capture.
+- **A memory service token must be ASCII.** This covers `MEMORY_SERVICE_AUTH_TOKEN` and each token
+  of `MEMORY_SERVICE_AUTH_TOKENS`. Before, a client that sent the Latin-1 bytes of a token that is
+  not ASCII was accepted. Now such a request gets status 401, and the service logs a warning at
+  start. Replace such a token with an ASCII one in the service and in each client.
+  - The service also refuses a presented value that is not ASCII. This applies to a token and to an
+    API key. Before, a no-break space (byte `0xA0`) or a next line byte (`0x85`) around the value
+    was removed. The list parser of `MEMORY_SERVICE_AUTH_TOKENS` still trims such a character around
+    a configured token, with no warning. No migration is necessary.
 - **A direct remember write is refused when memory is off for the user.** Before, the service
   embedded the text and stored it. Now `memory_remember` returns a tool error. `POST /v1/ingest` and
   `POST /v1/admin/ingest` with `remember` set to `true` answer with status 400.

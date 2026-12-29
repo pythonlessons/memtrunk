@@ -192,16 +192,12 @@ def _source_turn_uuid(req: IngestServiceRequest, idx: int, turn: _Turn) -> str:
     return str(uuid.uuid5(uuid.NAMESPACE_OID, seed))
 
 
-async def _check_memory_on(req: IngestServiceRequest) -> None:
-    """Refuse the write when memory is off for the user, by the terms of ``hard_off_exists``.
-
-    A Deep memory forbid does not count. With auth off it reads nothing. A failed read raises.
-    """
+async def _check_memory_on(session: AsyncSession, req: IngestServiceRequest) -> None:
+    """Refuse a write when memory is off. A Deep memory forbid alone does not count."""
     if not get_settings().auth_enabled:
         return
-    async with get_memory_sessionmaker()() as session:
-        if await enrichment_backlog.off_user_ids(session, {req.user_id}):
-            raise DirectIngestConsentError("Memory is turned off for this user")
+    if await enrichment_backlog.off_user_ids(session, {req.user_id}):
+        raise DirectIngestConsentError("Memory is turned off for this user")
 
 
 async def _check_inject_consent(req: IngestServiceRequest) -> None:
@@ -214,20 +210,19 @@ async def _check_inject_consent(req: IngestServiceRequest) -> None:
         raise DirectIngestConsentError("Memory is disabled for this project")
 
 
-async def _check_capture_consent(req: IngestServiceRequest) -> None:
+async def _check_capture_consent(session: AsyncSession, req: IngestServiceRequest) -> None:
     """Refuse capture unless the principal's mirrored consent allows it AND the caller's does.
 
     The mirror is the floor and is read even when the caller waives its own check: a flag the
     caller supplies can narrow the verdict, never widen it. A user with no mirror row is refused,
     except in local mode, where there are no users to consent and the caller's flags alone apply.
     """
-    async with get_memory_sessionmaker()() as session:
-        principal = await get_principal_dict(session, req.user_id)
-        disabled = (
-            await get_capture_disabled_projects(session, req.user_id)
-            if req.project is not None
-            else set()
-        )
+    principal = await get_principal_dict(session, req.user_id)
+    disabled = (
+        await get_capture_disabled_projects(session, req.user_id)
+        if req.project is not None
+        else set()
+    )
     if principal is None:
         if get_settings().auth_enabled:
             raise DirectIngestConsentError("Session content capture is not enabled for this user")
@@ -242,7 +237,6 @@ async def _check_capture_consent(req: IngestServiceRequest) -> None:
 
 
 async def _capture(req: IngestServiceRequest, turns: list[_Turn]) -> IngestServiceResponse:
-    await _check_capture_consent(req)
     captured = [
         CaptureTurn(
             capture_key=f"imp:{_source_turn_uuid(req, idx, turn)}",
@@ -260,6 +254,8 @@ async def _capture(req: IngestServiceRequest, turns: list[_Turn]) -> IngestServi
         for idx, turn in enumerate(turns)
     ]
     async with get_memory_sessionmaker()() as session, session.begin():
+        await _check_capture_consent(session, req)
+        await _check_memory_on(session, req)
         kept = await capture_inbox.drop_cross_path_twins(session, captured, live=False)
         inserted = await capture_inbox.insert_turns(session, kept)
     if inserted:
@@ -300,7 +296,8 @@ async def _entity_ids(
 
 
 async def _remember(req: IngestServiceRequest, turns: list[_Turn]) -> IngestServiceResponse:
-    await _check_memory_on(req)
+    async with get_memory_sessionmaker()() as session:
+        await _check_memory_on(session, req)
     await _check_inject_consent(req)
     concepts = _clean_names(req.concepts)
     explicit = _explicit_entities(req.entities)

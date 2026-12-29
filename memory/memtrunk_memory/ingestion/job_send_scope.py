@@ -17,6 +17,7 @@ from typing import Any, Concatenate, ParamSpec, Protocol, TypeVar
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..repositories.enrichment_backlog import off_user_ids
+from ..repositories.principals import load_inject_scopes
 from ..shared import send_gate
 from ..shared.platform.logs import logger
 from ..shared.runtime_config import get_settings
@@ -66,19 +67,33 @@ async def user_send_scope(sm: _Sessionmaker, user_id: str) -> AsyncIterator[send
         yield gate
 
 
-async def require_owners_memory(sm: _Sessionmaker, user_ids: Collection[str]) -> None:
-    """Raise ``MemoryGateDiscard`` when memory is off for one of *user_ids*, or when the read
-    failed. The terms are those of the enrichment selection (``hard_off_exists``), so a Deep memory
-    forbid stops nothing. With auth off it reads nothing."""
+async def require_owners_memory(
+    sm: _Sessionmaker, user_ids: Collection[str], projects: Collection[tuple[str, str]]
+) -> None:
+    """Check the owners and the project switches of captured turns for each send."""
     if not get_settings().auth_enabled:
         return
     try:
         async with sm() as session:
+            # A replacement between reads must not combine permissions from different snapshots.
+            if projects:
+                if session.get_bind().dialect.name == "postgresql":
+                    await session.connection(
+                        execution_options={"isolation_level": "REPEATABLE READ"}
+                    )
+                else:
+                    connection = await session.connection()
+                    raw = await connection.get_raw_connection()
+                    if not getattr(raw.driver_connection, "in_transaction", False):
+                        await connection.exec_driver_sql("BEGIN")
             off = await off_user_ids(session, user_ids)
+            # Selection follows the project key and its ancestors without resolving links.
+            scopes = await load_inject_scopes(session, {owner: {} for owner, _ in projects})
+            excluded = any(scopes[owner].is_excluded(project) for owner, project in projects)
     except Exception as exc:  # noqa: BLE001 - an unread state sends nothing
         logger.warn(f"[MemoryEnrichment] memory state read failed: {type(exc).__name__}")
         raise MemoryGateDiscard(exc) from exc
-    if off:
+    if off or excluded:
         raise MemoryGateDiscard
 
 
@@ -88,7 +103,14 @@ async def owner_send_scope(
 ) -> AsyncIterator[send_gate.SendGate]:
     """Gate each model request of this context on ``require_owners_memory`` for the users of
     *rows*. One request can carry the text of all the rows, so one off user refuses it."""
-    read = partial(require_owners_memory, sm, {row["userId"] for row in rows})
+    users: set[str] = set()
+    projects: dict[tuple[str, str], None] = {}
+    for row in rows:
+        users.add(row["userId"])
+        # Only the capture selectors return a role. Chunk backfill also returns a project.
+        if "role" in row and row.get("project") is not None:
+            projects[row["userId"], row["project"]] = None
+    read = partial(require_owners_memory, sm, users, projects.keys())
     async with send_gate.scope(read, refuse=MemoryGateDiscard) as gate:
         yield gate
 
