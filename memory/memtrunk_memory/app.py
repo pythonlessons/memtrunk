@@ -35,12 +35,12 @@ from typing import Annotated, Any, Final
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ValidationError
+from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from . import __version__, mcp_server, service_workers
+from . import __version__, auth, mcp_server, service_workers
 from .admin.envelope import AuditEvent, MemoryActor, MemoryAdminError
 from .admin.registry import ADMIN_OPERATIONS, AdminOp, admin_binary, admin_call, admin_stream
 from .admin.settings import cancel_reranker_pushes
@@ -118,6 +118,7 @@ from .service_wire import (
     PrincipalBody,
     ProjectSourceDeclarationBody,
     PruneBody,
+    StoreEndpointBody,
     event_to_wire,
 )
 from .shared import extensions
@@ -148,6 +149,7 @@ _WORKERS: Final[tuple[tuple[Callable[[], Any], Callable[[], Any]], ...]] = (
 async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     extensions.run_config_validators()
     role = memory_env_settings().memory_role  # an invalid MEMORY_* value stops boot here
+    auth.warn_unusable_tokens()
     async with AsyncExitStack() as stack:
         mark_standalone_service(True)
         stack.callback(mark_standalone_service, False)
@@ -261,15 +263,6 @@ def _admin_endpoint(op: AdminOp) -> Callable[[Request], Any]:
     return endpoint
 
 
-class _StoreEndpointBody(BaseModel):
-    user_id: str
-    task: str
-    candidate_id: str
-    provider: str
-    base_url: str | None
-    api_key: str
-
-
 def _admin_router() -> APIRouter:
     router = APIRouter(prefix="/v1/admin", dependencies=[Depends(require_service_token)])
 
@@ -310,7 +303,7 @@ def _admin_router() -> APIRouter:
         return {"rows": await memory_pending_endpoint_rows()}
 
     @router.post("/meta/store-endpoint")
-    async def store_endpoint(body: _StoreEndpointBody) -> dict[str, bool]:
+    async def store_endpoint(body: StoreEndpointBody) -> dict[str, bool]:
         return {"stored": await memory_store_endpoint(**body.model_dump())}
 
     for op in ADMIN_OPERATIONS.values():

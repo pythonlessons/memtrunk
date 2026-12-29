@@ -178,6 +178,17 @@ class ProjectSourceDeclarationBody(_Strict):
     branch: str | None = None
 
 
+class StoreEndpointBody(BaseModel):
+    """Not strict: the store-endpoint route ignores a key that it does not know."""
+
+    user_id: str
+    task: str
+    candidate_id: str
+    provider: str
+    base_url: str | None
+    api_key: str
+
+
 def event_to_wire(event: MemoryEventRecord) -> dict[str, Any]:
     return {
         "id": event.id,

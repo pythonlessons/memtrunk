@@ -98,6 +98,7 @@ connections from other machines. The Docker image sets `HOST=0.0.0.0`.
 a singleton advisory lock on the database) or `all` (the default). `GET /healthz` is open. Every
 `/v1/*` route and `/metrics` need `Authorization: Bearer <MEMORY_SERVICE_AUTH_TOKEN or one of
 MEMORY_SERVICE_AUTH_TOKENS>`. `POST /mcp` and `POST /v1/ingest` also accept a service API key.
+Use ASCII characters only in a token. The service refuses a bearer value that is not ASCII.
 
 ## Project sharing
 
