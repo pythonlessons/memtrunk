@@ -538,7 +538,17 @@ The scrub works on patterns, so it cannot find every secret. These forms stay vi
 - A placeholder such as `$NAME`, `${NAME}`, `%NAME%` or `<name>`, when it is quoted or under 16
   characters.
 - A quoted value with whitespace or a quote of its own kind, over 4096 characters, or inside quotes
-  that are escaped twice.
+  that are escaped twice. For explicit `password` assignments, the scrub also checks single or double
+  quotes with a space just inside the opening quote. It checks triple quotes with or without a
+  leading space. If an ordinary value passes the secret check, the scrub hides it along with any
+  leading spaces. A closing quote ends the value only when the rest of the line is empty or holds
+  complete fields. A wrapper quote that the line opened before the key can close among them. A URL
+  with such a boundary keeps its leading spaces and hides only the URL password, even beyond 4096
+  characters. If the boundaries are unclear, the mask runs to the end of the line, or of the text for
+  triple quotes. A password that is written like a closed value and further fields reads as separate
+  fields.
+  In stored text the earlier URL rules run first, so they can also hide a port and the next fields up
+  to an `@`.
 - A camelCase key name (`clientSecret=...`), a key name that the list does not hold (`PWD`,
   `passphrase`), and the `:=` and `=>` separators.
 - Quotes written as XML entities, as a model reply can hold them
