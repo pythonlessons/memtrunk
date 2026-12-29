@@ -1,23 +1,21 @@
-"""The closed row that a delete or a prune keeps for a user whose memory is off.
+"""A delete or prune keeps a closed row when a missing row would release restricted text.
 
-Captured turns and stored rows stay after a principal delete. A user with no mirror row does not
-count as off, so the enrichment could then select the held text of an off user. A delete
-therefore keeps a closed principal row for such a user when auth is on. The predicates that decide
-"off" read the row as any other. The reads of a live principal leave it out (:data:`LIVE`).
+The checks for background work read the closed row. Reads of a live principal skip it.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection
+from collections.abc import Awaitable, Callable, Collection
 from typing import Any
+from weakref import ref
 
-from sqlalchemy import ColumnElement, SQLColumnExpression, delete, select, update
+from sqlalchemy import delete, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import aliased
 
 from ..shared.models import MemoryPrincipal, MemoryPrincipalProject
 from ..shared.platform.clock import now_iso
 from ..shared.runtime_config import get_settings
+from . import lock_wait
 
 # The ``role`` that marks a kept row. It is reserved: :func:`live_role` keeps a push from it.
 _DELETED_ROLE = "memtrunk:deleted"
@@ -54,21 +52,60 @@ def live_role(role: str) -> str:
     return "member" if role == _DELETED_ROLE else role
 
 
+async def lock_consent(session: AsyncSession, user_id: str | None = None) -> None:
+    """Protect the mirror until commit, including a principal that does not exist yet.
+
+    PostgreSQL lock order for each service transaction:
+
+    Operation                  Inventory   Owner       Then
+    Org change or prune        exclusive   none        Mirror and erasure writes
+    Principal push or delete   shared      exclusive   Mirror and erasure writes
+    Direct capture             shared      exclusive   Session twin check and inbox insert
+    Recall query capture       shared      exclusive   Query insert
+
+    Only the first operation can wait. A later operation tries each lock without waiting,
+    including an inventory upgrade. On conflict, roll back the whole transaction.
+    A savepoint rollback can release locks, so each operation takes them again.
+    """
+    if session.get_bind().dialect.name != "postgresql":
+        # The erase guard imports session_memory, which imports principals.
+        from .erase_guard import begin_write  # noqa: PLC0415
+
+        await begin_write(session)
+        return
+    root = session.sync_session.get_transaction()
+    previous = session.info.get("memory_consent_transaction")
+    composed = root is not None and previous is not None and previous() is root
+    function = "pg_try_advisory_xact_lock" if composed else "pg_advisory_xact_lock"
+    inventory = function if user_id is None else f"{function}_shared"
+    locks: list[tuple[str, dict[str, str]]] = [(f"SELECT {inventory}(1, 0)", {})]
+    if user_id is not None:
+        locks.append((f"SELECT {function}(2, hashtext(:owner))", {"owner": user_id}))
+    for statement, params in locks:
+        if not composed:
+            await lock_wait.wait_for_lock(session, text(statement), params)
+        elif not await session.scalar(text(statement), params):
+            raise RuntimeError("Conflicting consent change. Roll back the transaction.")
+    transaction = session.sync_session.get_transaction()
+    assert transaction is not None
+    session.info["memory_consent_transaction"] = ref(transaction)
+
+
 async def drop_principals(
     session: AsyncSession,
     user_ids: Collection[str],
     *,
-    off: Callable[[SQLColumnExpression[str]], ColumnElement[bool]],
+    off: Callable[[AsyncSession, Collection[str]], Awaitable[set[str]]],
 ) -> None:
-    """Remove the mirror rows of *user_ids* and their project rows.
+    """Remove the project rows and close restricted principals when auth is on.
 
-    With auth on, a user that *off* matches keeps a closed row in place of the delete. The row
-    changes in place, so a shared row lock on it still holds the change back. A kept row then
-    stays as it is. With auth off, each row goes. With auth on, the named rows are locked before
-    *off* reads them, so the delete waits for an open push of a user.
+    A project opt-out holds the whole user because the closed row keeps no project names.
+    A new snapshot replaces the closed row and supplies the current switches.
     """
-    await session.execute(
-        delete(MemoryPrincipalProject).where(MemoryPrincipalProject.userId.in_(user_ids))
+    projects = await session.execute(
+        delete(MemoryPrincipalProject)
+        .where(MemoryPrincipalProject.userId.in_(user_ids))
+        .returning(MemoryPrincipalProject.userId, MemoryPrincipalProject.injectDisabled)
     )
     doomed = delete(MemoryPrincipal).where(MemoryPrincipal.userId.in_(user_ids))
     if get_settings().auth_enabled:
@@ -76,18 +113,23 @@ async def drop_principals(
         # and the delete then removes the row that the push turned off. The lock comes after the
         # project rows, where the writes below took the principal rows before. So the lock order
         # of the tables stays. SQLite ignores it, and its one write lock already serializes.
-        await session.execute(
+        locked = await session.scalars(
             select(MemoryPrincipal.userId)
             .where(MemoryPrincipal.userId.in_(user_ids))
             .order_by(MemoryPrincipal.userId)
             .with_for_update()
         )
-        user = aliased(MemoryPrincipal)  # *off* reads this table, so the outer one needs a name.
-        found = select(user.userId).where(user.userId.in_(user_ids), off(user.userId))
+        restricted = await off(session, user_ids)
+        restricted.update(owner for owner, disabled in projects if disabled)
         await session.execute(
             update(MemoryPrincipal)
-            .where(MemoryPrincipal.userId.in_(found), LIVE)
+            .where(MemoryPrincipal.userId.in_(restricted), LIVE)
             .values(**_CLOSED, version=MemoryPrincipal.version + 1, syncedAt=now_iso())
+        )
+        # A project switch can outlive its principal.
+        session.add_all(
+            MemoryPrincipal(userId=owner, **_CLOSED, version=1, syncedAt=now_iso())
+            for owner in restricted.difference(locked)
         )
         doomed = doomed.where(LIVE)
     await session.execute(doomed)

@@ -10,6 +10,9 @@ This page lists the changes that need action when you upgrade.
 
 ## Memory service and database
 
+- **Direct capture now checks the memory switch.** With auth on, handle a refusal when memory is
+  off for the user. `POST /v1/ingest` and `POST /v1/admin/ingest` return status 400.
+  `memory_capture_turn` returns a tool error. A Deep memory forbid alone does not block capture.
 - **A direct remember write is refused when memory is off for the user.** Before, the service
   embedded the text and stored it. Now `memory_remember` returns a tool error. `POST /v1/ingest` and
   `POST /v1/admin/ingest` with `remember` set to `true` answer with status 400.
