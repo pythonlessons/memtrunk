@@ -4,7 +4,7 @@
 The rest (capture, document sync, the identity mirror, the gateway policy, the alert outbox)
 exchange memory's plain domain types, so each gets a strict pydantic mirror here: unknown keys are
 refused rather than dropped, because a key the service silently ignored is a field a caller thinks
-it set.
+it set. ``StoreEndpointBody`` is the exception: it ignores unknown keys.
 """
 
 from __future__ import annotations

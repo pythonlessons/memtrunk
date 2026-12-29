@@ -19,7 +19,8 @@ This page lists the changes that need action when you upgrade.
   start. Replace such a token with an ASCII one in the service and in each client.
   - The service also refuses a presented value that is not ASCII. This applies to a token and to an
     API key. Before, a no-break space (byte `0xA0`) or a next line byte (`0x85`) around the value
-    was removed. No migration is necessary.
+    was removed. The list parser of `MEMORY_SERVICE_AUTH_TOKENS` still trims such a character around
+    a configured token, with no warning. No migration is necessary.
 - **A direct remember write is refused when memory is off for the user.** Before, the service
   embedded the text and stored it. Now `memory_remember` returns a tool error. `POST /v1/ingest` and
   `POST /v1/admin/ingest` with `remember` set to `true` answer with status 400.
