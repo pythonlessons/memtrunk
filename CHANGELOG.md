@@ -109,6 +109,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- The subagent turn facts backfill skips reports from a previous consent period. The report worker stores the source turn IDs with each report. The backfill checks the owner's remaining working turns from that list. It skips the run if a working turn or its available capture predates the current opt-in.
 - With auth on, direct capture now refuses new turns when memory is off. A Deep memory forbid alone still allows capture with consent ([issue 293](https://github.com/pythonlessons/memtrunk/issues/293)).
 - With auth on, a principal delete or prune now keeps a closed row for an admin Deep forbid or a project recall opt-out. This stops the duplicate sweep and holds enrichment for the user without keeping project names. A new registration supplies the current switches ([issue 295](https://github.com/pythonlessons/memtrunk/issues/295), [issue 296](https://github.com/pythonlessons/memtrunk/issues/296)).
 - The memory and log scrubbers now apply the password mask to triple-quoted values and quoted values that start with a space.

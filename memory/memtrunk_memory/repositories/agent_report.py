@@ -1,7 +1,10 @@
 """Owner-scoped enrollment and atomic report products for the durable attempt guard."""
 
+from __future__ import annotations
+
 from collections.abc import Sequence
 from dataclasses import dataclass
+from itertools import batched
 from typing import Any, Literal, cast
 
 from sqlalchemy import (
@@ -17,6 +20,8 @@ from sqlalchemy import (
 )
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..shared.linked_deep import deep_state_with_links
+from ..shared.memory_state import agent_report_window, deep_root_default, deep_state
 from ..shared.models import (
     IMPORTED_SIDECHAIN_AGENT_ID,
     MemoryAgentReport,
@@ -27,12 +32,10 @@ from ..shared.models import (
     MemoryPrincipalProject,
     SessionMemory,
 )
+from ..shared.platform.clock import now_iso
 from . import principals, session_memory
 from .erase_guard import require_no_erase
 from .session_memory import AgentRunKey
-from ..shared.memory_state import agent_report_window, deep_root_default, deep_state
-from ..shared.platform.clock import now_iso
-from ..shared.linked_deep import deep_state_with_links
 
 
 class RunChangedError(Exception):
@@ -233,11 +236,37 @@ async def source_turns(
     session: AsyncSession,
     *,
     user_id: str,
-    run: AgentRunKey,
+    run: AgentRunKey | ReportedRun,
     consent: str,
-    idle_before: str,
-    limit: int,
+    idle_before: str | None = None,
+    limit: int | None = None,
 ) -> list[dict[str, Any]] | None:
+    if isinstance(run, ReportedRun):
+        # Use the report's source ids even when retention has removed a capture.
+        fields = (SessionMemory.role, SessionMemory.originClass, SessionMemory.ts)
+        capture = and_(
+            MemoryCaptureTurn.id == SessionMemory.sessionContentId,
+            MemoryCaptureTurn.userId == user_id,
+        )
+        sources = []
+        for ids in batched(sorted(set(run.source_ids)), session_memory._ID_CHUNK):
+            stmt = (
+                select(*fields, MemoryCaptureTurn.ts.label("source_ts"))
+                .outerjoin(MemoryCaptureTurn, capture)
+                .where(
+                    SessionMemory.userId == user_id,
+                    SessionMemory.tier == "working",
+                    SessionMemory.id.in_(ids),
+                )
+            )
+            for row in (await session.execute(stmt)).mappings():
+                if row["ts"] < consent or (
+                    row["source_ts"] is not None and row["source_ts"] < consent
+                ):
+                    return None
+                sources.append(dict(row))
+        return sources
+    assert idle_before is not None and limit is not None
     if not run.session_id or not run.project or run.agent_id == IMPORTED_SIDECHAIN_AGENT_ID:
         return None
     scope = (
@@ -416,6 +445,7 @@ class ReportedRun:
     project: str | None
     agent_id: str
     ts: str
+    consent_at: str
     source_ids: tuple[int, ...]
 
 
@@ -432,6 +462,7 @@ async def reported_runs_page(
             SessionMemory.project,
             SessionMemory.ts,
             SessionMemory.sourceIds,
+            MemoryAgentReport.consentAt,
             MemoryAgentReport.sessionId,
             MemoryAgentReport.agentId,
         )
@@ -453,14 +484,13 @@ async def reported_runs_page(
     )
     return [
         ReportedRun(
-            report_id,
-            session_id,
-            project,
-            agent_id,
-            ts,
-            tuple(source_ids) if isinstance(source_ids, list) else (),
+            row.id,
+            row.sessionId,
+            row.project,
+            row.agentId,
+            row.ts,
+            row.consentAt,
+            tuple(row.sourceIds) if isinstance(row.sourceIds, list) else (),
         )
-        for report_id, project, ts, source_ids, session_id, agent_id in (
-            await session.execute(stmt)
-        ).all()
+        for row in await session.execute(stmt)
     ]
