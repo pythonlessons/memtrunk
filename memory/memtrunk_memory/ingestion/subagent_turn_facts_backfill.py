@@ -23,7 +23,7 @@ from typing import Final
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..repositories import agent_report as repository
-from ..repositories import session_memory, subagent_turn_fact_run, summarizer_config
+from ..repositories import subagent_turn_fact_run, summarizer_config
 from ..repositories.agent_report import ReportedRun
 from ..shared import gateway_policy, knob_store
 from ..shared.models import MEMORY_NON_PROMOTABLE_ORIGIN_CLASSES
@@ -122,8 +122,10 @@ async def _prepare(
         return _Prepared("gates_closed")
     async with sm() as session:
         consent = await repository.enrollment(session, user_id=user_id, project=run.project)
-    if consent is None:
+    if not consent:
         return _Prepared("no_consent")
+    if run.ts < consent or run.consent_at < consent:
+        return _Prepared("pre_consent")
     if user_id not in candidates:
         candidates[user_id] = await _resolve_candidate(sm, user_id)
     if (candidate := candidates[user_id]) is None:
@@ -131,14 +133,12 @@ async def _prepare(
     if not math.isfinite(cap := effective_daily_digest_cap_usd()) or cap <= 0:
         return _Prepared("no_cap")
     async with sm() as session:
-        existing = await session_memory.existing_assistant_turn_ids(
-            session, user_id=user_id, ids=run.source_ids
-        )
-        origins = await session_memory.turn_origin_classes(
-            session, user_id=user_id, ids=run.source_ids
-        )
-    if not existing:
+        turns = await repository.source_turns(session, user_id=user_id, run=run, consent=consent)
+    if turns is None:
+        return _Prepared("pre_consent")
+    if not any(turn["role"] == "assistant" for turn in turns):
         return _Prepared("no_source_turns")
+    origins = frozenset(turn["originClass"] for turn in turns)
     if origins & MEMORY_NON_PROMOTABLE_ORIGIN_CLASSES:
         return _Prepared("untrusted_source")
     job = TurnFactsJob(
