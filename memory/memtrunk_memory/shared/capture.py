@@ -40,7 +40,8 @@ class CaptureTurn:
 
 @dataclass(frozen=True, slots=True)
 class CaptureResult:
-    """What one push did: ``accepted`` new turns, ``duplicates`` already held, ``rejected`` malformed."""
+    """What one push did: ``accepted`` new turns, ``duplicates`` already held, ``rejected`` turns
+    that are malformed, in an oversized batch or of a user whose memory is off."""
 
     accepted: int
     duplicates: int

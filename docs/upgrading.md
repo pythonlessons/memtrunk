@@ -13,6 +13,30 @@ This page lists the changes that need action when you upgrade.
 - **Direct capture now checks the memory switch.** With auth on, handle a refusal when memory is
   off for the user. `POST /v1/ingest` and `POST /v1/admin/ingest` return status 400.
   `memory_capture_turn` returns a tool error. A Deep memory forbid alone does not block capture.
+- **Live capture now checks the memory switch.** With auth on, `POST /v1/capture` and
+  `capture_turns` store no turn of a user for whom memory is off. Each such turn counts as
+  `rejected` in the answer. The other turns of the batch are stored. A Deep memory forbid alone
+  does not block a turn, and a user with no mirror row is not off. When the service cannot read the
+  switch, it stores no turn of the batch. The route then answers 503, and `capture_turns` returns
+  `None`, so send the same turns again.
+- **A user that an older version deleted or pruned needs a repair.** The new closed row does not
+  exist for such a user. See
+  [Repair a user that an older version deleted or pruned](#repair-a-user-that-an-older-version-deleted-or-pruned).
+- **Two mirror writes in one transaction can now raise `RuntimeError`.** This concerns code that
+  imports the package and runs on PostgreSQL. The mirror writes are `upsert_principal`,
+  `delete_principal`, `upsert_principal_org`, `delete_principal_org` and `prune_principals`. Each
+  takes a consent lock until the transaction ends. The first write of a transaction waits for its
+  lock. A later write does not wait. If another transaction holds a lock that conflicts, the call
+  raises `RuntimeError` with the text `Conflicting consent change`. Roll back the whole transaction,
+  then run it again. Each route of the service does one mirror write in each transaction.
+- **An open org change or prune makes other consent calls wait.** On PostgreSQL,
+  `upsert_principal_org`, `delete_principal_org` and `prune_principals` take one lock for all users
+  until the transaction ends. Until then, each principal push, principal delete, direct capture and
+  storing of a recall query waits, also for another user. Each other org change or prune waits too.
+  A call of the service fails after a wait of 30 seconds. A `statement_timeout` above 30 seconds
+  raises this limit, and 0 removes it. A call in your own session uses the `statement_timeout` of
+  that session in the same way. So commit a transaction with such a change soon. Live capture takes
+  no consent lock and does not wait.
 - **A memory service token must be ASCII.** This covers `MEMORY_SERVICE_AUTH_TOKEN` and each token
   of `MEMORY_SERVICE_AUTH_TOKENS`. Before, a client that sent the Latin-1 bytes of a token that is
   not ASCII was accepted. Now such a request gets status 401, and the service logs a warning at
@@ -232,6 +256,58 @@ This page lists the changes that need action when you upgrade.
 - **A replayed turn with an encoded secret can be stored a second time.** A turn without a `turn_id`
   that holds a secret behind an encoded border gets a new dedup key, because the key hashes the
   scrubbed text. A replay of such a turn from before the upgrade is stored a second time.
+
+### Repair a user that an older version deleted or pruned
+
+An older version removed the mirror row of a deleted or pruned user. It kept the captured turns and
+the stored memories. Background jobs do not treat a user with no row as off. So the new closed row
+does not protect the stored data of such a user, and a job can send it to a model or an embedder.
+This matters for a user who had memory off, an admin Deep memory forbid, or a project with recall
+off.
+
+The repair ends with a principal delete. A principal delete erases the project switches, the stored
+recall queries and the rows of a registered erasure provider of the user. The service also drops
+the saved recall blocks in its process memory that hold rows of the user. It keeps the captured
+turns and the stored memories.
+
+1. Check that the memory service runs with `AUTH_ENABLED=true`. With auth off, a delete keeps no
+   closed row, so do not use these steps.
+
+   **Warning:** Use steps 2 and 3 only for a user that your host no longer holds. For a live user,
+   step 2 replaces the switches, and step 3 then closes the user.
+
+2. Send `PUT /v1/principals/{user_id}` with the service token. Send the full principal with the
+   restriction that the user had, and set `enabled` to `false`. Memory is then off for the user
+   until step 3. If you do not know the old switches, `enabled: false` alone is enough. This body has
+   each required field, for a user whose old switches you do not know:
+
+   ```json
+   {
+     "enabled": false,
+     "approvedAt": null,
+     "role": "member",
+     "orgId": null,
+     "memoryEnabled": true,
+     "memorySelfEnabled": true,
+     "memoryAdminEnabled": true,
+     "sessionContentOptIn": false,
+     "captureUnattributedEnabled": false,
+     "agentMemoryOptInAt": null,
+     "usefulnessJudgeOptInAt": null,
+     "usefulnessJudgeEnabledAt": null,
+     "usefulnessCrosscheckOptInAt": null,
+     "usefulnessJudgeEnabled": false
+   }
+   ```
+
+   The answer is `{"changed": true}`.
+
+3. Send `DELETE /v1/principals/{user_id}`. The answer is `{"deleted": true}`.
+4. Check the memory database. This query must give `memtrunk:deleted`:
+
+   ```sql
+   SELECT "role" FROM memory_principal WHERE "userId" = '<user_id>';
+   ```
 
 ## Local engine and hooks
 

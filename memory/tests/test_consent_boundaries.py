@@ -10,7 +10,7 @@ from sqlalchemy import select, text
 from sqlalchemy.exc import OperationalError
 
 from memtrunk_memory.clients.embedder_client import current_embedder_model, embed_documents_off_loop
-from memtrunk_memory.ingestion import direct_ingest, enrichment
+from memtrunk_memory.ingestion import direct_ingest, enrichment, job_send_scope
 from memtrunk_memory.injection import recall_injection
 from memtrunk_memory.repositories import memory_injection_query, principals
 from memtrunk_memory.shared import extensions
@@ -283,6 +283,30 @@ async def test_capture_holds_one_snapshot_through_insert(db_file, monkeypatch, s
     assert await _push(USER)
     async with get_memory_sessionmaker()() as session:
         assert bool(await session.scalar(select(MemoryCaptureTurn.id))) == (stage == "insert")
+
+
+async def test_a_send_reads_the_off_state_and_the_project_switches_at_once(db_file, monkeypatch):
+    _sign_in(monkeypatch)
+    await _push(USER, projects=(ProjectStateSnapshot(_PROJECT, False, True, True, False, False),))
+    original = job_send_scope.load_inject_scopes
+    attempted = []
+
+    async def delete_first(*args, **kwargs):
+        attempted.append(True)
+        try:
+            async with get_memory_sessionmaker()() as other, other.begin():
+                await other.execute(text("PRAGMA busy_timeout = 0"))
+                await principals.delete_principal(other, USER)
+        except OperationalError as error:
+            assert "locked" in str(error)
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(job_send_scope, "load_inject_scopes", delete_first)
+    with pytest.raises(job_send_scope.MemoryGateDiscard) as refused:
+        await job_send_scope.require_owners_memory(
+            get_memory_sessionmaker(), {USER}, [(USER, _PROJECT)]
+        )
+    assert (attempted, refused.value.error) == ([True], None)
 
 
 @pytest.mark.parametrize("how", ["delete", "prune"])
