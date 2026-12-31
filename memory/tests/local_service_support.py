@@ -2,7 +2,7 @@
 the stub embedder, and a reaper that leaves no process behind.
 
 The stub is ``MEMORY_EMBEDDING_PROVIDER=fake``, so no test loads a model. Every service runs in a
-new process, and a test that fails still kills it in the finalizer of ``data_dir``.
+new process. The directory fixture cleans up even if the test fails.
 """
 
 from __future__ import annotations
@@ -434,6 +434,36 @@ def recall(running: Running, query: str, session: str = "s-recall") -> str:
 
 @pytest.fixture
 def data_dir() -> Iterator[Path]:
+    yield from _directory()
+
+
+@pytest.fixture(scope="module")
+def rejection_dir() -> Iterator[Path]:
+    yield from _directory()
+
+
+@pytest.fixture(scope="module")
+def rejection_service(rejection_dir: Path) -> Iterator[Running]:
+    """Only requests that cannot reach a tool can share a process."""
+    # This fixture starts before the fixtures of each test, so it patches the client itself.
+    with pytest.MonkeyPatch.context() as patch:
+        patient_client(patch)
+        running = start_service(rejection_dir)
+    yield running
+    running.stop()
+
+
+@pytest.fixture
+def rejected(rejection_service: Running) -> Iterator[Running]:
+    yield rejection_service
+    status = client.status(rejection_service.paths)
+    assert status is not None
+    assert rejection_service.process is not None
+    assert status["pid"] == rejection_service.process.pid
+    assert status["requests"] == status["inFlight"] == 0
+
+
+def _directory() -> Iterator[Path]:
     """A data directory with a short path, so the socket lives in it. The finalizer kills every
     service of the directory and removes it."""
     directory = tempfile.mkdtemp(prefix="mt", dir="/tmp")  # noqa: S108 - a short path on purpose

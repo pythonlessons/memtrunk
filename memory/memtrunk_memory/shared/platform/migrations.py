@@ -19,7 +19,7 @@ import time
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
-from typing import Final, TextIO
+from typing import TYPE_CHECKING, Final, TextIO
 
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.engine import URL, Engine, make_url
@@ -28,14 +28,14 @@ from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 from sqlalchemy.pool import NullPool
 from sqlalchemy.schema import CreateColumn
 
-from alembic import command
-from alembic.config import Config
-
 from .. import settings as _settings
 from ..models import MemoryBase
 from ..vector_codec import decode_json_vector, pack_vector
 from .logs import logger
 from .sqlite_ids import rebuild_session_memory
+
+if TYPE_CHECKING:
+    from alembic.config import Config
 
 if sys.platform != "win32":
     import fcntl  # Windows has no flock: there the SQLite schema is created without a lock
@@ -82,6 +82,8 @@ def make_memory_alembic_config(*, stdout: TextIO | None = None) -> Config:
 
     Resolved from this file's location: shared/platform/migrations.py -> parents[2] is memtrunk_memory/.
     """
+    from alembic.config import Config  # noqa: PLC0415 - The warm local service needs no Alembic.
+
     memory_dir = Path(__file__).resolve().parents[2]
     cfg = Config(stdout=stdout) if stdout is not None else Config()
     cfg.set_main_option("script_location", str(memory_dir / "migrations"))
@@ -299,6 +301,8 @@ def run_memory_migrations_upgrade_head(*, rebuild_any_size: bool = False) -> Non
     if not is_postgres_url(url):
         _create_sqlite_schema(url, rebuild_any_size=rebuild_any_size)
         return
+    from alembic import command  # noqa: PLC0415 - Only PostgreSQL runs the history.
+
     ensure_memory_database(url)
     command.upgrade(make_memory_alembic_config(), "head")
 
@@ -308,6 +312,8 @@ def memory_current_revision() -> str:
     url = _settings.get_memory_settings().effective_memory_direct_database_url
     if not is_postgres_url(url):
         return "create_all (SQLite)"
+    from alembic import command  # noqa: PLC0415 - Only PostgreSQL reads the history.
+
     buffer = io.StringIO()
     try:
         command.current(make_memory_alembic_config(stdout=buffer))

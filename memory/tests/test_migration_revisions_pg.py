@@ -80,6 +80,11 @@ _OLD_COVERAGE_REASONS = (
     "ambiguous_evidence",
 )
 _PAUSE_KEY = (7101, 7102)
+_PAUSED = (
+    "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted "
+    "AND classid = $1 AND objid = $2 "
+    "AND database = (SELECT oid FROM pg_database WHERE datname = current_database())"
+)
 
 _JUDGEMENT = (
     'INSERT INTO memory_usefulness_judgement ("userId", "eventId", "judgedAt", status, '
@@ -299,13 +304,7 @@ async def test_the_label_revision_validates_only_after_its_ddl_lock_is_gone(bed)
         )
 
         async def paused() -> bool:
-            return bool(
-                await gate.fetchval(
-                    "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted "
-                    "AND classid = $1 AND objid = $2",
-                    *_PAUSE_KEY,
-                )
-            )
+            return bool(await gate.fetchval(_PAUSED, *_PAUSE_KEY))
 
         try:
             await _wait_until(paused, "the migration to reach its VALIDATE statement")
@@ -314,6 +313,7 @@ async def test_the_label_revision_validates_only_after_its_ddl_lock_is_gone(bed)
             )
             assert not await gate.fetchval(
                 "SELECT count(*) FROM pg_locks l JOIN pg_class c ON c.oid = l.relation "
+                "AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database()) "
                 "WHERE c.relname = 'memory_usefulness_label' AND l.mode = 'AccessExclusiveLock'"
             )
             await writer.execute("SET lock_timeout = '3s'")
@@ -1350,13 +1350,7 @@ async def test_the_extended_fields_revision_validates_only_after_its_ddl_lock_is
         migration = asyncio.create_task(asyncio.to_thread(_migrate, bed, "upgrade", _EXTENDED))
 
         async def paused() -> bool:
-            return bool(
-                await gate.fetchval(
-                    "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted "
-                    "AND classid = $1 AND objid = $2",
-                    *_PAUSE_KEY,
-                )
-            )
+            return bool(await gate.fetchval(_PAUSED, *_PAUSE_KEY))
 
         try:
             await _wait_until(paused, "the migration to reach its VALIDATE statement")
@@ -1365,6 +1359,7 @@ async def test_the_extended_fields_revision_validates_only_after_its_ddl_lock_is
             ]
             assert not await gate.fetchval(
                 "SELECT count(*) FROM pg_locks l JOIN pg_class c ON c.oid = l.relation "
+                "AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database()) "
                 "WHERE c.relname = ANY ($1) AND l.mode = 'AccessExclusiveLock'",
                 ["memory_usefulness_label", "memory_usefulness_judgement"],
             )
