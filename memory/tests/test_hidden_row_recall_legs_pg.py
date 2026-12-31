@@ -29,7 +29,7 @@ from sqlalchemy import text
 from memtrunk_memory.repositories import session_memory as repo
 from memtrunk_memory.shared.platform import engine as db_engine
 from memtrunk_memory.shared.settings import get_memory_settings
-from tests.test_migration_revisions_pg import _execute, _migrate, _url
+from tests.test_migration_revisions_pg import _execute, _fetch, _migrate, _url
 
 _DIRECT_URL = os.environ.get("MEMTRUNK_TEST_PG_DIRECT_URL")
 
@@ -68,7 +68,14 @@ def seeded_url() -> Iterator[str]:
         _migrate(_url(name), "upgrade", "head")
         # No leg here can use the fact index, and its upkeep would slow the large seed.
         _execute(_url(name), "DROP INDEX ix_session_memory_facts_hnsw_half")
+        # Build this index after the seed, from the same definition. An update of the graph on each
+        # of the 20,300 inserts is much slower.
+        definition = "SELECT pg_get_indexdef($1::text::regclass)"
+        [(ddl,)] = _fetch(_url(name), definition, HNSW_INDEX)
+        _execute(_url(name), f"DROP INDEX {HNSW_INDEX}")
         _execute(_url(name), _SEED)
+        _execute(_url(name), ddl)
+        assert _fetch(_url(name), definition, HNSW_INDEX) == [(ddl,)]
         _execute(_url(name), "VACUUM ANALYZE session_memory")
         yield _url(name)
     finally:

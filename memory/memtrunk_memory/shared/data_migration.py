@@ -36,8 +36,6 @@ import asyncpg
 from sqlalchemy import Table
 from sqlalchemy.engine import make_url
 
-from alembic.script import ScriptDirectory
-
 from .models import (
     MemoryBase,
     MemoryDataMigration,
@@ -635,6 +633,8 @@ async def _open(url: str, *, read_only: bool) -> _Backend:
 
 def memory_schema_head() -> str:
     """The Alembic head of memory's own history: what a target must be at before it is written."""
+    from alembic.script import ScriptDirectory  # noqa: PLC0415 - Local hooks need no history.
+
     head = ScriptDirectory.from_config(make_memory_alembic_config()).get_current_head()
     assert head is not None
     return head
