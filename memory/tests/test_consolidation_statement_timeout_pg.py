@@ -24,11 +24,14 @@ the 5s default for every statement after it, and the consolidation worker's rais
 The effective timeout is read from ``pg_settings.setting`` rather than ``SHOW``: SHOW
 renders 120000 as ``2min``, so an assertion on it would compare formatting, not value.
 
-The module also proves the queue statements of a failing project and the charge of the mining stage.
-Those cases run on a migrated scratch database with fixtures of their own.
+The module also runs the cases of the digest queue in ``digest_queue_pg_cases.py`` and proves the
+charge of the mining stage. These cases use the ``queue`` fixture of the cases module. It gives them
+a migrated scratch database and empties it after each test. The revision case uses a database of its
+own.
 
-So do the cases of the store of an early digest call (``consolidationLookahead``): its transaction
-reads the known facts of now, and an erase that starts during that read waits for the store.
+The cases of the store of an early digest call (``consolidationLookahead``) use ``queue`` too. The
+store transaction reads the known facts of now, and an erase that starts during that read waits for
+the store.
 """
 
 # ruff: noqa: F811 -- the imported fixtures are requested by name
@@ -49,18 +52,23 @@ from memtrunk_memory.admin import projects as admin_projects
 from memtrunk_memory.admin.envelope import AdminCall
 from memtrunk_memory.ingestion import consolidation, entity_cleanup, mention_pass, mining_spend
 from memtrunk_memory.ingestion.statement_timeout import apply_worker_statement_timeout
-from memtrunk_memory.repositories import (
-    consolidation_jobs,
-    erase_guard,
-    graph,
-    lock_wait,
-    parked_turns,
-    session_memory,
-)
+from memtrunk_memory.repositories import erase_guard, graph, lock_wait, session_memory
 from memtrunk_memory.shared import knob_store
-from memtrunk_memory.shared.models import ConsolidationJob, MemoryEntity, SessionMemory
-from memtrunk_memory.shared.platform import clock
+from memtrunk_memory.shared.models import MemoryEntity, SessionMemory
 from memtrunk_memory.shared.platform.engine import get_memory_sessionmaker
+from tests.digest_queue_pg_cases import (  # noqa: F401
+    queue,
+    test_a_gate_release_keeps_the_failing_project,
+    test_a_parked_job_with_failures_keeps_its_project,
+    test_a_partial_run_returns_the_job_and_a_death_sets_the_next_chance,
+    test_a_success_of_another_project_keeps_the_failures,
+    test_many_waiting_jobs_run_one_project_each_when_a_switch_opens,
+    test_the_claim_takes_the_longest_waiting_user_first,
+    test_the_digest_pages_follow_the_cursor_through_equal_times,
+    test_the_reads_that_place_turns_follow_the_rule,
+    test_the_revision_adds_the_columns_and_the_older_service_still_writes,
+    test_two_workers_revive_each_job_one_time,
+)
 from tests.erase_race_support import (
     PROJECT,
     USER,
@@ -81,7 +89,6 @@ from tests.graph_pg_support import (  # noqa: F401 (fixtures)
 )
 from tests.restated_support import fact
 from tests.session_erase_support import actor
-from tests.test_digest_queue_pg import PAST, _jobs, queue  # noqa: F401 (fixtures)
 from tests.test_entity_orphan_cleanup import (
     _PROJECT,
     _entity,
@@ -92,6 +99,7 @@ from tests.test_entity_orphan_cleanup import (
 )
 from tests.test_failed_digest_spend import DIGEST_COST, stored_spend
 from tests.test_mining_spend import PROCEDURE_COST, _digest, _serve, _spent, _unmined
+from tests.test_migration_revisions_pg import bed, template  # noqa: F401 (fixtures)
 from tests.test_nearest_semantic_facts_pg import (  # noqa: F401 (fixtures)
     migrated_url,
     pg_sessionmaker,
@@ -429,72 +437,6 @@ async def test_a_savepoint_rollback_releases_the_lock_and_the_next_call_takes_it
 async def _lock_shared(user: str) -> None:
     async with get_memory_sessionmaker()() as session, session.begin():
         await graph.lock_entity_graph(session, user)
-
-
-async def _job(sm, job_id: int) -> ConsolidationJob:
-    async with sm() as session:
-        return await session.get(ConsolidationJob, job_id)
-
-
-def _kept(job: ConsolidationJob) -> tuple[Any, ...]:
-    return job.status, job.attempts, job.project, job.reviveCount, job.deadAt, job.lastError
-
-
-async def test_a_success_of_another_project_keeps_the_failures(queue) -> None:
-    (job_id,) = await _jobs(
-        queue,
-        1,
-        status="claimed",
-        attempts=2,
-        project="/p/a",
-        reviveCount=1,
-        deadAt=PAST,
-        lastError="Boom",
-    )
-
-    job = {"id": job_id, "claimedAt": None, "claimedBy": None}
-    await consolidation_jobs.complete(queue, job, project="/p/b", remainder=True, failed_next=True)
-
-    assert _kept(await _job(queue, job_id)) == ("pending", 2, "/p/a", 1, PAST, "Boom")
-    (claimed,) = await consolidation_jobs.claim_batch(
-        queue, limit=5, now=clock.now_iso(), claimed_by="w"
-    )
-    assert (claimed["deferrals"], claimed["lastDeferReason"]) == (1, None)
-    await consolidation_jobs.complete(queue, claimed, project="/p/a", remainder=True)
-    assert _kept(await _job(queue, job_id)) == ("pending", 0, "/p/a", 0, None, "Boom")
-
-
-@pytest.mark.parametrize(("attempts", "named", "stored"), [
-    (0, "/p/c", "/p/c"),
-    (0, None, None),
-    (2, "/p/c", "/p/a"),
-    (2, None, "/p/a"),
-])  # fmt: skip
-async def test_a_gate_release_keeps_the_failing_project(
-    queue, attempts: int, named: str | None, stored: str | None
-) -> None:
-    (job_id,) = await _jobs(queue, 1, status="claimed", attempts=attempts, project="/p/a")
-
-    claim = {"id": job_id, "claimedAt": None, "claimedBy": None}
-    await consolidation_jobs.release(queue, claim, reason="gate_off", project=named)
-
-    job = await _job(queue, job_id)
-    assert (job.status, job.lastDeferReason, job.project) == ("pending", "gate_off", stored)
-
-
-@pytest.mark.parametrize(("attempts", "stored"), [(0, "/p/c"), (2, "/p/a")])
-async def test_a_parked_job_with_failures_keeps_its_project(
-    queue, attempts: int, stored: str
-) -> None:
-    (job_id,) = await _jobs(
-        queue, 1, status="pending", lastDeferReason="gate_off", attempts=attempts, project="/p/a"
-    )
-
-    async with queue() as session:
-        await parked_turns.store_project(session, [job_id], project="/p/c")
-        await session.commit()
-
-    assert (await _job(queue, job_id)).project == stored
 
 
 async def test_the_mining_stage_charges_its_calls_and_skips_a_capped_user(

@@ -445,6 +445,9 @@ is 5000. Both claims stay latest in these cases:
     second run with no limit took 136 seconds, and its longest statement took 4.7 seconds. SQLite
     took 33 seconds with its database file on a RAM disk. Each setup ran once. The bound stays at
     100,000 rows, because some PostgreSQL statements took more than half of the statement limit.
+  - The project accepts this bound
+    ([issue 193](https://github.com/pythonlessons/memtrunk/issues/193)). A larger bound needs a new
+    measurement.
   - The time of an erase follows the erased rows, and also the entity mentions of the entities that
     it touches, the mentions of other rows included. A slower database can reach the statement
     limit below 100,000 rows. The erase then fails and deletes nothing.
