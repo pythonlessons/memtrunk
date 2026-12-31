@@ -34,9 +34,11 @@ Pull request https://github.com/pythonlessons/memtrunk/pull/302 is merged into `
 
 - Live capture read no memory switch. With auth on, `capture_turns` now stores no turn of a user for whom memory is off.
 - No test failed without the single snapshot of `require_owners_memory`. A test with a file database now does.
+- No test failed without `REPEATABLE READ` in that function on PostgreSQL. A PostgreSQL case now does.
+- The PostgreSQL case of the principal delete did not run in CI. The host file `test_project_share_pg.py` now runs it.
 - The documents did not give a repair for a user that an older version deleted. They also did not name the new transaction and wait behaviour.
 
-**Files touched:** `memory/memtrunk_memory/_facade/capture.py`, one docstring in `memory/memtrunk_memory/shared/capture.py`, `memory/tests/test_consent_boundaries.py`, `memory/tests/test_memory_off_capture_and_repair.py`, `memory/README.md`, `docs/upgrading.md`, `docs/how-it-works.md`, `CHANGELOG.md`.
+**Files touched:** `memory/memtrunk_memory/_facade/capture.py`, one docstring in `memory/memtrunk_memory/shared/capture.py`, `memory/tests/test_consent_boundaries.py`, `memory/tests/test_memory_off_capture_and_repair.py`, `memory/tests/principal_mirror_pg_cases.py` (was `test_principal_delete_memory_off_pg.py`), `memory/tests/test_project_share_pg.py`, `memory/README.md`, `docs/upgrading.md`, `docs/how-it-works.md`, `CHANGELOG.md`.
 
 ## Decisions
 

@@ -15,6 +15,7 @@ from memtrunk_memory.repositories import capture_inbox, enrichment_backlog
 from memtrunk_memory.shared.capture import CaptureResult, CaptureTurn
 from memtrunk_memory.shared.models import MemoryCaptureTurn, SessionMemory
 from memtrunk_memory.shared.platform.engine import get_memory_sessionmaker
+from memtrunk_memory.shared.principal import ProjectStateSnapshot
 from tests.service_support import AUTH, make_service  # noqa: F401
 from tests.settings_support import reset_settings_caches
 from tests.test_enrichment_memory_off import _DEEP_FORBID, _OFF_STATES, _closed_orgs
@@ -70,6 +71,30 @@ async def test_a_kept_row_of_a_deleted_off_user_stores_no_turn(db_engine, monkey
 
     assert await capture_turns([_turn("u")]) == CaptureResult(0, 0, 1)
     assert await _stored_users() == []
+
+
+@pytest.mark.parametrize(
+    "restriction",
+    [
+        {"projects": (ProjectStateSnapshot(_PROJECT, False, True, True, False, False),)},
+        _DEEP_FORBID,
+    ],
+    ids=["project_off", "deep_forbid"],
+)
+async def test_a_kept_row_stores_no_turn_in_any_project_until_the_next_push(
+    db_engine, monkeypatch, restriction
+):
+    _sign_in(monkeypatch)
+    await _push("u", **restriction)
+    before = _turn("u", capture_key="before", project="/other")
+    assert await capture_turns([before]) == CaptureResult(1, 0, 0)
+
+    await _delete("u")
+    turns = [_turn("u", capture_key=f"k-{p}", project=p) for p in (_PROJECT, "/other", None)]
+    assert await capture_turns(turns) == CaptureResult(0, 0, 3)
+
+    await _push("u")
+    assert await capture_turns(turns) == CaptureResult(3, 0, 0)
 
 
 async def test_a_deep_memory_forbid_alone_still_stores_the_turn(db_engine, monkeypatch):

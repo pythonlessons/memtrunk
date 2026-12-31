@@ -19,6 +19,11 @@ This page lists the changes that need action when you upgrade.
   does not block a turn, and a user with no mirror row is not off. When the service cannot read the
   switch, it stores no turn of the batch. The route then answers 503, and `capture_turns` returns
   `None`, so send the same turns again.
+  - A closed row stores no new live turn of that user, in any project. This applies also to a user
+    who is closed only for a project opt-out or a Deep memory forbid.
+  - A restricted user that a short prune list removed by mistake loses each new live turn until the
+    next push of the principal. A member of an organization that a short list removed loses them
+    until the next push of the organization. The service does not keep a dropped turn.
 - **A user that an older version deleted or pruned needs a repair.** The new closed row does not
   exist for such a user. See
   [Repair a user that an older version deleted or pruned](#repair-a-user-that-an-older-version-deleted-or-pruned).
@@ -269,6 +274,19 @@ The repair ends with a principal delete. A principal delete erases the project s
 recall queries and the rows of a registered erasure provider of the user. The service also drops
 the saved recall blocks in its process memory that hold rows of the user. It keeps the captured
 turns and the stored memories.
+
+To find candidate users, run this query on the memory database:
+
+```sql
+SELECT "userId" FROM session_memory
+UNION SELECT "userId" FROM session_memory_archive
+UNION SELECT "userId" FROM memory_capture_turn
+EXCEPT SELECT "userId" FROM memory_principal;
+```
+
+It lists each id that has stored rows and no mirror row. The list can also hold ids that never had
+a principal. Check each id against your host before you repair it. For a live user of your host,
+send the full principal and do not delete it.
 
 1. Check that the memory service runs with `AUTH_ENABLED=true`. With auth off, a delete keeps no
    closed row, so do not use these steps.

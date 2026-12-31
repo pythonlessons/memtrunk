@@ -1001,6 +1001,12 @@ Otherwise, the service removes the principal row.
   names no organization, and its `role` is `memtrunk:deleted`.
 - The closed row stops the duplicate sweep and enrichment for the whole user. This holds turns
   even in other projects because the service keeps no project names in the closed row.
+- Live capture stores no new turn of a closed user, in any project and also with no project. This
+  applies also to a user who is closed only for a project opt-out or a Deep memory forbid. The
+  service does not keep a dropped turn.
+- A restricted user that a short prune list removed by mistake gets a closed row too. That user
+  loses each new live turn until the next push of the principal. The same applies to a member of an
+  organization that a short list removed, until the next push of the organization.
 - The decay scan skips the stored memory of a deleted off user, as for any off user.
 - The reads of a live principal treat the closed row as missing. The checks that decide whether
   memory is off still read it.
