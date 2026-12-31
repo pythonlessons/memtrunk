@@ -13,7 +13,11 @@ erase_mark_scenarios.py.
 
 The last tests run the recall switch of linked keys, of saved blocks and of the entity reads, and
 the view of the waiting turns, on such a database.
+
+The file also runs the cases of the principal mirror in principal_mirror_pg_cases.py.
 """
+
+# ruff: noqa: F811 -- the imported fixtures are requested by name
 
 from __future__ import annotations
 
@@ -52,6 +56,11 @@ from tests import own_rows_scenarios as own_rows
 from tests import recall_entity_scenarios as entities
 from tests import saved_switch_scenarios as saved_switch
 from tests.erase_mark_scenarios import elsewhere, mark, side, statements  # noqa: F401
+from tests.principal_mirror_pg_cases import (  # noqa: F401
+    test_a_delete_that_commits_between_the_two_reads_of_a_send_refuses_it,
+    test_a_later_consent_lock_of_a_transaction_does_not_wait,
+    test_a_switch_off_that_commits_during_a_delete_keeps_the_row,
+)
 from tests.project_pool_support import (
     ANN,
     BOB,
@@ -76,6 +85,10 @@ from tests.test_ledger_erase_forms import (
     _setup,
 )
 from tests.test_migration_revisions_pg import _execute, _migrate, _url
+from tests.test_nearest_semantic_facts_pg import (  # noqa: F401 (fixtures)
+    migrated_url,
+    pg_sessionmaker,
+)
 from tests.test_recall_loop_scope import PROJECT, _row, _seed, providers  # noqa: F401
 
 pytestmark = pytest.mark.skipif(

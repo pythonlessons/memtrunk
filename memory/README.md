@@ -977,6 +977,21 @@ capture when memory is off or the user has no mirror row. This applies even when
 its own consent check. A Deep memory forbid alone does not block capture. The separate checks for
 capture consent still apply.
 
+The live capture route `POST /v1/capture`, and `capture_turns` of `memtrunk_memory.api`, also need
+memory on with auth on. The caller still decides the consent, redaction and no-persist. This check
+only refuses more.
+
+- The service stores no turn of a user for whom memory is off. It counts such a turn as
+  `rejected`. It stores the other turns of the batch.
+- Memory is off in the same cases as for the enrichment worker above. A user with no mirror row is
+  not off, so this differs from a direct capture.
+- A Deep memory forbid alone does not block a turn.
+- With auth off, the service does not read this state.
+- When the read fails, the service stores no turn of the batch. The route answers 503, and
+  `capture_turns` returns `None`. Send the same turns again.
+- The service reads the state once for each batch and takes no consent lock. A switch that goes off
+  after that read does not stop the write.
+
 ### A delete of a user with memory off
 
 A principal delete or prune removes the project switches, stored recall queries and rows of the
@@ -989,6 +1004,12 @@ Otherwise, the service removes the principal row.
   names no organization, and its `role` is `memtrunk:deleted`.
 - The closed row stops the duplicate sweep and enrichment for the whole user. This holds turns
   even in other projects because the service keeps no project names in the closed row.
+- Live capture stores no new turn of a closed user, in any project and also with no project. This
+  applies also to a user who is closed only for a project opt-out or a Deep memory forbid. The
+  service does not keep a dropped turn.
+- A restricted user that a short prune list removed by mistake gets a closed row too. That user
+  loses each new live turn until the next push of the principal. The same applies to a member of an
+  organization that a short list removed, until the next push of the organization.
 - The decay scan skips the stored memory of a deleted off user, as for any off user.
 - The reads of a live principal treat the closed row as missing. The checks that decide whether
   memory is off still read it.
@@ -997,7 +1018,9 @@ Otherwise, the service removes the principal row.
   The service cannot detect a stale snapshot. It uses the defaults for missing project switches. With memory on, enrichment can then
   select waiting turns unless the new switches exclude them.
 - A push cannot store the role `memtrunk:deleted`. Memory stores `member` instead.
-- A user that an older version deleted has no row, and this behavior does not repair that.
+- A user that an older version deleted or pruned has no row, so this behavior does not protect the
+  stored data of that user. See
+  [the repair steps](https://github.com/pythonlessons/memtrunk/blob/main/docs/upgrading.md#repair-a-user-that-an-older-version-deleted-or-pruned).
 
 ## Lock files
 

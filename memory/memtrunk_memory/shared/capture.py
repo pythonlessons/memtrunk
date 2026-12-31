@@ -2,7 +2,8 @@
 
 Pure data, stdlib only, so the in-process call and a later HTTP body carry the same fields.
 Consent and no-persist are decided by the caller before it builds any of these, and redaction has
-already happened: memory validates structure, never meaning.
+already happened. Memory does not read the meaning of an item. With auth on, ``capture_turns`` also
+refuses a turn of a user whose memory is off.
 """
 
 from __future__ import annotations
@@ -40,7 +41,8 @@ class CaptureTurn:
 
 @dataclass(frozen=True, slots=True)
 class CaptureResult:
-    """What one push did: ``accepted`` new turns, ``duplicates`` already held, ``rejected`` malformed."""
+    """What one push did: ``accepted`` new turns, ``duplicates`` already held, ``rejected`` turns
+    that are malformed, in an oversized batch or of a user whose memory is off."""
 
     accepted: int
     duplicates: int

@@ -600,8 +600,8 @@ The scrub can also hide normal text:
   `http://localhost:3000?q=...&email=a@b.example`. A list with `,` or `;` behind the port stays.
 
 A captured turn is not a derived memory. Direct ingest scrubs the turns that you send to it. The
-capture seam of a host application stores each turn as the host passes it, so the host must redact
-it. The memory row of such a turn, its embedding, its concepts and its graph names use that text.
+capture seam of a host application does not scrub a turn. It stores the text as the host passes it,
+so the host must redact it. The memory row of such a turn, its embedding, its concepts and its graph names use that text.
 The digest model and the agent report model also read it. The scrub does not change rows that are
 already stored, so recall can still show a secret that an old row holds.
 
