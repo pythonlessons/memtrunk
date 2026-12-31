@@ -145,7 +145,7 @@ esac
 [ -z "${data_dir}" ] || forward+=(--data-dir "${data_dir}")
 [ "${#without[@]}" -eq 0 ] || [ "${merge}" = 1 ] || die "--without-shards works with --merge only"
 for index in ${without[@]+"${without[@]}"}; do
-  [ "${index}" -ge 1 ] && [ "${index}" -le "${count}" ] ||
+  { [ "${index}" -ge 1 ] && [ "${index}" -le "${count}" ]; } ||
     die "--without-shards names shard ${index}: the run has ${count} shards"
 done
 [ "${#without[@]}" -eq 0 ] ||
