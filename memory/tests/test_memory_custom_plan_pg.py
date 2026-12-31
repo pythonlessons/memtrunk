@@ -24,6 +24,7 @@ reuse of a pooler, the tests use a plain asyncpg engine with the SQLAlchemy stat
 from __future__ import annotations
 
 import json
+import uuid
 from collections.abc import Iterator
 from contextlib import asynccontextmanager, contextmanager
 from typing import Any
@@ -55,7 +56,6 @@ from tests.test_nearest_semantic_facts_pg import (  # noqa: F401 (fixtures)
 _PARENT = "0021_drop_mention_entityid_index"
 _REVISION = "c9e4a7b2d158"
 _INDEX = "ix_session_memory_latest_semantic_text_md5"
-_DATABASE = "memory_custom_plan_pg"
 _ROWS = 200_000
 _CLAIMS = ["A1B2" * 8 + " " + "C3D4" * 8, "a claim that no row holds"]
 _FILL = f"""
@@ -89,9 +89,10 @@ def scratch_url() -> Iterator[str]:
     """A database with the schema up to the parent revision, filled and analysed, whose
     expression index is built AFTER the last ANALYZE, as when a revision runs on a live table."""
     admin = _url("postgres")
-    _execute(admin, f'DROP DATABASE IF EXISTS "{_DATABASE}" WITH (FORCE)')
-    _execute(admin, f'CREATE DATABASE "{_DATABASE}"')
-    url = _url(_DATABASE)
+    # Each test worker builds its own copy, so the name must differ between them.
+    name = f"mtplan_{uuid.uuid4().hex[:10]}"
+    _execute(admin, f'CREATE DATABASE "{name}"')
+    url = _url(name)
     try:
         _migrate(url, "upgrade", _PARENT)
         _execute(url, _FILL)
@@ -99,7 +100,7 @@ def scratch_url() -> Iterator[str]:
         _migrate(url, "upgrade", _REVISION)
         yield url
     finally:
-        _execute(admin, f'DROP DATABASE IF EXISTS "{_DATABASE}" WITH (FORCE)')
+        _execute(admin, f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
 
 
 @asynccontextmanager

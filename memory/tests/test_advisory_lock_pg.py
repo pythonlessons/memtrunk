@@ -81,12 +81,14 @@ pytestmark = pytest.mark.skipif(
     not _PG_URL, reason="requires MEMTRUNK_TEST_PG_DIRECT_URL (live PG bed)"
 )
 
-_HOLDER = text(
-    "SELECT a.state, a.xact_start, a.backend_xmin FROM pg_locks l "
-    "JOIN pg_stat_activity a ON a.pid = l.pid "
+_HELD_HERE = (
     "WHERE l.locktype = 'advisory' AND l.granted AND l.objsubid = 1 "
     "AND (l.classid::bigint << 32 | l.objid::bigint) = :k "
     "AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())"
+)
+_HOLDER = text(
+    "SELECT a.state, a.xact_start, a.backend_xmin FROM pg_locks l "
+    "JOIN pg_stat_activity a ON a.pid = l.pid " + _HELD_HERE
 )
 
 
@@ -224,10 +226,7 @@ async def test_a_connection_that_breaks_during_the_work_raises_nothing(
 ) -> None:
     async with locks.try_advisory_lock(key):
         ended = await outside.execute(
-            text(
-                "SELECT pg_terminate_backend(pid, 5000) FROM pg_locks "
-                "WHERE locktype = 'advisory' AND granted AND objid = (:k & 4294967295)::oid"
-            ),
+            text("SELECT pg_terminate_backend(pid, 5000) FROM pg_locks l " + _HELD_HERE),
             {"k": key},
         )
         assert ended.scalars().all() == [True]

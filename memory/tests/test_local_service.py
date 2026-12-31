@@ -1,6 +1,5 @@
 """The warm local service as a real process: files, modes, idle timer, crash recovery, request
-validation, ordering, start race and replacement. Every test starts the service with the stub
-embedder, and ``data_dir`` kills what a test leaves."""
+validation, ordering, start race and replacement. Only rejection cases share a service."""
 
 from __future__ import annotations
 
@@ -34,6 +33,7 @@ from tests.local_service_support import (
     START_WAIT_SEC,
     STUB_ENV,
     USER,
+    Running,
     alive,
     absence_processes,
     attach,
@@ -402,12 +402,11 @@ def _raw(path: str, payload: bytes, *, timeout: float = 10.0) -> bytes:
     ],
 )
 def test_malformed_requests_get_an_error_and_do_not_hurt_the_service(
-    data_dir: Path, payload: bytes, code: int
+    rejected: Running, payload: bytes, code: int
 ) -> None:
-    running = start_service(data_dir)
-    reply = json.loads(_raw(running.paths.socket, payload))
+    reply = json.loads(_raw(rejected.paths.socket, payload))
     assert reply["error"]["code"] == code
-    assert running.hello() is not None
+    assert rejected.hello() is not None
 
 
 def _envelope(running: Any, **changes: Any) -> dict[str, Any]:
@@ -416,33 +415,31 @@ def _envelope(running: Any, **changes: Any) -> dict[str, Any]:
     return message
 
 
-def test_a_tool_outside_the_allow_list_is_refused(data_dir: Path) -> None:
-    running = start_service(data_dir)
+def test_a_tool_outside_the_allow_list_is_refused(rejected: Running) -> None:
     for name in ("memory_remember", "memory_forget", "memory_status", "anything"):
-        message = tool_message(running, name, {})
-        reply = wire.exchange(running.paths.socket, message, timeout=REPLY_WAIT_SEC)
+        message = tool_message(rejected, name, {})
+        reply = wire.exchange(rejected.paths.socket, message, timeout=REPLY_WAIT_SEC)
         assert reply["error"]["code"] == -32602, name
 
 
 def test_the_envelope_must_match_the_protocol_the_data_directory_and_the_configuration(
-    data_dir: Path,
+    rejected: Running,
 ) -> None:
-    running = start_service(data_dir)
-    path = running.paths.socket
+    path = rejected.paths.socket
     cases = {
-        "proto": (_envelope(running, proto=99), wire.ERROR_PROTOCOL),
-        "dir": (_envelope(running, dir="0" * 16), wire.ERROR_WRONG_DATA_DIR),
-        "fp": (_envelope(running, fp="0" * 64), wire.ERROR_CONFIGURATION),
-        "budget-zero": (_envelope(running, budget=0), -32602),
-        "budget-big": (_envelope(running, budget=10_000), -32602),
-        "budget-text": (_envelope(running, budget="9"), -32602),
+        "proto": (_envelope(rejected, proto=99), wire.ERROR_PROTOCOL),
+        "dir": (_envelope(rejected, dir="0" * 16), wire.ERROR_WRONG_DATA_DIR),
+        "fp": (_envelope(rejected, fp="0" * 64), wire.ERROR_CONFIGURATION),
+        "budget-zero": (_envelope(rejected, budget=0), -32602),
+        "budget-big": (_envelope(rejected, budget=10_000), -32602),
+        "budget-text": (_envelope(rejected, budget="9"), -32602),
     }
     for name, (message, code) in cases.items():
         assert wire.exchange(path, message, timeout=REPLY_WAIT_SEC)["error"]["code"] == code, name
-    missing = _envelope(running)
+    missing = _envelope(rejected)
     del missing[wire.ENVELOPE_KEY]
     assert wire.exchange(path, missing, timeout=REPLY_WAIT_SEC)["error"]["code"] == -32602
-    no_arguments = _envelope(running)
+    no_arguments = _envelope(rejected)
     no_arguments["params"]["arguments"] = [1]
     assert wire.exchange(path, no_arguments, timeout=REPLY_WAIT_SEC)["error"]["code"] == -32602
 
@@ -454,19 +451,17 @@ def test_an_invalid_argument_gets_the_error_of_the_tool_and_not_a_crash(data_dir
     assert running.hello() is not None
 
 
-def test_an_oversize_request_is_refused_and_the_service_lives(data_dir: Path) -> None:
-    running = start_service(data_dir)
+def test_an_oversize_request_is_refused_and_the_service_lives(rejected: Running) -> None:
     big = b'{"jsonrpc":"2.0","id":1,"method":"service/hello","pad":"' + b"x" * (2 << 20) + b'"}\n'
-    reply = _raw(running.paths.socket, big)
+    reply = _raw(rejected.paths.socket, big)
     assert not reply or json.loads(reply)["error"]["code"] == -32600
-    assert running.hello() is not None
+    assert rejected.hello() is not None
 
 
-def test_a_silent_client_is_dropped_after_the_read_timeout(data_dir: Path) -> None:
-    running = start_service(data_dir)
+def test_a_silent_client_is_dropped_after_the_read_timeout(rejected: Running) -> None:
     with socket.socket(socket.AF_UNIX) as silent:
-        silent.connect(running.paths.socket)
-        assert running.hello() is not None
+        silent.connect(rejected.paths.socket)
+        assert rejected.hello() is not None
         silent.settimeout(wire.READ_TIMEOUT_SEC + REPLY_WAIT_SEC)
         assert json.loads(silent.recv(4096))["error"]["code"] == -32600
 
