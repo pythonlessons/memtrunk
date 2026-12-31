@@ -1,14 +1,13 @@
-"""PostgreSQL proof of the digest queue: the claim order, two workers and the revive columns.
+"""PostgreSQL proof of the digest queue: the claim order, two workers, the revive columns, the queue
+statements of a failing project and the pages of the digest read.
 
-Runs ONLY against a live Postgres bed, skipped unless MEMTRUNK_TEST_PG_DIRECT_URL is set.
+``test_consolidation_statement_timeout_pg.py`` imports and runs these cases. That file imports the
+database fixtures. It skips the cases unless MEMTRUNK_TEST_PG_DIRECT_URL is set.
 """
-
-# ruff: noqa: F811 -- the imported fixtures are requested by name
 
 from __future__ import annotations
 
 import asyncio
-import os
 from typing import Any
 
 import pytest
@@ -16,29 +15,18 @@ import pytest_asyncio
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from memtrunk_memory.repositories import consolidation_jobs, consolidation_revive
-from memtrunk_memory.shared.models import ConsolidationJob, MemoryBase
+from memtrunk_memory.repositories import (
+    consolidation_jobs,
+    consolidation_revive,
+    parked_turns,
+    session_memory,
+)
+from memtrunk_memory.shared.models import ConsolidationJob, MemoryBase, SessionMemory
 from memtrunk_memory.shared.platform import clock
 from tests import parked_queue_scenarios as queue_scenarios
 from tests import test_unread_turns as placing
 from tests.erase_race_support import configure
-from tests.test_migration_revisions_pg import (  # noqa: F401 (fixtures)
-    _execute,
-    _fetch,
-    _migrate,
-    _version,
-    bed,
-    template,
-)
-from tests.test_nearest_semantic_facts_pg import (  # noqa: F401 (fixtures)
-    migrated_url,
-    pg_sessionmaker,
-)
-
-pytestmark = pytest.mark.skipif(
-    not os.environ.get("MEMTRUNK_TEST_PG_DIRECT_URL"),
-    reason="requires MEMTRUNK_TEST_PG_DIRECT_URL (live PG bed)",
-)
+from tests.test_migration_revisions_pg import _execute, _fetch, _migrate, _version
 
 _PARENT = "0025_facts_hnsw_index"
 _REVISION = "0026_consolidation_job_revive"
@@ -163,6 +151,126 @@ async def test_many_waiting_jobs_run_one_project_each_when_a_switch_opens(
 @pytest.mark.parametrize("seed", range(3))
 async def test_the_reads_that_place_turns_follow_the_rule(queue, seed: int) -> None:
     await placing.follows_the_rule(queue, seed)
+
+
+async def _job(sm, job_id: int) -> ConsolidationJob:
+    async with sm() as session:
+        return await session.get(ConsolidationJob, job_id)
+
+
+def _kept(job: ConsolidationJob) -> tuple[Any, ...]:
+    return job.status, job.attempts, job.project, job.reviveCount, job.deadAt, job.lastError
+
+
+async def test_a_success_of_another_project_keeps_the_failures(queue) -> None:
+    (job_id,) = await _jobs(
+        queue,
+        1,
+        status="claimed",
+        attempts=2,
+        project="/p/a",
+        reviveCount=1,
+        deadAt=PAST,
+        lastError="Boom",
+    )
+
+    job = {"id": job_id, "claimedAt": None, "claimedBy": None}
+    await consolidation_jobs.complete(queue, job, project="/p/b", remainder=True, failed_next=True)
+
+    assert _kept(await _job(queue, job_id)) == ("pending", 2, "/p/a", 1, PAST, "Boom")
+    (claimed,) = await consolidation_jobs.claim_batch(
+        queue, limit=5, now=clock.now_iso(), claimed_by="w"
+    )
+    assert (claimed["deferrals"], claimed["lastDeferReason"]) == (1, None)
+    await consolidation_jobs.complete(queue, claimed, project="/p/a", remainder=True)
+    assert _kept(await _job(queue, job_id)) == ("pending", 0, "/p/a", 0, None, "Boom")
+
+
+@pytest.mark.parametrize(("attempts", "named", "stored"), [
+    (0, "/p/c", "/p/c"),
+    (0, None, None),
+    (2, "/p/c", "/p/a"),
+    (2, None, "/p/a"),
+])  # fmt: skip
+async def test_a_gate_release_keeps_the_failing_project(
+    queue, attempts: int, named: str | None, stored: str | None
+) -> None:
+    (job_id,) = await _jobs(queue, 1, status="claimed", attempts=attempts, project="/p/a")
+
+    claim = {"id": job_id, "claimedAt": None, "claimedBy": None}
+    await consolidation_jobs.release(queue, claim, reason="gate_off", project=named)
+
+    job = await _job(queue, job_id)
+    assert (job.status, job.lastDeferReason, job.project) == ("pending", "gate_off", stored)
+
+
+@pytest.mark.parametrize(("attempts", "stored"), [(0, "/p/c"), (2, "/p/a")])
+async def test_a_parked_job_with_failures_keeps_its_project(
+    queue, attempts: int, stored: str
+) -> None:
+    (job_id,) = await _jobs(
+        queue, 1, status="pending", lastDeferReason="gate_off", attempts=attempts, project="/p/a"
+    )
+
+    async with queue() as session:
+        await parked_turns.store_project(session, [job_id], project="/p/c")
+        await session.commit()
+
+    assert (await _job(queue, job_id)).project == stored
+
+
+def _row(user: str, day: int, **fields: Any) -> SessionMemory:
+    """An open digest of *user*, or another row when *fields* say so."""
+    stamp = f"2020-01-0{day}T00:00:00.000Z"
+    values = {"tier": "episodic", "role": "summary", "content": "digest"} | fields
+    return SessionMemory(userId=user, ts=stamp, enrichedAt=stamp, **values)
+
+
+async def _page_ids(sm, without_users: tuple[str, ...]) -> list[int]:
+    """Read pages of two rows until a page is empty, and return the ids in read order."""
+    seen: list[int] = []
+    after = None
+    for _ in range(10):
+        page = await session_memory.get_unconsumed_digests(
+            sm, limit=2, without_users=without_users, after=after
+        )
+        if not page:
+            return seen
+        seen += [row["id"] for row in page]
+        after = (page[-1]["ts"], page[-1]["id"])
+    raise AssertionError(f"the pages do not end: {seen}")
+
+
+@pytest.mark.parametrize("without_users", [(), ("u-b",)], ids=["all", "without"])
+async def test_the_digest_pages_follow_the_cursor_through_equal_times(
+    queue, without_users: tuple[str, ...]
+) -> None:
+    """Several rows share one time, and a page of two ends inside that tie. The ids do not follow
+    the time order."""
+    digests = [
+        _row(user, day)
+        for user, day in [
+            ("u-a", 3),
+            ("u-b", 2),
+            ("u-a", 2),
+            ("u-b", 2),
+            ("u-a", 1),
+            ("u-b", 3),
+            ("u-a", 2),
+        ]
+    ]
+    others = [
+        _row("u-a", 2, consolidatedAt=PAST),
+        _row("u-a", 2, tier="working"),
+        _row("u-a", 2, role="user"),
+    ]
+    async with queue() as session, session.begin():
+        session.add_all([*others, *digests])
+
+    ordered = sorted(digests, key=lambda row: (row.ts, row.id))
+    expected = [row.id for row in ordered if row.userId not in without_users]
+
+    assert await _page_ids(queue, without_users) == expected
 
 
 def _columns(url: str) -> list[tuple]:

@@ -1,7 +1,7 @@
 """DB-free tests of revision 0026_consolidation_job_revive.
 
 A fake ``op`` records the calls that the revision makes. The live proof (the columns on a real
-server and the round trip) is in test_digest_queue_pg.py.
+server and the round trip) is in digest_queue_pg_cases.py.
 """
 
 from __future__ import annotations
