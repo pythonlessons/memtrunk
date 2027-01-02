@@ -1,7 +1,8 @@
 """The service's own loops: the ones the gateway used to run on memory's behalf.
 
 Three of them. The injection-event sweep first prunes the recall-query text past the shorter of the
-event and capture windows, then prunes ``memory_injection_event`` past its retention window. The
+event and capture windows, then prunes ``memory_injection_event`` past its retention window. Both
+prunes skip the events that the ``event_retention_hold`` of an add-on keeps. The
 embedder health sampler probes every configured embedder and records the verdict. The dimension
 probe is not a worker: every role runs it, because ``/healthz`` must report whether the embedder's
 vector width matches the stored ``vector(384)`` column whichever half of the service a process
@@ -16,6 +17,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final
 
+from sqlalchemy import ColumnElement
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .clients.embedder_client import (
@@ -31,6 +33,7 @@ from .repositories import (
     injection_event,
     memory_injection_query,
 )
+from .shared import extensions
 from .shared.platform.clock import now_iso
 from .shared.platform.engine import get_memory_sessionmaker
 from .shared.platform.logs import logger
@@ -132,10 +135,11 @@ async def _prune_batched(delete: Callable[..., Awaitable[int]], *args: Any, **kw
     return total
 
 
-async def _prune_recall_queries() -> None:
+async def _prune_recall_queries(keep: ColumnElement[bool] | None = None) -> None:
     """Expire recall-query text at the shorter of the event and capture windows: it is user
     content, so it outlives neither the event it describes nor the turns it was recalled for.
-    Skipped while the knob cache is cold, since the defaults may be longer than the admin's
+    The query of an event that *keep* holds stays.
+    Skipped while the knob cache is cold, since the defaults may be shorter than the admin's
     choice; the next tick prunes."""
     event_days = _knob_days("memoryInjectionEventRetentionDays")
     capture_days = _knob_days("memoryCaptureRetentionDays")
@@ -145,22 +149,31 @@ async def _prune_recall_queries() -> None:
     expired = await _prune_batched(
         memory_injection_query.delete_older_than,
         before_iso=_cutoff_iso(min(event_days, capture_days)),
+        keep=keep,
     )
     logger.debug(f"[{SWEEP_LABEL}] expired {expired} recall query rows")
 
 
 async def _sweep_injection_events() -> None:
-    # Loaded first so the recall-query window sees the admin's values; a failed load keeps the
-    # cache cold and that window skips.
+    # Loaded first so both windows see the admin's values; a failed load keeps the cache cold and
+    # both prunes skip.
     await ensure_loaded()
+    hold = extensions.get_event_retention_hold()
     try:
-        await _prune_recall_queries()
+        keep = None if hold is None else await hold()
+    except Exception as exc:  # noqa: BLE001 — an unknown hold must delete nothing
+        logger.warn(f"[{SWEEP_LABEL}] event retention hold failed {type(exc).__name__}")
+        return
+    try:
+        await _prune_recall_queries(keep)
     except Exception as exc:  # noqa: BLE001 — a prune fault must not stop the sweep
         logger.warn(f"[{SWEEP_LABEL}] recall query prune failed {type(exc).__name__}")
-    await _prune_batched(
-        injection_event.delete_old,
-        _cutoff_iso(int(knob_snapshot()["memoryInjectionEventRetentionDays"])),
-    )
+    if (event_days := _knob_days("memoryInjectionEventRetentionDays")) is None:
+        # A cold cache is a passing state. A stored value that is not usable needs an operator.
+        log = logger.warn if knobs_loaded() else logger.debug
+        log(f"[{SWEEP_LABEL}] event prune skipped: the retention window is not usable")
+        return
+    await _prune_batched(injection_event.delete_old, _cutoff_iso(event_days), keep=keep)
 
 
 async def _reconcile_reranker(endpoint: EmbedderEndpointConfig, reported: object) -> None:

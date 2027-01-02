@@ -16,10 +16,20 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any, cast
 
-from sqlalchemy import ColumnElement, CursorResult, Select, and_, delete, or_, select
+from sqlalchemy import (
+    ColumnElement,
+    CursorResult,
+    Select,
+    and_,
+    delete,
+    func,
+    or_,
+    select,
+    true,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..shared.models import MemoryInjectionQuery as Row
+from ..shared.models import MemoryInjectionEvent as Event, MemoryInjectionQuery as Row
 from ..shared.platform import clock
 
 
@@ -91,9 +101,29 @@ async def delete_for_user(session: AsyncSession, *, user_id: str) -> int:
     return await _delete_where(session, Row.userId == user_id)
 
 
-async def delete_older_than(session: AsyncSession, *, before_iso: str, limit: int) -> int:
-    """Expire at most *limit* rows created before *before_iso*, oldest first."""
+async def delete_older_than(
+    session: AsyncSession,
+    *,
+    before_iso: str,
+    limit: int,
+    keep: ColumnElement[bool] | None = None,
+) -> int:
+    """Expire at most *limit* rows created before *before_iso*, oldest first.
+
+    *keep* is a predicate over MemoryInjectionEvent. A row stays when its event exists, has the
+    same owner, and *keep* is true or NULL for it.
+    """
     if limit < 1:
         raise ValueError("limit must be at least 1")
     doomed = select(Row.id).where(Row.createdAt < before_iso).order_by(Row.id).limit(limit)
+    if keep is not None:
+        held = select(Event.id).where(
+            Event.id == Row.eventId,
+            Event.userId == Row.userId,
+            # NULL keeps the event in the event sweep, so it keeps the query too. *keep* is a
+            # function argument, so no later operator can bind to a part of it. self_group also
+            # raises for a bool or a str, which coalesce alone would accept.
+            func.coalesce(keep.self_group(), true()),
+        )
+        doomed = doomed.where(~held.exists())
     return await _delete_where(session, Row.id.in_(doomed))

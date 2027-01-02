@@ -102,8 +102,13 @@ async def record(
     return event.id
 
 
-async def delete_old(session: AsyncSession, cutoff_iso: str, *, limit: int) -> int:
+async def delete_old(
+    session: AsyncSession, cutoff_iso: str, *, limit: int, keep: ColumnElement[bool] | None = None
+) -> int:
     """Delete at most *limit* events older than *cutoff_iso*, oldest first; return rowcount.
+
+    *keep* is a predicate over MemoryInjectionEvent. An event for which it is true or NULL stays,
+    with its signals. It filters before the limit, so kept rows never fill a batch.
 
     Also deletes the MemoryInjectionSignal rows belonging to those same event ids, in the
     SAME transaction and BEFORE the events: a signal row is per-event scorer scratch that
@@ -125,6 +130,8 @@ async def delete_old(session: AsyncSession, cutoff_iso: str, *, limit: int) -> i
         .order_by(MemoryInjectionEvent.ts)
         .limit(limit)
     )
+    if keep is not None:
+        oldest = oldest.where(~keep)
     doomed = list((await session.scalars(oldest)).all())
     if not doomed:
         return 0

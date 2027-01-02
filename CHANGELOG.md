@@ -85,6 +85,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- An add-on can keep injection events from the age sweep with `MemoryExtension.event_retention_hold`. The signals and the recall query of a kept event stay too, and erasure does not change.
 - The summarizer list gives each chain a `version`. A write of a chain takes it as `expectedVersion` and answers 409 when the chain changed after the read. A write without it has no version check. For code that imports the package, `upsert_summarizer_chain` takes `expected_version` and raises `StaleChainVersion`. See [Summarizer chain writes](memory/README.md#summarizer-chain-writes) ([issue 221](https://github.com/pythonlessons/memtrunk/issues/221)).
 - A recall can ask for the rows of the caller only. `POST /v1/recall` takes `own_rows_only`, and the tool `memory_recall` takes the argument `own_rows_only`. The reply then holds `own_rows_only: true`, and the tool result holds `ownRowsOnly: true`. See [Project sharing](memory/README.md#project-sharing).
 - Each item of `memory_recall` has the boolean field `shared`. It is true for a row of another member of the project pool. No item names that member, and `sessionId` of such an item is `null`. A client that does not know the field can ignore it.
@@ -114,6 +115,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- The injection event sweep now deletes no event until the service has read the stored settings. Before, a service that had not read them used 30 days, so it could delete events that a longer stored window keeps. The sweep also deletes no event when the stored `memoryInjectionEventRetentionDays` is not a whole number of at least 1, and it then logs a warning. Before, a stored value of 0 deleted the events of every age.
 - The subagent turn facts backfill skips reports from a previous consent period. The report worker stores the source turn IDs with each report. The backfill checks the owner's remaining working turns from that list. It skips the run if a working turn or its available capture predates the current opt-in.
 - With auth on, direct capture now refuses new turns when memory is off. A Deep memory forbid alone still allows capture with consent ([issue 293](https://github.com/pythonlessons/memtrunk/issues/293)).
 - With auth on, a principal delete or prune now keeps a closed row for an admin Deep forbid or a project recall opt-out. This stops the duplicate sweep and holds enrichment for the user without keeping project names. A new registration supplies the current switches ([issue 295](https://github.com/pythonlessons/memtrunk/issues/295), [issue 296](https://github.com/pythonlessons/memtrunk/issues/296)).
