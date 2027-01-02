@@ -265,6 +265,12 @@ class MemoryExtension:
     # an alias that query raises, and enrichment selects no turn at all. A backlog cursor finds a
     # turn that the predicate starts to cover at its next full search.
     retention_hold_turns: Callable[[], ColumnElement[bool]] | None = None
+    # Returns a predicate over MemoryInjectionEvent, true or NULL for each event that the age sweep
+    # must keep with its signals and recall query, or None when nothing is held. Asked once per tick
+    # with no timeout. After an exception, that tick deletes no event or recall query. It never
+    # limits erasure. A principal delete or prune keeps events, so hold none of a removed person.
+    # Use an indexed EXISTS: it runs in each batch. The first add-on that sets this field counts.
+    event_retention_hold: Callable[[], Awaitable[ColumnElement[bool] | None]] | None = None
     # Receives the rows that the in-block drop removed from one delivery, after the injection
     # event commits. It runs off the request path and best-effort: core logs an exception from it
     # and goes on. Core calls it only when at least one row was dropped. Core sets no timeout, so
@@ -408,6 +414,10 @@ def get_retention_hold() -> Callable[[], ColumnElement[bool]] | None:
 def get_retention_hold_turns() -> Callable[[], ColumnElement[bool]] | None:
     """The ``retention_hold_turns`` of the extension whose ``retention_hold`` applies."""
     return next((e.retention_hold_turns for e in _active() if e.retention_hold is not None), None)
+
+
+def get_event_retention_hold() -> Callable[[], Awaitable[ColumnElement[bool] | None]] | None:
+    return _first(e.event_retention_hold for e in _active())
 
 
 def get_inblock_dropped() -> Callable[[InblockDropEvidence], Awaitable[None]] | None:

@@ -17,7 +17,7 @@ from memtrunk_memory.shared import knob_store
 def steps(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     calls: list[str] = []
 
-    async def prune_recall_queries() -> None:
+    async def prune_recall_queries(keep: Any = None) -> None:
         calls.append("recall_queries")
 
     async def delete_old(*_args: Any, **_kwargs: Any) -> int:
@@ -25,6 +25,8 @@ def steps(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         return 0
 
     monkeypatch.setattr(knob_store, "reload", AsyncMock())
+    # A loaded cache with no stored keys: the event prune skips while the cache is cold.
+    monkeypatch.setattr(knob_store, "_cache", {})
     monkeypatch.setattr(service_workers, "_prune_recall_queries", prune_recall_queries)
     monkeypatch.setattr(injection_event, "delete_old", delete_old)
     return calls

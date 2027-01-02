@@ -1197,6 +1197,19 @@ one user. Such an extension must also set `retention_hold_turns`. It returns a p
 field of the extension whose hold applies counts. A subquery over `SessionMemory` in that predicate
 needs an alias. Without it, enrichment selects no turn at all.
 
+An extension can also register an event retention hold (`MemoryExtension.event_retention_hold`). It
+is an async function that returns a predicate over `MemoryInjectionEvent`, or `None` when nothing is
+held. The injection event sweep of the service asks it once per tick. It keeps each event for which
+the predicate is true or NULL, with the signals and the recall query of that event. If the hold
+raises an error, the sweep deletes no event and no recall query in that tick. Only the hold of the
+first registered add-on that sets this field applies.
+
+The hold never limits erasure. A principal delete or prune removes the stored recall queries and
+keeps the injection events. So an add-on must not hold an event of a removed person.
+
+The sweep deletes no event until the service has read the stored settings one time. It also deletes
+no event when the stored `memoryInjectionEventRetentionDays` is not a whole number of at least 1.
+
 ### Subagent turn facts
 
 The subagent turn-facts stage is a pilot and it is off. It mines the raw assistant text of a
