@@ -1,6 +1,6 @@
 ## Plan Complete: Event retention hold for add-ons
 
-**Plan:** `20270102-122000-event-retention-hold-plan.md`
+**Plan:** `plans/20270102-122000-event-retention-hold-plan.md`
 **Branch:** feat/event-retention-hold
 
 An add-on can now keep injection events, their signals and their recall queries from the age sweep. The sweep deletes no event until the service has read the stored settings. Before, it could delete events that a longer stored window keeps.
